@@ -7,6 +7,7 @@ import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createDocumentRepository } from '../src/server/db/repositories/documents.js';
 import { createProjectRepository } from '../src/server/db/repositories/projects.js';
 import { assembleRouter } from '../src/server/routes/assemble.js';
+import { createApp } from '../src/server/index.js';
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
@@ -17,8 +18,9 @@ async function fixture() {
   const storage = createAssetStorage(db, join(dir, 'assets'));
   const shotId = crypto.randomUUID();
   db.prepare('INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, 1, 2, ?, NULL, NULL, NULL, ?, ?)').run(shotId, project.id, '{}', new Date().toISOString(), new Date().toISOString());
-  const keyframe = await storage.put(Buffer.from('poster'), { projectId: project.id, shotId, kind: 'keyframe', provider: 'mock', model: 'fixture', mime: 'image/png' });
-  const clip = await storage.put(Buffer.from('clip'), { projectId: project.id, shotId, kind: 'clip', provider: 'mock', model: 'fixture', mime: 'video/mp4', metadata: { keyframeAssetId: keyframe.id } });
+  const keyframe = await storage.put(Buffer.from('poster'), { projectId: project.id, shotId, kind: 'keyframe', provider: 'mock', model: 'fixture', mime: 'image/png', metadata: { referenceAssetIds: [] } });
+  db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(keyframe.id, shotId);
+  const clip = await storage.put(Buffer.from('clip'), { projectId: project.id, shotId, kind: 'clip', provider: 'mock', model: 'fixture', mime: 'video/mp4', metadata: { sourceAssetId: keyframe.id } });
   const pair = await storage.putGroup([
     { input: Buffer.from('mp4'), meta: { projectId: project.id, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4', width: 720, height: 1280, durationSeconds: 2, metadata: { sourceClipAssetIds: [clip.id] } } },
     { input: Buffer.from('srt'), meta: { projectId: project.id, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip', durationSeconds: 2, metadata: {} } },
@@ -39,6 +41,19 @@ describe('handoff export route', () => {
       const listing = await (await import('node:child_process')).execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' });
       expect(listing.trim().split('\n').sort()).toEqual(['episode.mp4', 'metadata.json', 'poster.png', 'subtitles.srt']);
     } finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+  });
+  it('mounts export through createApp with the configured asset storage', async () => {
+    const f = await fixture();
+    const server = createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }).listen(0);
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('application/zip');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      f.db.close();
+    }
   });
   it('refuses an episode when its source clip was replaced and marked stale', async () => {
     const f = await fixture(); f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), f.clip.id);
