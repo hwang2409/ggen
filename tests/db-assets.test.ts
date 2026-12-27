@@ -21,18 +21,34 @@ function setup() {
 }
 
 describe('database migrations', () => {
-  it('creates the exact eight data tables and is idempotent', () => {
+  it('clamps legacy project targets when reading them', () => {
+    const { db } = setup();
+    const id = crypto.randomUUID();
+    const timestamp = new Date().toISOString();
+    db.prepare(`INSERT INTO projects
+      (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, 'legacy', 'legacy', null, '[]', 'mock', 600, 'active', timestamp, timestamp);
+    expect(createProjectRepository(db).get(id)?.targetSeconds).toBe(60);
+    db.close();
+  });
+
+  it('creates the exact nine data tables and is idempotent', () => {
     const {db}=setup();
-    const expected=['assets','characters','documents','jobs','projects','settings','shots','spend_entries'];
+    const expected=['assets','characters','documents','generation_attempts','jobs','projects','settings','shots','spend_entries'];
     const tables=(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations' ORDER BY name").all() as {name:string}[]).map(({name}) => name);
     expect(tables).toEqual(expected);
     expect((db.prepare('PRAGMA table_info(shots)').all() as {name:string}[]).map(({name}) => name)).toContain('created_at');
     expect((db.prepare('PRAGMA table_info(shots)').all() as {name:string}[]).map(({name}) => name)).toContain('updated_at');
     expect((db.prepare('PRAGMA table_info(spend_entries)').all() as {name:string}[]).map(({name}) => name)).toEqual([
-      'id','job_id','state','model','operation','estimated_usd_micros','actual_usd_micros','provider_request_id','created_at','updated_at',
+      'id','job_id','state','model','operation','estimated_usd_micros','actual_usd_micros','provider_request_id','created_at','updated_at','reservation_id','reason',
+    ]);
+    expect((db.prepare('PRAGMA table_info(jobs)').all() as {name:string}[]).map(({name}) => name)).toEqual(expect.arrayContaining(['cancel_requested_at', 'next_attempt_at']));
+    expect((db.prepare('PRAGMA table_info(generation_attempts)').all() as {name:string}[]).map(({name}) => name)).toEqual([
+      'id','job_id','item_key','attempt','reservation_id','state','provider','provider_request_id','result_json','error_json','created_at','updated_at',
     ]);
     migrate(db);
-    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(2);
+    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(4);
     expect(db.pragma('journal_mode',{simple:true})).toBe('wal');
     expect(db.pragma('foreign_keys',{simple:true})).toBe(1);
     expect(db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, default_provider FROM settings WHERE id=1').get()).toEqual({planned_cap_usd_micros:22_000_000,hard_cap_usd_micros:25_000_000,default_provider:'mock'});
@@ -48,6 +64,25 @@ describe('asset storage', () => {
     expect([first.version,second.version]).toEqual([1,2]);
     await expect(fsp.readFile(storage.pathForTrustedAsset(first.id),'utf8')).resolves.toBe('one');
     await expect(fsp.readFile(storage.pathForTrustedAsset(second.id),'utf8')).resolves.toBe('two');
+    db.close();
+  });
+
+  it('publishes grouped assets with paired metadata and rolls back both on insert failure', async () => {
+    const {storage,project,db,root}=setup();
+    const [episode, subtitle] = await storage.putGroup([
+      { input: Buffer.from('video'), meta: { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'local' } },
+      { input: Buffer.from('srt'), meta: { projectId: project.id, kind: 'subtitle', mime: 'application/x-subrip', provider: 'local' } },
+    ]);
+    expect(episode.metadata).toEqual(subtitle.metadata);
+    expect(episode.metadata).toHaveProperty('pairAssetId');
+    const invalidProject=crypto.randomUUID();
+    await expect(storage.putGroup([
+      { input: Buffer.from('video'), meta: { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'local' } },
+      { input: Buffer.from('srt'), meta: { projectId: invalidProject, kind: 'subtitle', mime: 'application/x-subrip', provider: 'local' } },
+    ])).rejects.toThrow('FOREIGN KEY');
+    expect((db.prepare('SELECT count(*) AS count FROM assets WHERE project_id = ?').get(project.id) as {count:number}).count).toBe(2);
+    const files=fs.readdirSync(root,{recursive:true}).filter((entry) => fs.statSync(path.join(root,String(entry))).isFile());
+    expect(files).toHaveLength(2);
     db.close();
   });
 

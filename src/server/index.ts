@@ -7,6 +7,11 @@ import { createServer as createViteServer } from 'vite';
 import { openDatabase, migrate } from './db/index';
 import { apiRouter } from './routes/api';
 import { createAssetStorage } from './assets/storage';
+import { jobsRouter } from './routes/jobs';
+import { spendRouter } from './routes/spend';
+import { JobRegistry, JobWorker, registerGenerationHandler } from './jobs/index';
+import { MockProvider } from './providers/mock/index';
+import { createProjectRepository } from './db/repositories/projects';
 
 dotenv.config();
 
@@ -24,6 +29,11 @@ export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe
 }
 
 type ByteRange = { start:number; end:number };
+export function downloadFilename(title:string|undefined, version:number, mime:string):string {
+  const slug = (title ?? 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  const extension = mime === 'video/mp4' ? 'mp4' : 'srt';
+  return `${slug}-v${version}.${extension}`;
+}
 function parseRange(value:string,size:number):ByteRange|undefined {
   const match=/^bytes=(\d*)-(\d*)$/.exec(value);
   if (!match || (!match[1] && !match[2])) return undefined;
@@ -43,9 +53,12 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   const db = options.db ?? openDatabase();
   migrate(db);
   const assets = createAssetStorage(db,options.assetsRoot);
+  const projects = createProjectRepository(db);
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
   app.use('/api', apiRouter(db));
+  app.use('/api', jobsRouter(db));
+  app.use('/api', spendRouter(db));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);
@@ -58,7 +71,11 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
         response.set('Content-Range',`bytes */${size}`);
         return response.status(416).json({error:'range not satisfiable'});
       }
-      response.type(asset.mime).set('Accept-Ranges','bytes');
+      if (request.query.download === '1') {
+        const project = projects.get(asset.projectId);
+        response.set('Content-Disposition', `attachment; filename="${downloadFilename(project?.title, asset.version, asset.mime)}"`);
+      }
+      response.set('Content-Type', asset.mime).set('Accept-Ranges','bytes');
       if (range) {
         response.status(206).set({
           'Content-Range':`bytes ${range.start}-${range.end}/${size}`,
@@ -78,15 +95,32 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   return app;
 }
 
+export function createDefaultWorker(db: ReturnType<typeof openDatabase>): JobWorker {
+  const registry = new JobRegistry();
+  registerGenerationHandler(registry, 'mock-generate', new MockProvider());
+  return new JobWorker(db, registry);
+}
+
 const port = Number(process.env.PORT || 5173);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   checkMediaTools();
   const start = async () => {
-    const app = createApp();
+    const db = openDatabase();
+    migrate(db);
+    const app = createApp({ db });
+    const worker = createDefaultWorker(db);
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
-    app.listen(port, () => console.log(`microdrama studio: http://localhost:${port}`));
+    const server = app.listen(port, () => console.log(`microdrama studio: http://localhost:${port}`));
+    worker.start();
+    const shutdown = async () => {
+      await worker.stop();
+      await vite.close();
+      server.close(() => db.close());
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
   };
   start().catch((error) => { console.error(error); process.exitCode = 1; });
 }

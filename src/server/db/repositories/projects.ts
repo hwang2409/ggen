@@ -15,7 +15,8 @@ const mapProject = (row: ProjectRow): Project => ({
   ...(row.genre === null ? {} : { genre: row.genre }),
   tropes: JSON.parse(row.tropes_json) as string[],
   providerMode: row.provider_mode,
-  targetSeconds: row.target_seconds,
+  // clamp legacy rows so tightening the API range does not make them unreadable
+  targetSeconds: Math.min(60, Math.max(12, row.target_seconds)),
   status: row.status,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
