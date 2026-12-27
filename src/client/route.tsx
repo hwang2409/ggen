@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore, type AnchorHTMLAttributes } from 'react';
+import { useLayoutEffect, useSyncExternalStore, type AnchorHTMLAttributes } from 'react';
 
 // Five screens, path-based: `/` and `/projects/:id/<stage>`. The Express server serves the SPA for any path.
 export const stages = [
@@ -51,7 +51,8 @@ const subscribe = (listener: () => void) => {
 
 /** While `warning` is set, in-app and back/forward navigation ask before leaving, and the browser warns before unload. */
 export function useLeaveGuard(warning: string | null): void {
-  useEffect(() => {
+  // a layout effect, so the guard changes in the same commit as the DOM: a click on the just-saved screen never sees the old warning
+  useLayoutEffect(() => {
     if (!warning) return;
     leaveWarning = warning;
     const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();
