@@ -24,19 +24,22 @@ export const stagePath = (projectId: string, stage: StageKey) => `/projects/${en
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listener) => listener());
 let leaveWarning: string | null = null;
-// the path the screens show; back/forward has already moved the URL when `popstate` fires, so a cancel restores this one
-let shownPath = window.location.pathname;
+const here = () => window.location.pathname + window.location.search;
+const pathOf = (url: string) => url.split('?')[0];
+// the URL the screens show, query (`?shot=`) included; back/forward has already moved the URL when `popstate` fires,
+// so a cancel restores this one whole. Routes match its pathname.
+let shownUrl = here();
 const onPopState = () => {
-  if (leaveWarning && window.location.pathname !== shownPath && !window.confirm(leaveWarning)) {
-    window.history.pushState(null, '', shownPath);
+  if (leaveWarning && window.location.pathname !== pathOf(shownUrl) && !window.confirm(leaveWarning)) {
+    window.history.pushState(null, '', shownUrl);
     return;
   }
-  shownPath = window.location.pathname;
+  shownUrl = here();
   notify();
 };
 const subscribe = (listener: () => void) => {
   if (listeners.size === 0) {
-    shownPath = window.location.pathname;
+    shownUrl = here();
     window.addEventListener('popstate', onPopState);
   }
   listeners.add(listener);
@@ -64,12 +67,18 @@ export function navigate(path: string): void {
   if (path === window.location.pathname) return;
   if (leaveWarning && !window.confirm(leaveWarning)) return;
   window.history.pushState(null, '', path);
-  shownPath = window.location.pathname; // `path` may carry a query (`?shot=`); routes match the pathname
+  shownUrl = here();
   notify();
 }
 
+/** Rewrites the current history entry's query on the same screen: no leave check, no new entry. */
+export function replaceUrl(url: string): void {
+  window.history.replaceState(null, '', url);
+  shownUrl = here();
+}
+
 export function useRoute(): Route {
-  return parseRoute(useSyncExternalStore(subscribe, () => shownPath));
+  return parseRoute(pathOf(useSyncExternalStore(subscribe, () => shownUrl)));
 }
 
 /** In-app link: plain navigation for clicks, browser default for new-tab/modifier clicks. */

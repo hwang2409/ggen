@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { BibleInput, Document, DocumentKind, EstimateResponse, Project } from '../../shared';
 import {
   approvedOf, downstreamOf, latest, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
 } from '../data/workshop';
-import { Link, stagePath, useLeaveGuard } from '../route';
+import { Link, replaceUrl, stagePath, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { SideSheet } from '../ui/SideSheet';
 import { StatusMarker } from '../ui/StatusMarker';
 import { Chip, initials, Tag } from '../ui/Tag';
-import { BibleDoc, fieldId, ScriptDoc, sectionId, ShotListDoc } from './workshop/editors';
+import { BibleDoc, fieldId, ScriptDoc, sectionId, ShotListDoc, shotRowId } from './workshop/editors';
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
 import { useMutations, type Mutation } from './workshop/useMutations';
 import { clean, validate, type Issues } from './workshop/validate';
@@ -53,8 +54,14 @@ type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; start
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
 function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
-  // open on the first document still waiting for approval
-  const [kind, setKind] = useState<DocumentKind>(() => kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list');
+  // `?shot=<id>` (the inspector's "Edit in shot list") opens the shot list at that one shot, with a way back to it
+  const [focusShot, setFocusShot] = useState(() => {
+    const id = new URLSearchParams(window.location.search).get('shot');
+    return latest(data.documents, 'shot_list') ? data.shots.find((s) => s.id === id) ?? null : null;
+  });
+  const [showAll, setShowAll] = useState(false);
+  // otherwise open on the first document still waiting for approval
+  const [kind, setKind] = useState<DocumentKind>(() => (focusShot ? 'shot_list' : kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list'));
   const [viewing, setViewing] = useState<Partial<Record<DocumentKind, number>>>({});
   const [drafts, setDrafts] = useState<Record<string, ContentOf<DocumentKind>>>({});
   const [touched, setTouched] = useState<Set<string>>(new Set());
@@ -73,6 +80,12 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     document.getElementById(sectionId(scrollTarget))?.scrollIntoView?.({ block: 'start' });
     setScrollTarget(null);
   }, [scrollTarget, kind]);
+  useEffect(() => {
+    if (!focusShot) return;
+    const row = document.getElementById(shotRowId(focusShot.ordinal));
+    row?.scrollIntoView?.({ block: 'start' });
+    row?.focus({ preventScroll: true });
+  }, [focusShot]);
 
   const docsOf = (k: DocumentKind) => data.documents.filter((d) => d.kind === k).sort((a, b) => b.version - a.version);
   const latestDoc = latest(data.documents, kind);
@@ -94,6 +107,9 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   useLeaveGuard(unsaved.length ? `Leave without saving your edits to the ${unsaved.join(' and ')}? They are not stored anywhere yet.` : null);
 
   const select = (k: DocumentKind, section?: string) => {
+    // the outline leaves the one-shot view for the whole document
+    if (focusShot) replaceUrl(stagePath(project.id, 'story'));
+    setFocusShot(null);
     setKind(k);
     setConfirmRegen(false);
     setAttempted(false);
@@ -108,7 +124,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   };
   const checkValid = () => {
     if (!issueCount) return true;
-    setAttempted(true);
+    flushSync(() => setAttempted(true)); // a collapsed shot with an issue opens before its field is focused
     const first = document.getElementById(fieldId(Object.keys(allIssues)[0]));
     first?.closest('details')?.setAttribute('open', '');
     first?.scrollIntoView?.({ block: 'center' });
@@ -323,6 +339,18 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           </div>
         )}
 
+        {kind === 'shot_list' && focusShot && doc && (
+          // sticky under the top bar, so the way back stays in reach while the shot is edited further down
+          <div className="sticky top-[var(--topbar-h)] z-[5] self-stretch -mx-8 px-8 py-1.5 -my-3 bg-ink flex justify-center"><div className="w-[720px] max-w-full flex items-center gap-2">
+            <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(focusShot.id)}`} className="btn text sm -ml-2 no-underline">
+              <ArrowRightIcon className="i rotate-180" />Back to shot {String(focusShot.ordinal).padStart(2, '0')}
+            </Link>
+            <Button variant="text" size="sm" className="ml-auto -mr-2" onClick={() => setShowAll((all) => !all)}>
+              {showAll ? 'Collapse other shots' : `Show all ${(content as ContentOf<'shot_list'>).shots.length} shots`}
+            </Button>
+          </div></div>
+        )}
+
         {doc && content ? (
           <article className="doc" aria-label={`${names[kind].title} v${doc.version}`}>
             {kind === 'bible' && <BibleDoc content={content as ContentOf<'bible'>} saved={doc.content as ContentOf<'bible'>} issues={shown} label={`Bible · from your logline · ${project.targetSeconds} s target`}
@@ -332,7 +360,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'shot_list' && <ShotListDoc content={content as ContentOf<'shot_list'>} saved={doc.content as ContentOf<'shot_list'>} issues={shown}
               label={`Episode 1 · from episode v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
-              cast={bible?.content.characters ?? []} locations={bible?.content.locations ?? []}
+              cast={bible?.content.characters ?? []} locations={bible?.content.locations ?? []} focus={showAll ? null : focusShot?.ordinal ?? null}
               onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
           </article>
         ) : busyHere?.action !== 'generate' && (
