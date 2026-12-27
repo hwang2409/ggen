@@ -4,6 +4,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../../src/client/App';
 import { installFakeApi } from '../support/fakeApi';
+import type { SpendLineItem } from '../../src/shared/schema/spend';
 import type { SpendVariant } from '../support/ninetyDaysProduction';
 
 // the meter reads GET /api/spend; the fake server holds the ledger at each level
@@ -48,7 +49,7 @@ describe('spend meter', () => {
     const value = (term: string, prefix = false) => within(popover).getByText(prefix ? new RegExp(`^${term}`) : term).closest('div')!.querySelector('dd');
     expect(value('Settled')).toHaveTextContent('$3.42');
     expect(value('Reserved', true)).toHaveTextContent('$0.50');
-    expect(popover).toHaveTextContent('Reserved (1 job running)');
+    expect(popover).toHaveTextContent('Reserved (1 open reservation)');
     expect(value('Remaining to planned $22')).toHaveTextContent('$18.08');
     expect(value('Hard stop')).toHaveTextContent('$25.00');
     const rows = within(within(popover).getByRole('table', { hidden: true })).getAllByRole('row', { hidden: true }).slice(1);
@@ -60,16 +61,33 @@ describe('spend meter', () => {
     ]);
   });
 
-  it('counts no running jobs once every reservation has a later settled row (the ledger keeps the reserved row)', async () => {
+  // the server's ledger is append-only: a reserved row stays, and a later settled or released row names it to close it
+  const popoverWithLedger = async (edit: (lines: SpendLineItem[], open: SpendLineItem) => void) => {
     const api = installFakeApi();
-    const open = api.spend.lineItems.find((l) => l.state === 'reserved')!;
-    api.spend.lineItems.push({ ...open, id: 'settles-the-open-one', reservationId: open.id, state: 'settled', actualUsdMicros: open.estimatedUsdMicros });
-    Object.assign(api.spend, { settledUsdMicros: api.spend.settledUsdMicros + open.estimatedUsdMicros, reservedUsdMicros: 0 });
+    edit(api.spend.lineItems, api.spend.lineItems.find((l) => l.state === 'reserved')!);
     window.history.replaceState(null, '', '/');
     render(<App />);
-    const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));
-    expect(popover).toHaveTextContent('Reserved$0.00');
+    return popoverOf(await screen.findByRole('button', { name: /^Spend / }));
+  };
+  const follow = (open: SpendLineItem, id: string, state: SpendLineItem['state']) =>
+    ({ ...open, id, reservationId: open.id, state, actualUsdMicros: state === 'settled' ? open.estimatedUsdMicros : null });
+
+  it.each([['settled'], ['released']] as const)('counts no open reservation once a %s row closes it', async (state) => {
+    const popover = await popoverWithLedger((lines, open) => lines.push(follow(open, 'closes-it', state)));
+    expect(popover).toHaveTextContent('Reserved$');
+    expect(popover).not.toHaveTextContent(/open reservation|running/);
+  });
+
+  it('counts a submitted reservation of a failed needs_reconcile job as open, and never calls it running', async () => {
+    // src/server/jobs/attempts.ts: an ambiguous submit fails the job but keeps its reserved and submitted rows open
+    const popover = await popoverWithLedger((lines, open) => lines.push(follow(open, 'submitted-then-failed', 'submitted')));
+    expect(popover).toHaveTextContent('Reserved (1 open reservation)$0.50');
     expect(popover).not.toHaveTextContent(/running/);
+  });
+
+  it('counts each open reservation of one job, not the job once', async () => {
+    const popover = await popoverWithLedger((lines, open) => lines.push({ ...open, id: 'second-item-of-the-same-job', reservationId: 'r2' }));
+    expect(popover).toHaveTextContent('Reserved (2 open reservations)');
   });
 
   it('puts the thresholds on the boundary, one micro-dollar below stays lower', async () => {
@@ -77,7 +95,7 @@ describe('spend meter', () => {
     // loaded after the behavior assertion so this test reaches it on a base without the module
     const modulePath = '../../src/client/ui/SpendMeter';
     const { spendLevel } = (await import(/* @vite-ignore */ modulePath)) as typeof import('../../src/client/ui/SpendMeter');
-    const at = (settled: number, reserved: number) => spendLevel({ settledUsdMicros: settled, reservedUsdMicros: reserved, runningJobs: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [] });
+    const at = (settled: number, reserved: number) => spendLevel({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [] });
     expect(at(17_599_999, 0)).toBe('ok');
     expect(at(17_000_000, 600_000)).toBe('warn');
     expect(at(21_999_999, 0)).toBe('warn');

@@ -8,8 +8,8 @@ export type NewProjectInput = Required<Pick<CreateProjectRequest, 'logline' | 't
 export type SpendSummary = {
   settledUsdMicros: number;
   reservedUsdMicros: number;
-  /** Jobs holding the reservation. */
-  runningJobs: number;
+  /** Reservation rows with no settled or released row yet. A failed job can still hold one, so this is not a running count. */
+  openReservations: number;
   plannedCapUsdMicros: number;
   hardCapUsdMicros: number;
   callsByModel: { model: string; calls: number; usdMicros: number }[];

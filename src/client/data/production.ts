@@ -110,7 +110,7 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
   return {
     settledUsdMicros: spend.settledUsdMicros,
     reservedUsdMicros: spend.reservedUsdMicros,
-    runningJobs: new Set(open.map((l) => l.jobId)).size,
+    openReservations: open.length,
     plannedCapUsdMicros: spend.paidDisabled ? used : used + spend.availableToPlannedUsdMicros,
     hardCapUsdMicros: used + spend.availableToHardUsdMicros,
     callsByModel: [...calls.values()].filter((row) => row.usdMicros > 0),
