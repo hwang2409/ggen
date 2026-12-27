@@ -231,7 +231,7 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
         ? { stage: 'review' as const, stageLabel: '10/10 clips', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: false }
         : production === 'episode'
           ? { stage: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
-          : { stage: 'story' as const, stageLabel: 'bible draft', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
+          : { stage: 'cast' as const, stageLabel: 'bible approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
     return { projectId, ...fixture };
   };
 
