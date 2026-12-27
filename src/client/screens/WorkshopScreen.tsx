@@ -50,15 +50,22 @@ export function WorkshopScreen({ project, api }: Props) {
   return <Workshop project={project} api={api} data={load.data} refresh={refresh} />;
 }
 
+/**
+ * `?shot=<id>` (the inspector's "Edit in shot list") opens the shot list at that one shot, with a way back to it.
+ * A stale shot row whose ordinal the latest shot list dropped has nothing to focus: the normal workshop opens instead.
+ */
+const shotFromUrl = (data: WorkshopData) => {
+  const id = new URLSearchParams(window.location.search).get('shot');
+  const shot = data.shots.find((s) => s.id === id);
+  const list = latest(data.documents, 'shot_list') as Extract<Document, { kind: 'shot_list' }> | undefined;
+  return shot && list?.content.shots.some((s) => s.ordinal === shot.ordinal) ? shot : null;
+};
+
 type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number };
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
 function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
-  // `?shot=<id>` (the inspector's "Edit in shot list") opens the shot list at that one shot, with a way back to it
-  const [focusShot, setFocusShot] = useState(() => {
-    const id = new URLSearchParams(window.location.search).get('shot');
-    return latest(data.documents, 'shot_list') ? data.shots.find((s) => s.id === id) ?? null : null;
-  });
+  const [focusShot, setFocusShot] = useState(() => shotFromUrl(data));
   const [showAll, setShowAll] = useState(false);
   // otherwise open on the first document still waiting for approval
   const [kind, setKind] = useState<DocumentKind>(() => (focusShot ? 'shot_list' : kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list'));

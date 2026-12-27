@@ -347,6 +347,19 @@ describe('one shot from the board', () => {
     expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
   });
 
+  it('opens the normal workshop for a stale shot that the latest shot list no longer has', async () => {
+    // the shot row stays, marked stale, after a new shot list drops its ordinal
+    const api = installFakeApi({ production: 'board' });
+    const list = api.documents.filter((d) => d.kind === 'shot_list').sort((a, b) => b.version - a.version)[0] as Extract<(typeof api.documents)[number], { kind: 'shot_list' }>;
+    list.content = { ...list.content, shots: list.content.shots.filter((s) => s.ordinal !== 8) };
+    await renderAt(story, api);
+    await doc();
+    expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toBeInTheDocument();
+  });
+
   it('saves as before, and a failed save opens the collapsed shot with the issue', async () => {
     const api = await renderAt(story, installFakeApi({ production: 'board' }));
     await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
