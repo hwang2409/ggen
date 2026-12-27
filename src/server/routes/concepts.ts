@@ -5,7 +5,7 @@ import {
   type Concept,
 } from '../../shared/schema/concepts.js';
 import {
-  ConceptNotFoundError, ConceptPromotedError, createConceptRepository,
+  ActiveConceptLimitError, ConceptNotFoundError, ConceptPromotedError, createConceptRepository,
 } from '../db/repositories/concepts.js';
 import { estimateFalConceptFirstPass, FalProvider } from '../providers/fal/index.js';
 import type { GenerationProvider } from '../providers/types.js';
@@ -15,10 +15,11 @@ const badRequest = (response: Response, error: unknown) => response.status(400).
 export function conceptsRouter(db: Database.Database, provider?: GenerationProvider): Router {
   const router = Router();
   const concepts = createConceptRepository(db);
+  let estimator = provider;
   const estimate = (concept: Concept): Concept => {
     const maxShots = Math.min(12, Math.floor(concept.targetSeconds / 2));
     const castCount = concept.castCount;
-    const estimated = castCount === null ? null : estimateFalConceptFirstPass(provider ?? new FalProvider(undefined as never), {
+    const estimated = castCount === null ? null : estimateFalConceptFirstPass(estimator ??= new FalProvider(undefined as never), {
       targetSeconds: concept.targetSeconds, castCount, maxShots,
     });
     return { ...concept, estimatedFirstEpisodeUsdMicros: estimated, estimateBasis: estimated === null ? null : { targetSeconds: concept.targetSeconds, castCount: castCount!, maxShots } };
@@ -34,7 +35,11 @@ export function conceptsRouter(db: Database.Database, provider?: GenerationProvi
   router.post('/concepts', (request, response) => {
     const parsed = CreateConceptsRequest.safeParse(request.body);
     if (!parsed.success) return badRequest(response, parsed.error);
-    return response.status(201).json(estimates(concepts.createMany(parsed.data.concepts)));
+    try { return response.status(201).json(estimates(concepts.createMany(parsed.data.concepts))); }
+    catch (error) {
+      if (error instanceof ActiveConceptLimitError) return response.status(409).json({ error: error.message });
+      throw error;
+    }
   });
 
   router.patch('/concepts/:id', (request, response) => {
@@ -44,6 +49,7 @@ export function conceptsRouter(db: Database.Database, provider?: GenerationProvi
     catch (error) {
       if (error instanceof ConceptNotFoundError) return response.status(404).json({ error: error.message });
       if (error instanceof ConceptPromotedError) return response.status(409).json({ error: error.message });
+      if (error instanceof ActiveConceptLimitError) return response.status(409).json({ error: error.message });
       return response.status(400).json({ error: error instanceof Error ? error.message : 'invalid request' });
     }
   });
@@ -58,6 +64,7 @@ export function conceptsRouter(db: Database.Database, provider?: GenerationProvi
     } catch (error) {
       if (error instanceof ConceptNotFoundError) return response.status(404).json({ error: error.message });
       if (error instanceof ConceptPromotedError) return response.status(409).json({ error: error.message });
+      if (error instanceof ActiveConceptLimitError) return response.status(409).json({ error: error.message });
       throw error;
     }
   });

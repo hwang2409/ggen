@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, checkMediaTools, configureFalKey } from '../src/server/index';
 import { openDatabase } from '../src/server/db/index';
+import { Project } from '../src/shared/schema/index';
 
 const originalKey = process.env.FAL_KEY;
 const originalAiKey = process.env.FAL_AI_KEY;
@@ -19,6 +20,21 @@ describe('bootstrap server', () => {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ concepts: [{ logline: 'A door remembers.' }] }),
       });
       expect(response.status, 'createApp exposes manual concept creation').toBe(201);
+    } finally { server.close(); db.close(); }
+  });
+
+  it('derives a valid short title while keeping the full project logline', async () => {
+    const db = openDatabase(':memory:');
+    const server = createApp({ db }).listen(0);
+    const logline = `${'A '.repeat(119)}A`;
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ logline }),
+      });
+      const project = await response.json() as unknown;
+      expect(response.status).toBe(201);
+      expect(Project.safeParse(project).success, 'project response parses with a long logline').toBe(true);
+      expect(project).toMatchObject({ logline });
     } finally { server.close(); db.close(); }
   });
 

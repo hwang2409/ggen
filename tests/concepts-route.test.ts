@@ -1,6 +1,7 @@
 import express from 'express';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
+import { Project } from '../src/shared/schema/index.js';
 import { conceptsRouter } from '../src/server/routes/concepts.js';
 
 let db: ReturnType<typeof openDatabase>;
@@ -42,6 +43,20 @@ describe('concept routes', () => {
     expect(listed.body).toHaveLength(2);
   });
 
+  it('rejects a sixth active concept and restores atomically at the limit', async () => {
+    const first = await request('POST', '/api/concepts', { concepts: Array.from({ length: 5 }, (_, index) => ({ logline: `concept ${index}` })) });
+    expect(first.response.status).toBe(201);
+    const sixth = await request('POST', '/api/concepts', { concepts: [{ logline: 'sixth' }] });
+    expect(sixth.response.status, 'sixth active concept is rejected').toBe(409);
+    expect(records((await request('GET', '/api/concepts')).body)).toHaveLength(5);
+    const id = String(records(first.body)[0].id);
+    await request('PATCH', `/api/concepts/${id}`, { status: 'archived' });
+    const replacement = await request('POST', '/api/concepts', { concepts: [{ logline: 'replacement' }] });
+    expect(replacement.response.status).toBe(201);
+    const restore = await request('PATCH', `/api/concepts/${id}`, { status: 'active' });
+    expect(restore.response.status, 'restore cannot exceed the active limit').toBe(409);
+  });
+
   it('rejects an invalid batch atomically at the behavior assertion', async () => {
     const result = await request('POST', '/api/concepts', { concepts: [{ logline: 'kept' }, { logline: '' }] });
     expect(result.response.status, 'invalid rows do not create a partial batch').toBe(400);
@@ -66,6 +81,31 @@ describe('concept routes', () => {
     expect(record(record(retry.body).project).id).toBe(record(record(promoted.body).project).id);
     const edit = await request('PATCH', `/api/concepts/${id}`, { logline: 'changed after promotion' });
     expect(edit.response.status, 'promoted concepts are immutable').toBe(409);
+  });
+
+  it('preserves long loglines, copies tropes and duration, and changes estimates', async () => {
+    const logline = `${'A '.repeat(119)}A`;
+    const created = await request('POST', '/api/concepts', { concepts: [{ logline, tropes: ['betrayal'], castCount: 1, targetSeconds: 30 }] });
+    const id = String(records(created.body)[0].id);
+    const shortEstimate = Number(records(created.body)[0].estimatedFirstEpisodeUsdMicros);
+    const updated = await request('PATCH', `/api/concepts/${id}`, { castCount: 3, targetSeconds: 60 });
+    expect(Number(record(updated.body).estimatedFirstEpisodeUsdMicros)).toBeGreaterThan(shortEstimate);
+    const promoted = await request('POST', `/api/concepts/${id}/promote`, {});
+    const project = record(promoted.body).project;
+    expect(Project.safeParse(project).success, 'promotion returns a valid Project').toBe(true);
+    expect(project).toMatchObject({ logline, tropes: ['betrayal'], targetSeconds: 60 });
+    expect(String(record(project).title).length).toBeLessThanOrEqual(200);
+  });
+
+  it('serializes concurrent promotion to one project with no generation side effects', async () => {
+    const created = await request('POST', '/api/concepts', { concepts: [{ logline: 'One project only.' }] });
+    const id = String(records(created.body)[0].id);
+    const results = await Promise.all(Array.from({ length: 8 }, () => request('POST', `/api/concepts/${id}/promote`, {})));
+    expect(results.filter(({ response }) => response.status === 201)).toHaveLength(1);
+    expect(results.every(({ response }) => response.status === 201 || response.status === 200)).toBe(true);
+    expect((db.prepare('SELECT COUNT(*) AS count FROM projects').get() as { count: number }).count).toBe(1);
+    expect((db.prepare('SELECT COUNT(*) AS count FROM jobs').get() as { count: number }).count).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS count FROM spend_entries').get() as { count: number }).count).toBe(0);
   });
 
   it('does not expose a paid generation or estimate action', async () => {
