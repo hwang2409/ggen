@@ -8,10 +8,10 @@ pnpm dev
 ```
 
 `pnpm dev` starts the express server and vite client at `http://localhost:5173`.
-The default provider is `mock`. mock mode never calls fal.ai and needs no key.
+The default project provider is `mock`. choose `mock` or `fal` in the provider mode control when creating a project; `providerMode` on that project selects the adapter. mock mode never calls fal.ai and needs no key.
 
-To enable paid generation, set `GENERATION_PROVIDER=fal` and `FAL_AI_KEY` in `.env`.
-The server fails at startup if paid mode has no key. never commit `.env`.
+`GENERATION_PROVIDER=fal` only enables the startup check for a fal key. it does not select the provider for existing or new projects. set `FAL_AI_KEY` in `.env` for that check, then select `fal` in the ui. never commit `.env`.
+Every paid call goes through the spend ledger. the planned cap is `$22`; the hard cap is `$25`.
 
 ## scripts
 
@@ -36,4 +36,10 @@ It runs without `.env`, blocks every non-localhost request, and covers project c
 - `assets/` — generated media (ignored)
 - `var/` — sqlite and temporary files (ignored)
 
-If a development database has stale jobs, delete `var/` and restart the server.
+If a development database has stale jobs, delete `var/` and restart the server. use `GGEN_DB_PATH=/path/to/microdrama.sqlite` and `GGEN_ASSETS_ROOT=/path/to/assets` to select other storage locations.
+
+## troubleshooting
+
+- missing `ffmpeg` or `ffprobe`: install both with `brew install ffmpeg` on macos or `apt-get install ffmpeg` on linux.
+- port busy: start on another port with `PORT=5174 pnpm dev`.
+- stale jobs: remove the development `var/` directory and restart the server.

@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createApp, checkFalConfiguration, checkMediaTools, configureFalKey } from '../src/server/index';
 
 const originalKey = process.env.FAL_KEY;
@@ -50,9 +54,18 @@ describe('bootstrap server', () => {
     expect(() => checkFalConfiguration('mock')).not.toThrow();
   });
 
-  it('fails paid mode without a fal key and explains the fix', () => {
-    delete process.env.FAL_KEY;
-    delete process.env.FAL_AI_KEY;
-    expect(() => checkFalConfiguration('fal')).toThrow('missing FAL_KEY for paid mode');
+  it('fails executable startup in paid mode without a fal key', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'microdrama-startup-'));
+    try {
+      const result = spawnSync('pnpm', ['exec', 'tsx', 'src/server/index.ts'], {
+        cwd: process.cwd(),
+        env: { ...process.env, FAL_KEY: '', FAL_AI_KEY: '', GENERATION_PROVIDER: 'fal', GGEN_DB_PATH: path.join(root, 'var', 'microdrama.sqlite'), GGEN_ASSETS_ROOT: path.join(root, 'assets') },
+        encoding: 'utf8',
+        timeout: 5_000,
+      });
+      expect(`${result.stdout}\n${result.stderr}`).toContain('missing FAL_KEY for paid mode');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

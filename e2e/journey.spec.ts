@@ -53,23 +53,26 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await page.getByRole('link', { name: /production board/i }).click();
   await expect(page.getByRole('heading', { name: /^production$/i })).toBeVisible();
   const shot = (ordinal: number) => new RegExp(`shot ${String(ordinal).padStart(2, '0')}`, 'i');
-  await page.route('**/api/projects/*/generate', async (route) => {
-    const response = await route.fetch();
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    await route.fulfill({ response });
-  });
+  const generateResponse = page.waitForResponse((response) => response.url().includes(`/api/projects/`) && response.url().endsWith('/generate') && response.request().method() === 'POST');
   await page.getByRole('button', { name: shot(1) }).first().click();
   await page.getByRole('button', { name: /draw keyframe/i }).click();
+  const generateBody = await (await generateResponse).json() as { jobId: string };
   const projectId = page.url().match(/\/projects\/([^/]+)/)?.[1];
   expect(projectId).toBeTruthy();
   await expect.poll(async () => {
-    const response = await page.request.get(new URL(`/api/projects/${projectId}/jobs`, page.url()).toString());
-    return (await response.json() as unknown[]).length;
-  }, { timeout: 10_000 }).toBeGreaterThan(0);
+    const response = await page.request.get(new URL(`/api/jobs/${generateBody.jobId}`, page.url()).toString());
+    return (await response.json() as { status: string }).status;
+  }, { timeout: 10_000 }).toMatch(/queued|running/);
   await page.reload();
-  await page.unroute('**/api/projects/*/generate');
+  await expect(page.getByRole('heading', { name: /^production$/i })).toBeVisible();
+  await expect(page.getByText(/local server did not answer/i)).toHaveCount(0);
   await waitForIdle(page);
-
+  await expect.poll(async () => {
+    const response = await page.request.get(new URL(`/api/jobs/${generateBody.jobId}`, page.url()).toString());
+    return (await response.json() as { status: string }).status;
+  }, { timeout: 30_000 }).toBe('complete');
+  await page.getByRole('button', { name: shot(1) }).first().click();
+  await expect(page.getByRole('button', { name: /approve keyframe/i })).toBeVisible({ timeout: 30_000 });
   for (let ordinal = 1; ordinal <= 11; ordinal += 1) {
     await page.getByRole('button', { name: shot(ordinal) }).first().click();
     const draw = page.getByRole('button', { name: /draw keyframe/i });
@@ -80,11 +83,7 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
     const approveKeyframe = page.getByRole('button', { name: /approve keyframe/i });
     if (await approveKeyframe.isVisible()) {
       await approveKeyframe.click();
-      await expect.poll(async () => {
-        const response = await page.request.get(new URL(`/api/projects/${projectId}/shots`, page.url()).toString());
-        const rows = await response.json() as Array<{ ordinal: number; approvedKeyframeAssetId?: string | null }>;
-        return Boolean(rows.find((row) => row.ordinal === ordinal)?.approvedKeyframeAssetId);
-      }).toBe(true);
+      await expect(approveKeyframe).toHaveCount(0, { timeout: 30_000 });
     }
     const animate = page.getByRole('button', { name: /^animate/i }).last();
     await expect(animate).toBeVisible();
