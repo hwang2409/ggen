@@ -93,7 +93,7 @@ export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], ou
     const srt = buildSrt(subtitles);
     await writeFile(tempSrtPath, srt);
     const filter = srt
-      ? "[0:v]subtitles=episode.srt:force_style='FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=120'[v]"
+      ? "[0:v]subtitles=episode.srt:force_style='FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=80'[v]"
       : '[0:v]null[v]';
     const expected = clips.reduce((sum, clip) => sum + clip.durationSeconds, 0);
     await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', manifest, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-filter_complex', filter, '-map', '[v]', '-map', '1:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-t', seconds(expected), '-movflags', '+faststart', videoPath], temp);
