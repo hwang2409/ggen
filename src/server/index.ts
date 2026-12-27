@@ -34,6 +34,12 @@ export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe
   }
 }
 
+export function checkFalConfiguration(mode = process.env.GENERATION_PROVIDER ?? 'mock'): void {
+  if ((mode === 'fal' || mode === 'paid') && !process.env.FAL_KEY && !process.env.FAL_AI_KEY) {
+    throw new Error('missing FAL_KEY for paid mode; set FAL_AI_KEY in .env or use mock mode');
+  }
+}
+
 type ByteRange = { start:number; end:number };
 export function downloadFilename(title:string|undefined, version:number, mime:string):string {
   const slug = (title ?? 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
@@ -72,7 +78,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
   app.use('/api', apiRouter(db,generation));
   app.use('/api', jobsRouter(db));
-  app.use('/api', spendRouter(db));
+  app.use('/api', spendRouter(db, generation));
   app.use('/api', assembleRouter(db));
   app.use('/api', pipelineRouter(db, generation));
   app.use('/api', conceptsRouter(db));
@@ -139,6 +145,7 @@ const port = Number(process.env.PORT || 5173);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   checkMediaTools();
+  checkFalConfiguration();
   const start = async () => {
     const db = openDatabase();
     migrate(db);
