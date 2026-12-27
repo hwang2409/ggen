@@ -134,6 +134,8 @@ describe('start screen', () => {
 
     expect(logline).toHaveAttribute('aria-invalid', 'true');
     expect(logline).toHaveAccessibleDescription(/Too short to write a hook from/);
+    // announced as an error, not read as helper text
+    expect(screen.getByRole('alert')).toHaveTextContent(/Too short to write a hook from/);
     expect(logline).toHaveFocus();
     expect(logline).toHaveValue('Rich guy marries girl.');
     expect(window.location.pathname).toBe('/');
