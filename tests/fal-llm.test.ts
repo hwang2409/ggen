@@ -5,6 +5,7 @@ const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), 
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
 import { FalLlmProvider, LlmSchemaError, LLM_COSTS } from '../src/server/providers/fal/llm.js';
+import { GenerationOutputError } from '../src/server/providers/types.js';
 import { PROMPT_SCHEMAS } from '../src/server/providers/fal/prompts.js';
 import { Bible, Script, ShotList } from '../src/shared/schema/index.js';
 import { FalKeyMissingError, resetFalClientForTests } from '../src/server/providers/fal/client.js';
@@ -46,9 +47,19 @@ describe('fal llm provider', () => {
     result.mockResolvedValue({ requestId: 'req-2', data: { output: '{"wrong":true}', usage: { cost: 0.01 } } });
     const provider = new FalLlmProvider();
     const submitted = await provider.submit(request, { reservationId: 'reservation-2' });
-    await expect(provider.collect(submitted, await provider.poll(submitted))).rejects.toMatchObject({ name: 'LlmSchemaError', repairAllowed: true });
+    const error = await provider.collect(submitted, await provider.poll(submitted)).catch((value) => value);
+    expect(error).toBeInstanceOf(LlmSchemaError);
+    expect(error).toBeInstanceOf(GenerationOutputError);
+    expect(error).toMatchObject({ actualUsdMicros: 10_000, providerRequestId: 'req-2', model: 'openai/gpt-oss-20b', repair: { invalidOutput: '{"wrong":true}', issues: expect.any(Array), repairAllowed: true } });
+    expect(JSON.parse(JSON.stringify(error))).toMatchObject({ actualUsdMicros: 10_000, providerRequestId: 'req-2', model: 'openai/gpt-oss-20b', repair: { repairAllowed: true } });
     expect(submit).toHaveBeenCalledTimes(1);
     expect(LlmSchemaError).toBeDefined();
+  });
+
+  it.each([undefined, null, '', '   ', 42])('rejects malformed fal request_id: %s', async (requestId) => {
+    submit.mockResolvedValue({ request_id: requestId });
+    const provider = new FalLlmProvider();
+    await expect(provider.submit(request, { reservationId: 'reservation-3' })).rejects.toMatchObject({ name: 'FalEnvelopeError' });
   });
   it('rejects a missing reservation before touching fal', async () => {
     const provider = new FalLlmProvider();

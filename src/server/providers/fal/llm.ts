@@ -1,5 +1,6 @@
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
+import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
 import { getFalClient } from './client.js';
 import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
@@ -19,14 +20,20 @@ export class FalUsageCostError extends Error {
   constructor() { super('fal returned an absent, null, negative, or non-finite usage.cost'); this.name = 'FalUsageCostError'; }
 }
 
-export class LlmSchemaError extends Error {
-  readonly invalidOutput: string;
-  readonly issues: string[];
-  readonly repairAllowed: boolean;
-  constructor(invalidOutput: string, issues: string[], repairAllowed: boolean) {
-    super(`fal returned invalid ${repairAllowed ? 'repairable ' : ''}JSON: ${issues.join('; ')}`);
-    this.name = 'LlmSchemaError'; this.invalidOutput = invalidOutput; this.issues = issues; this.repairAllowed = repairAllowed;
+type SchemaErrorContext = { actualUsdMicros: number; providerRequestId: string; model: string };
+
+type RepairDetails = { invalidOutput: string; issues: string[]; repairAllowed: boolean };
+
+export class LlmSchemaError extends GenerationOutputError {
+  constructor(repair: RepairDetails, context: SchemaErrorContext) {
+    super(context.actualUsdMicros, context.providerRequestId, context.model, repair);
+    this.message = `fal returned invalid ${repair.repairAllowed ? 'repairable ' : ''}JSON: ${repair.issues.join('; ')}`;
+    this.name = 'LlmSchemaError';
   }
+
+  get invalidOutput(): string { return this.repair!.invalidOutput; }
+  get issues(): string[] { return this.repair!.issues; }
+  get repairAllowed(): boolean { return this.repair!.repairAllowed; }
 }
 
 function stripFence(output: string): string {
@@ -34,16 +41,16 @@ function stripFence(output: string): string {
   return match ? match[1] : output.trim();
 }
 
-function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean): BibleInput | ScriptInput | ShotListInput {
+function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
   let value: unknown;
-  try { value = JSON.parse(stripFence(output)); } catch { throw new LlmSchemaError(output, ['output is not valid JSON'], repairAllowed); }
+  try { value = JSON.parse(stripFence(output)); } catch { throw new LlmSchemaError({ invalidOutput: output, issues: ['output is not valid JSON'], repairAllowed }, context); }
   const parsed = kindForSchema(kind).safeParse(value);
-  if (!parsed.success) throw new LlmSchemaError(output, parsed.error.issues.map((issue) => `${issue.path.length ? `/${issue.path.join('/')}` : '/'}: ${issue.message}`), repairAllowed);
+  if (!parsed.success) throw new LlmSchemaError({ invalidOutput: output, issues: parsed.error.issues.map((issue) => `${issue.path.length ? `/${issue.path.join('/')}` : '/'}: ${issue.message}`), repairAllowed }, context);
   return parsed.data as BibleInput | ScriptInput | ShotListInput;
 }
 
-function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: LlmRequest): BibleInput | ScriptInput | ShotListInput {
-  const parsed = parseJsonDocument(kind, output, repairAllowed);
+function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: LlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
+  const parsed = parseJsonDocument(kind, output, repairAllowed, context);
   const issues: string[] = [];
   if (kind === 'script' && (parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) issues.push('/targetSeconds: must equal requested targetSeconds');
   if (kind === 'shotList') {
@@ -56,7 +63,7 @@ function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, re
     if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
     if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
   }
-  if (issues.length) throw new LlmSchemaError(output, issues, repairAllowed);
+  if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
   return parsed;
 }
 
@@ -82,6 +89,7 @@ export class FalLlmProvider implements GenerationProvider {
     const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
     const response = await client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: false, enable_web_search: false, enable_safety_checker: true } as never }) as unknown as { request_id: string };
     const requestId = response.request_id;
+    if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
     return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
   }
 
@@ -103,7 +111,8 @@ export class FalLlmProvider implements GenerationProvider {
     const actualUsdMicros = actualCost(data);
     const kind = submitted.kind as 'bible' | 'script' | 'shotList';
     const request = submitted.request as LlmRequest;
-    const content = parseDocument(kind, data.output, !request.input.repair, request);
+    const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: MODEL };
+    const content = parseDocument(kind, data.output, !request.input.repair, request, context);
     return { kind, content: content as never, actualUsdMicros, model: MODEL, providerRequestId: result.requestId ?? submitted.requestId } as GenerationResult;
   }
 }

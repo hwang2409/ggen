@@ -1,5 +1,17 @@
 import type { BibleInput, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
 
+export class GenerationOutputError extends Error {
+  constructor(
+    public readonly actualUsdMicros: number,
+    public readonly providerRequestId: string,
+    public readonly model: string,
+    public readonly repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean },
+  ) {
+    super('generation output was invalid');
+    this.name = 'GenerationOutputError';
+  }
+}
+
 export type GenerationRequest =
   | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } }
   | {
