@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { deriveJobOutcome, jobAttempts, markSubmittingAmbiguous, releaseReservedAttempts, type GenerationAttempt, type JobOutcome } from './attempts.js';
+import { deriveJobOutcome, finalizeJob, jobAttempts, markSubmittingAmbiguous, releaseReservedAttempts, type GenerationAttempt, type JobOutcome } from './attempts.js';
 
 export type JobStatus = 'queued' | 'running' | 'recovering' | 'cancel_requested' | 'cancelled' | 'complete' | 'failed';
 export type JobPhase = 'queued' | 'generating' | 'downloading' | 'assembling' | 'recovering' | 'complete' | 'failed';
@@ -160,19 +160,14 @@ export function updateJob(db: Database.Database, id: string, update: {
   return getJob(db, id)!;
 }
 
-function applyOutcome(db: Database.Database, jobId: string, outcome: JobOutcome, nextAttemptAt: string | null = null): void {
-  db.prepare('UPDATE jobs SET status = ?, phase = ?, error_json = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?')
-    .run(outcome.status, outcome.phase, outcome.error === null ? null : JSON.stringify(outcome.error), nextAttemptAt, now(), jobId);
-}
-
 function recoverStaleJob(db: Database.Database, row: JobRow): JobOutcome {
   markSubmittingAmbiguous(db, row.id);
-  releaseReservedAttempts(db, row.id, row.cancel_requested_at
-    ? 'job cancelled before provider submission'
-    : 'requeued after stale heartbeat before submission');
   const outcome = deriveJobOutcome(jobAttempts(db, row.id), row.cancel_requested_at);
-  applyOutcome(db, row.id, outcome);
-  return outcome;
+  if (outcome.status === 'failed' || outcome.status === 'cancelled' || outcome.status === 'complete' || row.cancel_requested_at) {
+    return finalizeJob(db, row.id);
+  }
+  releaseReservedAttempts(db, row.id, 'requeued after stale heartbeat before submission');
+  return finalizeJob(db, row.id);
 }
 
 export function recoverStaleJobs(db: Database.Database, staleBefore: Date): { polling: number; requeued: number; needsReconcile: number } {
@@ -190,15 +185,17 @@ export function recoverStaleJobs(db: Database.Database, staleBefore: Date): { po
 export function requestCancellation(db: Database.Database, id: string): Job | undefined {
   const job = getJob(db, id);
   if (!job) return undefined;
-  if (job.status === 'complete' || job.status === 'failed' || job.status === 'cancelled') return job;
+  if (job.status === 'complete' || job.status === 'failed' || job.status === 'cancelled') {
+    finalizeJob(db, id);
+    return getJob(db, id)!;
+  }
   db.exec('BEGIN IMMEDIATE');
   try {
     const timestamp = now();
     db.prepare("UPDATE jobs SET cancel_requested_at = COALESCE(cancel_requested_at, ?), status = 'cancel_requested', updated_at = ? WHERE id = ?")
       .run(timestamp, timestamp, id);
-    releaseReservedAttempts(db, id, 'job cancelled before provider submission');
     markSubmittingAmbiguous(db, id);
-    applyOutcome(db, id, deriveJobOutcome(jobAttempts(db, id), timestamp));
+    finalizeJob(db, id);
     db.exec('COMMIT');
     return getJob(db, id)!;
   } catch (error) {
