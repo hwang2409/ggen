@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { activeReservationsForJob, release } from '../spend/index.js';
+import { deriveJobOutcome, jobAttempts, markSubmittingAmbiguous, releaseReservedAttempts, type GenerationAttempt, type JobOutcome } from './attempts.js';
 
 export type JobStatus = 'queued' | 'running' | 'recovering' | 'cancel_requested' | 'cancelled' | 'complete' | 'failed';
 export type JobPhase = 'queued' | 'generating' | 'downloading' | 'assembling' | 'recovering' | 'complete' | 'failed';
+
+export type JobItem = Pick<GenerationAttempt, 'itemKey' | 'state' | 'providerRequestId' | 'error'>;
 
 export type Job = {
   id: string;
@@ -18,9 +20,11 @@ export type Job = {
   input: unknown;
   result: unknown;
   error: unknown;
-  providerRequestId: string | null;
   attempt: number;
   heartbeatAt: string | null;
+  cancelRequestedAt: string | null;
+  nextAttemptAt: string | null;
+  items: JobItem[];
   createdAt: string;
   updatedAt: string;
 };
@@ -38,9 +42,10 @@ type JobRow = {
   input_json: string;
   result_json: string | null;
   error_json: string | null;
-  provider_request_id: string | null;
   attempt: number;
   heartbeat_at: string | null;
+  cancel_requested_at: string | null;
+  next_attempt_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -48,7 +53,16 @@ type JobRow = {
 const now = () => new Date().toISOString();
 const parse = (value: string | null): unknown => value === null ? null : JSON.parse(value);
 
-export function mapJob(row: JobRow): Job {
+function latestItems(attempts: GenerationAttempt[]): JobItem[] {
+  return [...new Map(attempts.map((attempt) => [attempt.itemKey, attempt])).values()].map(({ itemKey, state, providerRequestId, error }) => ({
+    itemKey,
+    state,
+    providerRequestId,
+    error,
+  }));
+}
+
+export function mapJob(row: JobRow, attempts: GenerationAttempt[] = []): Job {
   return {
     id: row.id,
     projectId: row.project_id,
@@ -62,9 +76,11 @@ export function mapJob(row: JobRow): Job {
     input: parse(row.input_json),
     result: parse(row.result_json),
     error: parse(row.error_json),
-    providerRequestId: row.provider_request_id,
     attempt: row.attempt,
     heartbeatAt: row.heartbeat_at,
+    cancelRequestedAt: row.cancel_requested_at,
+    nextAttemptAt: row.next_attempt_at,
+    items: latestItems(attempts),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -85,24 +101,25 @@ export function createJob(db: Database.Database, input: { type: string; projectI
 
 export function getJob(db: Database.Database, id: string): Job | undefined {
   const row = db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as JobRow | undefined;
-  return row && mapJob(row);
+  return row && mapJob(row, jobAttempts(db, id));
 }
 
 export function getProjectJobs(db: Database.Database, projectId: string): Job[] {
-  return (db.prepare('SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC').all(projectId) as JobRow[]).map(mapJob);
+  return (db.prepare('SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC').all(projectId) as JobRow[])
+    .map((row) => mapJob(row, jobAttempts(db, row.id)));
 }
 
 export function claimNextJob(db: Database.Database): Job | undefined {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const row = db.prepare("SELECT * FROM jobs WHERE status IN ('queued', 'recovering') ORDER BY created_at LIMIT 1").get() as JobRow | undefined;
+    const row = db.prepare("SELECT * FROM jobs WHERE status IN ('queued', 'recovering', 'cancel_requested') AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at LIMIT 1").get(now()) as JobRow | undefined;
     if (!row) {
       db.exec('COMMIT');
       return undefined;
     }
     const timestamp = now();
-    const phase = row.status === 'recovering' ? 'recovering' : 'generating';
-    db.prepare("UPDATE jobs SET status = 'running', phase = ?, attempt = attempt + 1, heartbeat_at = ?, updated_at = ? WHERE id = ?").run(phase, timestamp, timestamp, row.id);
+    const phase = row.status === 'queued' ? 'generating' : 'recovering';
+    db.prepare("UPDATE jobs SET status = 'running', phase = ?, attempt = attempt + 1, heartbeat_at = ?, next_attempt_at = NULL, updated_at = ? WHERE id = ?").run(phase, timestamp, timestamp, row.id);
     db.exec('COMMIT');
     return getJob(db, row.id);
   } catch (error) {
@@ -124,7 +141,7 @@ export function updateJob(db: Database.Database, id: string, update: {
   reservedUsdMicros?: number;
   result?: unknown;
   error?: unknown;
-  providerRequestId?: string | null;
+  nextAttemptAt?: string | null;
 }): Job {
   const current = getJob(db, id);
   if (!current) throw new Error(`job ${id} not found`);
@@ -132,41 +149,60 @@ export function updateJob(db: Database.Database, id: string, update: {
   const timestamp = now();
   db.prepare(`
     UPDATE jobs SET status = ?, phase = ?, progress_current = ?, progress_total = ?, reserved_usd_micros = ?,
-      result_json = ?, error_json = ?, provider_request_id = ?, updated_at = ?
+      result_json = ?, error_json = ?, next_attempt_at = ?, updated_at = ?
     WHERE id = ?
   `).run(
     value(update.status, current.status), value(update.phase, current.phase), value(update.progressCurrent, current.progressCurrent),
     value(update.progressTotal, current.progressTotal), value(update.reservedUsdMicros, current.reservedUsdMicros),
     JSON.stringify(value(update.result, current.result)), JSON.stringify(value(update.error, current.error)),
-    value(update.providerRequestId, current.providerRequestId), timestamp, id,
+    value(update.nextAttemptAt, current.nextAttemptAt), timestamp, id,
   );
   return getJob(db, id)!;
 }
 
-export function recoverStaleJobs(db: Database.Database, staleBefore: Date): { polling: number; requeued: number } {
-  const stale = db.prepare("SELECT * FROM jobs WHERE status = 'running' AND (heartbeat_at IS NULL OR heartbeat_at < ?)").all(staleBefore.toISOString()) as JobRow[];
-  let polling = 0;
-  let requeued = 0;
+function applyOutcome(db: Database.Database, jobId: string, outcome: JobOutcome, nextAttemptAt: string | null = null): void {
+  db.prepare('UPDATE jobs SET status = ?, phase = ?, error_json = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?')
+    .run(outcome.status, outcome.phase, outcome.error === null ? null : JSON.stringify(outcome.error), nextAttemptAt, now(), jobId);
+}
+
+function recoverStaleJob(db: Database.Database, row: JobRow): JobOutcome {
+  markSubmittingAmbiguous(db, row.id);
+  releaseReservedAttempts(db, row.id, row.cancel_requested_at
+    ? 'job cancelled before provider submission'
+    : 'requeued after stale heartbeat before submission');
+  const outcome = deriveJobOutcome(jobAttempts(db, row.id), row.cancel_requested_at);
+  applyOutcome(db, row.id, outcome);
+  return outcome;
+}
+
+export function recoverStaleJobs(db: Database.Database, staleBefore: Date): { polling: number; requeued: number; needsReconcile: number } {
+  const stale = db.prepare("SELECT * FROM jobs WHERE status IN ('running', 'cancel_requested') AND (heartbeat_at IS NULL OR heartbeat_at < ?)").all(staleBefore.toISOString()) as JobRow[];
+  const totals = { polling: 0, requeued: 0, needsReconcile: 0 };
   for (const row of stale) {
-    if (row.provider_request_id) {
-      db.prepare("UPDATE jobs SET status = 'recovering', phase = 'recovering', updated_at = ? WHERE id = ?").run(now(), row.id);
-      polling += 1;
-      continue;
-    }
-    for (const reservation of activeReservationsForJob(db, row.id)) release(db, reservation.reservationId, 'requeued after stale heartbeat');
-    db.prepare("UPDATE jobs SET status = 'queued', phase = 'queued', reserved_usd_micros = 0, updated_at = ? WHERE id = ?").run(now(), row.id);
-    requeued += 1;
+    const outcome = recoverStaleJob(db, row);
+    if (outcome.status === 'recovering' || outcome.status === 'cancel_requested') totals.polling += 1;
+    if (outcome.status === 'queued') totals.requeued += 1;
+    if (outcome.status === 'failed' && (outcome.error as { code?: string } | null)?.code === 'needs_reconcile') totals.needsReconcile += 1;
   }
-  return { polling, requeued };
+  return totals;
 }
 
 export function requestCancellation(db: Database.Database, id: string): Job | undefined {
   const job = getJob(db, id);
   if (!job) return undefined;
-  if (job.status === 'queued' || (job.status === 'recovering' && !job.providerRequestId)) {
-    for (const reservation of activeReservationsForJob(db, id)) release(db, reservation.reservationId, 'job cancelled before submission');
-    return updateJob(db, id, { status: 'cancelled', phase: 'failed', reservedUsdMicros: 0, error: { code: 'cancelled', message: 'job cancelled' } });
+  if (job.status === 'complete' || job.status === 'failed' || job.status === 'cancelled') return job;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const timestamp = now();
+    db.prepare("UPDATE jobs SET cancel_requested_at = COALESCE(cancel_requested_at, ?), status = 'cancel_requested', updated_at = ? WHERE id = ?")
+      .run(timestamp, timestamp, id);
+    releaseReservedAttempts(db, id, 'job cancelled before provider submission');
+    markSubmittingAmbiguous(db, id);
+    applyOutcome(db, id, deriveJobOutcome(jobAttempts(db, id), timestamp));
+    db.exec('COMMIT');
+    return getJob(db, id)!;
+  } catch (error) {
+    if (db.inTransaction) db.exec('ROLLBACK');
+    throw error;
   }
-  if (job.status === 'running' || job.status === 'recovering') return updateJob(db, id, { status: 'cancel_requested' });
-  return job;
 }

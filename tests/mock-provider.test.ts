@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process';
+import http from 'node:http';
+import https from 'node:https';
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Bible, Script, ShotList } from '../src/shared/schema/index';
+import type { GenerationRequest } from '../src/server/providers/types';
 import { MockProvider, generate } from '../src/server/providers/mock/index';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
@@ -17,6 +20,17 @@ function ffprobe(path: string, ...args: string[]) {
     child.stderr.on('data', (chunk: Buffer) => { error += chunk.toString(); });
     child.once('error', reject);
     child.once('close', (code) => code === 0 ? resolve(output.trim()) : reject(new Error(error)));
+  });
+}
+
+function firstFrame(path: string) {
+  return new Promise<Buffer>((resolve, reject) => {
+    const child = spawn('ffmpeg', ['-v', 'error', '-i', path, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks: Buffer[] = []; let error = '';
+    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => { error += chunk.toString(); });
+    child.once('error', reject);
+    child.once('close', (code) => code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(error)));
   });
 }
 
@@ -36,13 +50,34 @@ describe('mock provider', () => {
     expect(firstBible).toEqual(again.content);
     expect(firstBible).not.toEqual(other.content);
 
-    const script = await generate(provider, { kind: 'script', input: { bible: firstBible } });
+    const script = await generate(provider, { kind: 'script', input: { bible: firstBible, targetSeconds: 37 } });
     if (script.kind !== 'script') throw new Error('expected script result');
     const scriptContent = Script.parse(script.content);
-    const shotList = await generate(provider, { kind: 'shotList', input: { bible: firstBible, script: scriptContent } });
+    const shotList = await generate(provider, { kind: 'shotList', input: { bible: firstBible, script: scriptContent, targetSeconds: 37, repair: { invalidOutput: '{}', issues: ['missing shots'] } } });
     if (shotList.kind !== 'shotList') throw new Error('expected shot list result');
+    expect(scriptContent.targetSeconds).toBe(37);
     expect(scriptContent.cliffhanger.tag).toBe('cliffhanger');
-    expect(ShotList.parse(shotList.content).shots).toHaveLength(11);
+    const shots = ShotList.parse(shotList.content).shots;
+    expect(shots).toHaveLength(9);
+    expect(shots.every(({ durationSeconds }) => Number.isInteger(durationSeconds) && durationSeconds >= 2 && durationSeconds <= 5)).toBe(true);
+    expect(shots.reduce((total, { durationSeconds }) => total + durationSeconds, 0)).toBe(37);
+  });
+
+  it('distributes every supported target into 6-12 integer shots with an exact sum', async () => {
+    const provider = new MockProvider();
+    const bible = await generate(provider, bibleRequest('A baker steals the moon'));
+    if (bible.kind !== 'bible') throw new Error('expected bible result');
+    for (let targetSeconds = 12; targetSeconds <= 60; targetSeconds += 1) {
+      const script = await generate(provider, { kind: 'script', input: { bible: bible.content, targetSeconds } });
+      if (script.kind !== 'script') throw new Error('expected script result');
+      const shotList = await generate(provider, { kind: 'shotList', input: { bible: bible.content, script: script.content, targetSeconds } });
+      if (shotList.kind !== 'shotList') throw new Error('expected shot list result');
+      const shots = ShotList.parse(shotList.content).shots;
+      expect(shots.length, `target ${targetSeconds}`).toBeGreaterThanOrEqual(6);
+      expect(shots.length, `target ${targetSeconds}`).toBeLessThanOrEqual(12);
+      expect(shots.every(({ durationSeconds }) => Number.isInteger(durationSeconds) && durationSeconds >= 2 && durationSeconds <= 5), `target ${targetSeconds}`).toBe(true);
+      expect(shots.reduce((total, { durationSeconds }) => total + durationSeconds, 0), `target ${targetSeconds}`).toBe(targetSeconds);
+    }
   });
 
   it('renders deterministic 9:16 png references without network access', async () => {
@@ -60,13 +95,44 @@ describe('mock provider', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('renders a playable h264 clip at the requested duration', async () => {
+  it('runs every kind without network, keeps zero cost, and uses the keyframe for clips', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => { throw new Error('network is forbidden'); });
+    vi.spyOn(http, 'request').mockImplementation(() => { throw new Error('network is forbidden'); });
+    vi.spyOn(https, 'request').mockImplementation(() => { throw new Error('network is forbidden'); });
     const provider = new MockProvider();
-    const result = await generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'asset-1', localPath: '/unused' }, durationSeconds: 4 } });
-    if (result.kind !== 'clip') throw new Error('expected clip result');
-    expect(result.file.mime).toBe('video/mp4');
-    expect(await ffprobe(result.file.path, '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height,pix_fmt', '-of', 'csv=p=0')).toBe('h264,720,1280,yuv420p');
-    expect(Number(await ffprobe(result.file.path, '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1'))).toBeCloseTo(4, 1);
+    const bible = await generate(provider, { ...bibleRequest('A hostile <baker> & moon'), input: { ...bibleRequest('x').input, repair: { invalidOutput: '<bad>', issues: ['invalid'] } } });
+    if (bible.kind !== 'bible') throw new Error('expected bible result');
+    const script = await generate(provider, { kind: 'script', input: { bible: bible.content, targetSeconds: 45 } });
+    if (script.kind !== 'script') throw new Error('expected script result');
+    const shotList = await generate(provider, { kind: 'shotList', input: { bible: bible.content, script: script.content, targetSeconds: 45 } });
+    if (shotList.kind !== 'shotList') throw new Error('expected shot list result');
+    const characterResult = await generate(provider, { kind: 'characterReference', input: { character, visualRules } });
+    if (characterResult.kind !== 'characterReference') throw new Error('expected character result');
+    const keyframeResult = await generate(provider, { kind: 'keyframe', input: { shot: { ...shot, action: 'Door <image href="x"/> & waits' }, referenceAssets: [{ assetId: 'character', localPath: characterResult.file.path }], visualRules } });
+    if (keyframeResult.kind !== 'keyframe') throw new Error('expected keyframe result');
+    const otherKeyframe = await generate(provider, { kind: 'keyframe', input: { shot: { ...shot, action: 'Runs away' }, referenceAssets: [], visualRules } });
+    if (otherKeyframe.kind !== 'keyframe') throw new Error('expected other keyframe result');
+    expect(await readFile(keyframeResult.file.path)).not.toEqual(await readFile(otherKeyframe.file.path));
+    const clip = await generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'keyframe', localPath: keyframeResult.file.path }, durationSeconds: 4 } });
+    const otherClip = await generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'other-keyframe', localPath: otherKeyframe.file.path }, durationSeconds: 4 } });
+    if (clip.kind !== 'clip' || otherClip.kind !== 'clip') throw new Error('expected clip results');
+    expect(clip.file.mime).toBe('video/mp4');
+    expect(await ffprobe(clip.file.path, '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height,pix_fmt', '-of', 'csv=p=0')).toBe('h264,720,1280,yuv420p');
+    expect(Number(await ffprobe(clip.file.path, '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1'))).toBeCloseTo(4, 1);
+    expect(await firstFrame(clip.file.path)).not.toEqual(await firstFrame(otherClip.file.path));
+    const requests: GenerationRequest[] = [
+      bibleRequest('x'),
+      { kind: 'script', input: { bible: bible.content, targetSeconds: 45 } },
+      { kind: 'shotList', input: { bible: bible.content, script: script.content, targetSeconds: 45 } },
+      { kind: 'characterReference', input: { character, visualRules } },
+      { kind: 'keyframe', input: { shot, referenceAssets: [], visualRules } },
+      { kind: 'clip', input: { shot, keyframe: { assetId: 'keyframe', localPath: keyframeResult.file.path }, durationSeconds: 4 } },
+    ];
+    for (const [request, result] of requests.map((request, index) => [request, [bible, script, shotList, characterResult, keyframeResult, clip][index]] as const)) {
+      expect(provider.estimate(request).usdMicros).toBe(0);
+      expect(result.actualUsdMicros).toBe(0);
+    }
+    await expect(generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'missing', localPath: '/missing/keyframe.png' }, durationSeconds: 4 } })).rejects.toThrow('keyframe file is missing');
   });
 
   it('reports zero cost and rejects submission without a reservation', async () => {

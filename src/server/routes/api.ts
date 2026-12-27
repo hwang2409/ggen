@@ -1,4 +1,5 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
+import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
@@ -9,6 +10,7 @@ import {
   createProjectRepository, createShotRepository,
 } from '../db/repositories';
 import { createStageRegistry } from '../generation/stages.js';
+import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
 import { MockProvider } from '../providers/mock/index.js';
 import { getSpendSummary } from '../spend/index.js';
 
@@ -75,9 +77,27 @@ export function apiRouter(db:Database.Database) {
   });
   router.patch('/documents/:id/status',(request,response) => {
     const {status}=parse(request.body,UpdateDocumentStatus);
-    const document=documents.setStatus(request.params.id,status);
+    const document=setDocumentStatus(db,request.params.id,status);
     return document ? response.json(document) : notFound(response);
   });
+  router.patch('/characters/:id/approved-asset',(request,response) => {
+    const {assetId}=parse(request.body,z.object({assetId:z.string().uuid()}).strict());
+    const result=approveCharacterAsset(db,request.params.id,assetId);
+    if (result === 'not_found') return notFound(response);
+    if (result === 'invalid') return response.status(400).json({error:'asset does not belong to character'});
+    const character=db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as {project_id:string};
+    return response.json(characters.list(character.project_id).find((entry) => entry.id === request.params.id));
+  });
+  router.patch('/shots/:id/approved-keyframe',(request,response) => updateShotAsset('keyframe',request,response));
+  router.patch('/shots/:id/approved-clip',(request,response) => updateShotAsset('clip',request,response));
+  function updateShotAsset(kind:'keyframe'|'clip',request:Request<{id:string}>,response:Response) {
+    const {assetId}=parse(request.body,z.object({assetId:z.string().uuid()}).strict());
+    const result=approveShotAsset(db,request.params.id,assetId,kind);
+    if (result === 'not_found') return notFound(response);
+    if (result === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
+    const shot=db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as {project_id:string};
+    return response.json(shots.list(shot.project_id).find((entry) => entry.id === request.params.id));
+  }
   router.get('/projects/:id/characters',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
     return response.json(characters.list(request.params.id));

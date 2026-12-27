@@ -117,6 +117,18 @@ describe('slice 1 routes', () => {
     } finally { await app.close(); }
   });
 
+  it('serves downloadable subtitles with a safe project filename and content type', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'A dangerous title: yes!'})})).json());
+      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('1\\n00:00:00,000 --> 00:00:01,000\\nhello\\n'),{projectId:project.id,kind:'subtitle',mime:'application/x-subrip',provider:'local'});
+      const response=await app.request(`/assets/${asset.id}?download=1`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('application/x-subrip');
+      expect(response.headers.get('content-disposition')).toBe('attachment; filename="a-dangerous-title-yes-v1.srt"');
+    } finally { await app.close(); }
+  });
+
   it('serves one byte range and rejects malformed or unsatisfiable ranges as json', async () => {
     const app=await setup();
     try {

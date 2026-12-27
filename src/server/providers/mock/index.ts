@@ -48,12 +48,12 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   });
 }
 
-function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input']['bible']) {
+function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input']['bible'], targetSeconds: number) {
   const lead = bible.characters[0]?.name ?? 'the lead';
   const rival = bible.characters[1]?.name ?? 'the rival';
   const hook = `${lead} finds ${rival}'s promise written on the wrong door.`;
   return Script.parse({
-    title: `${lead}'s last night`, targetSeconds: 45,
+    title: `${lead}'s last night`, targetSeconds,
     hook: { text: hook, tag: 'hook' },
     beats: [
       { visual: `A phone glows in ${lead}'s hand; the message says to come alone.`, caption: 'come alone.' },
@@ -66,9 +66,9 @@ function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input
   });
 }
 
-function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script']) {
+function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script'], targetSeconds: number) {
   const seed = hash(JSON.stringify({ bible, script }));
-  const totalSeconds = script.targetSeconds;
+  const totalSeconds = targetSeconds;
   const count = Math.min(12, Math.max(6, Math.round(totalSeconds / 4)));
   const base = Math.floor(totalSeconds / count);
   const durations = Array.from({ length: count }, (_, index) => base + (index < totalSeconds % count ? 1 : 0));
@@ -84,7 +84,7 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
   })) });
 }
 
-const svgCard = (title: string, subtitle: string, accent: string, scene = 'character reference') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="500" r="180" fill="${safe(accent)}" opacity=".22"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38" stroke="${safe(accent)}" stroke-width="8"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><text x="48" y="1100" fill="#f5f1e8" font-family="sans-serif" font-size="34" font-weight="bold">${safe(title)}</text><text x="48" y="1150" fill="#b7c0cc" font-family="sans-serif" font-size="24">${safe(subtitle)}</text><text x="48" y="1210" fill="${safe(accent)}" font-family="sans-serif" font-size="18" letter-spacing="4">MOCK · ${safe(scene).toUpperCase()}</text></svg>`;
+const svgCard = (title: string, subtitle: string, accent: string, scene = 'character reference') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="500" r="180" fill="${safe(accent)}" opacity=".22"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38" stroke="${safe(accent)}" stroke-width="8"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><text x="48" y="1100" fill="#f5f1e8" font-family="sans-serif" font-size="34" font-weight="bold">${safe(title)}</text><text x="48" y="1150" fill="#b7c0cc" font-family="sans-serif" font-size="24">${safe(subtitle)}</text><text x="48" y="1210" fill="${safe(accent)}" font-family="sans-serif" font-size="18" letter-spacing="4">MOCK · ${safe(scene.toUpperCase())}</text></svg>`;
 
 const run = (args: string[]) => new Promise<void>((resolve, reject) => {
   const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -121,8 +121,8 @@ export class MockProvider implements GenerationProvider {
 
   private async generate(request: GenerationRequest, providerRequestId: string): Promise<GenerationResult> {
     if (request.kind === 'bible') return { kind: 'bible', content: makeBible(request.input), actualUsdMicros: 0, model: 'mock', providerRequestId };
-    if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible), actualUsdMicros: 0, model: 'mock', providerRequestId };
-    if (request.kind === 'shotList') return { kind: 'shotList', content: makeShotList(request.input.bible, request.input.script), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'shotList') return { kind: 'shotList', content: makeShotList(request.input.bible, request.input.script, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
     const root = await this.rootPromise;
     const seedText = JSON.stringify(request);
     const requestedSeed = request.kind === 'clip' ? undefined : request.input.seed;
@@ -132,14 +132,18 @@ export class MockProvider implements GenerationProvider {
     const scene = request.kind === 'characterReference'
       ? 'character reference'
       : request.input.shot.action;
-    const svgPath = path.join(root, `${hash(seedText)}.svg`);
-    const pngPath = path.join(root, `${hash(seedText)}.png`);
-    const svg = svgCard(title, request.kind === 'characterReference' ? 'identity card' : 'keyframe', accent, String(scene));
-    await writeFile(svgPath, svg);
-    await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
-    if (request.kind !== 'clip') return { kind: request.kind, file: { path: pngPath, mime: 'image/png', width: WIDTH, height: HEIGHT }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
+    if (request.kind !== 'clip') {
+      const svgPath = path.join(root, `${hash(seedText)}.svg`);
+      const pngPath = path.join(root, `${hash(seedText)}.png`);
+      const svg = svgCard(title, request.kind === 'characterReference' ? 'identity card' : 'keyframe', accent, String(scene));
+      await writeFile(svgPath, svg);
+      await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
+      return { kind: request.kind, file: { path: pngPath, mime: 'image/png', width: WIDTH, height: HEIGHT }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
+    }
+    const keyframePath = request.input.keyframe.localPath;
+    try { await readFile(keyframePath); } catch { throw new Error(`keyframe file is missing: ${keyframePath}`); }
     const clipPath = path.join(root, `${hash(seedText)}.mp4`);
-    await run(['-y', '-loop', '1', '-i', pngPath, '-t', String(request.input.durationSeconds), '-vf', `zoompan=z='min(zoom+0.0008,1.08)':d=1:s=${WIDTH}x${HEIGHT}:fps=30`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
+    await run(['-y', '-loop', '1', '-i', keyframePath, '-t', String(request.input.durationSeconds), '-vf', `zoompan=z='min(zoom+0.0008,1.08)':d=1:s=${WIDTH}x${HEIGHT}:fps=30`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
     await readFile(clipPath);
     return { kind: 'clip', file: { path: clipPath, mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds: request.input.durationSeconds }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
   }
