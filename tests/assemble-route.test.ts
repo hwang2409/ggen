@@ -62,6 +62,7 @@ describe('POST /api/projects/:id/assemble', () => {
       for (const shotId of shotIds) {
         const keyframe = await storage.put(Buffer.from('keyframe'), {
           projectId: project.id, shotId, kind: 'keyframe', provider: 'mock', model: 'fixture', mime: 'image/png', width: 720, height: 1280,
+          metadata: { referenceAssetIds: [] },
         });
         approveShotAsset(db, shotId, keyframe.id, 'keyframe');
       }
@@ -76,12 +77,14 @@ describe('POST /api/projects/:id/assemble', () => {
           model: 'fixture',
           mime: 'video/mp4',
           durationSeconds: 2,
+          metadata: { sourceAssetId: (db.prepare('SELECT approved_keyframe_asset_id AS id FROM shots WHERE id = ?').get(shotId) as { id: string }).id },
         });
         approveShotAsset(db, shotId, clip.id, 'clip');
       }
 
       const replacementKeyframe = await storage.put(Buffer.from('replacement keyframe'), {
         projectId: project.id, shotId: shotIds[0], kind: 'keyframe', provider: 'mock', model: 'fixture', mime: 'image/png', width: 720, height: 1280,
+        metadata: { referenceAssetIds: [] },
       });
       approveShotAsset(db, shotIds[0], replacementKeyframe.id, 'keyframe');
       const staleClipResponse = await post(base, project.id);
@@ -92,6 +95,7 @@ describe('POST /api/projects/:id/assemble', () => {
       await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=green:s=64x64:r=10', '-t', '2', '-an', replacementClipPath]);
       const replacementClip = await storage.put(await readFile(replacementClipPath), {
         projectId: project.id, shotId: shotIds[0], kind: 'clip', provider: 'mock', model: 'fixture', mime: 'video/mp4', durationSeconds: 2,
+        metadata: { sourceAssetId: replacementKeyframe.id },
       });
       approveShotAsset(db, shotIds[0], replacementClip.id, 'clip');
       db.prepare('UPDATE settings SET paid_disabled = 1 WHERE id = 1').run();

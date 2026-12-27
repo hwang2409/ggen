@@ -6,7 +6,7 @@ import { sampleBible } from '../src/shared/schema/fixtures';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { JobRegistry, JobWorker, getJob, registerAssemblyHandler, runGeneration } from '../src/server/jobs';
+import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, runGeneration } from '../src/server/jobs';
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueuePipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
@@ -23,7 +23,11 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fsp.rm(root, { recursive: true, force: true })));
 });
 
-function setup(providerMode: 'mock' | 'fal' = 'mock', provider?: GenerationProvider) {
+function setup(
+  providerMode: 'mock' | 'fal' = 'mock',
+  provider?: GenerationProvider,
+  createMock?: (context: { db: ReturnType<typeof openDatabase>; storage: ReturnType<typeof createAssetStorage> }) => GenerationProvider,
+) {
   const root = path.join(os.tmpdir(), `pipeline-${crypto.randomUUID()}`);
   roots.push(root);
   const db = openDatabase(path.join(root, 'db.sqlite'));
@@ -31,7 +35,7 @@ function setup(providerMode: 'mock' | 'fal' = 'mock', provider?: GenerationProvi
   migrate(db);
   const project = createProjectRepository(db).create({ logline: 'A detective meets her double at midnight.', providerMode, targetSeconds: 12 });
   const storage = createAssetStorage(db, path.join(root, 'assets'));
-  const mock = new MockProvider();
+  const mock = createMock?.({ db, storage }) ?? new MockProvider();
   const registry = new JobRegistry();
   registerPipelineHandler(registry, { providers: { mock, fal: provider ?? mock }, storage });
   registerAssemblyHandler(registry, path.join(root, 'assets'));
@@ -111,6 +115,103 @@ describe('microdrama pipeline', () => {
     expect(submit).toHaveBeenCalledOnce();
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
     expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+  });
+
+  it('reuses identical explicit intent and rejects a different active item set', async () => {
+    const context = await setup();
+    const bible = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    await run(context.worker, context.db, bible.id);
+    const bibleId = createDocumentRepository(context.db).list(context.project.id, 'bible')[0].id;
+    setDocumentStatus(context.db, bibleId, 'approved');
+    const characterIds = (context.db.prepare('SELECT id FROM characters WHERE project_id = ? ORDER BY slug')
+      .all(context.project.id) as Array<{ id: string }>).map(({ id }) => id);
+
+    const first = enqueuePipelineAction(context.db, context.project.id, 'character-references', [characterIds[0]]);
+    const identical = enqueuePipelineAction(context.db, context.project.id, 'character-references', [characterIds[0]]);
+    expect(identical.id).toBe(first.id);
+    expect(() => enqueuePipelineAction(context.db, context.project.id, 'character-references', [characterIds[1]]))
+      .toThrow('another character-references job is running for this project; retry after it finishes');
+    expect((context.db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'pipeline' AND json_extract(input_json, '$.action') = 'character-references'")
+      .get() as { count: number }).count).toBe(1);
+  });
+
+  it.each([
+    ['keyframe', 'unchanged', false, 'updated', true],
+    ['keyframe', 'before-submit', true, 'stale_source', false],
+    ['keyframe', 'in-flight', true, 'stale_source', false],
+    ['keyframe', 'after-publication', true, 'stale_source', false],
+    ['clip', 'unchanged', false, 'updated', true],
+    ['clip', 'before-submit', true, 'stale_source', false],
+    ['clip', 'in-flight', true, 'stale_source', false],
+    ['clip', 'after-publication', true, 'stale_source', false],
+  ] as const)('%s source %s -> published stale %s, approval %s, assembly open %s', { timeout: 120_000 }, async (
+    kind, timing, expectedStale, expectedApproval, expectedAssemblyOpen,
+  ) => {
+    let armed = false;
+    let replaceSource = async () => {};
+    const context = setup('mock', undefined, () => {
+      const base = new MockProvider();
+      const replaceOnce = async (request: GenerationRequest) => {
+        if (!armed || request.kind !== kind) return;
+        armed = false;
+        await replaceSource();
+      };
+      return {
+        name: 'mock',
+        estimate: (request) => base.estimate(request),
+        submit: async (request, options) => {
+          if (timing === 'before-submit') await replaceOnce(request);
+          return await base.submit(request, options);
+        },
+        poll: (submitted) => base.poll(submitted),
+        collect: async (submitted, status) => {
+          const result = await base.collect(submitted, status);
+          if (timing === 'in-flight') await replaceOnce(submitted.request);
+          return result;
+        },
+      };
+    });
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    await approveGeneratedAssets(context, 'keyframes');
+    await approveGeneratedAssets(context, 'clips');
+    const shot = context.db.prepare('SELECT id, ordinal, content_json FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 1')
+      .get(context.project.id) as { id: string; ordinal: number; content_json: string };
+
+    replaceSource = async () => {
+      if (kind === 'clip') {
+        const castSlugs = (JSON.parse(shot.content_json) as { castSlugs: string[] }).castSlugs;
+        const references = castSlugs.map((slug) => (context.db.prepare('SELECT approved_asset_id AS id FROM characters WHERE project_id = ? AND slug = ?')
+          .get(context.project.id, slug) as { id: string }).id);
+        const replacement = await context.storage.put(Buffer.from('replacement keyframe'), {
+          projectId: context.project.id, shotId: shot.id, kind: 'keyframe', provider: 'mock', mime: 'image/png',
+          metadata: { referenceAssetIds: references },
+        });
+        expect(approveShotAsset(context.db, shot.id, replacement.id, 'keyframe')).toBe('updated');
+        return;
+      }
+      const castSlug = (JSON.parse(shot.content_json) as { castSlugs: string[] }).castSlugs[0];
+      const character = context.db.prepare('SELECT id FROM characters WHERE project_id = ? AND slug = ?')
+        .get(context.project.id, castSlug) as { id: string };
+      const replacement = await context.storage.put(Buffer.from('replacement character'), {
+        projectId: context.project.id, characterId: character.id, kind: 'character_ref', provider: 'mock', mime: 'image/png',
+      });
+      expect(approveCharacterAsset(context.db, character.id, replacement.id)).toBe('updated');
+    };
+
+    armed = timing !== 'unchanged' && timing !== 'after-publication';
+    const action = kind === 'keyframe' ? 'keyframes' : 'clips';
+    const job = enqueuePipelineAction(context.db, context.project.id, action, [shot.id]);
+    await run(context.worker, context.db, job.id);
+    const assetKind = kind === 'keyframe' ? 'keyframe' : 'clip';
+    const asset = createAssetRepository(context.db).list(context.project.id, assetKind)
+      .find((candidate) => (candidate.metadata as { jobId?: string }).jobId === job.id)!;
+    if (timing === 'after-publication') await replaceSource();
+    const published = createAssetRepository(context.db).get(asset.id)!;
+    expect(published.staleAt !== null).toBe(expectedStale);
+    expect(approveShotAsset(context.db, shot.id, asset.id, assetKind)).toBe(expectedApproval);
+    if (kind === 'keyframe' && expectedApproval === 'updated') await approveGeneratedAssets(context, 'clips');
+    expect(missingApprovedClipOrdinals(context.db, context.project.id).length === 0).toBe(expectedAssemblyOpen);
   });
 
   it('does not publish a second document when recovery starts after atomic publication', async () => {

@@ -213,11 +213,51 @@ export function setDocumentStatus(
   })();
 }
 
+export function isAssetSourceCurrent(db: Database.Database, assetId: string): boolean {
+  const asset = db.prepare(`SELECT project_id, shot_id, kind, metadata_json, stale_at
+    FROM assets WHERE id = ?`).get(assetId) as {
+      project_id: string;
+      shot_id: string | null;
+      kind: string;
+      metadata_json: string;
+      stale_at: string | null;
+    } | undefined;
+  if (!asset || asset.stale_at !== null) return false;
+  if (asset.kind !== 'keyframe' && asset.kind !== 'clip') return true;
+  if (!asset.shot_id) return false;
+
+  const shot = db.prepare(`SELECT project_id, content_json, approved_keyframe_asset_id
+    FROM shots WHERE id = ?`).get(asset.shot_id) as {
+      project_id: string;
+      content_json: string;
+      approved_keyframe_asset_id: string | null;
+    } | undefined;
+  if (!shot || shot.project_id !== asset.project_id) return false;
+  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown };
+
+  if (asset.kind === 'clip') {
+    return typeof metadata.sourceAssetId === 'string'
+      && metadata.sourceAssetId === shot.approved_keyframe_asset_id
+      && isAssetSourceCurrent(db, metadata.sourceAssetId);
+  }
+
+  const content = JSON.parse(shot.content_json) as { castSlugs?: unknown };
+  const castSlugs = Array.isArray(content.castSlugs) ? content.castSlugs : [];
+  const referenceAssetIds = metadata.referenceAssetIds;
+  if (!Array.isArray(referenceAssetIds)) return false;
+  const approvedBySlug = new Map((db.prepare(`SELECT slug, approved_asset_id FROM characters WHERE project_id = ?`)
+    .all(asset.project_id) as Array<{ slug: string; approved_asset_id: string | null }>).map((row) => [row.slug, row.approved_asset_id]));
+  const current = castSlugs.map((slug) => typeof slug === 'string' ? approvedBySlug.get(slug) : undefined);
+  return current.every((id): id is string => typeof id === 'string' && isAssetSourceCurrent(db, id))
+    && current.length === referenceAssetIds.length
+    && current.every((id, index) => id === referenceAssetIds[index]);
+}
+
 export function approveCharacterAsset(
   db: Database.Database,
   characterId: string,
   assetId: string,
-): 'not_found' | 'invalid' | 'updated' {
+): 'not_found' | 'invalid' | 'stale_source' | 'updated' {
   return db.transaction(() => {
     const character = db.prepare(`SELECT id, project_id, slug, approved_asset_id
       FROM characters WHERE id = ?`)
@@ -228,6 +268,7 @@ export function approveCharacterAsset(
     if (asset.project_id !== character.project_id || asset.character_id !== character.id || asset.kind !== 'character_ref') {
       return 'invalid';
     }
+    if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
 
     const timestamp = now();
     db.prepare(`UPDATE characters
@@ -254,7 +295,7 @@ export function approveShotAsset(
   shotId: string,
   assetId: string,
   kind: 'keyframe' | 'clip',
-): 'not_found' | 'invalid' | 'updated' {
+): 'not_found' | 'invalid' | 'stale_source' | 'updated' {
   return db.transaction(() => {
     const shot = db.prepare(`SELECT id, project_id, approved_keyframe_asset_id, approved_clip_asset_id
       FROM shots WHERE id = ?`)
@@ -270,6 +311,7 @@ export function approveShotAsset(
     if (asset.project_id !== shot.project_id || asset.shot_id !== shot.id || asset.kind !== kind) {
       return 'invalid';
     }
+    if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
 
     const timestamp = now();
     const column = kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';

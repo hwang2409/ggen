@@ -14,6 +14,7 @@ import { GenerationOutputError, type GenerationProvider, type GenerationRequest,
 import { characterPrompt, keyframePrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
+import { isAssetSourceCurrent } from './staleness.js';
 
 export const PipelineActionSchema = z.enum([
   'bible', 'script', 'shot-list', 'character-references', 'keyframes', 'clips', 'assembly',
@@ -142,13 +143,20 @@ export function enqueuePipelineAction(
     if (!project) throw new Error('project not found');
     const resolved = validateAndResolveItems(db, projectId, parsedAction, itemIds);
     const active = db.prepare(`
-      SELECT id FROM jobs
+      SELECT id, input_json FROM jobs
       WHERE project_id = ? AND type = 'pipeline'
         AND status IN ('queued', 'running', 'recovering', 'cancel_requested')
         AND json_extract(input_json, '$.action') = ?
       ORDER BY created_at LIMIT 1
-    `).get(projectId, parsedAction) as { id: string } | undefined;
-    if (active) return getJob(db, active.id)!;
+    `).get(projectId, parsedAction) as { id: string; input_json: string } | undefined;
+    if (active) {
+      const activeInput = PipelineInput.parse(JSON.parse(active.input_json));
+      const activeIds = activeInput.itemIds;
+      const coversRequest = activeIds === undefined
+        || (itemIds === undefined ? resolved?.every((id) => activeIds.includes(id)) === true : itemIds.every((id) => activeIds.includes(id)));
+      if (coversRequest) return getJob(db, active.id)!;
+      throw new Error(`another ${parsedAction} job is running for this project; retry after it finishes`);
+    }
     return createJob(db, {
       type: 'pipeline',
       projectId,
@@ -190,7 +198,7 @@ async function publishMedia(
     const referenceAssetIds = request.kind === 'keyframe'
       ? request.input.referenceAssets.map(({ assetId }) => assetId)
       : request.kind === 'clip' ? [request.input.keyframe.assetId] : [];
-    return await deps.storage.put(await readFile(result.file.path), {
+    const asset = await deps.storage.put(await readFile(result.file.path), {
       projectId: job.projectId,
       ...identity,
       kind: result.kind === 'characterReference' ? 'character_ref' : result.kind,
@@ -212,6 +220,12 @@ async function publishMedia(
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
       },
     });
+    context.db.transaction(() => {
+      if (!isAssetSourceCurrent(context.db, asset.id)) {
+        context.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), asset.id);
+      }
+    })();
+    return createAssetRepository(context.db).get(asset.id)!;
   } finally {
     await removeDownloadedFile(result.file.path);
   }

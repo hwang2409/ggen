@@ -2,20 +2,24 @@ import type Database from 'better-sqlite3';
 import { createAssetStorage } from '../assets/storage.js';
 import { createAssetRepository, createProjectRepository, createShotRepository } from '../db/repositories/index.js';
 import { assembleEpisode } from '../media/episode.js';
+import { isAssetSourceCurrent } from '../pipeline/staleness.js';
 import { createJob, getJob, updateJob, type Job } from './store.js';
 import type { JobRegistry } from './worker.js';
 
 export function missingApprovedClipOrdinals(db: Database.Database, projectId: string): number[] {
-  return (db.prepare(`
-    SELECT shots.ordinal FROM shots
-    LEFT JOIN assets ON assets.id = shots.approved_clip_asset_id
-      AND assets.project_id = shots.project_id
-      AND assets.shot_id = shots.id
-      AND assets.kind = 'clip'
-      AND assets.stale_at IS NULL
-    WHERE shots.project_id = ? AND shots.stale_at IS NULL AND assets.id IS NULL
-    ORDER BY shots.ordinal
-  `).all(projectId) as Array<{ ordinal: number }>).map(({ ordinal }) => ordinal);
+  const shots = db.prepare(`SELECT id, ordinal, approved_clip_asset_id FROM shots
+    WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal`).all(projectId) as Array<{
+      id: string;
+      ordinal: number;
+      approved_clip_asset_id: string | null;
+    }>;
+  const assets = createAssetRepository(db);
+  return shots.filter((shot) => {
+    if (!shot.approved_clip_asset_id) return true;
+    const asset = assets.get(shot.approved_clip_asset_id);
+    return !asset || asset.projectId !== projectId || asset.shotId !== shot.id || asset.kind !== 'clip'
+      || !isAssetSourceCurrent(db, asset.id);
+  }).map((shot) => shot.ordinal);
 }
 
 export function enqueueAssemblyJob(db: Database.Database, projectId: string): Job {
@@ -39,6 +43,7 @@ export function registerAssemblyHandler(registry: JobRegistry, assetsRoot?: stri
       shots: createShotRepository(context.db),
       assets: createAssetRepository(context.db),
       storage,
+      isAssetSourceCurrent: (assetId) => isAssetSourceCurrent(context.db, assetId),
     }, job.projectId, {
       onProgress: ({ phase, current, total }) => {
         context.heartbeat(phase);

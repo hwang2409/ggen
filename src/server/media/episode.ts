@@ -20,6 +20,7 @@ export type EpisodeDeps = {
   projects: { get(projectId: string): Project | undefined };
   assets: { get(id: string): Asset | undefined };
   storage: Pick<ReturnType<typeof createAssetStorage>, 'putGroup' | 'pathForTrustedAsset'>;
+  isAssetSourceCurrent(assetId: string): boolean;
 };
 
 export type AssemblyProgress = (progress: { phase: 'assembling'; current: number; total: number }) => void;
@@ -41,8 +42,9 @@ export async function assembleEpisode(
     shot,
     asset: shot.approvedClipAssetId ? deps.assets.get(shot.approvedClipAssetId) : undefined,
   }));
-  const missing = clips.filter(({ shot, asset }) => !asset || asset.projectId !== projectId || asset.shotId !== shot.id
-    || asset.kind !== 'clip' || asset.staleAt !== null).map(({ shot }) => shot.ordinal);
+  const missing = clips.filter(({ shot, asset }) => !asset
+    || asset.projectId !== projectId || asset.shotId !== shot.id || asset.kind !== 'clip'
+    || !deps.isAssetSourceCurrent(asset.id)).map(({ shot }) => shot.ordinal);
   if (missing.length) throw new EpisodeAssemblyError(missing);
   const durationSeconds = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
   const directory = await mkdtemp(join(tmpdir(), 'ggen-episode-'));

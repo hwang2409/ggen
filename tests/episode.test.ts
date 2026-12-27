@@ -31,6 +31,7 @@ const shot = (ordinal:number, approvedClipAssetId:string|null) => ({
 const deps = (shots:ReturnType<typeof shot>[]) => ({
   shots: { list: () => shots }, projects: { get: () => undefined }, assets: { get: () => undefined },
   storage: { pathForTrustedAsset: () => { throw new Error('must not resolve'); }, putGroup: async () => { throw new Error('must not publish'); } },
+  isAssetSourceCurrent: () => true,
 });
 
 const listFiles = (root: string): string[] => fs.existsSync(root)
@@ -90,6 +91,7 @@ describe('assembleEpisode validation', () => {
         shots: createShotRepository(db),
         assets: createAssetRepository(db),
         storage,
+        isAssetSourceCurrent: () => true,
       };
       const progress: Array<{ phase: 'assembling'; current: number; total: number }> = [];
       const first = await assembleEpisode(episodeDeps, project.id, { onProgress: (value) => progress.push(value) });
