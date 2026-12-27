@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/server';
 import { migrate, openDatabase } from '../src/server/db';
 import { createProjectRepository, createProjectSummaryRepository, deriveProjectStage } from '../src/server/db/repositories';
-import { ProjectSummary } from '../src/shared/schema';
+import { ProjectSummary, type Document, type Asset } from '../src/shared/schema';
+import { assetProgress, documentProgress, stageFromCounts } from '../src/shared/progress';
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true }); });
@@ -36,6 +37,32 @@ function insertShot(db: ReturnType<typeof openDatabase>, projectId: string, appr
   );
   return id;
 }
+
+describe('shared progress derivation', () => {
+  it.each([
+    [{}, 'story', 'no draft yet'],
+    [{ documents: 1 }, 'story', 'bible draft'],
+    [{ bibleApproved: true }, 'cast', 'bible approved'],
+    [{ scriptApproved: true, bibleApproved: true }, 'cast', 'script approved'],
+    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true }, 'board', 'shot list approved'],
+    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true, characters: 1, charactersApproved: 1 }, 'board', 'shot list approved'],
+    [{ shots: 2, keyframesApproved: 1 }, 'board', '1/2 keyframes'],
+    [{ shots: 2, clipsApproved: 1 }, 'board', '1/2 clips'],
+    [{ shots: 2, clipsApproved: 2 }, 'review', '2/2 clips'],
+    [{ episodeReady: true }, 'review', 'episode assembled'],
+  ])('derives %s as %s (%s)', (overrides, stage, stageLabel) => {
+    expect(stageFromCounts({ episodeReady: false, shots: 0, clipsApproved: 0, keyframesApproved: 0, bibleApproved: false, scriptApproved: false, shotListApproved: false, characters: 0, charactersApproved: 0, documents: 0, ...overrides })).toEqual({ stage, stageLabel });
+  });
+
+  it('keeps approved documents while showing a newer draft, and marks stale latest work stale', () => {
+    const docs = [
+      { kind: 'bible', version: 1, status: 'approved' },
+      { kind: 'bible', version: 2, status: 'draft' },
+    ] as unknown as Document[];
+    expect(documentProgress(docs, 'bible')).toMatchObject({ approved: true, pendingReview: true, state: 'pending review' });
+    expect(assetProgress([{ id: 'a', version: 2, staleAt: '2025-01-01T00:00:00.000Z' }] as unknown as Asset[], 'a')).toMatchObject({ stale: true, pendingReview: false, state: 'stale' });
+  });
+});
 
 describe('project summaries', () => {
   it('lists an empty database and every progress state without per-project reads', () => {

@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { ProjectSummary } from '../../../shared/schema';
+import { stageFromCounts } from '../../../shared/progress';
 
 export type SummaryRow = {
   project_id: string;
@@ -20,22 +21,12 @@ export type SummaryRow = {
 type StageRow = Pick<SummaryRow, 'episode_ready' | 'shots' | 'clips_approved' | 'keyframes_approved' | 'documents' | 'bible_approved' | 'script_approved' | 'shot_list_approved' | 'characters' | 'characters_approved'>;
 
 export function deriveProjectStage(row: StageRow): { stage: ProjectSummary['stage']; stageLabel: string } {
-  const storyReady = row.bible_approved === 1 && row.script_approved === 1 && row.shot_list_approved === 1;
-  const castReady = storyReady && row.characters === row.characters_approved;
-  let stage: ProjectSummary['stage'] = 'story';
-  if (row.episode_ready || (row.shots > 0 && row.clips_approved === row.shots)) stage = 'review';
-  else if (row.shots > 0 || castReady) stage = 'board';
-  else if (row.bible_approved) stage = 'cast';
-
-  let stageLabel = 'no draft yet';
-  if (row.episode_ready) stageLabel = 'episode assembled';
-  else if (row.clips_approved > 0) stageLabel = `${row.clips_approved}/${row.shots} clips`;
-  else if (row.shots > 0) stageLabel = `${row.keyframes_approved}/${row.shots} keyframes`;
-  else if (row.shot_list_approved) stageLabel = 'shot list approved';
-  else if (row.script_approved) stageLabel = 'script approved';
-  else if (row.bible_approved) stageLabel = 'bible approved';
-  else if (row.documents > 0) stageLabel = 'bible draft';
-  return { stage, stageLabel };
+  return stageFromCounts({
+    episodeReady: Boolean(row.episode_ready), shots: row.shots, clipsApproved: row.clips_approved,
+    keyframesApproved: row.keyframes_approved, bibleApproved: row.bible_approved === 1,
+    scriptApproved: row.script_approved === 1, shotListApproved: row.shot_list_approved === 1,
+    characters: row.characters, charactersApproved: row.characters_approved, documents: row.documents,
+  });
 }
 
 export function createProjectSummaryRepository(db: Database.Database) {
@@ -62,7 +53,7 @@ export function createProjectSummaryRepository(db: Database.Database) {
             max(CASE WHEN kind = 'bible' AND status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
             max(CASE WHEN kind = 'script' AND status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
             max(CASE WHEN kind = 'shot_list' AND status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved
-          FROM documents GROUP BY project_id
+          FROM latest_documents GROUP BY project_id
         ),
         document_stats AS (
           SELECT project_id, count(*) AS documents,
