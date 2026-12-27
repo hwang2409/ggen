@@ -103,6 +103,19 @@ describe('concept bench', () => {
     expect(api.concepts.filter((c) => c.status === 'promoted')).toHaveLength(1);
   });
 
+  it('says plainly when a promotion fails and keeps the bench and the choice', async () => {
+    const api = await openBench(installFakeApi({ concepts: true }));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    const [first] = api.concepts;
+    api.concepts[0] = { ...first, status: 'archived' }; // archived in another tab: the server refuses with 409
+    fireEvent.click(screen.getByRole('radio', { name: `Select ${first.logline}` }));
+    fireEvent.click(screen.getByRole('button', { name: /Promote selected to mock project/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No project was opened. The server answered 409 (only active concepts can be promoted). Nothing was charged.');
+    expect(window.location.pathname).toBe('/');
+    expect(screen.getByRole('radio', { name: `Select ${first.logline}` })).toBeChecked();
+    expect(api.projects).toHaveLength(1);
+  });
+
   it('archives and restores a concept, one write at a time', async () => {
     const api = await openBench(installFakeApi({ concepts: true }));
     await waitFor(() => expect(rows()).toHaveLength(3));

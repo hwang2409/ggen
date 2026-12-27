@@ -22,8 +22,9 @@ const fetchLists = () => Promise.all([listConcepts('active'), listConcepts('arch
   .then(([active, archived, promoted]) => ({ active, archived, promoted }));
 
 const fullBench = `The bench holds ${benchSize} active loglines. Archive one first`;
-const reason = (cause: unknown) => cause instanceof ApiError && cause.status === 409 ? fullBench
-  : cause instanceof Error ? cause.message : String(cause);
+const reason = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
+/** For writes that add active rows (save, restore), where the server's 409 means the bench is full. */
+const addReason = (cause: unknown) => cause instanceof ApiError && cause.status === 409 ? fullBench : reason(cause);
 
 const countError = (value: string, max: number) => {
   const text = value.trim();
@@ -92,14 +93,14 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
   const chosen = active.find((c) => c.id === selected);
   const writing = busy !== undefined;
 
-  const write = async (key: string, action: () => Promise<unknown>, failed: (why: string) => string) => {
+  const write = async (key: string, action: () => Promise<unknown>, failed: (cause: unknown) => string) => {
     setBusy(key);
     setError(undefined);
     try {
       await action();
       await refresh();
     } catch (cause) {
-      setError(failed(reason(cause)));
+      setError(failed(cause));
     } finally {
       setBusy(undefined);
     }
@@ -136,7 +137,7 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
       setDrafts([]);
       setTried(false);
       setNote(undefined);
-    }, (why) => `The loglines were not saved. ${why}. Your text is kept.`);
+    }, (cause) => `The loglines were not saved. ${addReason(cause)}. Your text is kept.`);
   };
 
   const saveEdit = () => {
@@ -144,12 +145,12 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
     if (!isValid(editing)) { setTried(true); focusFirstError(); return; }
     const id = editing.key;
     void write(`edit:${id}`, async () => { await updateConcept(id, toPatch(editing)); setEditing(undefined); },
-      (why) => `The changes were not saved. ${why}. Your edits are kept.`);
+      (cause) => `The changes were not saved. ${reason(cause)}. Your edits are kept.`);
   };
 
   const setStatus = (concept: Concept, status: 'active' | 'archived') => void write(`${status}:${concept.id}`,
     () => updateConcept(concept.id, { status }),
-    (why) => `${status === 'archived' ? 'Archive' : 'Restore'} did not go through. ${why}. Nothing changed.`);
+    (cause) => status === 'archived' ? `Archive did not go through. ${reason(cause)}. Nothing changed.` : `Restore did not go through. ${addReason(cause)}. Nothing changed.`);
 
   const promote = async () => {
     if (!chosen) return;
