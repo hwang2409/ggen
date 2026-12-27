@@ -1,0 +1,118 @@
+import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
+import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
+import { GenerationOutputError } from '../types.js';
+import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
+import { getFalClient } from './client.js';
+import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
+
+export const LLM_COSTS = { bible: 372, script: 391, shotList: 700, repair: 10_000 } as const;
+const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
+
+type LlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
+type FalResult = { requestId?: string; data?: { output?: string; partial?: boolean; error?: string | null; usage?: { cost?: number | null } } };
+type FalStatus = { status: string; logs?: Array<{ message?: string }> };
+
+export class FalEnvelopeError extends Error {
+  constructor(message: string) { super(message); this.name = 'FalEnvelopeError'; }
+}
+
+export class FalUsageCostError extends Error {
+  constructor() { super('fal returned an absent, null, negative, or non-finite usage.cost'); this.name = 'FalUsageCostError'; }
+}
+
+type SchemaErrorContext = { actualUsdMicros: number; providerRequestId: string; model: string };
+
+type RepairDetails = { invalidOutput: string; issues: string[]; repairAllowed: boolean };
+
+export class LlmSchemaError extends GenerationOutputError {
+  constructor(repair: RepairDetails, context: SchemaErrorContext) {
+    super(context.actualUsdMicros, context.providerRequestId, context.model, repair);
+    this.message = `fal returned invalid ${repair.repairAllowed ? 'repairable ' : ''}JSON: ${repair.issues.join('; ')}`;
+    this.name = 'LlmSchemaError';
+  }
+
+  get invalidOutput(): string { return this.repair!.invalidOutput; }
+  get issues(): string[] { return this.repair!.issues; }
+  get repairAllowed(): boolean { return this.repair!.repairAllowed; }
+}
+
+function stripFence(output: string): string {
+  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(output.trim());
+  return match ? match[1] : output.trim();
+}
+
+function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
+  let value: unknown;
+  try { value = JSON.parse(stripFence(output)); } catch { throw new LlmSchemaError({ invalidOutput: output, issues: ['output is not valid JSON'], repairAllowed }, context); }
+  const parsed = kindForSchema(kind).safeParse(value);
+  if (!parsed.success) throw new LlmSchemaError({ invalidOutput: output, issues: parsed.error.issues.map((issue) => `${issue.path.length ? `/${issue.path.join('/')}` : '/'}: ${issue.message}`), repairAllowed }, context);
+  return parsed.data as BibleInput | ScriptInput | ShotListInput;
+}
+
+function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: LlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
+  const parsed = parseJsonDocument(kind, output, repairAllowed, context);
+  const issues: string[] = [];
+  if (kind === 'script' && (parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) issues.push('/targetSeconds: must equal requested targetSeconds');
+  if (kind === 'shotList') {
+    const shots = (parsed as ShotListInput).shots;
+    const shotRequest = request as Extract<GenerationRequest, { kind: 'shotList' }>;
+    const knownCharacters = new Set(shotRequest.input.bible.characters.map((character) => character.slug));
+    const knownLocations = new Set(shotRequest.input.bible.locations.map((location) => location.slug));
+    if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
+    if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
+    if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
+    if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
+  }
+  if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
+  return parsed;
+}
+
+function actualCost(data: FalResult['data']): number {
+  const cost = data?.usage?.cost;
+  if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) throw new FalUsageCostError();
+  return Math.ceil(cost * 1_000_000);
+}
+
+export class FalLlmProvider implements GenerationProvider {
+  readonly name = 'fal' as const;
+
+  estimate(request: GenerationRequest) {
+    if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList') {
+      return { usdMicros: request.input.repair ? LLM_COSTS.repair : Math.max(10_000, LLM_COSTS[request.kind]), model: MODEL, operation: request.kind, repair: Boolean(request.input.repair) };
+    }
+    throw new Error(`fal llm adapter does not support ${request.kind}`);
+  }
+
+  async submit(request: LlmRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
+    if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
+    const client = getFalClient();
+    const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
+    const response = await client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: false, enable_web_search: false, enable_safety_checker: true } as never }) as unknown as { request_id: string };
+    const requestId = response.request_id;
+    if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
+    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
+  }
+
+  async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
+    const response = await getFalClient().queue.status(ENDPOINT, { requestId: submitted.requestId, logs: true }) as unknown as FalStatus;
+    if (response.status === 'COMPLETED') return { state: 'completed', progress: 1, logs: response.logs?.map((log) => log.message ?? String(log)) };
+    if (response.status === 'IN_QUEUE') return { state: 'queued', logs: response.logs?.map((log) => log.message ?? String(log)) };
+    if (response.status === 'IN_PROGRESS') return { state: 'running', logs: response.logs?.map((log) => log.message ?? String(log)) };
+    return { state: 'failed', error: `fal request status: ${response.status}` };
+  }
+
+  async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
+    if (status.state !== 'completed') throw new Error(status.error ?? 'fal generation is not complete');
+    const result = await getFalClient().queue.result(ENDPOINT, { requestId: submitted.requestId }) as unknown as FalResult;
+    const data = result.data;
+    if (!data || data.partial === true) throw new FalEnvelopeError('fal returned a partial or missing result');
+    if (data.error != null) throw new FalEnvelopeError(`fal returned an error: ${data.error}`);
+    if (typeof data.output !== 'string') throw new FalEnvelopeError('fal returned no complete output');
+    const actualUsdMicros = actualCost(data);
+    const kind = submitted.kind as 'bible' | 'script' | 'shotList';
+    const request = submitted.request as LlmRequest;
+    const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: MODEL };
+    const content = parseDocument(kind, data.output, !request.input.repair, request, context);
+    return { kind, content: content as never, actualUsdMicros, model: MODEL, providerRequestId: result.requestId ?? submitted.requestId } as GenerationResult;
+  }
+}

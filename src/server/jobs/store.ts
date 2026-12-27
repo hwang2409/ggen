@@ -133,9 +133,12 @@ export function heartbeat(db: Database.Database, id: string, phase?: JobPhase): 
   db.prepare('UPDATE jobs SET heartbeat_at = ?, updated_at = ?, phase = COALESCE(?, phase) WHERE id = ?').run(timestamp, timestamp, phase ?? null, id);
 }
 
+type MutableJobStatus = Extract<JobStatus, 'queued' | 'running' | 'recovering' | 'cancel_requested'>;
+type MutableJobPhase = Exclude<JobPhase, 'complete' | 'failed'>;
+
 export function updateJob(db: Database.Database, id: string, update: {
-  status?: JobStatus;
-  phase?: JobPhase;
+  status?: MutableJobStatus;
+  phase?: MutableJobPhase;
   progressCurrent?: number;
   progressTotal?: number;
   reservedUsdMicros?: number;
@@ -143,6 +146,12 @@ export function updateJob(db: Database.Database, id: string, update: {
   error?: unknown;
   nextAttemptAt?: string | null;
 }): Job {
+  if (update.status !== undefined && !['queued', 'running', 'recovering', 'cancel_requested'].includes(update.status)) {
+    throw new TypeError('terminal job statuses must be written through finalizeJob');
+  }
+  if (update.phase !== undefined && !['queued', 'generating', 'downloading', 'assembling', 'recovering'].includes(update.phase)) {
+    throw new TypeError('terminal job phases must be written through finalizeJob');
+  }
   const current = getJob(db, id);
   if (!current) throw new Error(`job ${id} not found`);
   const value = <T>(next: T | undefined, old: T) => next === undefined ? old : next;
