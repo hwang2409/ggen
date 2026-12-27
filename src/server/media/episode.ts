@@ -14,11 +14,13 @@ export class EpisodeAssemblyError extends Error {
   }
 }
 
+type AssetMetadata = {
+  projectId: string; kind: Asset['kind']; provider: string; model?: string; mime: string;
+  width?: number; height?: number; durationSeconds?: number; metadata?: unknown;
+};
 type AssetStorage = {
-  put(input: Buffer, metadata: {
-    projectId: string; kind: Asset['kind']; provider: string; model?: string; mime: string;
-    width?: number; height?: number; durationSeconds?: number; metadata?: unknown;
-  }): Promise<Asset>;
+  put(input: Buffer, metadata: AssetMetadata): Promise<Asset>;
+  putGroup(items: Array<{ input: Buffer; meta: AssetMetadata }>): Promise<[Asset, Asset]>;
   pathForTrustedAsset(id: string): string;
 };
 
@@ -63,19 +65,22 @@ export async function assembleEpisode(
       })),
       shots.map((shot): SubtitleItem => ({ text: subtitleText(shot), durationSeconds: shot.durationSeconds })),
       directory,
+      (current, total) => options.onProgress?.({ phase: 'assembling', current, total }),
     );
-    options.onProgress?.({ phase: 'assembling', current: shots.length, total: shots.length });
     const sourceClipAssetIds = clips.map(({ asset }) => asset.id);
     const durations = shots.map((shot) => shot.durationSeconds);
     const metadata = { sourceClipAssetIds, durations };
-    const episodeAsset = await deps.storage.put(await readFile(result.videoPath), {
-      projectId, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4',
-      width: 720, height: 1280, durationSeconds, metadata,
-    });
-    const subtitleAsset = await deps.storage.put(await readFile(result.srtPath), {
-      projectId, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip',
-      durationSeconds, metadata,
-    });
+    const [episodeAsset, subtitleAsset] = await deps.storage.putGroup([
+      { input: await readFile(result.videoPath), meta: {
+        projectId, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4',
+        width: 720, height: 1280, durationSeconds, metadata,
+      } },
+      { input: await readFile(result.srtPath), meta: {
+        projectId, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip',
+        durationSeconds, metadata,
+      } },
+    ]);
+    options.onProgress?.({ phase: 'assembling', current: shots.length, total: shots.length });
     return { episodeAsset, subtitleAsset, durationSeconds };
   } finally {
     await rm(directory, { recursive: true, force: true });

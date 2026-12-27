@@ -74,7 +74,7 @@ export function buildSrt(items: SubtitleItem[]): string {
 }
 
 const escapeConcatPath = (path: string): string => path.replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/\n/g, '\\n');
-export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], outDir: string): Promise<AssemblyResult> {
+export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], outDir: string, onClipProgress?: (current:number, total:number) => void): Promise<AssemblyResult> {
   if (clips.length === 0) throw new Error('cannot assemble an episode without clips');
   await mkdir(outDir, { recursive: true });
   const temp = await mkdtemp(join(outDir, '.assembly-'));
@@ -86,6 +86,7 @@ export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], ou
       const path = join(temp, `clip-${i}.mp4`);
       await normalizeClip(clips[i].path, clips[i].durationSeconds, path);
       normalized.push(path);
+      onClipProgress?.(i + 1, clips.length);
     }
     const manifest = join(temp, 'concat.txt');
     await writeFile(manifest, normalized.map((path) => `file '${escapeConcatPath(path.slice(temp.length + 1))}'`).join('\n'));

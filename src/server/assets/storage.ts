@@ -30,37 +30,47 @@ export function createAssetStorage(db:Database.Database, root=process.env.GGEN_A
   fs.mkdirSync(root,{recursive:true});
   const realRoot=fs.realpathSync(root);
 
-  const put=async(input:Buffer|NodeJS.ReadableStream, meta:PutAssetMetadata) => {
-    if (!allowed.has(meta.mime)) throw new Error('unsupported mime type');
-    validateIdentity(meta);
-    const id=randomUUID();
-    const directory=path.join(realRoot,meta.projectId,meta.kind,id);
-    await fsp.mkdir(directory,{recursive:true});
-    const temp=path.join(directory,`.upload-${randomUUID()}.tmp`);
-    let published:string|undefined;
+  const putGroup=async(items:Array<{ input:Buffer|NodeJS.ReadableStream; meta:PutAssetMetadata }>) => {
+    const pairAssetId=randomUUID();
+    const staged:Array<{ id:string; meta:PutAssetMetadata; temp:string; directory:string; published?:string }> = [];
     try {
-      let size=0;
-      const limit=new Transform({
-        transform(chunk:Buffer, _encoding, callback) {
-          size+=chunk.length;
-          callback(size > maxSize ? new Error('asset too large') : null, chunk);
+      for (const item of items) {
+        if (!allowed.has(item.meta.mime)) throw new Error('unsupported mime type');
+        validateIdentity(item.meta);
+        const id=randomUUID();
+        const directory=path.join(realRoot,item.meta.projectId,item.meta.kind,id);
+        await fsp.mkdir(directory,{recursive:true});
+        const temp=path.join(directory,`.upload-${randomUUID()}.tmp`);
+        const stagedItem = { id, meta: item.meta, temp, directory };
+        staged.push(stagedItem);
+        let size=0;
+        const limit=new Transform({
+          transform(chunk:Buffer, _encoding, callback) {
+            size+=chunk.length;
+            callback(size > maxSize ? new Error('asset too large') : null, chunk);
+          },
+        });
+        await pipeline(item.input instanceof Buffer ? Readable.from(item.input) : Readable.from(item.input), limit, fs.createWriteStream(temp,{flags:'wx'}));
+        const handle=await fsp.open(temp,'r');
+        try { await handle.sync(); } finally { await handle.close(); }
+        stagedItem.meta = { ...item.meta, metadata: { ...(item.meta.metadata as Record<string, unknown> ?? {}), pairAssetId } };
+      }
+      return repository.insertGroup(staged.map((item) => ({
+        input: item.meta,
+        id: item.id,
+        publish: (version:number) => {
+          const final=path.join(item.directory,`v${version}.${extension(item.meta.mime)}`);
+          fs.renameSync(item.temp,final);
+          item.published=final;
+          return path.relative(realRoot,final);
         },
-      });
-      await pipeline(input instanceof Buffer ? Readable.from(input) : Readable.from(input), limit, fs.createWriteStream(temp,{flags:'wx'}));
-      const handle=await fsp.open(temp,'r');
-      try { await handle.sync(); } finally { await handle.close(); }
-      return repository.insertNext(meta,id,(version) => {
-        const final=path.join(directory,`v${version}.${extension(meta.mime)}`);
-        fs.renameSync(temp,final);
-        published=final;
-        return path.relative(realRoot,final);
-      });
+      })));
     } catch (error) {
-      await fsp.rm(temp,{force:true});
-      if (published) await fsp.rm(published,{force:true});
+      await Promise.all(staged.flatMap((item) => [fsp.rm(item.temp,{force:true}), item.published ? fsp.rm(item.published,{force:true}) : Promise.resolve()]));
       throw error;
     }
   };
+  const put=async(input:Buffer|NodeJS.ReadableStream, meta:PutAssetMetadata) => (await putGroup([{ input, meta }]))[0];
 
   const pathForTrustedAsset=(id:string) => {
     Id.parse(decodeURIComponent(id));
@@ -81,6 +91,7 @@ export function createAssetStorage(db:Database.Database, root=process.env.GGEN_A
 
   return {
     put,
+    putGroup,
     open:(id:string) => fs.createReadStream(pathForTrustedAsset(id)),
     pathForTrustedAsset,
     get:repository.get,

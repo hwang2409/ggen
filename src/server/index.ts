@@ -25,6 +25,11 @@ export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe
 }
 
 type ByteRange = { start:number; end:number };
+export function downloadFilename(title:string|undefined, version:number, mime:string):string {
+  const slug = (title ?? 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  const extension = mime === 'video/mp4' ? 'mp4' : 'srt';
+  return `${slug}-v${version}.${extension}`;
+}
 function parseRange(value:string,size:number):ByteRange|undefined {
   const match=/^bytes=(\d*)-(\d*)$/.exec(value);
   if (!match || (!match[1] && !match[2])) return undefined;
@@ -62,9 +67,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
       }
       if (request.query.download === '1') {
         const project = projects.get(asset.projectId);
-        const slug = (project?.title ?? 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
-        const extension = asset.mime === 'video/mp4' ? 'mp4' : 'srt';
-        response.set('Content-Disposition', `attachment; filename="${slug}-v${asset.version}.${extension}"`);
+        response.set('Content-Disposition', `attachment; filename="${downloadFilename(project?.title, asset.version, asset.mime)}"`);
       }
       response.set('Content-Type', asset.mime).set('Accept-Ranges','bytes');
       if (range) {

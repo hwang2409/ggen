@@ -51,6 +51,25 @@ describe('asset storage', () => {
     db.close();
   });
 
+  it('publishes grouped assets with paired metadata and rolls back both on insert failure', async () => {
+    const {storage,project,db,root}=setup();
+    const [episode, subtitle] = await storage.putGroup([
+      { input: Buffer.from('video'), meta: { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'local' } },
+      { input: Buffer.from('srt'), meta: { projectId: project.id, kind: 'subtitle', mime: 'application/x-subrip', provider: 'local' } },
+    ]);
+    expect(episode.metadata).toEqual(subtitle.metadata);
+    expect(episode.metadata).toHaveProperty('pairAssetId');
+    const invalidProject=crypto.randomUUID();
+    await expect(storage.putGroup([
+      { input: Buffer.from('video'), meta: { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'local' } },
+      { input: Buffer.from('srt'), meta: { projectId: invalidProject, kind: 'subtitle', mime: 'application/x-subrip', provider: 'local' } },
+    ])).rejects.toThrow('FOREIGN KEY');
+    expect((db.prepare('SELECT count(*) AS count FROM assets WHERE project_id = ?').get(project.id) as {count:number}).count).toBe(2);
+    const files=fs.readdirSync(root,{recursive:true}).filter((entry) => fs.statSync(path.join(root,String(entry))).isFile());
+    expect(files).toHaveLength(2);
+    db.close();
+  });
+
   it('allocates distinct versions for concurrent puts', async () => {
     const {storage,project,db}=setup();
     const results=await Promise.all(Array.from({length:8},(_,index) => storage.put(Buffer.from(String(index)),{projectId:project.id,kind:'subtitle',mime:'text/plain',provider:'mock'})));
