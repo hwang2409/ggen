@@ -1,0 +1,87 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { migrate, openDatabase } from '../src/server/db';
+import { createProjectRepository, createProjectSummaryRepository } from '../src/server/db/repositories';
+import { ProjectSummary } from '../src/shared/schema';
+
+const directories: string[] = [];
+afterEach(() => { for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true }); });
+
+function setup() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-summary-'));
+  directories.push(directory);
+  const db = openDatabase(path.join(directory, 'db.sqlite'));
+  migrate(db);
+  return { db, projects: createProjectRepository(db), summaries: createProjectSummaryRepository(db) };
+}
+
+function insertDocument(db: ReturnType<typeof openDatabase>, projectId: string, kind: string, status: string, version = 1) {
+  db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, '{}', ?, ?)`).run(crypto.randomUUID(), projectId, kind, version, status, new Date().toISOString(), new Date().toISOString());
+}
+function insertAsset(db: ReturnType<typeof openDatabase>, projectId: string, kind: string, owner: { characterId?: string; shotId?: string }, version = 1) {
+  const id = crypto.randomUUID();
+  db.prepare(`INSERT INTO assets (id, project_id, character_id, shot_id, kind, version, provider, local_path, mime_type, cost_usd_micros, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'mock', '/tmp/asset', 'image/png', 0, ?)`).run(id, projectId, owner.characterId ?? null, owner.shotId ?? null, kind, version, new Date().toISOString());
+  return id;
+}
+function insertShot(db: ReturnType<typeof openDatabase>, projectId: string, approvedKeyframeAssetId: string | null = null, approvedClipAssetId: string | null = null, stale = false) {
+  const id = crypto.randomUUID();
+  db.prepare(`INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
+    VALUES (?, ?, (SELECT count(*) + 1 FROM shots WHERE project_id = ?), 3, '{}', ?, ?, ?, ?, ?)`).run(
+    id, projectId, projectId, approvedKeyframeAssetId, approvedClipAssetId, stale ? new Date().toISOString() : null, new Date().toISOString(), new Date().toISOString(),
+  );
+  return id;
+}
+
+describe('project summaries', () => {
+  it('lists an empty database and every progress state without per-project reads', () => {
+    const empty = setup();
+    expect(empty.summaries.list()).toEqual([]);
+    empty.db.close();
+
+    const app = setup();
+    const fresh = app.projects.create({ logline: 'fresh', providerMode: 'mock', targetSeconds: 45 });
+    const story = app.projects.create({ logline: 'story', providerMode: 'mock', targetSeconds: 45 });
+    insertDocument(app.db, story.id, 'bible', 'approved');
+    insertDocument(app.db, story.id, 'script', 'approved');
+    insertDocument(app.db, story.id, 'shot_list', 'approved');
+    const characterId = crypto.randomUUID();
+    app.db.prepare(`INSERT INTO characters (id, project_id, slug, name, description_json, created_at, updated_at) VALUES (?, ?, 'hero', 'Hero', '{}', ?, ?)`).run(characterId, story.id, new Date().toISOString(), new Date().toISOString());
+    const reference = insertAsset(app.db, story.id, 'character_ref', { characterId });
+    app.db.prepare('UPDATE characters SET approved_asset_id = ? WHERE id = ?').run(reference, characterId);
+    const shot = insertShot(app.db, story.id);
+    const keyframe = insertAsset(app.db, story.id, 'keyframe', { shotId: shot });
+    app.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(keyframe, shot);
+    const clip = insertAsset(app.db, story.id, 'clip', { shotId: shot });
+    app.db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clip, shot);
+    insertAsset(app.db, story.id, 'episode', {});
+    const archived = app.projects.create({ logline: 'archived', providerMode: 'mock', targetSeconds: 45 });
+    app.db.prepare("UPDATE projects SET status = 'archived' WHERE id = ?").run(archived.id);
+
+    const summaries = app.summaries.list();
+    expect(summaries).toHaveLength(3);
+    expect(ProjectSummary.array().parse(summaries)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectId: fresh.id, stage: 'story', stageLabel: 'episode draft', needsReview: 0, shots: 0, episodeReady: false }),
+      expect.objectContaining({ projectId: story.id, stage: 'review', stageLabel: 'episode assembled', shots: 1, keyframesApproved: 1, clipsApproved: 1, episodeReady: true }),
+      expect.objectContaining({ projectId: archived.id, stage: 'story' }),
+    ]));
+    app.db.close();
+  });
+
+  it('counts ready but unapproved outputs and stale source rows', () => {
+    const app = setup();
+    const project = app.projects.create({ logline: 'partial', providerMode: 'mock', targetSeconds: 45 });
+    insertDocument(app.db, project.id, 'bible', 'stale');
+    insertDocument(app.db, project.id, 'script', 'draft');
+    const staleShot = insertShot(app.db, project.id, null, null, true);
+    insertAsset(app.db, project.id, 'keyframe', { shotId: staleShot });
+    const currentShot = insertShot(app.db, project.id);
+    insertAsset(app.db, project.id, 'keyframe', { shotId: currentShot });
+    const summary = app.summaries.list()[0];
+    expect(summary).toMatchObject({ stage: 'story', stageLabel: 'episode draft', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 2, stale: 2 });
+    app.db.close();
+  });
+});

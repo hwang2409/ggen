@@ -7,7 +7,7 @@ import {
 } from '../../shared/schema';
 import {
   createAssetRepository, createCharacterRepository, createDocumentRepository,
-  createProjectRepository, createShotRepository,
+  createProjectRepository, createProjectSummaryRepository, createShotRepository,
 } from '../db/repositories';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import type { GenerationRuntime } from '../generation/stages.js';
@@ -28,12 +28,14 @@ const notFound=(response:Response) => response.status(404).json({error:'not foun
 export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const router=Router();
   const projects=createProjectRepository(db);
+  const summaries=createProjectSummaryRepository(db);
   const documents=createDocumentRepository(db);
   const characters=createCharacterRepository(db);
   const shots=createShotRepository(db);
   const assets=createAssetRepository(db);
   router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
   router.get('/projects',(_request,response) => response.json(projects.list()));
+  router.get('/projects/summaries',(_request,response) => response.json(summaries.list()));
   router.get('/projects/:id',(request,response) => {
     const project=projects.get(request.params.id);
     return project ? response.json(project) : notFound(response);
