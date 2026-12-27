@@ -49,11 +49,14 @@ export function createProjectSummaryRepository(db: Database.Database) {
             AND latest.character_id IS a.character_id AND latest.shot_id IS a.shot_id
         ),
         approved_documents AS (
-          SELECT project_id,
-            max(CASE WHEN kind = 'bible' AND status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
-            max(CASE WHEN kind = 'script' AND status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
-            max(CASE WHEN kind = 'shot_list' AND status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved
-          FROM latest_documents GROUP BY project_id
+          SELECT d.project_id,
+            max(CASE WHEN d.kind = 'bible' AND d.status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
+            max(CASE WHEN d.kind = 'script' AND d.status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
+            max(CASE WHEN d.kind = 'shot_list' AND d.status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved
+          FROM documents d
+          INNER JOIN latest_documents ld ON ld.project_id = d.project_id AND ld.kind = d.kind
+          WHERE ld.status != 'stale'
+          GROUP BY d.project_id
         ),
         document_stats AS (
           SELECT project_id, count(*) AS documents,

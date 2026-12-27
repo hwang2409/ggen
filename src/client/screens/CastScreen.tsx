@@ -21,7 +21,7 @@ const castCards = (data: WorkshopData, selected: Record<string, string>) => data
   const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);
   const shown = versions.find((v) => v.id === selected[character.id]) ?? versions.find((v) => v.id === character.approvedAssetId) ?? versions.at(-1);
   const progress = assetProgress(versions, character.approvedAssetId, character.staleAt !== null);
-  return { character, versions, shown, awaiting: progress.pendingReview };
+  return { character, versions, shown, awaiting: (progress.pendingReview && !selected[character.id]) || Boolean(shown && shown.id !== character.approvedAssetId) };
 });
 /** Mock fast review: characters with a shown reference and none approved; an approved reference is never replaced. */
 const readyRefsOf = (cards: ReturnType<typeof castCards>, project: Project, api: WorkshopApi): Approval[] => project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
