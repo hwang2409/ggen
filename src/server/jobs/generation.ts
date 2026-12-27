@@ -7,6 +7,7 @@ import {
   getAttempt,
   latestAttempt,
   markAttemptError,
+  markProviderTerminalFailure,
   isCancellationRequested,
   markCollected,
   markSubmitted,
@@ -120,8 +121,9 @@ async function collectAttempt(
     do {
       status = await beforeDeadline(provider.poll(submitted), deadline, attempt.providerRequestId);
       if (status.state === 'failed') {
-        markAttemptError(db, attempt.id, 'failed', new Error(status.error ?? 'provider request failed'));
-        throw new Error(status.error ?? 'provider request failed');
+        const error = new Error(status.error ?? 'provider request failed');
+        markProviderTerminalFailure(db, attempt.id, error);
+        throw error;
       }
       if (status.state !== 'completed') await delay(Math.min(250, Math.max(1, deadline - Date.now())));
     } while (status.state !== 'completed');
@@ -162,6 +164,30 @@ async function runAttempt(
   throw new Error(`generation attempt ${attempt.id} stopped in unexpected state ${attempt.state}`);
 }
 
+async function runItems(
+  db: Database.Database,
+  jobId: string,
+  provider: GenerationProvider,
+  items: GenerationBatchItem[],
+  timeoutMs: number,
+): Promise<Record<string, GenerationResult>> {
+  const results: Record<string, GenerationResult> = {};
+  for (const item of items) {
+    const attempt = latestAttempt(db, jobId, item.itemKey);
+    const cancellationRequested = cancelled(db, jobId);
+    if (!attempt || (cancellationRequested && (attempt.state === 'reserved' || attempt.state === 'released'))) {
+      releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
+      break;
+    }
+    results[item.itemKey] = await runAttempt(db, attempt, provider, item.request, timeoutMs);
+    if (cancellationRequested) {
+      releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
+      break;
+    }
+  }
+  return results;
+}
+
 export function runGeneration(
   db: Database.Database,
   jobId: string,
@@ -197,21 +223,8 @@ export async function runGeneration(
   })));
   ensureAttempts(db, jobId, provider.name, estimates);
 
-  const results: Record<string, GenerationResult> = {};
-  for (const item of items) {
-    const attempt = latestAttempt(db, jobId, item.itemKey);
-    const cancellationRequested = cancelled(db, jobId);
-    if (!attempt || (cancellationRequested && (attempt.state === 'reserved' || attempt.state === 'released'))) {
-      releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
-      if (!Array.isArray(request)) throw new GenerationCancelledError();
-      break;
-    }
-    results[item.itemKey] = await runAttempt(db, attempt, provider, item.request, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    if (cancellationRequested) {
-      releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
-      break;
-    }
-  }
+  const results = await runItems(db, jobId, provider, items, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   if (Array.isArray(request)) return results;
+  if (!results[items[0].itemKey]) throw new GenerationCancelledError();
   return results[items[0].itemKey];
 }

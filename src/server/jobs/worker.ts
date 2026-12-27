@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
 import { claimNextJob, getJob, recoverStaleJobs, updateJob, type Job, type JobPhase } from './store.js';
 import { runGeneration } from './generation.js';
+import { deriveJobOutcome, jobAttempts } from './attempts.js';
 
 export type JobContext = {
   db: Database.Database;
@@ -56,22 +57,26 @@ function createContext(db: Database.Database, job: Job): JobContext {
 function finalizeSuccess(db: Database.Database, jobId: string, result: unknown): void {
   const current = getJob(db, jobId);
   if (!current) throw new Error(`job ${jobId} not found`);
-  updateJob(db, jobId, current.cancelRequestedAt
-    ? { status: 'cancelled', phase: 'failed', result, error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
-    : { status: 'complete', phase: 'complete', result, error: null, progressCurrent: current.progressTotal, reservedUsdMicros: 0 });
+  const outcome = deriveJobOutcome(jobAttempts(db, jobId), current.cancelRequestedAt, undefined, true);
+  updateJob(db, jobId, {
+    ...outcome,
+    result,
+    progressCurrent: outcome.status === 'complete' ? current.progressTotal : current.progressCurrent,
+    reservedUsdMicros: outcome.status === 'complete' ? 0 : current.reservedUsdMicros,
+    nextAttemptAt: null,
+  });
 }
 
 function finalizeFailure(db: Database.Database, jobId: string, error: unknown): void {
   const current = getJob(db, jobId);
   if (!current || current.status === 'cancelled') return;
-  const preserved = current.error && typeof current.error === 'object' && 'code' in current.error ? current.error : undefined;
-  updateJob(db, jobId, current.cancelRequestedAt && !preserved
-    ? { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled' } }
-    : {
-        status: 'failed',
-        phase: 'failed',
-        error: preserved ?? { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error) },
-      });
+  const outcome = deriveJobOutcome(jobAttempts(db, jobId), current.cancelRequestedAt, error);
+  updateJob(db, jobId, {
+    ...outcome,
+    nextAttemptAt: outcome.status === 'recovering' || outcome.status === 'cancel_requested'
+      ? new Date(Date.now() + 1_000).toISOString()
+      : null,
+  });
 }
 
 async function executeJob(db: Database.Database, job: Job, handler: JobHandler): Promise<void> {

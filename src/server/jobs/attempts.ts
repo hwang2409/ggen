@@ -84,6 +84,43 @@ export function jobAttempts(db: Database.Database, jobId: string): GenerationAtt
   return (db.prepare('SELECT * FROM generation_attempts WHERE job_id = ? ORDER BY item_key, attempt').all(jobId) as AttemptRow[]).map(mapAttempt);
 }
 
+export type JobOutcome = {
+  status: 'queued' | 'recovering' | 'cancel_requested' | 'cancelled' | 'complete' | 'failed';
+  phase: 'queued' | 'recovering' | 'complete' | 'failed';
+  error: unknown;
+};
+
+export function deriveJobOutcome(
+  attempts: GenerationAttempt[],
+  cancelRequestedAt: string | null,
+  failure?: unknown,
+  completed = false,
+): JobOutcome {
+  const latest = [...new Map(attempts.map((attempt) => [attempt.itemKey, attempt])).values()];
+  const ambiguous = latest.find((attempt) => attempt.state === 'submitting' || attempt.state === 'ambiguous');
+  if (ambiguous) return { status: 'failed', phase: 'failed', error: needsReconcileError(ambiguous.itemKey) };
+  const submitted = latest.find((attempt) => attempt.state === 'submitted' || attempt.state === 'collected');
+  if (submitted) {
+    return {
+      status: cancelRequestedAt ? 'cancel_requested' : 'recovering',
+      phase: 'recovering',
+      error: failure === undefined ? submitted.error : normalizeError(failure),
+    };
+  }
+  const failed = latest.find((attempt) => attempt.state === 'failed');
+  if (failed) return { status: 'failed', phase: 'failed', error: failed.error };
+  if (latest.length > 0 && latest.every((attempt) => attempt.state === 'settled')) {
+    return cancelRequestedAt
+      ? { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
+      : { status: 'complete', phase: 'complete', error: null };
+  }
+  if (cancelRequestedAt) return { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled' } };
+  if (failure !== undefined) return { status: 'failed', phase: 'failed', error: normalizeError(failure) };
+  return completed
+    ? { status: 'complete', phase: 'complete', error: null }
+    : { status: 'queued', phase: 'queued', error: null };
+}
+
 export function isCancellationRequested(db: Database.Database, jobId: string): boolean {
   const job = db.prepare('SELECT cancel_requested_at FROM jobs WHERE id = ?').get(jobId) as { cancel_requested_at: string | null } | undefined;
   if (!job) throw new Error(`job ${jobId} not found`);
@@ -179,6 +216,22 @@ export function markAttemptError(db: Database.Database, attemptId: string, state
     const attempt = getAttempt(db, attemptId);
     const updated = transition(db, attemptId, attempt.state, state, { error: normalizeError(error) });
     projectJob(db, attempt.jobId, state === 'ambiguous' ? needsReconcileError(attempt.itemKey) : normalizeError(error));
+    return updated;
+  });
+}
+
+export function markProviderTerminalFailure(
+  db: Database.Database,
+  attemptId: string,
+  error: unknown,
+  confirmedNoCharge = false,
+): GenerationAttempt {
+  return immediate(db, () => {
+    const attempt = getAttempt(db, attemptId);
+    if (confirmedNoCharge) release(db, attempt.reservationId, 'provider confirmed terminal failure without charge', { confirmedNoCharge: true });
+    const projectedError = confirmedNoCharge ? normalizeError(error) : needsReconcileError(attempt.itemKey);
+    const updated = transition(db, attemptId, 'submitted', 'failed', { error: projectedError });
+    projectJob(db, attempt.jobId, projectedError);
     return updated;
   });
 }
