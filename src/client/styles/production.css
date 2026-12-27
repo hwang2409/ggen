@@ -166,5 +166,6 @@
 /* cast compare strip: each approved reference at the shot's 9:16, small enough that a long cast stays a short list */
 .cast-refs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .cast-ref { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.cast-ref .thumb { width: 27px; height: 48px; flex: none; object-fit: cover; border-radius: var(--r-1); background: var(--ink-2); }
-.cast-ref .thumb.empty { border: 1px dashed var(--line-strong); background: transparent; }
+.cast-ref .ref-img { width: 27px; height: 48px; flex: none; object-fit: cover; border-radius: var(--r-1); background: var(--ink-2); }
+.cast-ref .ref-img.empty { border: 1px dashed var(--line-strong); background: transparent; }
+.cast-ref .st { white-space: normal; }

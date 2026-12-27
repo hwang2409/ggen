@@ -177,8 +177,8 @@ function CastReferenceRow({ name, reference, issue }: CastReference) {
   return (
     <li className="cast-ref">
       {reference
-        ? <img src={assetUrl(reference)} alt={`${name} reference v${reference.version}`} className="thumb" />
-        : <span className="thumb empty" aria-hidden="true" />}
+        ? <img src={assetUrl(reference)} alt={`${name} reference v${reference.version}`} className="ref-img" />
+        : <span className="ref-img empty" aria-hidden="true" />}
       <span className="flex flex-col min-w-0">
         <span className="text-13 text-fg ellip" title={name}>{name}</span>
         {reference && <span className="text-12 text-fg-3 num">v{reference.version} · {reference.provider === 'mock' ? 'mock' : 'paid'}</span>}
