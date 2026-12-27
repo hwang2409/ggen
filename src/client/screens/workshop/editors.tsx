@@ -1,0 +1,211 @@
+import type { ReactNode } from 'react';
+import type { BibleInput, ScriptInput, ShotListInput } from '../../data/schema';
+import { DocField } from '../../ui/DocField';
+import { CrossIcon } from '../../ui/icons';
+import { Chip, initials, Tag } from '../../ui/Tag';
+import { splitDialogue, subtitleMax, type Issues } from './validate';
+
+/** DOM id of the control for a validation path, so a failed save can focus it. */
+export const fieldId = (path: string) => `doc-${path.replace(/\./g, '-')}`;
+/** DOM id of a document section, for the rail's jump links. */
+export const sectionId = (key: string) => `sec-${key}`;
+
+type Props<T> = {
+  content: T;
+  /** The stored version, to mark edited blocks in the margin. */
+  saved: T;
+  /** Issues to show now (touched fields, or all after a save or approve attempt). */
+  issues: Issues;
+  onChange: (next: T) => void;
+  onTouch: (path: string) => void;
+  /** Title block label, e.g. "Episode 1 · 44 s target · from bible v3". */
+  label: string;
+};
+
+function useEditor<T>({ content, issues, onChange, onTouch }: Props<T>) {
+  const edit = (change: (draft: T) => void) => {
+    const next = structuredClone(content);
+    change(next);
+    onChange(next);
+  };
+  const field = (path: string, label: string, value: string, set: (draft: T, value: string) => void, more: Partial<Parameters<typeof DocField>[0]> = {}) => (
+    <DocField id={fieldId(path)} label={label} value={value} error={issues[path]} onBlur={() => onTouch(path)}
+      onValue={(v) => edit((draft) => set(draft, v))} {...more} />
+  );
+  return { field };
+}
+
+const lines = (items: string[]) => items.join('\n');
+const fromLines = (value: string) => value.split('\n');
+const counter = (value = '') => `${value.trim().length} / ${subtitleMax}`;
+const edited = (a: unknown, b: unknown) => (JSON.stringify(a) === JSON.stringify(b) ? null : <span className="proof">edited</span>);
+
+function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return <section id={sectionId(id)} className="doc-sec" aria-label={title}><h3 className="doc-label">{title}</h3>{children}</section>;
+}
+
+export function BibleDoc(props: Props<BibleInput>) {
+  const { content: bible, label } = props;
+  const { field } = useEditor(props);
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <span className="doc-label">{label}</span>
+        <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series bible</h2>
+      </div>
+      <Section id="premise" title="Premise">
+        {field('premise', 'Premise', bible.premise, (d, v) => { d.premise = v; }, { look: 'line', className: '[&_.dfield]:!m-0 [&_.dfield]:!w-full' })}
+        <div className="grid grid-cols-2 gap-6">
+          {field('genre', 'Genre', bible.genre, (d, v) => { d.genre = v; }, { caption: 'genre', look: 'small' })}
+          {field('tropes', 'Tropes (comma separated)', bible.tropes.join(', '), (d, v) => { d.tropes = v.split(/,\s*/); }, { showLabel: true, look: 'small' })}
+        </div>
+      </Section>
+      <Section id="characters" title={`Characters · ${bible.characters.length}`}>
+        {bible.characters.map((c, i) => (
+          <div key={c.slug} className="flex flex-col gap-1">
+            <div className="flex items-center gap-3"><Chip label={initials(c.name)} index={i} />{field(`characters.${i}.name`, `Character ${i + 1} name`, c.name, (d, v) => { d.characters[i].name = v; }, { look: 'heading', className: 'flex-1' })}</div>
+            <div className="pl-8 flex flex-col gap-1">
+              {field(`characters.${i}.role`, `${c.name} role`, c.role, (d, v) => { d.characters[i].role = v; }, { look: 'small' })}
+              {field(`characters.${i}.wardrobe`, `${c.name} wardrobe`, c.wardrobe, (d, v) => { d.characters[i].wardrobe = v; }, { showLabel: true, look: 'small' })}
+              {field(`characters.${i}.identityRules`, `${c.name} identity rules, one per line`, lines(c.identityRules), (d, v) => { d.characters[i].identityRules = fromLines(v); }, { showLabel: true, look: 'small' })}
+            </div>
+          </div>
+        ))}
+      </Section>
+      <Section id="locations" title={`Locations · ${bible.locations.length}`}>
+        {bible.locations.map((l, i) => (
+          <div key={l.slug} className="flex items-start gap-3">
+            <span className="mt-2.5"><Chip label={`L${i + 1}`} /></span>
+            <div className="flex-1 min-w-0">
+              {field(`locations.${i}.name`, `Location ${i + 1} name`, l.name, (d, v) => { d.locations[i].name = v; })}
+              {field(`locations.${i}.description`, `${l.name} description`, l.description, (d, v) => { d.locations[i].description = v; }, { look: 'small' })}
+            </div>
+          </div>
+        ))}
+      </Section>
+      <Section id="visual-rules" title="Visual rules · 9:16">
+        <div className="grid grid-cols-2 gap-6">
+          {field('visualRules.palette', 'Palette, one per line', lines(bible.visualRules.palette), (d, v) => { d.visualRules.palette = fromLines(v); }, { showLabel: true, look: 'small' })}
+          {field('visualRules.lensLighting', 'Lens and light, one per line', lines(bible.visualRules.lensLighting), (d, v) => { d.visualRules.lensLighting = fromLines(v); }, { showLabel: true, look: 'small' })}
+        </div>
+        {field('continuityNotes', 'Continuity notes, one per line', lines(bible.continuityNotes), (d, v) => { d.continuityNotes = fromLines(v); }, { showLabel: true, look: 'small' })}
+      </Section>
+      <Section id="promises" title="Promises to pay off">
+        {field('promises', 'Promises, one per line', lines(bible.promises), (d, v) => { d.promises = fromLines(v); }, { look: 'small' })}
+        {field('relationships', 'Relationships, one per line', lines(bible.relationships), (d, v) => { d.relationships = fromLines(v); }, { showLabel: true, look: 'small' })}
+      </Section>
+    </>
+  );
+}
+
+export function ScriptDoc(props: Props<ScriptInput>) {
+  const { content: script, saved, label } = props;
+  const { field } = useEditor(props);
+  const tagNote = (tag: string, fallback: string) => (/^(hook|cliffhanger)$/i.test(tag.trim()) ? fallback : tag);
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <span className="doc-label">{label}</span>
+        {field('title', 'Episode title', script.title, (d, v) => { d.title = v; }, { look: 'title' })}
+      </div>
+      <section id={sectionId('hook')} className="flex flex-col gap-4 scroll-mt-[96px]" aria-label="Hook">
+        <div className="flex items-center gap-3"><Tag kind="hook" /><span className="text-13 text-on-paper-2">{tagNote(script.hook.tag, 'first conflict in frame one')}</span></div>
+        <div className="doc-row">
+          <span className="n" aria-hidden="true">00</span>
+          {field('hook.text', 'Hook', script.hook.text, (d, v) => { d.hook.text = v; })}
+          {edited(script.hook, saved.hook)}
+        </div>
+      </section>
+      <Section id="beats" title="Beats">
+        {script.beats.map((beat, i) => {
+          const dialogue = beat.dialogue === undefined ? undefined : splitDialogue(beat.dialogue);
+          const n = String(i + 1).padStart(2, '0');
+          return (
+            <div key={i} className="doc-row">
+              <span className="n">{n}</span>
+              <div className="flex flex-col gap-1 min-w-0">
+                {field(`beats.${i}.visual`, `Beat ${n} action`, beat.visual, (d, v) => { d.beats[i].visual = v; })}
+                {dialogue && (
+                  <>
+                    {dialogue.speaker && <span className="speaker" aria-hidden="true">{dialogue.speaker}</span>}
+                    {field(`beats.${i}.dialogue`, `Beat ${n} line${dialogue.speaker ? `, ${dialogue.speaker}` : ''}`, dialogue.line,
+                      (d, v) => { d.beats[i].dialogue = dialogue.speaker ? `${dialogue.speaker}: ${v}` : v; }, { look: 'line' })}
+                  </>
+                )}
+                {beat.caption !== undefined && field(`beats.${i}.caption`, `Beat ${n} caption`, beat.caption, (d, v) => { d.beats[i].caption = v; }, { look: 'small', showLabel: true, aside: counter(beat.caption) })}
+              </div>
+              {edited(beat, saved.beats[i])}
+            </div>
+          );
+        })}
+      </Section>
+      <Section id="cliffhanger" title="Cliffhanger">
+        <div className="flex items-center gap-3"><Tag kind="cliffhanger" /><span className="text-13 text-on-paper-2">{tagNote(script.cliffhanger.tag, 'last frame, unresolved')}</span></div>
+        <div className="doc-row">
+          <span className="n" aria-hidden="true">{String(script.beats.length + 1).padStart(2, '0')}</span>
+          {field('cliffhanger.text', 'Cliffhanger', script.cliffhanger.text, (d, v) => { d.cliffhanger.text = v; })}
+          {edited(script.cliffhanger, saved.cliffhanger)}
+        </div>
+      </Section>
+    </>
+  );
+}
+
+export function ShotListDoc(props: Props<ShotListInput> & { cast: { slug: string; name: string }[]; locations: { slug: string; name: string }[] }) {
+  const { content, saved, label, cast, locations } = props;
+  const { field } = useEditor(props);
+  const total = content.shots.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <span className="doc-label">{label}</span>
+        <h2 className="serif text-32 font-normal tracking-[-0.01em]">Shot list</h2>
+        <span className="text-13 text-on-paper-2 num">{content.shots.length} shots · {total.toFixed(1)} s · clips are 2–5 s</span>
+      </div>
+      <Section id="shots" title="Shots, in timeline order">
+        {content.shots.map((shot, i) => {
+          const n = String(shot.ordinal).padStart(2, '0');
+          const location = locations.findIndex((l) => l.slug === shot.locationSlug);
+          return (
+            <div key={i} className="doc-row" aria-label={`Shot ${n}`} role="group">
+              <span className="n">{n}</span>
+              <div className="flex flex-col gap-1 min-w-0">
+                <div className="flex items-center gap-3 flex-wrap text-12 text-on-paper-2">
+                  <label className="inline-flex items-center gap-1.5">
+                    <span className="sr-only">Shot {n} duration in seconds</span>
+                    <input id={fieldId(`shots.${i}.durationSeconds`)} type="number" min={2} max={5} step={0.5} value={shot.durationSeconds}
+                      aria-invalid={Boolean(props.issues[`shots.${i}.durationSeconds`])} aria-describedby={props.issues[`shots.${i}.durationSeconds`] ? `${fieldId(`shots.${i}.durationSeconds`)}-error` : undefined}
+                      onBlur={() => props.onTouch(`shots.${i}.durationSeconds`)}
+                      onChange={(e) => { const next = structuredClone(content); next.shots[i].durationSeconds = e.target.valueAsNumber; props.onChange(next); }}
+                      className="dfield small num !w-16 !m-0 !min-h-8 !py-1 text-center bg-paper-2" />
+                    s
+                  </label>
+                  <span>{shot.framing}</span>
+                  {location >= 0 && <span className="inline-flex items-center gap-1.5"><Chip label={`L${location + 1}`} />{locations[location].name}</span>}
+                  <span className="inline-flex gap-1 ml-auto">
+                    {shot.castSlugs.map((slug) => {
+                      const c = cast.findIndex((x) => x.slug === slug);
+                      return <Chip key={slug} label={c >= 0 ? initials(cast[c].name) : slug} index={c >= 0 ? c : undefined} title={cast[c]?.name} />;
+                    })}
+                  </span>
+                </div>
+                {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
+                {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { d.shots[i].action = v; })}
+                {field(`shots.${i}.subtitle`, `Shot ${n} subtitle`, shot.subtitle ?? '', (d, v) => { d.shots[i].subtitle = v || undefined; }, { look: 'small', caption: 'subtitle', aside: counter(shot.subtitle) })}
+                {field(`shots.${i}.continuityNotes`, `Shot ${n} continuity`, shot.continuityNotes, (d, v) => { d.shots[i].continuityNotes = v; }, { look: 'small', caption: 'continuity' })}
+                <details className="prompts" open={Boolean(props.issues[`shots.${i}.imagePrompt`] || props.issues[`shots.${i}.motionPrompt`]) || undefined}>
+                  <summary>Image and motion prompts</summary>
+                  <div className="grid grid-cols-2 gap-4 pt-2">
+                    {field(`shots.${i}.imagePrompt`, `Shot ${n} image prompt`, shot.imagePrompt, (d, v) => { d.shots[i].imagePrompt = v; }, { look: 'mono', caption: 'image prompt' })}
+                    {field(`shots.${i}.motionPrompt`, `Shot ${n} motion prompt`, shot.motionPrompt, (d, v) => { d.shots[i].motionPrompt = v; }, { look: 'mono', caption: 'motion prompt' })}
+                  </div>
+                </details>
+              </div>
+              {edited(shot, saved.shots[i])}
+            </div>
+          );
+        })}
+      </Section>
+    </>
+  );
+}

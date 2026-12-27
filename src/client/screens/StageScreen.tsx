@@ -1,16 +1,23 @@
-import type { Project } from '../data/fixtures';
+import type { Project, SpendSummary } from '../data/fixtures';
+import { createFixtureWorkshop, workshopOptionsFromUrl, type WorkshopApi } from '../data/workshop';
 import { stages, type StageKey } from '../route';
 import { Frame } from '../ui/Frame';
+import { CastScreen } from './CastScreen';
+import { WorkshopScreen } from './WorkshopScreen';
 
-const placeholders: Record<StageKey, { title: string; outline: string[]; body: string }> = {
-  story: { title: 'Story workshop', outline: ['bible', 'episode', 'shots'], body: 'The bible, episode script, and shot list will be edited here, in that order.' },
-  cast: { title: 'Cast & look', outline: ['characters', 'look'], body: 'Character references and the look strip will be approved here.' },
+// shortcut: one in-memory story store per page load until phase 2 points this at the /api routes.
+let workshop: WorkshopApi | undefined;
+const workshopApi = () => (workshop ??= createFixtureWorkshop(workshopOptionsFromUrl()));
+
+const placeholders: Record<Exclude<StageKey, 'story' | 'cast'>, { title: string; outline: string[]; body: string }> = {
   board: { title: 'Production board', outline: ['shots', 'clips', 'assembly'], body: 'Shot cards appear here once the shot list is approved.' },
   review: { title: 'Episode review', outline: ['episode', 'subtitles'], body: 'The assembled 9:16 episode will play here.' },
 };
 
 /** Placeholder body for screens 2–5: the stage rail plus one sentence on what the screen will hold. */
-export function StageScreen({ project, stage }: { project: Project; stage: StageKey }) {
+export function StageScreen({ project, stage, spend }: { project: Project; stage: StageKey; spend: SpendSummary }) {
+  if (stage === 'story') return <WorkshopScreen key={project.id} project={project} spend={spend} api={workshopApi()} />;
+  if (stage === 'cast') return <CastScreen key={project.id} project={project} spend={spend} api={workshopApi()} />;
   const { title, outline, body } = placeholders[stage];
   const label = stages.find((s) => s.key === stage)!.label;
   return (
