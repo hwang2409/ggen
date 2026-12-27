@@ -72,15 +72,16 @@ describe('production board', () => {
     expect(card('08')).toHaveAccessibleName(/clip failed, \$0.50 held/);
   });
 
-  it('locks paid actions at the planned $22 while mock previews and assembly stay available', async () => {
+  it('locks paid actions at the planned $22 with the server’s reason while assembly stays available', async () => {
     open('/projects/ninety-days/board?fixture=stop&production=partial&shot=shot-09');
     const stop = (await screen.findByText(/Planned spend reached/, { selector: '.what' })).closest<HTMLElement>('[role="status"]')!;
     expect(stop).toHaveTextContent('Planned spend reached: $22.00 of $22. Paid generation is off.');
     expect(screen.getByRole('button', { name: /Retry 1 failed clip/ })).toBeDisabled();
     expect(within(inspector()).getByRole('button', { name: /Retry clip/ })).toBeDisabled();
-    expect(within(inspector()).getByRole('button', { name: /Mock preview/ })).toBeEnabled();
-    expect(within(stop).getByRole('button', { name: /Mock-preview 1 clip/ })).toBeEnabled();
-    expect(screen.getByRole('button', { name: /Assemble with 1 mock preview/ })).toBeEnabled();
+    // the estimate's blockedReason is the lock reason the inspector shows
+    expect(await within(inspector()).findByText('Planned spend would pass $22.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /[Mm]ock[- ]preview/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Assemble/ })).toBeEnabled();
   });
 
   it('counts reservations toward the stop: settled alone under the cap still locks', async () => {
@@ -124,10 +125,33 @@ describe('production board', () => {
     expect(within(inspector()).getByRole('button', { name: 'Use clip v3' })).toBeInTheDocument();
   });
 
-  it('starts an assembly with gaps and shows it as a running job', async () => {
+  it('names the shots without a clip when assembly is refused, with one recovery action', async () => {
     open('/projects/ninety-days/board?production=partial');
-    fireEvent.click(await screen.findByRole('button', { name: /Assemble 9 of 10/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Assemble/ }));
+    const alert = await screen.findByText(/Assembly needs a clip for every shot/);
+    expect(alert).toHaveTextContent('Assembly needs a clip for every shot. Shot 09 has none.');
+    expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open shot 09' }));
+    expect(await screen.findByRole('heading', { name: 'Shot 09' })).toBeInTheDocument();
+  });
+
+  it('assembles once every shot has a clip, and a second click joins the running job', async () => {
+    open('/projects/ninety-days/board?production=episode');
+    const assemble = await screen.findByRole('button', { name: /^Assemble/ });
+    fireEvent.click(assemble);
     expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Assembling episode · ffmpeg · $0');
+    expect(screen.getAllByRole('region', { name: 'Running job' })).toHaveLength(1);
+  });
+
+  it('saves an unsaved prompt when the inspector closes', async () => {
+    const view = open('/projects/ninety-days/board?shot=shot-07');
+    const motion = await screen.findByLabelText('Motion prompt');
+    fireEvent.change(motion, { target: { value: 'static, no push-in' } });
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+    fireEvent.click(card('07'));
+    expect(await screen.findByLabelText('Motion prompt')).toHaveValue('static, no push-in');
+    view.unmount();
   });
 
   it('closes the inspector with Esc and steps shots with arrow keys', async () => {

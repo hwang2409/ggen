@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import type { Project, ProviderMode } from '../../../shared';
+import type { Asset, Project, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { ApiError, estimateUsdMicros, isActive, type Estimate, type GenerateRequest, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath } from '../../route';
@@ -63,11 +63,19 @@ export function BoardScreen({ project, api, onSpend }: Props) {
     );
   }
   // every start asks the spend module for its estimate first, as the generate route expects; one request per shot or one `missing` batch
+  // a failure after some requests started reports what did start; nothing is retried behind the user's back
   const start = (requests: GenerateRequest[]) => run(async () => {
+    let started = 0;
     for (const request of requests) {
-      const estimate = await api.estimate(request);
-      if (estimate.blockedReason) throw new Error(`${estimate.blockedReason} Nothing was reserved.`);
-      await api.generate(request);
+      try {
+        const estimate = await api.estimate(request);
+        if (estimate.blockedReason) throw new Error(`${estimate.blockedReason} Nothing was reserved.`);
+        await api.generate(request);
+        started += 1;
+      } catch (error) {
+        if (started === 0) throw error;
+        throw new Error(`Started ${started} of ${requests.length}. The rest did not start: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   });
   return <Board project={project} data={load.data} api={api} selected={selected} onSelect={setSelected} onClose={close} busy={busy} run={run} start={start} actionError={actionError} />;
@@ -167,7 +175,7 @@ function Board({ project, data, api, selected, onSelect, onClose, busy, run, sta
   const actions = (view: ShotView) => ({
     generate: (type: 'keyframes' | 'clips') => start([{ kind: type === 'clips' ? 'clip' : 'keyframe', target: { scope: 'shot', shotId: view.shot.id } }]),
     estimate: (type: 'keyframes' | 'clips') => api.estimate({ kind: type === 'clips' ? 'clip' : 'keyframe', target: { scope: 'shot', shotId: view.shot.id } }),
-    useVersion: (asset: { id: string }) => run(() => api.useVersion(view.shot.id, asset.id)),
+    useVersion: (asset: Asset) => run(() => api.useVersion(view.shot.id, asset.kind === 'clip' ? 'clip' : 'keyframe', asset.id)),
     update: (edit: Parameters<ProductionApi['updateShot']>[1]) => run(() => api.updateShot(view.shot.id, edit)),
   });
 

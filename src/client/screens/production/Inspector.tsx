@@ -110,10 +110,10 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, on
           {(control) => <EditOnBlur key={shot.id} {...control} className="input serif text-16" maxLength={84} value={shot.content.subtitle ?? ''} onDraft={(draft) => setSubtitleLength(draft.length)} onSave={(subtitle) => actions.update({ subtitle })} />}
         </Field>
         <Field label="Image prompt">
-          {(control) => <EditOnBlur {...control} multiline className="input font-mono text-12" value={shot.content.imagePrompt} onSave={(imagePrompt) => actions.update({ imagePrompt })} />}
+          {(control) => <EditOnBlur key={shot.id} {...control} multiline className="input font-mono text-12" value={shot.content.imagePrompt} onSave={(imagePrompt) => actions.update({ imagePrompt })} />}
         </Field>
         <Field label="Motion prompt">
-          {(control) => <EditOnBlur {...control} multiline className="input font-mono text-12" value={shot.content.motionPrompt} onSave={(motionPrompt) => actions.update({ motionPrompt })} />}
+          {(control) => <EditOnBlur key={shot.id} {...control} multiline className="input font-mono text-12" value={shot.content.motionPrompt} onSave={(motionPrompt) => actions.update({ motionPrompt })} />}
         </Field>
 
         <section aria-label="History" className="flex flex-col">
@@ -165,12 +165,30 @@ function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view
 
 type EditProps = { id: string; 'aria-invalid': boolean; 'aria-describedby'?: string; className: string; value: string; maxLength?: number; multiline?: boolean; onDraft?: (value: string) => void; onSave: (value: string) => void };
 
-/** Local draft; saves on blur when changed. The next generation reads the saved prompt. */
+/**
+ * Local draft; saves on blur when changed (one write). An unsaved draft is guarded: closing the inspector or leaving
+ * the screen saves it, and reloading or closing the tab asks first.
+ */
 function EditOnBlur({ value, onSave, onDraft, multiline = false, ...rest }: EditProps) {
   const [draft, setDraft] = useState(value);
   const [from, setFrom] = useState(value);
   if (from !== value) { setFrom(value); setDraft(value); } // another shot, or a save landed
-  const common = { ...rest, value: draft, onBlur: () => { if (draft !== value) onSave(draft); } };
+  const saved = useRef<string | null>(null); // the draft already sent, so a blur and an unmount never write it twice
+  const pending = useRef({ draft, value, onSave });
+  pending.current = { draft, value, onSave };
+  const dirty = draft !== value;
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+  // unmount (Esc, another shot, route change) does not blur the field, so save the draft here
+  useEffect(() => () => {
+    const { draft: last, onSave: save } = pending.current;
+    if (last !== saved.current && last !== pending.current.value) save(last);
+  }, []);
+  const common = { ...rest, value: draft, onBlur: () => { if (draft !== value && draft !== saved.current) { saved.current = draft; onSave(draft); } } };
   const change = (next: string) => { setDraft(next); onDraft?.(next); };
   return multiline
     ? <textarea {...common} rows={4} onChange={(event) => change(event.target.value)} />

@@ -1,6 +1,7 @@
 /* production board, shot inspector, job row, and episode review. values come from tokens.css; shared primitives stay in components.css */
 @layer components {
 .i.fill { fill: currentColor; stroke: none; }
+.btn.sm.icon::after { inset: -6px; } /* 32 px square control, 44 px hit area */
 
 /* ---------- board layout: 4 columns closed, 3 with the docked inspector at 1440; 2 at 900 with an overlay sheet ---------- */
 .board-layout { flex: 1; min-height: 0; display: flex; }

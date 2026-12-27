@@ -113,7 +113,8 @@ export type ProductionApi = {
    * Returns the running assemble job when one exists. Throws ApiError 409 when a shot has no approved clip.
    */
   assemble(): Promise<Job>;
-  useVersion(shotId: string, assetId: string): Promise<void>;
+  /** `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId}`: one write; the server marks what goes stale. */
+  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string): Promise<Shot>;
   updateShot(shotId: string, edit: ShotEdit): Promise<void>;
   cancelQueued(jobId: string): Promise<void>;
 };
@@ -246,10 +247,11 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
       mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', width: 720, height: 1280,
       durationSeconds: kind === 'clip' ? shot.durationSeconds : null,
       prompt: kind === 'clip' ? shot.content.motionPrompt : shot.content.imagePrompt, seed: kind === 'keyframe' ? 99_120 + version * 319_707 : null,
-      costUsdMicros: estimateUsdMicros(kind === 'clip' ? 'clips' : 'keyframes', shot, assetProvider), metadata: null, createdAt: iso(at),
+      costUsdMicros: estimateUsdMicros(kind === 'clip' ? 'clips' : 'keyframes', shot, assetProvider), metadata: null, staleAt: null, createdAt: iso(at),
     };
     assets.push(asset);
     assetUrls.set(asset.id, art[shot.ordinal - 1]);
+    if (kind === 'clip') markCutStale(at);
     if (asset.costUsdMicros > 0) entries.push({ id: id('se'), jobId: null, state: 'settled', model, operation: kind, usdMicros: asset.costUsdMicros });
     if (kind === 'keyframe') shot.approvedKeyframeAssetId = asset.id;
     else shot.approvedClipAssetId = asset.id;
@@ -385,12 +387,17 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
     }).join('\n');
   }
 
+  // stands in for the server's stale marking: a changed approved clip makes the assembled cut stale
+  function markCutStale(at: number) {
+    for (const a of assets) if ((a.kind === 'episode' || a.kind === 'subtitle') && a.staleAt === null) a.staleAt = iso(at);
+  }
+
   function addEpisode(at = now()) {
     const version = assets.filter((a) => a.kind === 'episode').length + 1;
     const seconds = shots.filter((s) => s.approvedClipAssetId).reduce((sum, s) => sum + s.durationSeconds, 0);
     const output = (kind: 'episode' | 'subtitle', mime: string, url: string) => {
       const asset: Asset = { id: id(kind), projectId, characterId: null, shotId: null, kind, version, provider: 'mock', model: models.assemble, sourceUrl: null, mime,
-        width: kind === 'episode' ? 720 : null, height: kind === 'episode' ? 1280 : null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0, metadata: null, createdAt: iso(at) };
+        width: kind === 'episode' ? 720 : null, height: kind === 'episode' ? 1280 : null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0, metadata: null, staleAt: null, createdAt: iso(at) };
       assets.push(asset);
       assetUrls.set(asset.id, url);
     };
@@ -461,12 +468,13 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
       const after = Math.max(now(), ...jobs.filter((j) => j.status === 'running').map((j) => j.startedAtMs + j.items.length * j.timing.generateMs + j.timing.downloadMs));
       return strip(startJob('assemble', [], 'mock', { generateMs: 3 * sec, downloadMs: 0 }, after));
     },
-    async useVersion(shotId, assetId) {
+    async useVersion(shotId, kind, assetId) {
       const shot = findShot(shotId);
-      const asset = assets.find((a) => a.id === assetId && a.shotId === shotId);
-      if (!asset) throw new Error(`No version ${assetId} for ${shotId}`);
-      if (asset.kind === 'keyframe') shot.approvedKeyframeAssetId = asset.id;
-      else shot.approvedClipAssetId = asset.id;
+      const asset = assets.find((a) => a.id === assetId && a.shotId === shotId && a.kind === kind);
+      if (!asset) throw new ApiError(400, 'asset does not belong to shot');
+      if (kind === 'keyframe') shot.approvedKeyframeAssetId = asset.id;
+      else { shot.approvedClipAssetId = asset.id; markCutStale(now()); }
+      return structuredClone(shot);
     },
     async updateShot(shotId, edit) {
       Object.assign(findShot(shotId).content, edit);

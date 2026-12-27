@@ -70,7 +70,7 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
   const starts = cut.reduce<number[]>((acc, v, i) => [...acc, i === 0 ? 0 : acc[i - 1] + cut[i - 1].shot.durationSeconds], []);
   const total = cut.reduce((sum, v) => sum + v.shot.durationSeconds, 0);
   const subtitles = newest(data.assets, 'subtitle');
-  const stale = cut.some((v) => v.clip && v.clip.createdAt > episode.createdAt);
+  const stale = episode.staleAt !== null; // the server marks the cut stale when an approved clip changes
 
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -152,7 +152,7 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} onClick={toggle} />
         </div>
         <div className="player-controls">
-          <Button size="sm" className="w-8 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
+          <Button size="sm" className="icon w-8 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
           <span className="num text-13"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(total)}</span></span>
           {subtitles && <a className="btn text sm ml-auto" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
           <span className={`text-12 text-fg-3 inline-flex items-center gap-1.5${subtitles ? '' : ' ml-auto'}`}><SpeakerIcon />no audio</span>
