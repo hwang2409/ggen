@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId } from '../support/ninetyDays';
 import { episodeId, shotId, type ProductionVariant, type SpendVariant } from '../support/ninetyDaysProduction';
+import { rulerTicks } from '../../src/client/screens/production/ReviewScreen';
 
 // The board and review read the fake /api server (tests/support/fakeApi.ts), which estimates, reserves, and enqueues
 // generation like the real routes; tests move its jobs with `startJobs`, `failItem`, and `finishJobs`. The sample
@@ -382,11 +383,30 @@ describe('episode review', () => {
     expect(provenance.querySelector('details')).toHaveAttribute('open');
   });
 
-  it('opens a shot’s inspector from its time segment', async () => {
+  it('seeks the player from a time segment and opens that shot from the labeled action', async () => {
     await open(review, 'episode');
-    fireEvent.click(await screen.findByRole('button', { name: /^Shot 07, 0:26.0 to 0:31.0/ }));
+    const video = await screen.findByLabelText('Ninety Days a Wife, episode 1') as HTMLVideoElement;
+    const segment = screen.getByRole('button', { name: /^Shot 07, 0:26.0 to 0:31.0/ });
+    fireEvent.click(segment, { detail: 1, clientX: 9999 }); // a pointer click seeks to the shot's exact start, wherever it lands
+    // a click on the timeline moves the playhead; it does not leave the review
+    expect(window.location.pathname).toBe(review);
+    expect(video.currentTime).toBe(26);
+    expect(segment).toHaveAttribute('aria-current', 'true');
+    const strip = screen.getByRole('region', { name: 'Shot strip' });
+    expect(within(strip).getByText('Shot 07')).toBeInTheDocument();
+    expect(strip).toHaveTextContent('Shot 07 · 7 of 10 · 0:26 to 0:31');
+    fireEvent.click(within(strip).getByRole('link', { name: 'Open shot 07 in production' }));
     expect(window.location.pathname + window.location.search).toBe(`${board}?shot=${shotId(7)}`);
     expect(await screen.findByRole('heading', { name: 'Shot 07' }, poll)).toBeInTheDocument();
+  });
+
+  it('labels each time on the ruler once in a 45 s cut', async () => {
+    await open(review, 'episode', 'normal', (api) => { api.shots[0] = { ...api.shots[0], durationSeconds: 5 }; });
+    const strip = await screen.findByRole('region', { name: 'Shot strip' });
+    const labels = [...strip.querySelectorAll('.ruler span')].map((span) => span.textContent);
+    expect(labels.at(-1)).toBe('0:45');
+    expect(labels.filter((label) => label === '0:45')).toHaveLength(1);
+    expect(new Set(labels).size).toBe(labels.length);
   });
 
   it('shows provenance and cost per shot', async () => {
@@ -413,4 +433,16 @@ describe('episode review', () => {
     expect(screen.getByText(/5 of 10 shots have a clip/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Open production/ })).toHaveAttribute('href', board);
   });
+});
+
+describe('ruler ticks', () => {
+  // the drawn width of a 30, 45, or 60 s track at 1440, 900, and 390 px (the 390 strip keeps its 44 px-per-shot minimum)
+  it.each([30, 45, 60].flatMap((total) => [1376, 852, 495].map((width) => ({ total, pxPerSecond: width / total }))))(
+    '$total s at $pxPerSecond px/s: labels never crowd each other or the end label', ({ total, pxPerSecond }) => {
+      const ticks = rulerTicks(total, pxPerSecond);
+      expect(ticks[0]).toBe(0);
+      expect(ticks).not.toContain(total);
+      ticks.slice(1).forEach((t, i) => expect((t - ticks[i]) * pxPerSecond).toBeGreaterThanOrEqual(48));
+      expect((total - ticks.at(-1)!) * pxPerSecond).toBeGreaterThanOrEqual(64);
+    });
 });
