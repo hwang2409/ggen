@@ -38,8 +38,8 @@ describe('generation routes', () => {
       expect(estimate.status).toBe(200);
       expect(await estimate.json()).toMatchObject({kind:'bible',provider:'mock',calls:1,maxReservationUsdMicros:0,wouldExceedCap:false});
       const blocked=await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'script',target:{scope:'project'}})});
-      expect(blocked.status).toBe(409);
-      expect(await blocked.json()).toMatchObject({error:'blocked',blockedReason:'an approved bible is required'});
+      expect(blocked.status).toBe(200);
+      expect(await blocked.json()).toMatchObject({kind:'script',blockedReason:'an approved bible is required'});
       expect((await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'clip',target:{scope:'project'}})})).status).toBe(400);
     } finally { await app.close(); }
   });

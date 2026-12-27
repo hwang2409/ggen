@@ -43,5 +43,5 @@ export type EstimateResponse = z.infer<typeof EstimateResponse>;
 export const GenerateResponse = z.object({ jobId: z.string().min(1), estimate: EstimateResponse }).strict();
 export type GenerateResponse = z.infer<typeof GenerateResponse>;
 
-export const GenerationBlockedResponse = z.object({ error: z.string(), blockedReason: z.string() }).strict();
+export const GenerationBlockedResponse = z.object({ error: z.enum(['blocked', 'cap_exceeded']), blockedReason: z.string() }).strict();
 export type GenerationBlockedResponse = z.infer<typeof GenerationBlockedResponse>;

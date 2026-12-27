@@ -3,15 +3,15 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  AssetQuery, CreateDocument, DocumentKind, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  AssetQuery, CreateDocument, DocumentKind, EstimateResponse, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
 } from '../../shared/schema';
 import {
   createAssetRepository, createCharacterRepository, createDocumentRepository,
   createProjectRepository, createShotRepository,
 } from '../db/repositories';
-import { createStageRegistry } from '../generation/stages.js';
+import type { GenerationRuntime } from '../generation/stages.js';
+import { createJob } from '../jobs/index.js';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
-import { MockProvider } from '../providers/mock/index.js';
 import { getSpendSummary } from '../spend/index.js';
 
 type HttpError = Error & { status?:number; issues?:unknown };
@@ -25,35 +25,40 @@ const parse = <T>(value:unknown, schema:ZodType<T>):T => {
 };
 const notFound=(response:Response) => response.status(404).json({error:'not found'});
 
-export function apiRouter(db:Database.Database) {
+export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const router=Router();
   const projects=createProjectRepository(db);
   const documents=createDocumentRepository(db);
   const characters=createCharacterRepository(db);
   const shots=createShotRepository(db);
   const assets=createAssetRepository(db);
-  const stages = createStageRegistry();
-  const providers = { mock: new MockProvider() } as const;
-
   const estimate = (projectId: string, input: ReturnType<typeof GenerateRequest.parse>) => {
     const project = projects.get(projectId);
-    if (!project) return { error: 'not found' } as const;
-    const stage = stages.get(input.kind);
-    if (!stage) return { error: 'blocked', blockedReason: 'generation stage not available' } as const;
-    const provider = providers[project.providerMode as keyof typeof providers];
-    if (!provider) return { error: 'blocked', blockedReason: `${project.providerMode} provider not available` } as const;
-    const blockedReason = stage.prerequisites(db, project, input.target);
-    const pricing = stage.estimate(db, project, input.target, provider);
+    if (!project) return null;
+    const stage = generation.stages.get(input.kind);
+    const provider = generation.providers[project.providerMode];
+    const blockedReason = !stage
+      ? 'generation stage not available'
+      : !provider
+        ? `${project.providerMode} provider not available`
+        : stage.prerequisites(db, project, input.target);
+    const requests = stage && provider && !blockedReason ? stage.buildRequests(db, project, input.target) : [];
+    const prices = requests.map(({request: generationRequest}) => provider!.estimate(generationRequest));
+    const perCallUsdMicros = prices.map(({usdMicros}) => usdMicros);
     const spend = getSpendSummary(db);
-    const maxReservationUsdMicros = pricing.perCallUsdMicros.reduce((sum, value) => sum + value, 0);
-    return {
-      kind: input.kind, provider: project.providerMode, model: pricing.model, calls: pricing.perCallUsdMicros.length,
-      perCallUsdMicros: pricing.perCallUsdMicros, maxReservationUsdMicros,
+    const maxReservationUsdMicros = perCallUsdMicros.reduce((sum, value) => sum + value, 0);
+    return EstimateResponse.parse({
+      kind: input.kind,
+      provider: project.providerMode,
+      model: prices[0]?.model ?? provider?.name ?? project.providerMode,
+      calls: requests.length,
+      perCallUsdMicros,
+      maxReservationUsdMicros,
       spend: { settledUsdMicros: spend.settledUsdMicros, reservedUsdMicros: spend.reservedUsdMicros,
         availableToPlannedUsdMicros: spend.availableToPlannedUsdMicros, availableToHardUsdMicros: spend.availableToHardUsdMicros },
       wouldExceedCap: maxReservationUsdMicros > Math.min(spend.availableToPlannedUsdMicros, spend.availableToHardUsdMicros),
       ...(blockedReason ? { blockedReason } : {}),
-    };
+    });
   };
 
   router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
@@ -114,18 +119,22 @@ export function apiRouter(db:Database.Database) {
   router.post('/projects/:id/estimate',(request,response) => {
     const input = parse(request.body, GenerateRequest);
     const result = estimate(request.params.id, input);
-    if (result.error === 'not found') return notFound(response);
-    if ('blockedReason' in result && result.blockedReason) return response.status(409).json({ error: 'blocked', blockedReason: result.blockedReason });
-    return response.json(result);
+    return result ? response.json(result) : notFound(response);
   });
   router.post('/projects/:id/generate',(request,response) => {
     const input = parse(request.body, GenerateRequest);
     const result = estimate(request.params.id, input);
-    if (result.error === 'not found') return notFound(response);
-    if ('blockedReason' in result && result.blockedReason) return response.status(409).json({ error: 'blocked', blockedReason: result.blockedReason });
-    if (!('wouldExceedCap' in result)) return response.status(409).json({ error: 'blocked', blockedReason: 'generation is not available' });
+    if (!result) return notFound(response);
+    if (result.blockedReason) return response.status(409).json({ error: 'blocked', blockedReason: result.blockedReason });
     if (result.wouldExceedCap) return response.status(409).json({ error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
-    return response.status(501).json({ error: 'not_implemented', blockedReason: 'generation jobs are not registered yet' });
+    const job = createJob(db, {
+      type: `generate:${input.kind}`,
+      projectId: request.params.id,
+      provider: result.provider,
+      input,
+      progressTotal: result.calls,
+    });
+    return response.status(202).json({ jobId: job.id, estimate: result });
   });
   router.use((error:HttpError,_request:Request,response:Response,next:NextFunction) => {
     void next;
