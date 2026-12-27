@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { createApp, checkMediaTools, configureFalKey } from '../src/server/index';
+import { createApp, checkFalConfiguration, checkMediaTools, configureFalKey } from '../src/server/index';
 
 const originalKey = process.env.FAL_KEY;
 const originalAiKey = process.env.FAL_AI_KEY;
@@ -42,5 +42,17 @@ describe('bootstrap server', () => {
 
   it('names ffprobe when ffmpeg exists but ffprobe is missing', () => {
     expect(() => checkMediaTools({ ffmpeg: 'true', ffprobe: 'not-a-real-ffprobe' })).toThrow('missing ffprobe');
+  });
+
+  it('allows mock mode without a fal key', () => {
+    delete process.env.FAL_KEY;
+    delete process.env.FAL_AI_KEY;
+    expect(() => checkFalConfiguration('mock')).not.toThrow();
+  });
+
+  it('fails paid mode without a fal key and explains the fix', () => {
+    delete process.env.FAL_KEY;
+    delete process.env.FAL_AI_KEY;
+    expect(() => checkFalConfiguration('fal')).toThrow('missing FAL_KEY for paid mode');
   });
 });

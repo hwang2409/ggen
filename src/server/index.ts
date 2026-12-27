@@ -23,6 +23,12 @@ export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe
   }
 }
 
+export function checkFalConfiguration(mode = process.env.GENERATION_PROVIDER ?? 'mock'): void {
+  if ((mode === 'fal' || mode === 'paid') && !process.env.FAL_KEY && !process.env.FAL_AI_KEY) {
+    throw new Error('missing FAL_KEY for paid mode; set FAL_AI_KEY in .env or use mock mode');
+  }
+}
+
 type ByteRange = { start:number; end:number };
 function parseRange(value:string,size:number):ByteRange|undefined {
   const match=/^bytes=(\d*)-(\d*)$/.exec(value);
@@ -82,6 +88,7 @@ const port = Number(process.env.PORT || 5173);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   checkMediaTools();
+  checkFalConfiguration();
   const start = async () => {
     const app = createApp();
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
