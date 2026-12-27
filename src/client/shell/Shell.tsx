@@ -1,0 +1,46 @@
+import type { ReactNode } from 'react';
+import type { Project, SpendSummary } from '../data/fixtures';
+import { Link, stagePath, stages, type StageKey } from '../route';
+import { ModeBadge } from '../ui/ModeBadge';
+import { SpendMeter } from '../ui/SpendMeter';
+
+type Props = {
+  spend: SpendSummary;
+  /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. */
+  project?: { project: Project; stage: StageKey };
+  children: ReactNode;
+};
+
+/** Top bar on every screen: product mark, project crumb and stages when inside a project, persistent spend meter. */
+export function Shell({ spend, project, children }: Props) {
+  return (
+    <div className="app">
+      <header className="topbar">
+        <Link href="/" className="brand" aria-label="microdrama studio, all projects">
+          <span className="brand-mark" aria-hidden="true" />
+          <span className="brand-word" aria-hidden="true">microdrama<span>studio</span></span>
+        </Link>
+        {project && (
+          <>
+            <div className="crumb">
+              <span className="t ellip">{project.project.title}</span>
+              <span className="s num">{project.project.targetSeconds} s target</span>
+            </div>
+            <nav className="stages" aria-label="Stages">
+              {stages.map((stage, index) => (
+                <Link key={stage.key} className="stage" href={stagePath(project.project.id, stage.key)} aria-current={stage.key === project.stage ? 'page' : undefined}>
+                  <span className="n" aria-hidden="true">{index + 1}</span><span className="label">{stage.label}</span>
+                </Link>
+              ))}
+            </nav>
+          </>
+        )}
+        <div className="right">
+          {project && <ModeBadge mode={project.project.providerMode} />}
+          <SpendMeter spend={spend} />
+        </div>
+      </header>
+      {children}
+    </div>
+  );
+}
