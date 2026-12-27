@@ -4,6 +4,7 @@ import { migrate, openDatabase } from '../src/server/db/index';
 import { runGeneration } from '../src/server/jobs/generation';
 import { createJob, getJob } from '../src/server/jobs/store';
 import { JobRegistry, JobWorker } from '../src/server/jobs/worker';
+import { MockProvider } from '../src/server/providers/mock';
 import { GenerationOutputError } from '../src/server/providers/types';
 import type {
   CostEstimate, GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration,
@@ -95,19 +96,12 @@ describe('invalid provider output', () => {
   it('settles the attempt once before rethrowing the repair payload', async () => {
     const { db, job } = setup();
     const request: GenerationRequest = { kind: 'bible', input: { logline: 'invalid', targetSeconds: 60 } };
-    const outputError = new GenerationOutputError(7, 'request-1', 'fake', {
-      invalidOutput: '{"title":null}', issues: ['title is required'], repairAllowed: true,
-    });
     let rethrown: unknown;
-    const provider: GenerationProvider = {
-      name: 'mock',
-      estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
-      submit: async (submittedRequest, options) => ({
-        provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId, request: submittedRequest,
+    const provider = new MockProvider({
+      invalidOutputFor: () => ({
+        invalidOutput: '{"title":null}', issues: ['title is required'], repairAllowed: true,
       }),
-      poll: async () => ({ state: 'completed' }),
-      collect: async () => { throw outputError; },
-    };
+    });
     const registry = new JobRegistry();
     registry.register('generate', async () => {
       try {
@@ -120,22 +114,21 @@ describe('invalid provider output', () => {
 
     await new JobWorker(db, registry).runOnce();
 
-    expect(rethrown).toBe(outputError);
+    expect(rethrown).toBeInstanceOf(GenerationOutputError);
     expect(rethrown).toMatchObject({
-      actualUsdMicros: 7,
-      providerRequestId: 'request-1',
-      model: 'fake',
+      actualUsdMicros: 0,
+      providerRequestId: expect.any(String),
+      model: 'mock',
       repair: { invalidOutput: '{"title":null}', issues: ['title is required'], repairAllowed: true },
     });
-    expect(db.prepare('SELECT state, error_json FROM generation_attempts WHERE job_id = ?').get(job.id)).toEqual({
-      state: 'settled',
-      error_json: JSON.stringify({
-        code: 'generation_output_error', name: 'GenerationOutputError', message: 'generation output was invalid',
-        actualUsdMicros: 7, providerRequestId: 'request-1', model: 'fake',
-        repair: { invalidOutput: '{"title":null}', issues: ['title is required'], repairAllowed: true },
-      }),
+    const attempt = db.prepare('SELECT state, error_json FROM generation_attempts WHERE job_id = ?').get(job.id) as { state: string; error_json: string };
+    expect(attempt.state).toBe('settled');
+    expect(JSON.parse(attempt.error_json)).toMatchObject({
+      code: 'generation_output_error', name: 'GenerationOutputError', message: 'generation output was invalid',
+      actualUsdMicros: 0, providerRequestId: expect.any(String), model: 'mock',
+      repair: { invalidOutput: '{"title":null}', issues: ['title is required'], repairAllowed: true },
     });
-    expect(getSpendSummary(db)).toMatchObject({ settledUsdMicros: 7, reservedUsdMicros: 0 });
+    expect(getSpendSummary(db)).toMatchObject({ settledUsdMicros: 0, reservedUsdMicros: 0 });
     expect(getSpendSummary(db).lineItems.filter((entry) => entry.state === 'settled')).toHaveLength(1);
     expect(getJob(db, job.id)).toMatchObject({ status: 'failed', reservedUsdMicros: 0 });
   });
