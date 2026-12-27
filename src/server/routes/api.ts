@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Router } from 'express'; import { randomUUID } from 'node:crypto'; import type Database from 'better-sqlite3'; import { NewProject, DocumentKind, Bible, Script, ShotList, DocumentStatus } from '../../shared/schema';
 const now=()=>new Date().toISOString(); const parse=(r:any,s:any)=>{const x=s.safeParse(r);if(!x.success){const e:any=new Error('validation');e.issues=x.error.issues;e.status=400;throw e}return x.data};
-export function apiRouter(db:Database.Database){const r=Router(); r.use((req,res,next)=>{try{next()}catch(e:any){res.status(e.status??500).json({error:e.message,issues:e.issues})}});
+export function apiRouter(db:Database.Database){const r=Router();
  r.post('/projects',(req,res)=>{const x=parse(req.body,NewProject),id=randomUUID(),t=now(); db.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?,?,?,?)').run(id,x.logline,x.logline,x.providerMode,x.targetSeconds,'active',t,t);res.status(201).json({id,...x,title:x.logline,status:'active',createdAt:t,updatedAt:t});});
  r.get('/projects',(req,res)=>res.json(db.prepare('SELECT * FROM projects ORDER BY created_at DESC').all()));
  r.get('/projects/:id',(req,res)=>{const p=db.prepare('SELECT * FROM projects WHERE id=?').get(req.params.id);if(!p)return res.status(404).json({error:'not found'});res.json(p)});
@@ -10,4 +10,5 @@ export function apiRouter(db:Database.Database){const r=Router(); r.use((req,res
  r.post('/projects/:id/documents',(req,res)=>{if(!db.prepare('SELECT 1 FROM projects WHERE id=?').get(req.params.id))return res.status(404).json({error:'not found'});const kind=parse(req.body.kind,DocumentKind), content=req.body.content; ({bible:Bible,script:Script,shot_list:ShotList} as any)[kind].parse(content);const version=(db.prepare('SELECT COALESCE(MAX(version),0)+1 version FROM documents WHERE project_id=? AND kind=?').get(req.params.id,kind) as any).version,id=randomUUID(),t=now();db.prepare('INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?)').run(id,req.params.id,kind,version,'draft',JSON.stringify(content),req.body.sourceDocumentId??null,t,t);res.status(201).json({id,projectId:req.params.id,kind,version,status:'draft',content,createdAt:t,updatedAt:t});});
  r.patch('/documents/:id/status',(req,res)=>{const status=parse(req.body.status,DocumentStatus);const result=db.prepare('UPDATE documents SET status=?,updated_at=? WHERE id=?').run(status,now(),req.params.id);if(!result.changes)return res.status(404).json({error:'not found'});res.json({ok:true});});
  for(const type of ['characters','shots'])r.get(`/projects/:id/${type}`,(req,res)=>res.json(db.prepare(`SELECT * FROM ${type} WHERE project_id=?`).all(req.params.id)));
+ r.use((e:any,_req:any,res:any,_next:any)=>res.status(e.status??500).json({error:e.message,issues:e.issues}));
  return r; }
