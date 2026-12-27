@@ -7,7 +7,7 @@ export const ENDPOINT = 'openrouter/router';
 export const PROMPT_CONFIG = {
   bible: { temperature: 0.5, maxTokens: 2400 },
   script: { temperature: 0.55, maxTokens: 2200 },
-  shotList: { temperature: 0.4, maxTokens: 4000 },
+  shotList: { temperature: 0.4, maxTokens: 8000 },
 } as const;
 
 export const PROMPT_SCHEMAS = {

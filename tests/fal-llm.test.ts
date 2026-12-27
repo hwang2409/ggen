@@ -162,6 +162,21 @@ describe('fal llm provider', () => {
     await expect(provider.collect(trailing, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError' });
   });
 
+  it('gives initial and repair shot lists enough output budget for reasoning plus complete JSON', async () => {
+    const shotRequest = { kind: 'shotList' as const, input: { bible, script: { title: 'last door', targetSeconds: 48, hook: { text: 'Ava finds the note.', tag: 'hook' }, beats: [{ visual: 'Ava opens the door.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, targetSeconds: 48 } };
+    const complete = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: 'Ava moves.', continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.' })) };
+    submit.mockImplementation((_endpoint, options) => Promise.resolve({ request_id: options.input.max_tokens <= 4000 ? 'truncated' : 'complete' }));
+    result.mockImplementation((_endpoint, options) => Promise.resolve({ requestId: options.requestId, data: { output: options.requestId === 'truncated' ? JSON.stringify(complete).slice(0, -20) : JSON.stringify(complete), usage: { cost: 0 } } }));
+    const provider = new FalLlmProvider();
+
+    const submitted = await provider.submit(shotRequest, { reservationId: 'reservation-shot-list' });
+    await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ kind: 'shotList' });
+    const repair = { ...shotRequest, input: { ...shotRequest.input, repair: { invalidOutput: '{"shots":[', issues: ['output is not valid JSON'] } } };
+    await provider.submit(repair, { reservationId: 'reservation-shot-list-repair' });
+
+    expect(submit.mock.calls.map((call) => call[1].input.max_tokens)).toEqual([8000, 8000]);
+  });
+
   it('reports invalid output as repairable without retrying inside collect', async () => {
     submit.mockResolvedValue({ request_id: 'req-2' });
     status.mockResolvedValue({ status: 'COMPLETED' });
@@ -244,7 +259,28 @@ describe('fal llm behavior table', () => {
     const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'shotList', input: { bible, script, targetSeconds: 48 } }, { reservationId: 'r' });
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', issues: [issue] });
   };
-  it('rejects only a wrong duration sum', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, durationSeconds: 3 } : shot) }, '/shots/durationSeconds: total must equal requested targetSeconds'));
+  it('normalizes feasible shot totals without repair and rejects an impossible total', async () => {
+    submit.mockResolvedValue({ request_id: 'duration-total' });
+    const provider = new FalLlmProvider();
+    const targetScript = { ...script, targetSeconds: 50 };
+    const collect = async (durations: number[]) => {
+      const output = { shots: durations.map((durationSeconds, index) => ({ ...shots.shots[0], ordinal: index + 1, durationSeconds })) };
+      result.mockResolvedValueOnce({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
+      const submitted = await provider.submit({ kind: 'shotList', input: { bible, script: targetScript, targetSeconds: 50 } }, { reservationId: 'r' });
+      return provider.collect(submitted, { state: 'completed' });
+    };
+
+    for (const [durations, expectedChanges] of [[[5, 5, 5, 5, 5, 5, 5, 4, 4, 4], 3], [[5, 5, 5, 5, 5, 5, 5, 5, 5, 4, 4], 1]] as const) {
+      const normalized = await collect([...durations]);
+      expect(normalized.kind).toBe('shotList');
+      if (normalized.kind !== 'shotList') throw new Error('expected a shot list');
+      expect(normalized.content.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0)).toBe(50);
+      expect(normalized.content.shots.every((shot) => shot.durationSeconds >= 2 && shot.durationSeconds <= 5)).toBe(true);
+      expect(normalized.content.shots.filter((shot, index) => shot.durationSeconds !== durations[index])).toHaveLength(expectedChanges);
+    }
+    await expect(collect([5, 5, 5])).rejects.toMatchObject({ name: 'LlmSchemaError' });
+    expect(submit).toHaveBeenCalledTimes(3);
+  });
   it('rejects only an unknown cast slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }, '/shots/castSlugs: unknown character slug'));
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));

@@ -5,7 +5,7 @@ import type { GenerationProvider, GenerationRequest, GenerationResult, Generatio
 import { falCall, getFalClient } from './client.js';
 import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
 
-export const LLM_COSTS = { bible: 372, script: 391, shotList: 700, repair: 10_000 } as const;
+export const LLM_COSTS = { bible: 372, script: 391, shotList: 1220, repair: 10_000 } as const;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
 
 type LlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
@@ -49,8 +49,31 @@ function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string
   return parsed.data as BibleInput | ScriptInput | ShotListInput;
 }
 
+function normalizeDurations(durations: number[], targetSeconds: number): number[] | undefined {
+  if (targetSeconds < durations.length * 2 || targetSeconds > durations.length * 5) return undefined;
+  const originalTotal = durations.reduce((sum, duration) => sum + duration, 0);
+  type Candidate = { values: number[]; changed: number; distortion: number };
+  let totals = new Map<number, Candidate>([[0, { values: [], changed: 0, distortion: 0 }]]);
+  for (const original of durations) {
+    const next = new Map<number, Candidate>();
+    for (const [total, candidate] of totals) {
+      for (let duration = 2; duration <= 5; duration += 1) {
+        const value = {
+          values: [...candidate.values, duration],
+          changed: candidate.changed + Number(duration !== original),
+          distortion: candidate.distortion + (duration * originalTotal - original * targetSeconds) ** 2,
+        };
+        const current = next.get(total + duration);
+        if (!current || value.changed < current.changed || (value.changed === current.changed && value.distortion < current.distortion)) next.set(total + duration, value);
+      }
+    }
+    totals = next;
+  }
+  return totals.get(targetSeconds)?.values;
+}
+
 function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: LlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
-  const parsed = parseJsonDocument(kind, output, repairAllowed, context);
+  let parsed = parseJsonDocument(kind, output, repairAllowed, context);
   const issues: string[] = [];
   if (kind === 'script' && (parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) issues.push('/targetSeconds: must equal requested targetSeconds');
   if (kind === 'shotList') {
@@ -61,7 +84,11 @@ function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, re
     if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
     if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
     if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
-    if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
+    if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) {
+      const durations = issues.length ? undefined : normalizeDurations(shots.map((shot) => shot.durationSeconds), request.input.targetSeconds);
+      if (durations) parsed = { shots: shots.map((shot, index) => ({ ...shot, durationSeconds: durations[index] })) };
+      else issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
+    }
   }
   if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
   return parsed;
