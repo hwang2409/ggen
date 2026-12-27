@@ -42,6 +42,10 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
 .stage[aria-current="page"]::after { content: ""; position: absolute; left: 16px; right: 16px; bottom: -1px; height: 2px; background: var(--lime); }
 .stage[aria-current="page"] .n { color: var(--fg-2); }
 .stage:focus-visible { box-shadow: inset 0 0 0 2px var(--lime); }
+/* a stage that has nothing to show yet: dimmed, and its prerequisite shows under it on hover, focus, or tap */
+.stage[aria-disabled="true"] { color: var(--gray); cursor: not-allowed; }
+.stage .why { display: none; position: absolute; top: calc(100% + 4px); left: 8px; z-index: 11; padding: 6px 8px; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--fg-2); background: var(--ink-1); border-radius: var(--r-2); box-shadow: var(--shadow-float); }
+.stage[aria-disabled="true"]:is(:hover, :focus) .why { display: block; }
 .topbar .right { margin-left: auto; padding-left: 16px; display: flex; align-items: center; gap: 16px; }
 /* tablet (< 1280): brand collapses to the mark, the crumb shrinks first, stage tabs drop their numbers but keep their words */
 @media (max-width: 1279px) {
@@ -181,6 +185,11 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .radio:has(:focus-visible), .pick:has(:focus-visible) { box-shadow: var(--focus); }
 /* a bare radio (the concept bench's promote pick): the 44 px target is the label */
 .pick { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: var(--r-2); cursor: pointer; flex: none; } .pick .o { margin-top: 0; }
+/* the paid provider reads apart from mock: amber edge and price tag */
+.radio.paid { border-color: color-mix(in srgb, var(--amber) 40%, var(--line-strong)); }
+.radio.paid .paid-tag { color: var(--amber); font-weight: 400; }
+.radio.paid:has(:checked) { border-color: var(--amber); }
+.radio.paid:has(:checked) .o { border-color: var(--amber); } .radio.paid:has(:checked) .o::after { background: var(--amber); }
 .radio .t { font-size: 14px; font-weight: 500; } .radio .d2 { font-size: 12px; line-height: 16px; color: var(--fg-3); margin-top: 2px; }
 
 /* ---------- 9:16 frames ---------- */
