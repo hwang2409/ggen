@@ -262,11 +262,14 @@ export function finalizeAssetSourceCurrency(db: Database.Database, assetId: stri
   return db.inTransaction ? finalize() : db.transaction(finalize)();
 }
 
+type ApprovalResult = 'not_found' | 'invalid' | 'stale_source' | 'updated' | { currentApprovedId: string | null };
+
 export function approveCharacterAsset(
   db: Database.Database,
   characterId: string,
   assetId: string,
-): 'not_found' | 'invalid' | 'stale_source' | 'updated' {
+  expectedApprovedId?: string | null,
+): ApprovalResult {
   return db.transaction(() => {
     const character = db.prepare(`SELECT id, project_id, slug, approved_asset_id
       FROM characters WHERE id = ?`)
@@ -276,6 +279,9 @@ export function approveCharacterAsset(
     if (!character || !asset) return 'not_found';
     if (asset.project_id !== character.project_id || asset.character_id !== character.id || asset.kind !== 'character_ref') {
       return 'invalid';
+    }
+    if (expectedApprovedId !== undefined && character.approved_asset_id !== expectedApprovedId) {
+      return { conflict: true, currentApprovedId: character.approved_asset_id };
     }
     if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
 
@@ -304,7 +310,8 @@ export function approveShotAsset(
   shotId: string,
   assetId: string,
   kind: 'keyframe' | 'clip',
-): 'not_found' | 'invalid' | 'stale_source' | 'updated' {
+  expectedApprovedId?: string | null,
+): ApprovalResult {
   return db.transaction(() => {
     const shot = db.prepare(`SELECT id, project_id, approved_keyframe_asset_id, approved_clip_asset_id
       FROM shots WHERE id = ?`)
@@ -320,11 +327,14 @@ export function approveShotAsset(
     if (asset.project_id !== shot.project_id || asset.shot_id !== shot.id || asset.kind !== kind) {
       return 'invalid';
     }
+    const previous = kind === 'keyframe' ? shot.approved_keyframe_asset_id : shot.approved_clip_asset_id;
+    if (expectedApprovedId !== undefined && previous !== expectedApprovedId) {
+      return { conflict: true, currentApprovedId: previous };
+    }
     if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
 
     const timestamp = now();
     const column = kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';
-    const previous = kind === 'keyframe' ? shot.approved_keyframe_asset_id : shot.approved_clip_asset_id;
     db.prepare(`UPDATE shots SET ${column} = ?, stale_at = NULL, updated_at = ? WHERE id = ?`)
       .run(assetId, timestamp, shot.id);
     db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(assetId);
