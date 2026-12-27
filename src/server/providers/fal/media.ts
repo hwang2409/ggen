@@ -31,7 +31,7 @@ export async function uploadTrustedAsset(storage: Storage, assetId: string, loca
 
 function probePng(file: string, expected: { width: number; height: number }): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_type,width,height', '-of', 'json', file], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_type,codec_name,width,height:format=format_name', '-of', 'json', file], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('fal output probe timed out')); }, PROBE_DEADLINE_MS);
@@ -42,17 +42,19 @@ function probePng(file: string, expected: { width: number; height: number }): Pr
       clearTimeout(timer);
       if (code !== 0) return reject(new Error(`fal output probe failed: ${stderr.slice(-500)}`));
       try {
-        const stream = (JSON.parse(stdout) as { streams?: Array<{ width?: number; height?: number; codec_type?: string }> }).streams?.[0];
-        if (!stream || stream.codec_type !== 'video' || stream.width !== expected.width || stream.height !== expected.height) throw new Error('fal output has wrong dimensions');
+        const parsed = JSON.parse(stdout) as { streams?: Array<{ width?: number; height?: number; codec_type?: string; codec_name?: string }>; format?: { format_name?: string } };
+        const stream = parsed.streams?.[0];
+        const formats = parsed.format?.format_name?.split(',') ?? [];
+        if (!stream || stream.codec_type !== 'video' || stream.codec_name !== 'png' || !formats.some((format) => format === 'png_pipe' || format === 'image2') || stream.width !== expected.width || stream.height !== expected.height) throw new Error('fal output has wrong png format or dimensions');
         resolve();
       } catch (error) { reject(error); }
     });
   });
 }
 
-export async function downloadFalImage(url: string, expected = { width: WIDTH, height: HEIGHT }): Promise<MediaFile> {
+export async function downloadFalImage(url: string, expected = { width: WIDTH, height: HEIGHT }, deadlineMs = DOWNLOAD_DEADLINE_MS): Promise<MediaFile> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DOWNLOAD_DEADLINE_MS);
+  const timer = setTimeout(() => controller.abort(), deadlineMs);
   let output: string | undefined;
   try {
     const response = await fetch(url, { signal: controller.signal });
@@ -69,12 +71,12 @@ export async function downloadFalImage(url: string, expected = { width: WIDTH, h
         callback(bytes > MAX_DOWNLOAD_BYTES ? new Error('fal output is too large') : null, chunk);
       },
     });
-    await pipeline(Readable.fromWeb(response.body as unknown as NodeReadableStream), counting, createWriteStream(output, { flags: 'wx' }));
+    await pipeline(Readable.fromWeb(response.body as unknown as NodeReadableStream), counting, createWriteStream(output, { flags: 'wx' }), { signal: controller.signal });
     await probePng(output, expected);
     return { path: output, mime: 'image/png', width: expected.width, height: expected.height };
   } catch (error) {
+    if (output) await rm(output, { force: true }).catch(() => undefined);
     if (controller.signal.aborted) throw new Error('fal download timed out');
-    if (output) await rm(output, { force: true });
     throw error;
   } finally {
     clearTimeout(timer);
