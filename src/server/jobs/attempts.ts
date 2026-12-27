@@ -113,9 +113,9 @@ export function deriveJobOutcome(
   const failed = latest.find((attempt) => attempt.state === 'failed');
   if (failed) return { status: 'failed', phase: 'failed', error: failed.error };
   if (latest.length > 0 && latest.every((attempt) => attempt.state === 'settled')) {
-    return cancelRequestedAt
-      ? { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
-      : { status: 'complete', phase: 'complete', error: null };
+    if (cancelRequestedAt) return { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } };
+    if (failure !== undefined) return { status: 'failed', phase: 'failed', error: normalizeError(failure) };
+    return { status: 'complete', phase: 'complete', error: null };
   }
   if (cancelRequestedAt) return { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled' } };
   if (failure !== undefined) return { status: 'failed', phase: 'failed', error: normalizeError(failure) };
@@ -319,6 +319,45 @@ export function saveAttemptError(db: Database.Database, attemptId: string, error
   const attempt = getAttempt(db, attemptId);
   db.prepare('UPDATE generation_attempts SET error_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(normalizeError(error)), now(), attemptId);
   projectJob(db, attempt.jobId, normalizeError(error));
+}
+
+export type GenerationOutputFailure = {
+  actualUsdMicros: number;
+  providerRequestId: string;
+  model: string;
+  message: string;
+  repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean };
+};
+
+export function commitOutputFailureSettlement(
+  db: Database.Database,
+  attemptId: string,
+  failure: GenerationOutputFailure,
+): GenerationAttempt {
+  if (!Number.isSafeInteger(failure.actualUsdMicros) || failure.actualUsdMicros < 0) {
+    throw new TypeError('generation output error actualUsdMicros must be a non-negative integer');
+  }
+  return immediate(db, () => {
+    const attempt = getAttempt(db, attemptId);
+    if (attempt.state === 'settled' && (attempt.error as { code?: string } | null)?.code === 'generation_output_error') return attempt;
+    if (attempt.state !== 'submitted' || !attempt.providerRequestId) throw new Error(`attempt ${attempt.id} cannot settle an output failure from ${attempt.state}`);
+    if (failure.providerRequestId !== attempt.providerRequestId) {
+      throw new Error(`provider output error request id ${failure.providerRequestId} does not match ${attempt.providerRequestId}`);
+    }
+    settle(db, attempt.reservationId, failure.actualUsdMicros, failure.providerRequestId);
+    const error = {
+      code: 'generation_output_error',
+      name: 'GenerationOutputError',
+      message: failure.message,
+      actualUsdMicros: failure.actualUsdMicros,
+      providerRequestId: failure.providerRequestId,
+      model: failure.model,
+      ...(failure.repair ? { repair: failure.repair } : {}),
+    };
+    const updated = transition(db, attempt.id, 'submitted', 'settled', { error });
+    projectJob(db, attempt.jobId, error);
+    return updated;
+  });
 }
 
 export function commitSettlement(db: Database.Database, attemptId: string): GenerationResult {
