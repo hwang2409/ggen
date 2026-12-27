@@ -1,14 +1,73 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { Router } from 'express'; import { randomUUID } from 'node:crypto'; import type Database from 'better-sqlite3'; import { NewProject, DocumentKind, Bible, Script, ShotList, DocumentStatus } from '../../shared/schema';
-const now=()=>new Date().toISOString(); const parse=(r:any,s:any)=>{const x=s.safeParse(r);if(!x.success){const e:any=new Error('validation');e.issues=x.error.issues;e.status=400;throw e}return x.data};
-export function apiRouter(db:Database.Database){const r=Router();
- r.post('/projects',(req,res)=>{const x=parse(req.body,NewProject),id=randomUUID(),t=now(); db.prepare('INSERT INTO projects VALUES (?,?,?,?,?,?,?,?,?)').run(id,x.logline,x.logline,x.providerMode,x.targetSeconds,'active',t,t);res.status(201).json({id,...x,title:x.logline,status:'active',createdAt:t,updatedAt:t});});
- r.get('/projects',(req,res)=>res.json(db.prepare('SELECT * FROM projects ORDER BY created_at DESC').all()));
- r.get('/projects/:id',(req,res)=>{const p=db.prepare('SELECT * FROM projects WHERE id=?').get(req.params.id);if(!p)return res.status(404).json({error:'not found'});res.json(p)});
- r.patch('/projects/:id',(req,res)=>{const p=db.prepare('SELECT * FROM projects WHERE id=?').get(req.params.id);if(!p)return res.status(404).json({error:'not found'});const x=req.body as any;db.prepare('UPDATE projects SET title=COALESCE(?,title),logline=COALESCE(?,logline),updated_at=? WHERE id=?').run(x.title,x.logline,now(),req.params.id);res.json(db.prepare('SELECT * FROM projects WHERE id=?').get(req.params.id));});
- r.get('/projects/:id/documents',(req,res)=>res.json(db.prepare('SELECT * FROM documents WHERE project_id=? AND (? IS NULL OR kind=?) ORDER BY kind,version').all(req.params.id,req.query.kind??null,req.query.kind??null)));
- r.post('/projects/:id/documents',(req,res)=>{if(!db.prepare('SELECT 1 FROM projects WHERE id=?').get(req.params.id))return res.status(404).json({error:'not found'});const kind=parse(req.body.kind,DocumentKind), content=req.body.content; ({bible:Bible,script:Script,shot_list:ShotList} as any)[kind].parse(content);const version=(db.prepare('SELECT COALESCE(MAX(version),0)+1 version FROM documents WHERE project_id=? AND kind=?').get(req.params.id,kind) as any).version,id=randomUUID(),t=now();db.prepare('INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?)').run(id,req.params.id,kind,version,'draft',JSON.stringify(content),req.body.sourceDocumentId??null,t,t);res.status(201).json({id,projectId:req.params.id,kind,version,status:'draft',content,createdAt:t,updatedAt:t});});
- r.patch('/documents/:id/status',(req,res)=>{const status=parse(req.body.status,DocumentStatus);const result=db.prepare('UPDATE documents SET status=?,updated_at=? WHERE id=?').run(status,now(),req.params.id);if(!result.changes)return res.status(404).json({error:'not found'});res.json({ok:true});});
- for(const type of ['characters','shots'])r.get(`/projects/:id/${type}`,(req,res)=>res.json(db.prepare(`SELECT * FROM ${type} WHERE project_id=?`).all(req.params.id)));
- r.use((e:any,_req:any,res:any,_next:any)=>{ void _next; return res.status(e.status??500).json({error:e.message,issues:e.issues}); });
- return r; }
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import type Database from 'better-sqlite3';
+import type { ZodType } from 'zod';
+import {
+  AssetQuery, CreateDocument, DocumentKind, NewProject, UpdateDocumentStatus, UpdateProject,
+} from '../../shared/schema';
+import {
+  createAssetRepository, createCharacterRepository, createDocumentRepository,
+  createProjectRepository, createShotRepository,
+} from '../db/repositories';
+
+type HttpError = Error & { status?:number; issues?:unknown };
+const parse = <T>(value:unknown, schema:ZodType<T>):T => {
+  const result=schema.safeParse(value);
+  if (result.success) return result.data;
+  const error=new Error('validation failed') as HttpError;
+  error.status=400;
+  error.issues=result.error.issues;
+  throw error;
+};
+const notFound=(response:Response) => response.status(404).json({error:'not found'});
+
+export function apiRouter(db:Database.Database) {
+  const router=Router();
+  const projects=createProjectRepository(db);
+  const documents=createDocumentRepository(db);
+  const characters=createCharacterRepository(db);
+  const shots=createShotRepository(db);
+  const assets=createAssetRepository(db);
+
+  router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
+  router.get('/projects',(_request,response) => response.json(projects.list()));
+  router.get('/projects/:id',(request,response) => {
+    const project=projects.get(request.params.id);
+    return project ? response.json(project) : notFound(response);
+  });
+  router.patch('/projects/:id',(request,response) => {
+    const project=projects.update(request.params.id,parse(request.body,UpdateProject));
+    return project ? response.json(project) : notFound(response);
+  });
+  router.get('/projects/:id/documents',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
+    return response.json(documents.list(request.params.id,kind));
+  });
+  router.post('/projects/:id/documents',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    return response.status(201).json(documents.create(request.params.id,parse(request.body,CreateDocument)));
+  });
+  router.patch('/documents/:id/status',(request,response) => {
+    const {status}=parse(request.body,UpdateDocumentStatus);
+    const document=documents.setStatus(request.params.id,status);
+    return document ? response.json(document) : notFound(response);
+  });
+  router.get('/projects/:id/characters',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    return response.json(characters.list(request.params.id));
+  });
+  router.get('/projects/:id/shots',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    return response.json(shots.list(request.params.id));
+  });
+  router.get('/projects/:id/assets',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    const {kind}=parse(request.query,AssetQuery);
+    return response.json(assets.list(request.params.id,kind));
+  });
+  router.use((error:HttpError,_request:Request,response:Response,next:NextFunction) => {
+    void next;
+    response.status(error.status ?? 500).json({error:error.message,...(error.issues ? {issues:error.issues} : {})});
+  });
+  return router;
+}
