@@ -170,7 +170,7 @@ describe('start screen', () => {
     const api = renderAt('/', installFakeApi({ seed: false }));
     await screen.findByRole('heading', { name: 'No projects yet' });
     const fal = screen.getByRole('radio', { name: /^fal/ });
-    expect(fal).toHaveAccessibleName(/paid · spends from the \$22 plan/);
+    expect(fal).toHaveAccessibleName(/^fal · paid\s*Spends from the \$22 plan\./);
     fireEvent.click(fal);
     expect(fal).not.toBeChecked();
     expect(screen.getByRole('radio', { name: /mock/ })).toBeChecked();

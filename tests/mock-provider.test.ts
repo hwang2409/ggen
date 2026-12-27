@@ -71,7 +71,7 @@ describe('mock provider', () => {
     if (shots.kind !== 'shotList') throw new Error('expected shot list result');
     const list = ShotList.parse(shots.content).shots;
     expect(list.some((s) => s.action.includes('subway platform') && s.action.includes('every song predicts'))).toBe(true);
-    expect(list.every((s) => ['primary', 'threshold'].includes(s.locationSlug) && s.castSlugs.every((slug) => content.characters.some((c) => c.slug === slug)))).toBe(true);
+    expect(list.every((s) => content.locations.some((l) => l.slug === s.locationSlug) && s.castSlugs.every((slug) => content.characters.some((c) => c.slug === slug)))).toBe(true);
     expect(list.reduce((total, s) => total + s.durationSeconds, 0)).toBe(45);
 
     // an unknown setting still lands in the lead's own corner, and the title follows the logline when no role reads out
@@ -83,6 +83,23 @@ describe('mock provider', () => {
     const lenaScript = await generate(provider, { kind: 'script', input: { bible: lena.content, targetSeconds: 30 } });
     if (lenaScript.kind !== 'script') throw new Error('expected script result');
     expect(lenaScript.content.title).toBe('Lena');
+  });
+
+  it('casts and places mock shots with the slugs of the bible it is given', async () => {
+    const provider = new MockProvider();
+    const bible = Bible.parse({
+      premise: 'A courier falls for her client.', genre: 'romance', tropes: [], visualRules,
+      characters: [{ ...character, slug: 'mia', name: 'Mia' }, { ...character, slug: 'mr-grey', name: 'Mr Grey' }],
+      relationships: [], locations: [{ slug: 'loft', name: 'the loft', description: 'a loft' }, { slug: 'lobby', name: 'the lobby', description: 'a lobby' }],
+      promises: [], continuityNotes: [],
+    });
+    const script = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+    if (script.kind !== 'script') throw new Error('expected script result');
+    const shots = await generate(provider, { kind: 'shotList', input: { bible, script: script.content, targetSeconds: 45 } });
+    if (shots.kind !== 'shotList') throw new Error('expected shot list result');
+    const list = ShotList.parse(shots.content).shots;
+    expect([...new Set(list.flatMap((s) => s.castSlugs))].sort()).toEqual(['mia', 'mr-grey']);
+    expect([...new Set(list.map((s) => s.locationSlug))].sort()).toEqual(['lobby', 'loft']);
   });
 
   it('takes the lead’s name from the logline, and keeps the generic role when it cannot read one', async () => {

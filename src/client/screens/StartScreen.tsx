@@ -344,7 +344,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
               {/* paid needs one explicit confirm below; choosing it only opens that */}
               <input className="sr-only" type="radio" name="provider" value="fal" checked={providerMode === 'fal'} onChange={() => setConfirmFal(true)} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">fal <span className="paid-tag">· paid{plannedCapUsdMicros !== null && <> · spends from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}</span></span><span className="d2 block num">Model writing, frames and clips. First pass up to {usd(falFirstPassUsdMicros)}.</span></span>
+              <span><span className="t block">fal <span className="paid-tag">· paid</span></span><span className="d2 block num"><span className="paid-tag">{plannedCapUsdMicros !== null ? <>Spends from the {usd(plannedCapUsdMicros, { whole: true })} plan.</> : 'Spends real money.'}</span> Model writing, frames and clips; first pass up to {usd(falFirstPassUsdMicros)}.</span></span>
             </label>
           </div>
         )}

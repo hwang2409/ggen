@@ -123,8 +123,9 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
   const base = Math.floor(totalSeconds / count);
   const durations = Array.from({ length: count }, (_, index) => base + (index < totalSeconds % count ? 1 : 0));
   return ShotList.parse({ shots: durations.map((durationSeconds, index) => ({
-    ordinal: index + 1, durationSeconds, castSlugs: index % 3 === 0 ? ['lead'] : ['lead', 'rival'],
-    locationSlug: index > 6 ? 'threshold' : 'primary', framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
+    // slugs come from the bible it is given: a fal-written or edited bible names its own people and places
+    ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
+    locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
     action: script.beats[index % script.beats.length]?.visual ?? 'The silence shifts.',
     dialogue: script.beats[index % script.beats.length]?.dialogue,
     subtitle: script.beats[index % script.beats.length]?.caption,
