@@ -63,7 +63,7 @@ type DocumentResult =
   | ({ kind: 'script'; content: ScriptInput } & ResultMeta)
   | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta);
 
-type MediaFile = {
+export type MediaFile = {
   path: string;
   mime: 'image/png' | 'video/mp4';
   width: number;

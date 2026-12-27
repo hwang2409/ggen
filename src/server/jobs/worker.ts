@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
 import { claimNextJob, getJob, recoverStaleJobs, updateJob, type Job, type JobPhase } from './store.js';
 import { runGeneration } from './generation.js';
-import { deriveJobOutcome, jobAttempts } from './attempts.js';
+import { finalizeJob } from './attempts.js';
 
 export type JobContext = {
   db: Database.Database;
@@ -55,28 +55,13 @@ function createContext(db: Database.Database, job: Job): JobContext {
 }
 
 function finalizeSuccess(db: Database.Database, jobId: string, result: unknown): void {
-  const current = getJob(db, jobId);
-  if (!current) throw new Error(`job ${jobId} not found`);
-  const outcome = deriveJobOutcome(jobAttempts(db, jobId), current.cancelRequestedAt, undefined, true);
-  updateJob(db, jobId, {
-    ...outcome,
-    result,
-    progressCurrent: outcome.status === 'complete' ? current.progressTotal : current.progressCurrent,
-    reservedUsdMicros: outcome.status === 'complete' ? 0 : current.reservedUsdMicros,
-    nextAttemptAt: null,
-  });
+  finalizeJob(db, jobId, { completed: true, result });
 }
 
 function finalizeFailure(db: Database.Database, jobId: string, error: unknown): void {
   const current = getJob(db, jobId);
-  if (!current || current.status === 'cancelled') return;
-  const outcome = deriveJobOutcome(jobAttempts(db, jobId), current.cancelRequestedAt, error);
-  updateJob(db, jobId, {
-    ...outcome,
-    nextAttemptAt: outcome.status === 'recovering' || outcome.status === 'cancel_requested'
-      ? new Date(Date.now() + 1_000).toISOString()
-      : null,
-  });
+  if (!current) return;
+  finalizeJob(db, jobId, { failure: error, nextAttemptAt: new Date(Date.now() + 1_000).toISOString() });
 }
 
 async function executeJob(db: Database.Database, job: Job, handler: JobHandler): Promise<void> {
