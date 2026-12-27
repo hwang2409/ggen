@@ -179,6 +179,13 @@ function assertGenerationInvariants(
       expect(live.every((attempt) => attempt.providerRequestId !== null), `${label}: reconcile work must expose its request id`).toBe(true);
     }
   }
+  if (current.status === 'complete' || current.status === 'cancelled') {
+    const saved = new Set((current.result as {savedItemIds?:string[]} | null)?.savedItemIds ?? []);
+    const unsaved = jobAttempts(database,jobId)
+      .filter((attempt) => attempt.state === 'settled' && !saved.has(attempt.itemKey))
+      .map((attempt) => attempt.itemKey);
+    expect(unsaved,`${label}: terminal job stranded settled results`).toEqual([]);
+  }
 
   const duplicateSettlement = database.prepare(`
     SELECT reservation_id FROM spend_entries
@@ -237,6 +244,8 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
         },
       };
       let persistenceFailurePending=random() < 0.3;
+      let persistenceFailureObserved=false;
+      let cancelledDuringPersistenceRecovery=false;
       const persistenceFailureIndex=Math.floor(random()*itemCount);
       const registry = new JobRegistry();
       registry.register('generation', async (_job, context) => {
@@ -244,6 +253,7 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
         for (const [index,[itemKey,result]] of Object.entries(results).entries()) {
           if (persistenceFailurePending && index === persistenceFailureIndex) {
             persistenceFailurePending=false;
+            persistenceFailureObserved=true;
             throw new RecoverableHandlerError('simulated persistence failure after settlement');
           }
           context.saveItemResult(itemKey,result);
@@ -258,6 +268,11 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
         if (random() < 0.25) recoverStaleJobs(database, new Date(Date.now() + 1_000));
         database.prepare("UPDATE jobs SET next_attempt_at = '1970-01-01T00:00:00.000Z' WHERE id = ? AND status IN ('recovering', 'cancel_requested')").run(job.id);
         await new JobWorker(database, registry).runOnce();
+        const current=getJob(database,job.id)!;
+        if (persistenceFailureObserved && !cancelledDuringPersistenceRecovery && current.status === 'recovering') {
+          cancelledDuringPersistenceRecovery=true;
+          expect(requestCancellation(database,job.id)?.status,`seed ${seed}: cancellation stranded an unsaved settlement`).toBe('recovering');
+        }
         assertGenerationInvariants(database, job.id, submitsByReservation, seed);
         if (['complete', 'failed', 'cancelled'].includes(getJob(database, job.id)!.status)) break;
       }

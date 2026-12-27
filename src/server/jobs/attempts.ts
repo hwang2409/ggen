@@ -111,21 +111,17 @@ export function deriveJobOutcome(
   }
   const failed = latest.find((attempt) => attempt.state === 'failed');
   if (failed) return { status: 'failed', phase: 'failed', error: failed.error };
-  if (latest.length > 0 && latest.every((attempt) => attempt.state === 'settled')) {
-    if (cancelRequestedAt) {
-      return { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } };
-    }
-    if (latest.every((attempt) => savedItemIds.has(attempt.itemKey))) {
-      return { status: 'complete', phase: 'complete', error: null };
-    }
+  const hasUnsavedSettlement = latest.some((attempt) => attempt.state === 'settled' && !savedItemIds.has(attempt.itemKey));
+  if (hasUnsavedSettlement) {
     return { status: 'recovering', phase: 'recovering', error: failure === undefined ? null : normalizeError(failure) };
   }
-  if (recoverable) return { status: 'recovering', phase: 'recovering', error: failure === undefined ? null : normalizeError(failure) };
   if (cancelRequestedAt) return { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled' } };
+  if (latest.length > 0 && latest.every((attempt) => attempt.state === 'settled')) {
+    return { status: 'complete', phase: 'complete', error: null };
+  }
+  if (recoverable) return { status: 'recovering', phase: 'recovering', error: failure === undefined ? null : normalizeError(failure) };
   if (failure !== undefined) return { status: 'failed', phase: 'failed', error: normalizeError(failure) };
-  return completed
-    ? { status: 'complete', phase: 'complete', error: null }
-    : { status: 'queued', phase: 'queued', error: null };
+  return completed ? { status: 'complete', phase: 'complete', error: null } : { status: 'queued', phase: 'queued', error: null };
 }
 
 type FinalizeJobOptions = {
