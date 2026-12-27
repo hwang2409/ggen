@@ -77,18 +77,20 @@ test.describe('tablet 900 px', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth), `${path} scrolls sideways`).toBeLessThanOrEqual(900);
     }
   });
-  test('project crumb shows the title and gives the full logline on hover and focus', async ({ page }) => {
+  test('project crumb shows the title and gives the full title on hover and focus', async ({ page }) => {
     const server = await open(page, '/');
-    const logline = 'A dismissed hotel maid discovers the billionaire guest she was fired for insulting is her secret husband, and he needs her back before the board meets.';
+    const logline = 'A dismissed hotel maid discovers the billionaire guest she was fired for insulting is her secret husband.';
+    const title = 'The Maid Who Was Fired for Insulting the Billionaire Guest Turns Out to Be His Secret Wife, and Now He Needs Her Back Before the Board Meets';
     const created = await server.handle('POST', '/api/projects', { logline, providerMode: 'mock', targetSeconds: 45 }).json() as { id: string };
+    expect(server.handle('PATCH', `/api/projects/${created.id}`, { title }).status).toBe(200);
     await page.goto(`/projects/${created.id}/story`);
     const crumb = page.locator('.crumb');
-    await expect(crumb).toHaveAttribute('title', logline);
-    await expect(crumb).toHaveAccessibleDescription(logline);
+    await expect(crumb).toHaveAttribute('title', title);
+    await expect(crumb).toHaveAccessibleDescription(title);
     await page.keyboard.press('Tab'); // brand
     await page.keyboard.press('Tab');
     await expect(crumb).toBeFocused();
-    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify(logline));
+    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify(title));
     // the crumb takes the room the bar has instead of a fixed 220 px
     expect((await crumb.boundingBox())!.width).toBeGreaterThan(240);
   });
