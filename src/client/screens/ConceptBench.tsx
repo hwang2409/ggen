@@ -228,6 +228,7 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
             <p className="text-fg-3 max-w-[520px] -mt-4">
               Put up to {benchSize} of your loglines side by side: tropes, hook, cast size, length, and the most the fal first pass could cost.
               Open the strongest as a mock project. Paste several lines into one logline box to fill a row each.
+              {archivedCount > 0 && ' Archived loglines wait under Archived.'}
             </p>
             <Button variant="primary" onClick={addDraft}>Add logline</Button>
           </EmptyState>
@@ -255,7 +256,7 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
                 ) : undefined}
                 renderActions={(concept) => (
                   <>
-                    <Button variant="text" size="sm" disabled={writing || editing !== undefined} aria-label={`Edit ${concept.logline}`}
+                    <Button variant="text" size="sm" className="min-w-11" disabled={writing || editing !== undefined} aria-label={`Edit ${concept.logline}`}
                       onClick={() => { setEditing(fromConcept(concept)); setTried(false); }}>Edit</Button>
                     <Button variant="text" size="sm" busy={busy === `archived:${concept.id}`} disabled={writing} aria-label={`Archive ${concept.logline}`}
                       onClick={() => setStatus(concept, 'archived')}>Archive</Button>
@@ -271,7 +272,7 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
                     <li key={draft.key} className="py-6 border-b border-line">
                       <DraftEditor draft={draft} showErrors={tried} autoFocus={draft.key === focusKey} label={`New logline ${index + 1}`}
                         onChange={(patch) => changeDraft(draft.key, patch)} onPaste={(event) => pasteLines(draft.key, event)}
-                        actions={<Button variant="text" size="sm" onClick={() => removeDraft(draft.key)}>Remove</Button>} />
+                        actions={<Button variant="text" size="sm" className="min-w-11" onClick={() => removeDraft(draft.key)}>Remove</Button>} />
                     </li>
                   ))}
                 </ul>
@@ -327,8 +328,8 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
   );
 }
 
-const wide = 'min-[1181px]';
-const cols = 'grid grid-cols-[44px_minmax(0,1fr)] gap-x-4 min-[1181px]:grid-cols-[44px_minmax(0,2.4fr)_minmax(0,1.2fr)_64px_96px_136px_minmax(0,auto)]';
+// tailwind reads class names from source, so the wide variants are written out in full
+const track = 'grid-cols-[44px_minmax(0,1fr)] gap-x-4 min-[1181px]:grid-cols-[44px_minmax(0,2.4fr)_minmax(0,1.2fr)_64px_112px_136px_136px]';
 
 type ListProps = {
   concepts: Concept[];
@@ -342,7 +343,7 @@ type ListProps = {
 function ConceptList({ concepts, renderStart, renderRow, renderActions }: ListProps) {
   return (
     <div>
-      <div aria-hidden="true" className={`${cols} hidden ${wide}:grid pb-3 text-12 text-fg-3 border-b border-line`}>
+      <div aria-hidden="true" className={`hidden min-[1181px]:grid ${track} pb-3 text-12 text-fg-3 border-b border-line`}>
         <span />
         <span>Logline · hook</span>
         <span>Tropes</span>
@@ -355,9 +356,9 @@ function ConceptList({ concepts, renderStart, renderRow, renderActions }: ListPr
         {concepts.map((concept) => {
           const replaced = renderRow?.(concept);
           return (
-            <li key={concept.id} aria-label={concept.logline} className={`${cols} items-start py-4 border-b border-line has-[input[type=radio]:checked]:bg-ink-1`}>
+            <li key={concept.id} aria-label={concept.logline} className={`grid ${track} items-start py-4 border-b border-line has-[input[type=radio]:checked]:bg-ink-1`}>
               <div className="flex justify-center -mt-2.5">{renderStart(concept)}</div>
-              {replaced ? <div className={`col-span-1 ${wide}:col-span-6`}>{replaced}</div> : (
+              {replaced ? <div className="col-span-1 min-[1181px]:col-span-6">{replaced}</div> : (
                 <>
                   <div className="flex flex-col gap-1.5 min-w-0">
                     <span className="serif text-[17px]/6">{concept.logline}</span>
@@ -365,7 +366,7 @@ function ConceptList({ concepts, renderStart, renderRow, renderActions }: ListPr
                       ? <span className="text-13 text-fg-2"><span className="text-fg-3">Hook </span>“{concept.hookSentence}”</span>
                       : <span className="text-12 text-fg-3">No hook sentence</span>}
                   </div>
-                  <div className={`col-start-2 flex flex-wrap gap-x-6 gap-y-2 mt-3 ${wide}:contents`}>
+                  <div className="col-start-2 grid grid-cols-[minmax(0,1fr)_64px_112px_minmax(0,1fr)] gap-x-6 mt-3 min-[1181px]:contents">
                     <Fact label="Tropes">{concept.tropes.length ? concept.tropes.join(', ') : <span className="text-fg-3">—</span>}</Fact>
                     <Fact label="Length"><span className="num">{concept.targetSeconds} s</span></Fact>
                     <Fact label="Cast · places">
@@ -379,7 +380,7 @@ function ConceptList({ concepts, renderStart, renderRow, renderActions }: ListPr
                         </span>}
                     </Fact>
                   </div>
-                  <div className={`col-start-2 flex gap-2 mt-2 -ml-2 ${wide}:col-start-auto ${wide}:mt-0 ${wide}:ml-0 ${wide}:-mt-1.5 ${wide}:justify-end`}>{renderActions(concept)}</div>
+                  <div className="col-start-2 flex gap-2 mt-2 -ml-2 min-[1181px]:col-start-auto min-[1181px]:ml-0 min-[1181px]:-mt-1.5 min-[1181px]:justify-end">{renderActions(concept)}</div>
                 </>
               )}
             </li>
@@ -393,7 +394,7 @@ function ConceptList({ concepts, renderStart, renderRow, renderActions }: ListPr
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-0.5 min-w-0 text-13 text-fg-2">
-      <span className={`text-12 text-fg-3 ${wide}:sr-only`}>{label}</span>
+      <span className="text-12 text-fg-3 min-[1181px]:sr-only">{label}</span>
       <span>{children}</span>
     </div>
   );

@@ -121,6 +121,7 @@ body:has(.app[data-stage="review"]) { min-width: 0; }
   .btn.text:hover:not(:disabled) { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
 }
 .btn:disabled { color: var(--gray); border-color: var(--line); }
+.btn.text:disabled { border-color: transparent; } /* a text action stays borderless while another write runs */
 .btn.primary:disabled { background: var(--ink-3); border-color: transparent; }
 .btn.primary:disabled .est { color: var(--gray); border-color: #3e3e3e; }
 .spin { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; flex: none; animation: spin 700ms linear infinite; }
