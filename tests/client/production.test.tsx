@@ -118,10 +118,29 @@ describe('production board', () => {
     expect(await within(await screen.findByRole('complementary')).findByText(/v1 approved/)).toBeInTheDocument();
   });
 
+  it('draws every missing keyframe in one confirmed batch: call count and max reservation first, then one missing-scope request', async () => {
+    // 06 and 07 were never drawn; 09's draft is approved, so the server's `missing` keyframes are exactly 06 and 07
+    const api = await open(board, 'board', 'normal', (server) => {
+      withoutKeyframe(server);
+      server.assets = server.assets.filter((a) => a.shotId !== shotId(7));
+      Object.assign(server.shots.find((s) => s.id === shotId(7))!, { approvedKeyframeAssetId: null, approvedClipAssetId: null });
+      allAnimatable(server);
+    });
+    const bulk = await screen.findByRole('button', { name: /Generate 2 missing keyframes/ });
+    expect(bulk).toHaveClass('primary');
+    expect(card('06')).toHaveAccessibleName(/no keyframe, open to draw/);
+    const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
+    expect(confirm).toHaveTextContent('2 calls · flux-3 klein · 1K');
+    await startFrom(confirm, 'Reserve up to $0.02 and start');
+    await screen.findByRole('region', { name: 'Running job' });
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
+    expect(api.jobs.at(-1)!.items.map((i) => i.itemKey)).toEqual([shotId(6), shotId(7)]);
+  });
+
   it('marks a stale shot as source changed and keeps its old keyframe on the card', async () => {
     await open(board);
     await screen.findByRole('list', { name: 'Shots in timeline order' });
-    expect(card('10')).toHaveAccessibleName(/source changed, redo/);
+    expect(card('10')).toHaveAccessibleName(/source changed, open to redo/);
     expect(within(card('10')).getByRole('img')).toHaveAccessibleName(/Shot 10 keyframe v1/);
     expect(within(card('10')).getByRole('img')).toHaveAttribute('src', expect.stringMatching(/^\/api\/assets\//));
   });

@@ -60,6 +60,18 @@ describe('spend meter', () => {
     ]);
   });
 
+  it('counts no running jobs once every reservation has a later settled row (the ledger keeps the reserved row)', async () => {
+    const api = installFakeApi();
+    const open = api.spend.lineItems.find((l) => l.state === 'reserved')!;
+    api.spend.lineItems.push({ ...open, id: 'settles-the-open-one', reservationId: open.id, state: 'settled', actualUsdMicros: open.estimatedUsdMicros });
+    Object.assign(api.spend, { settledUsdMicros: api.spend.settledUsdMicros + open.estimatedUsdMicros, reservedUsdMicros: 0 });
+    window.history.replaceState(null, '', '/');
+    render(<App />);
+    const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));
+    expect(popover).toHaveTextContent('Reserved$0.00');
+    expect(popover).not.toHaveTextContent(/running/);
+  });
+
   it('puts the thresholds on the boundary, one micro-dollar below stays lower', async () => {
     expect(await meterAt('warn')).toHaveAttribute('data-level', 'warn');
     // loaded after the behavior assertion so this test reaches it on a base without the module
