@@ -3,7 +3,7 @@
 import type { ZodType } from 'zod';
 import {
   Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
-  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, UpdateDocumentStatusResponse,
+  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListShotsResponse, UpdateDocumentStatusResponse,
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest,
 } from '../../shared';
 
@@ -41,6 +41,7 @@ export const setDocumentStatus = (documentId: string, status: DocumentStatus) =>
 /** Points a character at one stored reference; the server marks shots that used the old one stale in the same write. */
 export const approveCharacterAsset = (characterId: string, assetId: string) => call(`/characters/${id(characterId)}/approved-asset`, Character, { method: 'PATCH', body: { assetId } });
 export const listCharacters = (projectId: string) => call(`/projects/${id(projectId)}/characters`, ListCharactersResponse);
+export const listShots = (projectId: string) => call(`/projects/${id(projectId)}/shots`, ListShotsResponse);
 export const listAssets = (projectId: string, kind?: AssetKind) => call(`/projects/${id(projectId)}/assets${kind ? `?kind=${kind}` : ''}`, ListAssetsResponse);
 /** Streams a stored asset file (images, clips) by id. */
 export const assetUrl = (assetId: string) => `/api/assets/${id(assetId)}`;
