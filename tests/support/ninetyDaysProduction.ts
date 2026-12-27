@@ -1,6 +1,6 @@
 // Production state of the design sample "Ninety Days a Wife", shaped like the /api responses (shots, assets, jobs,
 // spend). Used by the client tests' fake server and the e2e route mocks, next to ninetyDays.ts.
-import type { Asset, Document, Job, Shot, ShotListInput, SpendSummaryResponse } from '../../src/shared';
+import type { Asset, Document, FinishEstimateResponse, Job, ProjectSpendResponse, Shot, ShotListInput, SpendSummaryResponse } from '../../src/shared';
 import { ninetyDays, ninetyDaysId, uid } from './ninetyDays';
 
 /**
@@ -101,5 +101,33 @@ export function ninetyDaysSpend(variant: SpendVariant = 'normal'): SpendSummaryR
     settledUsdMicros: settled, reservedUsdMicros: reserved,
     availableToPlannedUsdMicros: Math.max(0, 22_000_000 - settled - reserved), availableToHardUsdMicros: Math.max(0, 25_000_000 - settled - reserved),
     paidDisabled: false, lineItems,
+  };
+}
+
+/** A project's two spend reads: `GET /api/projects/:id/spend` and `GET /api/projects/:id/finish-estimate`. */
+export type ProjectSpendReads = { spent: ProjectSpendResponse; finish: FinishEstimateResponse };
+
+/** Nothing spent and nothing missing, as the server answers for a new or mock project. */
+export const noProjectSpend = (projectId: string): ProjectSpendReads => ({
+  spent: { projectId, settledUsdMicros: 0, reservedUsdMicros: 0, buckets: [] },
+  finish: { projectId, maxReservationUsdMicros: 0, complete: true, stages: (['references', 'keyframes', 'clips'] as const).map((stage) => ({ stage, itemCount: 0, maxReservationUsdMicros: 0, model: null, unavailableReason: null })) },
+});
+
+/** The `normal` ledger of `ninetyDaysSpend` by stage (it all belongs to this project), and 5 clips still missing at $0.50 each. */
+export function ninetyDaysProjectSpend(): ProjectSpendReads {
+  const projectId = ninetyDaysId;
+  const bucket = (stage: ProjectSpendResponse['buckets'][number]['stage'], model: string, settledUsdMicros: number, reservedUsdMicros = 0) => ({ stage, model, settledUsdMicros, reservedUsdMicros });
+  const stage = (name: FinishEstimateResponse['stages'][number]['stage'], itemCount: number, max: number, model: string | null = null) => ({ stage: name, itemCount, maxReservationUsdMicros: max, model, unavailableReason: null });
+  return {
+    spent: {
+      projectId, settledUsdMicros: 3_420_000, reservedUsdMicros: 500_000,
+      buckets: [
+        bucket('story', 'openai/gpt-oss-20b', 40_000),
+        bucket('references', 'blackforestlabs/flux-3/klein/text-to-image', 18_000),
+        bucket('keyframes', 'blackforestlabs/flux-3/klein/edit-image', 162_000),
+        bucket('clips', 'fal-ai/wan/v2.7/image-to-video', 3_200_000, 500_000),
+      ],
+    },
+    finish: { projectId, maxReservationUsdMicros: 2_500_000, complete: true, stages: [stage('references', 0, 0), stage('keyframes', 0, 0), stage('clips', 5, 2_500_000, 'fal-ai/wan/v2.7/image-to-video')] },
   };
 }

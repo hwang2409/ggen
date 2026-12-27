@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../../src/client/App';
-import { installFakeApi } from '../support/fakeApi';
+import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import type { SpendLineItem } from '../../src/shared/schema/spend';
-import type { SpendVariant } from '../support/ninetyDaysProduction';
+import { ninetyDaysProjectSpend, type SpendVariant } from '../support/ninetyDaysProduction';
+import { ninetyDaysId } from '../support/ninetyDays';
 
 // the meter reads GET /api/spend; the fake server holds the ledger at each level
 const meterAt = async (spend: SpendVariant = 'normal') => {
@@ -100,5 +101,94 @@ describe('spend meter', () => {
     expect(at(17_000_000, 600_000)).toBe('warn');
     expect(at(21_999_999, 0)).toBe('warn');
     expect(at(20_000_000, 2_000_000)).toBe('stop');
+  });
+
+  describe('inside a project', () => {
+    // the popover keeps tonight's view, and switches to the open project's two reads; every amount is the server's
+    const projectPopover = async (edit?: (api: FakeApi) => void) => {
+      const api = installFakeApi();
+      edit?.(api);
+      window.history.replaceState(null, '', `/projects/${ninetyDaysId}/story`);
+      render(<App />);
+      const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));
+      expect(popover).toHaveTextContent('Spend tonight');
+      fireEvent.click(within(popover).getByRole('radio', { name: 'This project', hidden: true }));
+      await within(popover).findByRole('heading', { name: 'Spend on this project', hidden: true });
+      return { api, popover };
+    };
+    const stageRows = (popover: HTMLElement) =>
+      within(within(popover).getByRole('table', { hidden: true })).getAllByRole('row', { hidden: true }).slice(1).map((row) => row.textContent);
+
+    it('shows settled and reserved by stage and the maximum to finish the missing items', async () => {
+      const { api, popover } = await projectPopover();
+      expect(api.requests).toEqual(expect.arrayContaining([`GET /api/projects/${ninetyDaysId}/spend`, `GET /api/projects/${ninetyDaysId}/finish-estimate`]));
+      expect(stageRows(popover)).toEqual([
+        'Story$0.04$0.00', 'References$0.02$0.00', 'Keyframes$0.16$0.00', 'Clips$3.20$0.50', 'Assembly$0.00$0.00', 'Total$3.42$0.50',
+      ]);
+      expect(popover).toHaveTextContent('Finish missing workup to $2.50');
+      expect(popover).toHaveTextContent('For 5 items: 5 clips.');
+      fireEvent.click(within(popover).getByRole('radio', { name: 'Tonight', hidden: true }));
+      expect(popover).toHaveTextContent('Spend tonight');
+    });
+
+    it('renders the server amounts as they are, even when the buckets do not add up to them', async () => {
+      // React only groups buckets by stage; the total row is the server's own total, never a sum done here
+      const { popover } = await projectPopover((api) => {
+        const reads = ninetyDaysProjectSpend();
+        reads.spent.settledUsdMicros = 9_990_000;
+        api.projectSpend[ninetyDaysId] = reads;
+      });
+      expect(stageRows(popover).at(-1)).toBe('Total$9.99$0.50');
+    });
+
+    it('never shows a partial maximum as exact, and lists why each missing stage has no price', async () => {
+      const { popover } = await projectPopover((api) => {
+        const reads = ninetyDaysProjectSpend();
+        reads.finish = {
+          projectId: ninetyDaysId, maxReservationUsdMicros: 90_000, complete: false,
+          stages: [
+            { stage: 'references', itemCount: 0, maxReservationUsdMicros: 0, model: null, unavailableReason: null },
+            { stage: 'keyframes', itemCount: 10, maxReservationUsdMicros: 90_000, model: 'blackforestlabs/flux-3/klein/edit-image', unavailableReason: null },
+            { stage: 'clips', itemCount: 11, maxReservationUsdMicros: null, model: null, unavailableReason: 'clips need approved keyframes' },
+          ],
+        };
+        api.projectSpend[ninetyDaysId] = reads;
+      });
+      expect(popover).toHaveTextContent('Finish missing worknot fully priced');
+      expect(popover).not.toHaveTextContent(/Finish missing work\s*up to/);
+      expect(popover).toHaveTextContent('11 missing items have no price yet, so there is no full maximum. The priced part is up to $0.09 for 10 keyframes.');
+      expect(within(popover).getByRole('listitem', { hidden: true })).toHaveTextContent('11 clips: clips need approved keyframes');
+    });
+
+    it('shows a mock project at $0 and says why', async () => {
+      const { popover } = await projectPopover((api) => {
+        api.projects[0] = { ...api.projects[0], providerMode: 'mock' };
+        delete api.projectSpend[ninetyDaysId];
+      });
+      expect(stageRows(popover).at(-1)).toBe('Total$0.00$0.00');
+      expect(popover).toHaveTextContent('Finish missing workup to $0.00');
+      expect(popover).toHaveTextContent('Nothing is missing.');
+      expect(popover).toHaveTextContent('Mock project: every image, clip, and edit is a local placeholder, so it costs $0.');
+    });
+
+    it('says when the project reads fail and reads them again on retry', async () => {
+      const { popover } = await (async () => {
+        const api = installFakeApi();
+        api.failNext(/finish-estimate$/);
+        window.history.replaceState(null, '', `/projects/${ninetyDaysId}/story`);
+        render(<App />);
+        const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));
+        fireEvent.click(within(popover).getByRole('radio', { name: 'This project', hidden: true }));
+        return { popover };
+      })();
+      expect(await within(popover).findByRole('alert', { hidden: true })).toHaveTextContent('Project spend did not load. The local server did not answer.');
+      fireEvent.click(within(popover).getByRole('button', { name: 'Try again', hidden: true }));
+      expect(await within(popover).findByRole('table', { hidden: true })).toBeInTheDocument();
+    });
+
+    it('has no project view outside a project', async () => {
+      const popover = popoverOf(await meterAt());
+      expect(within(popover).queryByRole('radio', { hidden: true })).toBeNull();
+    });
   });
 });

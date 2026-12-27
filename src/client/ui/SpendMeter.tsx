@@ -1,4 +1,8 @@
+import { useEffect, useState } from 'react';
+import { ProjectSpendStage, type Project } from '../../shared';
+import { loadProjectSpend, type ProjectSpend } from '../data/api';
 import type { SpendSummary } from '../data/fixtures';
+import { Button } from './Button';
 import { ChevronDownIcon } from './icons';
 
 export type SpendLevel = 'ok' | 'warn' | 'stop';
@@ -28,7 +32,17 @@ export const ledgerPopoverId = 'spend-ledger';
 const popoverId = ledgerPopoverId;
 
 /** Persistent top-right meter. The button opens a native popover with the ledger breakdown; there is never a bypass. */
-export function SpendMeter({ spend }: { spend: SpendSummary }) {
+export function SpendMeter({ spend, project }: { spend: SpendSummary; project?: Project }) {
+  // the meter shows tonight's total, so the popover opens on it; inside a project it can switch to that project
+  const [view, setView] = useState<'tonight' | 'project'>('tonight');
+  // counts popover openings, so the project view reads the ledger again each time it is shown
+  const [opened, setOpened] = useState(0);
+  useEffect(() => {
+    const popover = document.getElementById(popoverId);
+    const onToggle = (event: Event) => { if ((event as ToggleEvent).newState === 'open') setOpened((n) => n + 1); };
+    popover?.addEventListener('toggle', onToggle);
+    return () => popover?.removeEventListener('toggle', onToggle);
+  }, []);
   const level = spendLevel(spend);
   const used = spend.settledUsdMicros + spend.reservedUsdMicros;
   const planned = spend.plannedCapUsdMicros;
@@ -47,6 +61,17 @@ export function SpendMeter({ spend }: { spend: SpendSummary }) {
         </span>
       </button>
       <div id={popoverId} popover="auto" className="popover" role="dialog" aria-labelledby={`${popoverId}-h`}>
+        {project && (
+          <div className="seg w-full" role="radiogroup" aria-label="Spend view">
+            {(['tonight', 'project'] as const).map((key) => (
+              <label key={key} className="flex-1 justify-center">
+                <input type="radio" className="sr-only" name={`${popoverId}-view`} checked={view === key} onChange={() => setView(key)} />
+                {key === 'tonight' ? 'Tonight' : 'This project'}
+              </label>
+            ))}
+          </div>
+        )}
+        {view === 'project' && project ? <ProjectPanel project={project} reload={opened} /> : <>
         <div className="flex justify-between items-baseline">
           <h2 id={`${popoverId}-h`} className="text-14 font-semibold">Spend tonight</h2>
           <span className="text-12 text-fg-3">settled + reserved</span>
@@ -72,7 +97,90 @@ export function SpendMeter({ spend }: { spend: SpendSummary }) {
             : level === 'warn' ? `Near the planned stop. Paid controls turn off at ${plannedLabel}.`
             : `Paid controls turn off at ${plannedLabel}. The last ${usd(spend.hardCapUsdMicros - planned, { whole: true })} is never used for retries.`}
         </p>
+        </>}
       </div>
+    </>
+  );
+}
+
+const stageNames: Record<ProjectSpendStage, [one: string, many: string]> = {
+  story: ['story', 'story'], references: ['reference', 'references'], keyframes: ['keyframe', 'keyframes'], clips: ['clip', 'clips'], assembly: ['edit', 'edits'],
+};
+const items = (count: number, stage: ProjectSpendStage) => `${count} ${stageNames[stage][count === 1 ? 0 : 1]}`;
+const title = (stage: ProjectSpendStage) => stage[0].toUpperCase() + stage.slice(1);
+
+type Load = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: ProjectSpend };
+
+/** One project's spend by stage and the most its missing work could reserve. Every amount is the server's; nothing is priced here. */
+function ProjectPanel({ project, reload }: { project: Project; reload: number }) {
+  const [load, setLoad] = useState<Load>({ status: 'loading' });
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setLoad((was) => (was.status === 'ready' && was.data.spent.projectId === project.id ? was : { status: 'loading' }));
+    loadProjectSpend(project.id).then(
+      (data) => { if (current) setLoad({ status: 'ready', data }); },
+      (error: unknown) => { if (current) setLoad({ status: 'error', message: error instanceof Error ? error.message : String(error) }); },
+    );
+    return () => { current = false; };
+  }, [project.id, reload, retry]);
+
+  const heading = (
+    <div className="flex justify-between items-baseline">
+      <h2 id={`${popoverId}-h`} className="text-14 font-semibold">Spend on this project</h2>
+      <span className="text-12 text-fg-3">settled + reserved</span>
+    </div>
+  );
+  if (load.status === 'loading') return <>{heading}<p role="status" className="text-12 text-fg-3">Loading project spend…</p></>;
+  if (load.status === 'error') return (
+    <>{heading}
+      <p role="alert" className="text-12 text-red-text">Project spend did not load. {load.message}.</p>
+      <Button variant="text" className="self-start" onClick={() => setRetry((n) => n + 1)}>Try again</Button>
+    </>
+  );
+  const { spent, finish } = load.data;
+  const byStage = (stage: ProjectSpendStage) => spent.buckets.filter((b) => b.stage === stage);
+  const missing = finish.stages.filter((s) => s.itemCount > 0);
+  const priced = missing.filter((s) => s.maxReservationUsdMicros !== null);
+  const unpriced = missing.filter((s) => s.maxReservationUsdMicros === null);
+  const count = (list: typeof missing) => list.reduce((n, s) => n + s.itemCount, 0);
+  const list = (stages: typeof missing) => stages.map((s) => items(s.itemCount, s.stage)).join(', ');
+  return (
+    <>
+      {heading}
+      <table className="ptable">
+        <caption className="sr-only">Spend by stage</caption>
+        <thead><tr><th>Stage</th><th className="r">Settled</th><th className="r">Reserved</th></tr></thead>
+        <tbody>
+          {ProjectSpendStage.options.map((stage) => {
+            const buckets = byStage(stage);
+            return (
+              <tr key={stage}>
+                <td className="m" title={buckets.map((b) => b.model ?? 'no model').join(', ') || undefined}>{title(stage)}</td>
+                <td className="r">{usd(buckets.reduce((n, b) => n + b.settledUsdMicros, 0))}</td>
+                <td className="r">{usd(buckets.reduce((n, b) => n + b.reservedUsdMicros, 0))}</td>
+              </tr>
+            );
+          })}
+          <tr className="total"><td className="m">Total</td><td className="r m">{usd(spent.settledUsdMicros)}</td><td className="r m">{usd(spent.reservedUsdMicros)}</td></tr>
+        </tbody>
+      </table>
+      <hr className="rule" />
+      <dl className="flex flex-col m-0">
+        <div className="kv"><dt>Finish missing work</dt><dd>{finish.complete ? `up to ${usd(finish.maxReservationUsdMicros)}` : 'not fully priced'}</dd></div>
+      </dl>
+      {missing.length === 0 ? <p className="text-12 text-fg-3">Nothing is missing.</p>
+        : finish.complete ? <p className="text-12 text-fg-3">For {count(missing)} {count(missing) === 1 ? 'item' : 'items'}: {list(missing)}. The most it can reserve; each call settles at its real price.</p>
+        : (
+          <div className="flex flex-col gap-2 text-12 text-fg-3">
+            <p>{count(unpriced)} missing {count(unpriced) === 1 ? 'item has' : 'items have'} no price yet, so there is no full maximum.
+              {priced.length > 0 && ` The priced part is up to ${usd(finish.maxReservationUsdMicros)} for ${list(priced)}.`}</p>
+            <ul className="flex flex-col gap-1 m-0 p-0 list-none">
+              {unpriced.map((s) => <li key={s.stage}><span className="text-fg-2">{items(s.itemCount, s.stage)}:</span> {s.unavailableReason ?? 'no price available'}</li>)}
+            </ul>
+          </div>
+        )}
+      {project.providerMode === 'mock' && <p className="text-12 text-fg-3">Mock project: every image, clip, and edit is a local placeholder, so it costs $0.</p>}
     </>
   );
 }
