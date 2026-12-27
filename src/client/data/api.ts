@@ -2,8 +2,8 @@
 // fails here with a named error instead of somewhere in a screen.
 import type { ZodType } from 'zod';
 import {
-  Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
-  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
+  Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, FinishEstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
+  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest, type UpdateProjectRequest,
 } from '../../shared';
 
@@ -66,3 +66,10 @@ export const estimateGeneration = (projectId: string, input: GenerateRequest) =>
 export const generate = (projectId: string, input: GenerateRequest) => call(`/projects/${id(projectId)}/generate`, GenerateResponse, { method: 'POST', body: input });
 export const getJob = (jobId: string) => call(`/jobs/${id(jobId)}`, GetJobResponse);
 export const listJobs = (projectId: string) => call(`/projects/${id(projectId)}/jobs`, ListJobsResponse);
+
+/** What a project has spent by stage, and the most finishing its missing work could reserve. Both are read-only. */
+export const loadProjectSpend = (projectId: string) => Promise.all([
+  call(`/projects/${id(projectId)}/spend`, ProjectSpendResponse),
+  call(`/projects/${id(projectId)}/finish-estimate`, FinishEstimateResponse),
+]).then(([spent, finish]) => ({ spent, finish }));
+export type ProjectSpend = Awaited<ReturnType<typeof loadProjectSpend>>;

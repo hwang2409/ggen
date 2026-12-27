@@ -9,9 +9,11 @@ import {
 import { deriveProjectTitle } from '../../src/server/db/repositories/projectTitle';
 import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
-import { assembleJob, ninetyDaysProduction, ninetyDaysSpend, type ProductionVariant, type SpendVariant } from './ninetyDaysProduction';
+import { assembleJob, ninetyDaysProduction, ninetyDaysProjectSpend, ninetyDaysSpend, noProjectSpend, type ProductionVariant, type ProjectSpendReads, type SpendVariant } from './ninetyDaysProduction';
 
-type Store = { concepts: Concept[]; projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse };
+type Store = { concepts: Concept[]; projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse;
+  /** Each project's spend reads by project id; a project without an entry has spent nothing and misses nothing. */
+  projectSpend: Record<string, ProjectSpendReads> };
 export type FakeApi = Store & {
   /** Fail the next request whose "METHOD /path" matches, as an unreachable server would. */
   failNext(request: RegExp): void;
@@ -54,6 +56,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     shots: seed && made ? made.shots : [],
     jobs: seed && made ? made.jobs : [],
     spend: ninetyDaysSpend(spend),
+    projectSpend: seed ? { [sample.project.id]: ninetyDaysProjectSpend() } : {},
     requests: [],
     failNext(request) { failures.push(request); },
     failNextJob(message) { jobFailures.push(message); },
@@ -301,6 +304,11 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       return json(200, api.projects[index]);
     }
     if (path === '/api/spend' && method === 'GET') return json(200, api.spend);
+    if ((m = /^\/api\/projects\/([^/]+)\/(spend|finish-estimate)$/.exec(path)) && method === 'GET') {
+      if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
+      const reads = api.projectSpend[m[1]] ?? noProjectSpend(m[1]);
+      return json(200, m[2] === 'spend' ? reads.spent : reads.finish);
+    }
     if ((m = /^\/api\/projects\/([^/]+)\/(shots|jobs)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
       return json(200, m[2] === 'shots' ? api.shots.filter((x) => x.projectId === m![1]) : api.jobs.filter((j) => j.projectId === m![1]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
