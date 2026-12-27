@@ -9,6 +9,7 @@ import { openDatabase, migrate } from '../src/server/db';
 import { createAssetRepository, createProjectRepository, createShotRepository } from '../src/server/db/repositories';
 import { assemble, probe } from '../src/server/media/assembly';
 import { assembleEpisode, EpisodeAssemblyError } from '../src/server/media/episode';
+import type { Asset } from '../src/shared/schema';
 
 const cleanup: string[] = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
@@ -32,6 +33,7 @@ const deps = (shots:ReturnType<typeof shot>[]) => ({
   shots: { list: () => shots }, projects: { get: () => undefined }, assets: { get: () => undefined },
   storage: { pathForTrustedAsset: () => { throw new Error('must not resolve'); }, putGroup: async () => { throw new Error('must not publish'); } },
   isAssetSourceCurrent: () => true,
+  markAssetsStale: () => undefined,
 });
 
 const listFiles = (root: string): string[] => fs.existsSync(root)
@@ -75,7 +77,7 @@ describe('assembleEpisode validation', () => {
         );
       }
 
-      const clipAssets = [];
+      const clipAssets: Asset[] = [];
       for (const [index, duration] of durations.entries()) {
         const clipPath = join(directory, `source-${index + 1}.mp4`);
         await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=c=${['blue', 'green', 'red'][index]}:s=64x64:r=10`, '-t', String(duration), '-an', clipPath]);
@@ -92,7 +94,19 @@ describe('assembleEpisode validation', () => {
         assets: createAssetRepository(db),
         storage,
         isAssetSourceCurrent: () => true,
+        markAssetsStale: (ids: string[]) => {
+          const mark = db.prepare("UPDATE assets SET stale_at = datetime('now') WHERE id = ?");
+          for (const id of ids) mark.run(id);
+        },
       };
+      await expect(assembleEpisode({ ...episodeDeps, assemble: async (...args: Parameters<typeof assemble>) => {
+        const result = await assemble(...args);
+        db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clipAssets[1].id, shotIds[0]);
+        return result;
+      } }, project.id)).rejects.toMatchObject({ missingShotOrdinals: [1] });
+      expect(createAssetRepository(db).list(project.id, 'episode')).toHaveLength(0);
+      db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clipAssets[0].id, shotIds[0]);
+
       const progress: Array<{ phase: 'assembling'; current: number; total: number }> = [];
       const first = await assembleEpisode(episodeDeps, project.id, { onProgress: (value) => progress.push(value) });
       expect(progress).toEqual([0, 1, 2, 3].map((current) => ({ phase: 'assembling', current, total: 3 })));

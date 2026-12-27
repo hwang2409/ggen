@@ -14,7 +14,7 @@ import { GenerationOutputError, type GenerationProvider, type GenerationRequest,
 import { characterPrompt, keyframePrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
-import { isAssetSourceCurrent } from './staleness.js';
+import { finalizeAssetSourceCurrency } from './staleness.js';
 
 export const PipelineActionSchema = z.enum([
   'bible', 'script', 'shot-list', 'character-references', 'keyframes', 'clips', 'assembly',
@@ -26,7 +26,7 @@ type PipelineInput = z.infer<typeof PipelineInput>;
 type Storage = ReturnType<typeof createAssetStorage>;
 
 export type PipelineDeps = {
-  providers: { mock: GenerationProvider; fal: GenerationProvider | (() => GenerationProvider) };
+  providers: { mock: GenerationProvider | (() => GenerationProvider); fal?: GenerationProvider | (() => GenerationProvider) };
   storage: Storage;
 };
 
@@ -194,7 +194,10 @@ async function publishMedia(
 ) {
   try {
     const existing = existingPublishedAsset(context.db, job.projectId, job.id, itemKey, result.providerRequestId);
-    if (existing) return existing;
+    if (existing) {
+      finalizeAssetSourceCurrency(context.db, existing.id);
+      return createAssetRepository(context.db).get(existing.id)!;
+    }
     const referenceAssetIds = request.kind === 'keyframe'
       ? request.input.referenceAssets.map(({ assetId }) => assetId)
       : request.kind === 'clip' ? [request.input.keyframe.assetId] : [];
@@ -219,26 +222,30 @@ async function publishMedia(
         referenceAssetIds,
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
       },
+    }, {
+      finalize: ([inserted]) => {
+        if (!inserted) throw new Error('media publication did not register an asset');
+        finalizeAssetSourceCurrency(context.db, inserted.id);
+      },
     });
-    context.db.transaction(() => {
-      if (!isAssetSourceCurrent(context.db, asset.id)) {
-        context.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), asset.id);
-      }
-    })();
     return createAssetRepository(context.db).get(asset.id)!;
   } finally {
     await removeDownloadedFile(result.file.path);
   }
 }
 
-async function runDocument(job: Job, context: JobContext, provider: GenerationProvider, action: 'bible' | 'script' | 'shot-list') {
-  const project = createProjectRepository(context.db).get(job.projectId)!;
-  const documents = createDocumentRepository(context.db);
-  const request: GenerationRequest = action === 'bible'
+function documentRequest(db: Database.Database, projectId: string, action: 'bible' | 'script' | 'shot-list'): GenerationRequest {
+  const project = createProjectRepository(db).get(projectId)!;
+  return action === 'bible'
     ? { kind: 'bible', input: { logline: project.logline, genre: project.genre, tropes: project.tropes, targetSeconds: project.targetSeconds } }
     : action === 'script'
-      ? { kind: 'script', input: { bible: approvedDocument(context.db, job.projectId, 'bible').content, targetSeconds: project.targetSeconds } }
-      : { kind: 'shotList', input: { bible: approvedDocument(context.db, job.projectId, 'bible').content, script: approvedDocument(context.db, job.projectId, 'script').content, targetSeconds: project.targetSeconds } };
+      ? { kind: 'script', input: { bible: approvedDocument(db, projectId, 'bible').content, targetSeconds: project.targetSeconds } }
+      : { kind: 'shotList', input: { bible: approvedDocument(db, projectId, 'bible').content, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
+}
+
+async function runDocument(job: Job, context: JobContext, provider: GenerationProvider, action: 'bible' | 'script' | 'shot-list') {
+  const documents = createDocumentRepository(context.db);
+  const request = documentRequest(context.db, job.projectId, action);
   const resultItemKey = `document:${request.kind}`;
   const initialItemKey = `${resultItemKey}:initial`;
   if (context.completedItemIds().has(initialItemKey)) return;
@@ -344,15 +351,41 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
   return { completedItemIds: [...context.completedItemIds()] };
 }
 
+function pipelineProvider(deps: PipelineDeps, providerName: 'mock' | 'fal'): GenerationProvider {
+  const adapter = deps.providers[providerName];
+  if (!adapter) throw new Error(`${providerName} provider not available`);
+  return typeof adapter === 'function' ? adapter() : adapter;
+}
+
+export function estimatePipelineAction(
+  db: Database.Database,
+  deps: PipelineDeps,
+  projectId: string,
+  action: Exclude<PipelineAction, 'assembly'>,
+  itemIds?: string[],
+) {
+  const project = createProjectRepository(db).get(projectId);
+  if (!project) return null;
+  const resolvedItemIds = validateAndResolveItems(db, projectId, action, itemIds);
+  const provider = pipelineProvider(deps, project.providerMode);
+  const requests = action === 'bible' || action === 'script' || action === 'shot-list'
+    ? [documentRequest(db, projectId, action)]
+    : (() => {
+        const bible = approvedDocument(db, projectId, 'bible').content;
+        const characterRows = characters(db, projectId);
+        const shotRows = shots(db, projectId);
+        return (resolvedItemIds ?? []).map((id) => mediaWork(action, id, deps, bible, characterRows, shotRows).request);
+      })();
+  return { project, resolvedItemIds, estimates: requests.map((request) => provider.estimate(request)), provider };
+}
+
 export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDeps): void {
   registry.register('pipeline', async (job, context) => {
     const input = PipelineInput.parse(job.input);
     const resolvedItemIds = validateAndResolveItems(context.db, job.projectId, input.action, input.itemIds);
     const executionInput = input.itemIds === undefined ? { ...input, itemIds: resolvedItemIds } : input;
-    const fal = deps.providers.fal;
-    const provider = job.provider === 'mock' ? deps.providers.mock
-      : job.provider === 'fal' ? (typeof fal === 'function' ? fal() : fal) : undefined;
-    if (!provider) throw new Error(`unsupported persisted provider ${job.provider}`);
+    if (job.provider !== 'mock' && job.provider !== 'fal') throw new Error(`unsupported persisted provider ${job.provider}`);
+    const provider = pipelineProvider(deps, job.provider);
     context.heartbeat('generating');
     if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
       await runDocument(job, context, provider, input.action);

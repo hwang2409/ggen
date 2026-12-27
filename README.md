@@ -27,3 +27,5 @@ pnpm install && pnpm dev
 - `var/` — SQLite and temporary files (ignored)
 
 The app starts in mock mode in later slices, with fal as an explicit paid provider. This bootstrap only checks whether a fal key is present; it never calls fal. Never commit `.env`.
+
+A development database with old `generate:*` jobs is reset by deleting `var/`.

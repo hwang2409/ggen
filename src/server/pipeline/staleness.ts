@@ -253,6 +253,15 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
     && current.every((id, index) => id === referenceAssetIds[index]);
 }
 
+export function finalizeAssetSourceCurrency(db: Database.Database, assetId: string): boolean {
+  const finalize = () => {
+    const current = isAssetSourceCurrent(db, assetId);
+    if (!current) db.prepare('UPDATE assets SET stale_at = coalesce(stale_at, ?) WHERE id = ?').run(now(), assetId);
+    return current;
+  };
+  return db.inTransaction ? finalize() : db.transaction(finalize)();
+}
+
 export function approveCharacterAsset(
   db: Database.Database,
   characterId: string,

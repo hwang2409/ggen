@@ -11,8 +11,8 @@ import { jobsRouter } from './routes/jobs';
 import { spendRouter } from './routes/spend';
 import { assembleRouter } from './routes/assemble';
 import { pipelineRouter } from './routes/pipeline';
-import { JobRegistry, JobWorker, registerAssemblyHandler, registerGenerationHandler } from './jobs/index';
-import { createStageRegistry, registerStageHandlers, type GenerationRuntime, type ProviderRegistry } from './generation/stages';
+import { JobRegistry, JobWorker, registerAssemblyHandler } from './jobs/index';
+import { type GenerationRuntime, type ProviderRegistry } from './generation/stages';
 import { MockProvider } from './providers/mock/index';
 import { FalProvider } from './providers/fal/index';
 import { registerPipelineHandler } from './pipeline/orchestrator';
@@ -53,8 +53,11 @@ function parseRange(value:string,size:number):ByteRange|undefined {
   return {start,end:Math.min(requestedEnd,size-1)};
 }
 
-export function createGenerationRuntime(storage:ReturnType<typeof createAssetStorage>, providers:ProviderRegistry = {mock:new MockProvider()}):GenerationRuntime {
-  return {storage,providers,stages:createStageRegistry(storage)};
+export function createGenerationRuntime(storage:ReturnType<typeof createAssetStorage>, providers:ProviderRegistry = {}):GenerationRuntime {
+  return { storage, providers: {
+    mock: providers.mock ?? new MockProvider(),
+    fal: providers.fal ?? (() => createAvailableFalProvider(storage)),
+  } };
 }
 
 export function createApp(options: { db?: ReturnType<typeof openDatabase>; assetsRoot?:string; generation?:GenerationRuntime } = {}): Express {
@@ -70,7 +73,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.use('/api', jobsRouter(db));
   app.use('/api', spendRouter(db));
   app.use('/api', assembleRouter(db));
-  app.use('/api', pipelineRouter(db));
+  app.use('/api', pipelineRouter(db, generation));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);
@@ -121,11 +124,9 @@ export function createDefaultWorker(
     ? createGenerationRuntime(createAssetStorage(db, generationOrAssetsRoot))
     : generationOrAssetsRoot;
   const registry = new JobRegistry();
-  const mock = generation.providers.mock ?? new MockProvider();
-  registerStageHandlers(registry, generation);
-  registerGenerationHandler(registry, 'mock-generate', mock);
+  const mockAdapter = generation.providers.mock ?? new MockProvider();
   registerPipelineHandler(registry, {
-    providers: { mock, fal: generation.providers.fal ?? (() => createAvailableFalProvider(generation.storage)) },
+    providers: { mock: mockAdapter, fal: generation.providers.fal ?? (() => createAvailableFalProvider(generation.storage)) },
     storage: generation.storage,
   });
   registerAssemblyHandler(registry, assetsRoot);

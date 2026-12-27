@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Asset, Project, Shot } from '../../shared/schema';
 import { createAssetStorage } from '../assets/storage';
-import { assemble, type SubtitleItem } from './assembly';
+import { assemble as assembleMedia, type SubtitleItem } from './assembly';
 
 export class EpisodeAssemblyError extends Error {
   readonly missingShotOrdinals: number[];
@@ -21,6 +21,8 @@ export type EpisodeDeps = {
   assets: { get(id: string): Asset | undefined };
   storage: Pick<ReturnType<typeof createAssetStorage>, 'putGroup' | 'pathForTrustedAsset'>;
   isAssetSourceCurrent(assetId: string): boolean;
+  markAssetsStale(assetIds: string[]): void;
+  assemble?: typeof assembleMedia;
 };
 
 export type AssemblyProgress = (progress: { phase: 'assembling'; current: number; total: number }) => void;
@@ -31,6 +33,24 @@ const subtitleText = (shot: Shot): string => {
   const value = content.subtitle ?? content.dialogue;
   return typeof value === 'string' ? value : '';
 };
+
+function changedSnapshotOrdinals(
+  deps: EpisodeDeps,
+  projectId: string,
+  snapshot: Array<{ shot: Shot; clipAssetId: string }>,
+): number[] {
+  const current = deps.shots.list(projectId).filter((shot) => shot.staleAt === null);
+  const currentById = new Map(current.map((shot) => [shot.id, shot]));
+  const changed = snapshot.filter(({ shot, clipAssetId }) => {
+    const latest = currentById.get(shot.id);
+    return !latest || latest.ordinal !== shot.ordinal || latest.durationSeconds !== shot.durationSeconds
+      || latest.approvedClipAssetId !== clipAssetId || !deps.isAssetSourceCurrent(clipAssetId);
+  }).map(({ shot }) => shot.ordinal);
+  if (current.length !== snapshot.length) {
+    changed.push(...current.filter((shot) => !snapshot.some(({ shot: captured }) => captured.id === shot.id)).map((shot) => shot.ordinal));
+  }
+  return [...new Set(changed)].sort((left, right) => left - right);
+}
 
 export async function assembleEpisode(
   deps: EpisodeDeps,
@@ -46,11 +66,12 @@ export async function assembleEpisode(
     || asset.projectId !== projectId || asset.shotId !== shot.id || asset.kind !== 'clip'
     || !deps.isAssetSourceCurrent(asset.id)).map(({ shot }) => shot.ordinal);
   if (missing.length) throw new EpisodeAssemblyError(missing);
+  const snapshot = clips.map(({ shot, asset }) => ({ shot, clipAssetId: asset!.id }));
   const durationSeconds = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
   const directory = await mkdtemp(join(tmpdir(), 'ggen-episode-'));
   try {
     options.onProgress?.({ phase: 'assembling', current: 0, total: shots.length });
-    const result = await assemble(
+    const result = await (deps.assemble ?? assembleMedia)(
       clips.map(({ shot, asset }) => ({
         path: deps.storage.pathForTrustedAsset(asset!.id),
         durationSeconds: shot.durationSeconds,
@@ -61,6 +82,8 @@ export async function assembleEpisode(
         if (current < total) options.onProgress?.({ phase: 'assembling', current, total });
       },
     );
+    const changedBeforePublication = changedSnapshotOrdinals(deps, projectId, snapshot);
+    if (changedBeforePublication.length) throw new EpisodeAssemblyError(changedBeforePublication);
     const sourceClipAssetIds = clips.map(({ asset }) => asset!.id);
     const durations = shots.map((shot) => shot.durationSeconds);
     const metadata = { sourceClipAssetIds, durations };
@@ -73,7 +96,9 @@ export async function assembleEpisode(
         projectId, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip',
         durationSeconds, metadata,
       } },
-    ]);
+    ], { finalize: (assets) => {
+      if (changedSnapshotOrdinals(deps, projectId, snapshot).length) deps.markAssetsStale(assets.map(({ id }) => id));
+    } });
     const [episodeAsset, subtitleAsset] = published;
     if (published.length !== 2 || !episodeAsset || !subtitleAsset) throw new Error('episode publication must return exactly two assets');
     options.onProgress?.({ phase: 'assembling', current: shots.length, total: shots.length });

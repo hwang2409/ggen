@@ -334,6 +334,50 @@ describe('microdrama pipeline', () => {
     expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
   });
 
+  it('finalizes a recovered registered asset whose source changed before its item result was saved', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    await approveGeneratedAssets(context, 'keyframes');
+    const shot = context.db.prepare('SELECT id, content_json, approved_keyframe_asset_id FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 1')
+      .get(context.project.id) as { id: string; content_json: string; approved_keyframe_asset_id: string };
+    const request: GenerationRequest = { kind: 'clip', input: {
+      shot: JSON.parse(shot.content_json),
+      keyframe: { assetId: shot.approved_keyframe_asset_id, localPath: context.storage.pathForTrustedAsset(shot.approved_keyframe_asset_id) },
+      durationSeconds: 2,
+    } };
+    const job = enqueuePipelineAction(context.db, context.project.id, 'clips', [shot.id]);
+    const provider = new MockProvider();
+    const submit = vi.spyOn(provider, 'submit');
+    await expect(runGeneration(context.db, job.id, provider, request, {
+      itemKey: `shot:${shot.id}:clip`,
+      onDurableTransitionForTest: (state) => { if (state === 'settled') throw new Error('simulated stop before item result'); },
+    })).rejects.toThrow('simulated stop before item result');
+    const attempt = context.db.prepare('SELECT result_json, provider_request_id FROM generation_attempts WHERE job_id = ?').get(job.id) as {
+      result_json: string; provider_request_id: string;
+    };
+    const result = JSON.parse(attempt.result_json) as { file: { path: string; mime: 'video/mp4'; width: number; height: number; durationSeconds: number }; model: string };
+    const registered = await context.storage.put(await fsp.readFile(result.file.path), {
+      projectId: context.project.id, shotId: shot.id, kind: 'clip', provider: 'mock', model: result.model,
+      mime: result.file.mime, width: result.file.width, height: result.file.height, durationSeconds: result.file.durationSeconds,
+      metadata: { jobId: job.id, itemKey: `shot:${shot.id}:clip`, providerRequestId: attempt.provider_request_id, sourceAssetId: shot.approved_keyframe_asset_id },
+    });
+    const oldKeyframe = createAssetRepository(context.db).get(shot.approved_keyframe_asset_id)!;
+    const replacement = await context.storage.put(await fsp.readFile(context.storage.pathForTrustedAsset(oldKeyframe.id)), {
+      projectId: context.project.id, shotId: shot.id, kind: 'keyframe', provider: 'mock', model: 'replacement', mime: oldKeyframe.mime,
+      width: oldKeyframe.width ?? undefined, height: oldKeyframe.height ?? undefined, metadata: oldKeyframe.metadata,
+    });
+    expect(approveShotAsset(context.db, shot.id, replacement.id, 'keyframe')).toBe('updated');
+    context.db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(registered.id);
+    expect(createAssetRepository(context.db).get(registered.id)?.staleAt).toBeNull();
+    expect((getJob(context.db, job.id)?.result as { savedItemIds?: string[] }).savedItemIds ?? []).toEqual([]);
+
+    await run(context.worker, context.db, job.id);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(createAssetRepository(context.db).get(registered.id)?.staleAt).not.toBeNull();
+    expect(getJob(context.db, job.id)?.result).toMatchObject({ savedItemIds: [`shot:${shot.id}:clip`] });
+  }, 20_000);
+
   it('settles charged invalid output once and reserves the repair separately', async () => {
     const context = setup();
     createProjectRepository(context.db).update(context.project.id, { providerMode: 'fal' });

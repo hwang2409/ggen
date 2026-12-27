@@ -44,6 +44,11 @@ export function registerAssemblyHandler(registry: JobRegistry, assetsRoot?: stri
       assets: createAssetRepository(context.db),
       storage,
       isAssetSourceCurrent: (assetId) => isAssetSourceCurrent(context.db, assetId),
+      markAssetsStale: (assetIds) => {
+        const timestamp = new Date().toISOString();
+        const mark = context.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?');
+        for (const assetId of assetIds) mark.run(timestamp, assetId);
+      },
     }, job.projectId, {
       onProgress: ({ phase, current, total }) => {
         context.heartbeat(phase);
