@@ -11,7 +11,6 @@ export const AlertIcon = icon('M8 2l6.5 11.5h-13zM8 6.5v3.2M8 11.4v.2');
 export const RefreshIcon = icon('M13 5.5A5.5 5.5 0 1 0 13.5 9M13.5 2.5v3h-3');
 export const PlayIcon = icon('M5 3.2v9.6L12.6 8z');
 export const PauseIcon = icon('M5.5 3.5v9M10.5 3.5v9');
-export const CaptionsIcon = icon('M1.75 3.25h12.5v9.5H1.75zM7 6.6a1.8 1.8 0 1 0 0 2.8M11.5 6.6a1.8 1.8 0 1 0 0 2.8');
 export const DownloadIcon = icon('M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10');
 export const ArrowRightIcon = icon('M3 8h10M9 4l4 4-4 4');
 export const SpeakerIcon = icon('M2.5 6h2.5l3.5-3v10L5 10H2.5z');

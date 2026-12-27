@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createFixtureStudio, fixtureVariantFromUrl, type NewProjectInput, type Project } from './data/fixtures';
+import type { NewProjectInput, Project } from '../shared';
+import { createFixtureStudio, fixtureVariantFromUrl } from './data/fixtures';
 import { createProductionFixture, productionVariantFromUrl, type ProductionApi } from './data/production';
 import { Link, navigate, stagePath, useRoute } from './route';
 import { BoardScreen } from './screens/production/BoardScreen';
@@ -16,7 +17,7 @@ export default function App() {
   const [productions] = useState(() => new Map<string, ProductionApi>());
   // shortcut: only the sample project has shots in the fixture; phase 2 scopes the API by project id instead
   const productionFor = (project: Project) => productions.get(project.id) ?? productions.set(project.id,
-    createProductionFixture(project.id === 'ninety-days' ? productionVariantFromUrl() : 'empty', studio.spend, project.providerMode)).get(project.id)!;
+    createProductionFixture(project.id === 'ninety-days' ? productionVariantFromUrl() : 'empty', studio.spend, project)).get(project.id)!;
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 

@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { exampleLogline, falFirstPassUsdMicros, tropeOptions, type NewProjectInput, type ProjectRow, type ProviderMode } from '../data/fixtures';
+import type { NewProjectInput, ProviderMode } from '../../shared';
+import { exampleLogline, falFirstPassUsdMicros, tropeOptions, type ProjectRow } from '../data/fixtures';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';

@@ -1,10 +1,11 @@
-import type { ProviderMode, SpendSummary } from '../../data/fixtures';
-import { estimateUsdMicros, isActive, type Asset, type Job, type JobItem, type Production, type Shot } from '../../data/production';
+import type { Asset, BibleInput, ProviderMode } from '../../../shared';
+import type { SpendSummary } from '../../data/fixtures';
+import { estimateUsdMicros, isActive, type BoardShot, type Job, type JobItem, type Production } from '../../data/production';
 import { spendLevel, usd } from '../../ui/SpendMeter';
 
 /** One shot with everything the card and inspector read, newest versions first. */
 export type ShotView = {
-  shot: Shot;
+  shot: BoardShot;
   keyframes: Asset[];
   clips: Asset[];
   /** The approved keyframe, else the newest one awaiting review. */
@@ -58,12 +59,12 @@ export function estimateLabel(usdMicros: number, provider: ProviderMode, batch =
   return `${batch ? 'up to ' : ''}${usd(usdMicros)}`;
 }
 
-export type BatchPlan = { type: 'keyframes' | 'clips'; shots: Shot[]; usdMicros: number };
+export type BatchPlan = { type: 'keyframes' | 'clips'; shots: BoardShot[]; usdMicros: number };
 
 /** The bulk actions the board offers: stale keyframes to redo, and clips missing behind an approved keyframe. */
 export function batchPlans(views: ShotView[], provider: ProviderMode): { staleKeyframes: BatchPlan; missingClips: BatchPlan } {
   const idle = views.filter((v) => !v.active && !v.failure);
-  const plan = (type: BatchPlan['type'], shots: Shot[]): BatchPlan => ({ type, shots, usdMicros: shots.reduce((sum, s) => sum + estimateUsdMicros(type, s, provider), 0) });
+  const plan = (type: BatchPlan['type'], shots: BoardShot[]): BatchPlan => ({ type, shots, usdMicros: shots.reduce((sum, s) => sum + estimateUsdMicros(type, s, provider), 0) });
   return {
     staleKeyframes: plan('keyframes', idle.filter((v) => v.stale).map((v) => v.shot)),
     missingClips: plan('clips', idle.filter((v) => !v.stale && v.keyframeApproved && !v.clip).map((v) => v.shot)),
@@ -80,7 +81,21 @@ export const clock = (ms: number) => {
 /** `0:14.2` for player timecodes. */
 export const timecode = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 
-export const modelLabel = (model: string) => ({
+// chips need a color; the bible stores wardrobe as words, so cast members take the look palette's swatches in bible order
+const chipColors = ['#7a2e2a', '#34383e', '#c8b48a', '#4f5d4a', '#5b4a6b'];
+
+export type CastChip = { slug: string; name: string; initials: string; color: string };
+export const castChips = (bible: BibleInput): CastChip[] => bible.characters.map((c, index) => ({
+  slug: c.slug, name: c.name, color: chipColors[index % chipColors.length],
+  initials: c.name.split(/\s+/).map((word) => word[0]).join('').slice(0, 2).toUpperCase(),
+}));
+/** `L3 study, night`: locations are numbered in bible order. */
+export const locationLabel = (bible: BibleInput, slug: string) => {
+  const index = bible.locations.findIndex((l) => l.slug === slug);
+  return index < 0 ? null : `L${index + 1} ${bible.locations[index].name}`;
+};
+
+export const modelLabel = (model: string | null) => model === null ? '—' : ({
   'fal-ai/wan/v2.7/image-to-video': 'wan 2.7 i2v',
   'blackforestlabs/flux-3/klein/edit-image': 'flux-3 klein',
   'blackforestlabs/flux-3/klein/text-to-image': 'flux-3 klein',

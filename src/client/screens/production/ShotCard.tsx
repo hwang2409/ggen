@@ -1,9 +1,10 @@
-import type { ProviderMode, SpendSummary } from '../../data/fixtures';
-import { estimateUsdMicros, type CastMember } from '../../data/production';
+import type { ProviderMode } from '../../../shared';
+import type { SpendSummary } from '../../data/fixtures';
+import { assetUrl, estimateUsdMicros } from '../../data/production';
 import { LockIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
-import { clock, pad2, paidLock, seconds, type ShotView } from './model';
+import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
 
 /** HOOK on the first shot, CLIFFHANGER on the last: the script puts them there. */
 export const shotTag = (ordinal: number, total: number) => (ordinal === 1 ? 'hook' : ordinal === total ? 'cliffhanger' : null);
@@ -21,7 +22,7 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
   return (
     <div className={['frame', generating && 'scan generating', failure && 'failed'].filter(Boolean).join(' ')} style={{ width }}>
       {keyframe
-        ? <img src={keyframe.url} alt={`Shot ${pad2(shot.ordinal)} keyframe v${keyframe.version}: ${shot.content.subtitle ?? shot.content.action}`} />
+        ? <img src={assetUrl(keyframe)} alt={`Shot ${pad2(shot.ordinal)} keyframe v${keyframe.version}: ${shot.content.subtitle ?? shot.content.action}`} />
         : <span className="frame-empty-label">no keyframe</span>}
       {corner && <span className={red ? 'mk red' : 'mk'}>{corner}</span>}
       <span className="ov num" aria-hidden="true"><span>{pad2(shot.ordinal)}</span><span>{seconds(shot.durationSeconds)}</span></span>
@@ -30,20 +31,20 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
 }
 
 /** Cast chips in wardrobe color; light wardrobes get ink text. */
-export function CastChips({ slugs, cast }: { slugs: string[]; cast: CastMember[] }) {
+export function CastChips({ slugs, cast }: { slugs: string[]; cast: CastChip[] }) {
   return (
     <span className="flex gap-1 flex-none">
       {slugs.map((slug) => {
         const member = cast.find((c) => c.slug === slug);
         if (!member) return null;
-        const light = parseInt(member.wardrobe.slice(1, 3), 16) > 0x99;
-        return <span key={slug} className="chip" style={{ background: member.wardrobe, color: light ? 'var(--ink)' : 'var(--paper)' }} title={member.name}>{member.initials}</span>;
+        const light = parseInt(member.color.slice(1, 3), 16) > 0x99;
+        return <span key={slug} className="chip" style={{ background: member.color, color: light ? 'var(--ink)' : 'var(--paper)' }} title={member.name}>{member.initials}</span>;
       })}
     </span>
   );
 }
 
-type Props = { view: ShotView; total: number; cast: CastMember[]; provider: ProviderMode; spend: SpendSummary; now: number; selected: boolean; onOpen: () => void };
+type Props = { view: ShotView; total: number; cast: CastChip[]; provider: ProviderMode; spend: SpendSummary; now: number; selected: boolean; onOpen: () => void };
 
 /** One shot on the contact sheet. The whole card is one button that opens the inspector. */
 export function ShotCard({ view, total, cast, provider, spend, now, selected, onOpen }: Props) {

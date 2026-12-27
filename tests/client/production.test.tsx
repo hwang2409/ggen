@@ -178,10 +178,8 @@ describe('episode review', () => {
     expect(screen.getByRole('button', { name: 'Pause (Space)' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Pause (Space)' }));
     expect(screen.getByRole('button', { name: 'Play (Space)' })).toBeInTheDocument();
-    const captions = screen.getByRole('button', { name: 'Subtitles (C)' });
-    expect(captions).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.keyDown(document.body, { key: 'c' });
-    expect(captions).toHaveAttribute('aria-pressed', 'false');
+    // subtitles are burned into the MP4; the sidecar .srt downloads next to the player
+    expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
     expect((video as HTMLVideoElement).currentTime).toBe(3); // shot 02 starts after the 3 s hook
   });

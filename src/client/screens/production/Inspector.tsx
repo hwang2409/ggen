@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ProviderMode, SpendSummary } from '../../data/fixtures';
-import { estimateUsdMicros, type Asset, type CastMember, type Location, type ShotEdit } from '../../data/production';
+import type { Asset, BibleInput, ProviderMode } from '../../../shared';
+import type { SpendSummary } from '../../data/fixtures';
+import { assetUrl, estimateUsdMicros, type ShotEdit } from '../../data/production';
 import { Button } from '../../ui/Button';
 import { Field } from '../../ui/Field';
 import { AlertIcon, CrossIcon, LockIcon, RefreshIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
-import { estimateLabel, modelLabel, pad2, paidLock, seconds, type ShotView } from './model';
+import { castChips, estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, type ShotView } from './model';
 import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
@@ -22,8 +23,7 @@ type Props = {
   total: number;
   provider: ProviderMode;
   spend: SpendSummary;
-  cast: CastMember[];
-  locations: Location[];
+  bible: BibleInput;
   busy: boolean;
   onClose: () => void;
   actions: InspectorActions;
@@ -33,7 +33,7 @@ type Props = {
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
 /** Shot inspector: the one place to read a shot's state, edit its prompts, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, cast, locations, busy, onClose, actions }: Props) {
+export function Inspector({ view, index, total, provider, spend, bible, busy, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
   const [subtitleLength, setSubtitleLength] = useState<number | null>(null);
@@ -41,7 +41,8 @@ export function Inspector({ view, index, total, provider, spend, cast, locations
   if (shown !== shot.id) { setShown(shot.id); setSubtitleLength(null); }
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [shot.id]);
 
-  const location = locations.find((l) => l.slug === shot.content.locationSlug);
+  const location = locationLabel(bible, shot.content.locationSlug);
+  const cast = castChips(bible);
   const clipEstimate = estimateUsdMicros('clips', shot, provider);
   const keyframeEstimate = estimateUsdMicros('keyframes', shot, provider);
   const lock = paidLock(spend, provider, clipEstimate);
@@ -53,7 +54,7 @@ export function Inspector({ view, index, total, provider, spend, cast, locations
       <div className="inspector-h">
         <div className="flex flex-col gap-1 min-w-0">
           <h2 id={`${shot.id}-h`} ref={heading} tabIndex={-1} className="serif text-22 font-normal focus-visible:shadow-none">Shot {pad2(shot.ordinal)}</h2>
-          <span className="text-12 text-fg-3 num">{seconds(shot.durationSeconds)} · {shot.content.framing}{location && ` · ${location.code} ${location.name}`}</span>
+          <span className="text-12 text-fg-3 num">{seconds(shot.durationSeconds)} · {shot.content.framing}{location && ` · ${location}`}</span>
         </div>
         <span className="text-12 text-fg-3 num ml-auto">{index + 1} of {total}</span>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Close inspector (Esc)"><CrossIcon /></button>
@@ -84,13 +85,13 @@ export function Inspector({ view, index, total, provider, spend, cast, locations
               : clip ? <StatusMarker tone="complete">{`v${clip.version} in use`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
             <div><dt>References used</dt><dd className="flex flex-col gap-1">
-              {castRefs.length === 0 && location === undefined ? <span className="text-12 text-fg-3">none</span> : null}
-              {castRefs.map((c) => <span key={c.slug} className="ref"><span className="swatch" style={{ background: c.wardrobe }} aria-hidden="true" />{c.name}</span>)}
-              {location && <span className="ref"><span className="swatch bg-ink-3" aria-hidden="true" />{location.code} {location.name}</span>}
+              {castRefs.length === 0 && location === null ? <span className="text-12 text-fg-3">none</span> : null}
+              {castRefs.map((c) => <span key={c.slug} className="ref"><span className="swatch" style={{ background: c.color }} aria-hidden="true" />{c.name}</span>)}
+              {location && <span className="ref"><span className="swatch bg-ink-3" aria-hidden="true" />{location}</span>}
             </dd></div>
             {view.keyframes.length > 1 && <div><dt>Versions</dt><dd className="flex gap-2">
               {[...view.keyframes].reverse().map((asset) => (
-                <img key={asset.id} src={asset.url} alt={`keyframe v${asset.version}`} className="version" data-current={asset.id === keyframe?.id || undefined} />
+                <img key={asset.id} src={assetUrl(asset)} alt={`keyframe v${asset.version}`} className="version" data-current={asset.id === keyframe?.id || undefined} />
               ))}
             </dd></div>}
           </dl>

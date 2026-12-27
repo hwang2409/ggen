@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Project, SpendSummary } from '../../data/fixtures';
-import { isActive, type Asset, type Production, type ProductionApi } from '../../data/production';
+import type { Asset, Project } from '../../../shared';
+import type { SpendSummary } from '../../data/fixtures';
+import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, navigate, stagePath } from '../../route';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
-import { ArrowRightIcon, CaptionsIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
+import { ArrowRightIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
 import { modelLabel, pad2, seconds, shotViews, timecode, type ShotView } from './model';
@@ -21,7 +22,8 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
   const [rebuilding, setRebuilding] = useState(false);
   const rebuild = async () => {
     setRebuilding(true);
-    await api.assemble();
+    await api.estimate({ kind: 'assemble', target: [] });
+    await api.generate({ kind: 'assemble', target: [] });
     await refresh();
     setRebuilding(false);
   };
@@ -74,7 +76,6 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
-  const [captions, setCaptions] = useState(true);
   const current = Math.max(0, starts.filter((start) => start <= time + 1e-6).length - 1);
 
   const seek = useCallback((t: number) => {
@@ -89,7 +90,7 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
     if (el.paused) void el.play(); else el.pause();
   }, []);
 
-  // Space play/pause, ←/→ previous/next shot, J/L ∓1 s, C subtitles
+  // Space play/pause, ←/→ previous/next shot, J/L ∓1 s
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
@@ -101,7 +102,6 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
       else if (key === 'arrowright') seek(starts[Math.min(cut.length - 1, current + 1)]);
       else if (key === 'j') seek(time - 1);
       else if (key === 'l') seek(time + 1);
-      else if (key === 'c') setCaptions((on) => !on);
       else return;
       event.preventDefault();
     };
@@ -110,7 +110,6 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
   }, [toggle, seek, starts, current, time, cut.length]);
 
   const clipsBy = (provider: string) => cut.filter((v) => v.clip?.provider === provider).length;
-  const subtitle = cut[current]?.shot.content.subtitle;
   const entriesFor = (ops: string[]) => data.entries.filter((e) => e.state === 'settled' && ops.includes(e.operation));
   const extras = [
     { label: `${views.reduce((n, v) => n + v.keyframes.length, 0)} keyframes`, model: 'flux-3 klein', usdMicros: views.reduce((n, v) => n + v.keyframes.reduce((s, a) => s + a.costUsdMicros, 0), 0) },
@@ -142,24 +141,22 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
         </dl>
         <Button estimate="$0" busy={assembling} onClick={onRebuild}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>
         <div className="flex gap-2 -mx-2">
-          <a className="btn text" href={episode.url} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
-          {subtitles && <a className="btn text" href={subtitles.url} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
+          <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
         </div>
         <p className="text-12 text-fg-3 mt-auto">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
       </section>
 
       <section className="review-center" aria-label="Player">
         <div className="player">
-          <video ref={video} src={episode.url} muted playsInline preload="auto" poster={cut[0]?.keyframe?.url} aria-label={`${project.title}, episode 1`}
+          <video ref={video} src={assetUrl(episode)} muted playsInline preload="auto" poster={cut[0]?.keyframe ? assetUrl(cut[0].keyframe) : undefined} aria-label={`${project.title}, episode 1`}
             onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} onClick={toggle} />
-          {captions && subtitle && <p className="burn" aria-hidden="true">{subtitle}</p>}
         </div>
         <div className="player-controls">
           <Button size="sm" className="w-8 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
           <span className="num text-13"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(total)}</span></span>
-          <button type="button" className="cc" aria-pressed={captions} onClick={() => setCaptions((on) => !on)} aria-label="Subtitles (C)"><CaptionsIcon />{captions ? 'on' : 'off'}</button>
-          <span className="text-12 text-fg-3 inline-flex items-center gap-1.5"><SpeakerIcon />no audio</span>
+          {subtitles && <a className="btn text sm ml-auto" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
+          <span className={`text-12 text-fg-3 inline-flex items-center gap-1.5${subtitles ? '' : ' ml-auto'}`}><SpeakerIcon />no audio</span>
         </div>
       </section>
 
@@ -189,7 +186,7 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
         <div className="ruler num" aria-hidden="true">{ticks.map((t) => <span key={t} style={{ left: at(t, 0) }}>{timecode(t).replace(/\.0$/, '')}</span>)}<span className="end">{timecode(total).replace(/\.0$/, '')}</span></div>
         <div className="segments">
           {cut.map((v, i) => (
-            <button key={v.shot.id} type="button" className="segment" style={{ flexGrow: v.shot.durationSeconds, backgroundImage: v.keyframe ? `url("${v.keyframe.url}")` : undefined }}
+            <button key={v.shot.id} type="button" className="segment" style={{ flexGrow: v.shot.durationSeconds, backgroundImage: v.keyframe ? `url("${assetUrl(v.keyframe)}")` : undefined }}
               aria-current={i === current || undefined} onClick={() => navigate(`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(v.shot.id)}`)}
               aria-label={`Shot ${pad2(v.shot.ordinal)}, ${timecode(starts[i])} to ${timecode(starts[i] + v.shot.durationSeconds)}. Open in production`}>
               <span className="mk">{pad2(v.shot.ordinal)}</span>
@@ -199,7 +196,7 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
         </div>
         <div className="strip-foot">
           {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
-          <span className="text-12 text-fg-3 mx-auto">Click a shot to open it in production. ← → step shots, Space plays, J / L skip a second, C subtitles.</span>
+          <span className="text-12 text-fg-3 mx-auto">Click a shot to open it in production. ← → step shots, Space plays, J / L skip a second. Subtitles are burned in.</span>
           {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
         </div>
       </section>

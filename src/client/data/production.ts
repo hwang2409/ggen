@@ -1,8 +1,9 @@
-// Production board and review data: the one module phase 2 deletes.
-// shortcut: Shot, Asset, Job, and SpendEntry mirror plan.md §3 (shots, assets, jobs, spend_entries) and PR #2's shared schema
-// until slices 1 and 3 land on dev; then the types come from src/shared and `createProductionFixture` becomes API calls.
+// Production board and review data. Domain types come from src/shared.
+// shortcut: Job, JobItem, JobError, and SpendEntry are shaped after plan.md §3 (jobs, spend_entries) until slice 3's jobs and
+// spend API lands; then they come from src/shared too and `createProductionFixture` becomes API calls.
 
-import type { ProviderMode, SpendSummary } from './fixtures';
+import type { Asset, BibleInput, Document, Project, ProviderMode, Shot, ShotListInput } from '../../shared';
+import type { SpendSummary } from './fixtures';
 import mockEpisodeUrl from './production/mock-episode.mp4';
 import shot01 from './production/shot-01.svg';
 import shot02 from './production/shot-02.svg';
@@ -15,41 +16,15 @@ import shot08 from './production/shot-08.svg';
 import shot09 from './production/shot-09.svg';
 import shot10 from './production/shot-10.svg';
 
-/** The shot list's per-shot content (PR #2 `ShotList.shots[n]`). */
-export type ShotContent = {
-  castSlugs: string[];
-  locationSlug: string;
-  framing: string;
-  action: string;
-  subtitle?: string;
-  continuityNotes: string;
-  imagePrompt: string;
-  motionPrompt: string;
-};
+/** A shot list entry (`ShotList.shots[n]`): what a stored shot's `content` holds. */
+export type ShotContent = ShotListInput['shots'][number];
+/** A shot whose content was validated against the shot list schema. */
+export type BoardShot = Shot & { content: ShotContent };
+export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
 
-export type Shot = {
-  id: string;
-  ordinal: number;
-  durationSeconds: number;
-  content: ShotContent;
-  approvedKeyframeAssetId: string | null;
-  approvedClipAssetId: string | null;
-  staleAt: string | null;
-};
-
-export type Asset = {
-  id: string;
-  shotId: string | null;
-  kind: 'keyframe' | 'clip' | 'episode' | 'subtitle';
-  version: number;
-  provider: ProviderMode;
-  model: string;
-  url: string;
-  seed: number | null;
-  costUsdMicros: number;
-  durationSeconds: number | null;
-  createdAt: string;
-};
+// shortcut: no asset file route exists yet (PR #2 serves metadata only); the fixture maps ids to bundled files. When the route lands, this returns its URL.
+const assetUrls = new Map<string, string>();
+export const assetUrl = (asset: Asset): string => assetUrls.get(asset.id) ?? '';
 
 export type JobItemStatus = 'queued' | 'generating' | 'downloading' | 'complete' | 'failed';
 
@@ -93,17 +68,13 @@ export type SpendEntry = {
   usdMicros: number;
 };
 
-export type CastMember = { slug: string; initials: string; name: string; wardrobe: string };
-export type Location = { slug: string; code: string; name: string };
-
 export type Production = {
-  /** `draft` with no shots: the shot list exists but is not approved yet. */
-  shotList: { version: number; status: 'none' | 'draft' | 'approved'; shots: number; seconds: number };
-  shots: Shot[];
+  /** The newest shot list; board cards exist only once it is approved. */
+  shotList: ShotListDocument | null;
+  shots: BoardShot[];
   assets: Asset[];
   jobs: Job[];
-  cast: CastMember[];
-  locations: Location[];
+  bible: BibleInput;
   spend: SpendSummary;
   /** Settled spend lines, for episode provenance. */
   entries: SpendEntry[];
@@ -111,19 +82,26 @@ export type Production = {
 
 export type ShotEdit = Partial<Pick<ShotContent, 'subtitle' | 'imagePrompt' | 'motionPrompt'>>;
 
+/**
+ * One generation request, shaped like lane a's `POST /api/projects/:id/generate {kind, target}`.
+ * `mock_clip` is a $0 preview that never locks; `assemble` cuts the approved clips (target: none).
+ * shortcut: kind names are this module's guess until lane a reports the route's exact enum.
+ */
+export type GenerateRequest = { kind: 'keyframe' | 'clip' | 'mock_clip' | 'assemble'; target: string[] };
+/** The spend module's answer before anything is enqueued: exact per-call upper bounds. */
+export type Estimate = { calls: number; model: string; perCall: { target: string; usdMicros: number }[]; usdMicros: number };
+
 export type ProductionApi = {
   load(): Promise<Production>;
-  generate(type: 'keyframes' | 'clips', shotIds: string[]): Promise<Job>;
-  /** $0 mock clips; never locked by the budget. */
-  mockPreview(shotIds: string[]): Promise<Job>;
-  /** $0 ffmpeg job. Shots without a clip are skipped. */
-  assemble(): Promise<Job>;
+  estimate(request: GenerateRequest): Promise<Estimate>;
+  /** Reserves the estimate and enqueues one job; refuses what would pass the planned cap. */
+  generate(request: GenerateRequest): Promise<Job>;
   useVersion(shotId: string, assetId: string): Promise<void>;
   updateShot(shotId: string, edit: ShotEdit): Promise<void>;
   cancelQueued(jobId: string): Promise<void>;
 };
 
-// ---------- prices (plan.md §4); phase 2 reads estimates from the spend module ----------
+// ---------- prices (plan.md §4). shortcut: action labels price from this table; the confirm and every start ask `estimate` first. ----------
 
 export const models = {
   keyframe: 'blackforestlabs/flux-3/klein/edit-image',
@@ -137,7 +115,7 @@ const keyframeUsdMicros = 9_000;
 const clipUsdMicrosPerSecond = 100_000;
 
 /** Exact per-call upper bound; mock work is always $0. */
-export function estimateUsdMicros(type: 'keyframes' | 'clips', shot: Shot, provider: ProviderMode): number {
+export function estimateUsdMicros(type: 'keyframes' | 'clips', shot: Pick<Shot, 'durationSeconds'>, provider: ProviderMode): number {
   if (provider === 'mock') return 0;
   return type === 'keyframes' ? keyframeUsdMicros : Math.round(shot.durationSeconds * clipUsdMicrosPerSecond);
 }
@@ -157,7 +135,7 @@ export function productionVariantFromUrl(search = window.location.search): Produ
 
 const art = [shot01, shot02, shot03, shot04, shot05, shot06, shot07, shot08, shot09, shot10];
 
-const seedShots: (Pick<Shot, 'durationSeconds'> & ShotContent)[] = [
+const seedShots: Omit<ShotContent, 'ordinal'>[] = [
   { durationSeconds: 3, framing: 'CU', locationSlug: 'kitchen', castSlugs: ['mara'], subtitle: '“You’ll be my wife for ninety days. Then you disappear.”', continuityNotes: 'flour on right cuff', action: 'Julian slides the contract across the flour-dusted counter.', imagePrompt: '9:16 close-up, a woman in an oxblood cardigan at a marble counter, flour on her right cuff, cold window light from frame right, 50mm', motionPrompt: 'slow 3% push-in, her eyes lift to camera, no cut' },
   { durationSeconds: 5, framing: 'MS', locationSlug: 'kitchen', castSlugs: ['julian'], subtitle: '“Sign, and your father’s debt is gone.”', continuityNotes: 'contract slides left to right', action: 'Julian, unbothered, taps the signature line.', imagePrompt: '9:16 medium shot, a man in a charcoal suit pushing a contract across a marble counter, penthouse kitchen, window behind', motionPrompt: 'contract slides left to right, camera static' },
   { durationSeconds: 4, framing: 'ECU', locationSlug: 'kitchen', castSlugs: ['mara'], subtitle: 'Her pen hovers over the line.', continuityNotes: 'signet ring not in frame', action: 'Mara’s pen hovers.', imagePrompt: '9:16 extreme close-up, a fountain pen over a signature line, a hand in an oxblood sleeve, paper fills the lower half', motionPrompt: 'pen trembles, then lowers one centimeter' },
@@ -170,17 +148,26 @@ const seedShots: (Pick<Shot, 'durationSeconds'> & ShotContent)[] = [
   { durationSeconds: 4, framing: 'CU', locationSlug: 'door', castSlugs: ['julian'], subtitle: '“Find something, wife?”', continuityNotes: 'doorway backlight', action: 'Julian in the doorway.', imagePrompt: '9:16 close-up, a man in a charcoal suit backlit in a doorway, face half in shadow', motionPrompt: 'static, he steps half a pace forward' },
 ];
 
-const cast: CastMember[] = [
-  { slug: 'mara', initials: 'MQ', name: 'Mara Quell', wardrobe: '#7a2e2a' },
-  { slug: 'julian', initials: 'JV', name: 'Julian Vance', wardrobe: '#34383e' },
-  { slug: 'celeste', initials: 'CV', name: 'Celeste Vance', wardrobe: '#c8b48a' },
-];
-const locations: Location[] = [
-  { slug: 'kitchen', code: 'L1', name: 'penthouse kitchen' },
-  { slug: 'registry', code: 'L2', name: 'registry office' },
-  { slug: 'study', code: 'L3', name: 'study, night' },
-  { slug: 'door', code: 'L3', name: 'study doorway' },
-];
+const bible: BibleInput = {
+  premise: 'A broke pastry chef signs a 90-day marriage contract with the heir whose family ruined her father.',
+  genre: 'contract-marriage revenge',
+  tropes: ['contract marriage', 'revenge', 'heir'],
+  visualRules: { aspect: '9:16', palette: ['oxblood', 'charcoal', 'champagne', 'lamp amber', 'ink'], lensLighting: ['50mm', 'single warm key', 'low motion'] },
+  characters: [
+    { slug: 'mara', name: 'Mara Quell', role: 'lead', description: 'pastry chef, 27', wardrobe: 'oxblood cardigan', identityRules: ['dark bob, straight fringe'] },
+    { slug: 'julian', name: 'Julian Vance', role: 'heir', description: 'cold heir, 31', wardrobe: 'charcoal suit', identityRules: ['clean-shaven, slicked hair'] },
+    { slug: 'celeste', name: 'Celeste Vance', role: 'his mother', description: 'matriarch, 58', wardrobe: 'champagne silk', identityRules: ['silver-blonde chignon'] },
+  ],
+  relationships: ['Julian’s family ruined Mara’s father'],
+  locations: [
+    { slug: 'kitchen', name: 'penthouse kitchen', description: 'marble counter, cold window light' },
+    { slug: 'registry', name: 'registry office', description: 'flat daylight, rows of chairs' },
+    { slug: 'study', name: 'study, night', description: 'single brass lamp, oil painting over a safe' },
+    { slug: 'door', name: 'study doorway', description: 'backlit doorway' },
+  ],
+  promises: ['what is in the safe'],
+  continuityNotes: [],
+};
 
 const sec = 1000;
 type Timing = { generateMs: number; downloadMs: number; failShotIds: Set<string>; failKind: 'rejected' | 'timeout' };
@@ -206,8 +193,10 @@ const timedOut = (heldUsdMicros: number): JobError => ({
  * In-memory production for one project. Running jobs advance with the clock, one item generating at a time,
  * so a pinned clock gives a still frame and a real clock plays the job through.
  */
-export function createProductionFixture(variant: ProductionVariant, startSpend: SpendSummary, provider: ProviderMode = 'fal', now = () => Date.now()): ProductionApi {
+export function createProductionFixture(variant: ProductionVariant, startSpend: SpendSummary, project: Project, now = () => Date.now()): ProductionApi {
   const t0 = now();
+  const provider = project.providerMode;
+  const projectId = project.id;
   const iso = (ms: number) => new Date(ms).toISOString();
   let ids = 0;
   const id = (prefix: string) => `${prefix}-${++ids}`;
@@ -218,27 +207,33 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
     { id: id('se'), jobId: null, state: 'settled', model: 'openai/gpt-oss-20b', operation: 'bible', usdMicros: 4_000 },
     { id: id('se'), jobId: null, state: 'settled', model: 'openai/gpt-oss-20b', operation: 'script', usdMicros: 3_000 },
     { id: id('se'), jobId: null, state: 'settled', model: 'openai/gpt-oss-20b', operation: 'shot_list', usdMicros: 3_000 },
-    ...cast.map(() => ({ id: id('se'), jobId: null, state: 'settled' as const, model: 'blackforestlabs/flux-3/klein/text-to-image', operation: 'character_ref' as const, usdMicros: 9_000 })),
+    ...bible.characters.map(() => ({ id: id('se'), jobId: null, state: 'settled' as const, model: 'blackforestlabs/flux-3/klein/text-to-image', operation: 'character_ref' as const, usdMicros: 9_000 })),
   ];
 
-  const shots: Shot[] = variant === 'empty' ? [] : seedShots.map(({ durationSeconds, ...content }, index) => ({
-    id: `shot-${String(index + 1).padStart(2, '0')}`, ordinal: index + 1, durationSeconds, content,
-    approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null,
+  const shotList: ShotListDocument = {
+    id: 'shot-list-1', projectId, kind: 'shot_list', version: 1, status: variant === 'empty' ? 'draft' : 'approved', sourceDocumentId: null,
+    content: { shots: seedShots.map((content, index) => ({ ...content, ordinal: index + 1 })) }, createdAt: iso(t0 - 5 * 3600 * sec), updatedAt: iso(t0 - 5 * 3600 * sec),
+  };
+  const shots: BoardShot[] = variant === 'empty' ? [] : shotList.content.shots.map((content) => ({
+    id: `shot-${String(content.ordinal).padStart(2, '0')}`, projectId, ordinal: content.ordinal, durationSeconds: content.durationSeconds, content,
+    approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null, createdAt: shotList.createdAt, updatedAt: shotList.createdAt,
   }));
   const assets: Asset[] = [];
   const jobs: SimJob[] = [];
 
-  const addAsset = (shot: Shot, kind: 'keyframe' | 'clip', assetProvider: ProviderMode, at = now()): Asset => {
+  const addAsset = (shot: BoardShot, kind: 'keyframe' | 'clip', assetProvider: ProviderMode, at = now()): Asset => {
     const version = assets.filter((a) => a.shotId === shot.id && a.kind === kind).length + 1;
+    const model = assetProvider === 'mock' ? (kind === 'clip' ? models.mockClip : models.mockKeyframe) : models[kind];
     const asset: Asset = {
-      id: id(kind), shotId: shot.id, kind, version, provider: assetProvider,
-      model: assetProvider === 'mock' ? (kind === 'clip' ? models.mockClip : models.mockKeyframe) : models[kind],
-      url: art[shot.ordinal - 1], seed: kind === 'keyframe' ? 99_120 + version * 319_707 : null,
-      costUsdMicros: estimateUsdMicros(kind === 'clip' ? 'clips' : 'keyframes', shot, assetProvider),
-      durationSeconds: kind === 'clip' ? shot.durationSeconds : null, createdAt: iso(at),
+      id: id(kind), projectId, characterId: null, shotId: shot.id, kind, version, provider: assetProvider, model, sourceUrl: null,
+      mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', width: 720, height: 1280,
+      durationSeconds: kind === 'clip' ? shot.durationSeconds : null,
+      prompt: kind === 'clip' ? shot.content.motionPrompt : shot.content.imagePrompt, seed: kind === 'keyframe' ? 99_120 + version * 319_707 : null,
+      costUsdMicros: estimateUsdMicros(kind === 'clip' ? 'clips' : 'keyframes', shot, assetProvider), metadata: null, createdAt: iso(at),
     };
     assets.push(asset);
-    if (asset.costUsdMicros > 0) entries.push({ id: id('se'), jobId: null, state: 'settled', model: asset.model, operation: kind, usdMicros: asset.costUsdMicros });
+    assetUrls.set(asset.id, art[shot.ordinal - 1]);
+    if (asset.costUsdMicros > 0) entries.push({ id: id('se'), jobId: null, state: 'settled', model, operation: kind, usdMicros: asset.costUsdMicros });
     if (kind === 'keyframe') shot.approvedKeyframeAssetId = asset.id;
     else shot.approvedClipAssetId = asset.id;
     return asset;
@@ -376,17 +371,22 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
   function addEpisode(at = now()) {
     const version = assets.filter((a) => a.kind === 'episode').length + 1;
     const seconds = shots.filter((s) => s.approvedClipAssetId).reduce((sum, s) => sum + s.durationSeconds, 0);
-    assets.push({ id: id('episode'), shotId: null, kind: 'episode', version, provider: 'mock', model: models.assemble, url: mockEpisodeUrl, seed: null, costUsdMicros: 0, durationSeconds: seconds, createdAt: iso(at) });
-    assets.push({ id: id('subtitle'), shotId: null, kind: 'subtitle', version, provider: 'mock', model: models.assemble, url: `data:application/x-subrip;charset=utf-8,${encodeURIComponent(srt())}`, seed: null, costUsdMicros: 0, durationSeconds: seconds, createdAt: iso(at) });
+    const output = (kind: 'episode' | 'subtitle', mime: string, url: string) => {
+      const asset: Asset = { id: id(kind), projectId, characterId: null, shotId: null, kind, version, provider: 'mock', model: models.assemble, sourceUrl: null, mime,
+        width: kind === 'episode' ? 720 : null, height: kind === 'episode' ? 1280 : null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0, metadata: null, createdAt: iso(at) };
+      assets.push(asset);
+      assetUrls.set(asset.id, url);
+    };
+    output('episode', 'video/mp4', mockEpisodeUrl);
+    output('subtitle', 'application/x-subrip', `data:application/x-subrip;charset=utf-8,${encodeURIComponent(srt())}`);
   }
 
   const snapshot = (): Production => structuredClone<Production>({
-    shotList: variant === 'empty' ? { version: 1, status: 'draft' as const, shots: 10, seconds: 44 } : { version: 1, status: 'approved' as const, shots: shots.length, seconds: shots.reduce((sum, s) => sum + s.durationSeconds, 0) },
+    shotList,
     shots,
     assets,
     jobs: jobs.map(strip),
-    cast,
-    locations,
+    bible,
     spend,
     entries,
   });
@@ -397,6 +397,13 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
     return shot;
   };
   let failLoad = variant === 'load-error';
+  const estimateOf = ({ kind, target }: GenerateRequest): Estimate => {
+    const type = kind === 'keyframe' ? 'keyframes' : 'clips';
+    const callProvider = kind === 'clip' || kind === 'keyframe' ? provider : 'mock';
+    const perCall = kind === 'assemble' ? [] : target.map((shotId) => ({ target: shotId, usdMicros: estimateUsdMicros(type, findShot(shotId), callProvider) }));
+    const model = kind === 'assemble' ? models.assemble : callProvider === 'mock' ? (type === 'clips' ? models.mockClip : models.mockKeyframe) : type === 'clips' ? models.clip : models.keyframe;
+    return { calls: perCall.length, model, perCall, usdMicros: perCall.reduce((sum, c) => sum + c.usdMicros, 0) };
+  };
 
   return {
     async load() {
@@ -407,20 +414,20 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
       tick();
       return snapshot();
     },
-    async generate(type, shotIds) {
+    async estimate(request) {
+      return estimateOf(request);
+    },
+    async generate(request) {
+      const estimate = estimateOf(request);
       // the spend module refuses what would pass the planned cap; the fixture does the same
-      const estimate = shotIds.reduce((sum, shotId) => sum + estimateUsdMicros(type, findShot(shotId), provider), 0);
-      if (provider === 'fal' && spend.settledUsdMicros + spend.reservedUsdMicros + estimate > spend.plannedCapUsdMicros) throw new Error('Planned spend would pass $22. Nothing was reserved.');
-      return strip(startJob(type, shotIds, provider));
-    },
-    async mockPreview(shotIds) {
-      shotIds.forEach(findShot);
-      return strip(startJob('clips', shotIds, 'mock'));
-    },
-    async assemble() {
-      // one worker: the assembly waits for running jobs, so it includes their clips
-      const after = Math.max(now(), ...jobs.filter((j) => j.status === 'running').map((j) => j.startedAtMs + j.items.length * j.timing.generateMs + j.timing.downloadMs));
-      return strip(startJob('assemble', [], 'mock', { generateMs: 3 * sec, downloadMs: 0 }, after));
+      if (estimate.usdMicros > 0 && spend.settledUsdMicros + spend.reservedUsdMicros + estimate.usdMicros > spend.plannedCapUsdMicros) throw new Error('Planned spend would pass $22. Nothing was reserved.');
+      if (request.kind === 'assemble') {
+        // one worker: the assembly waits for running jobs, so it includes their clips
+        const after = Math.max(now(), ...jobs.filter((j) => j.status === 'running').map((j) => j.startedAtMs + j.items.length * j.timing.generateMs + j.timing.downloadMs));
+        return strip(startJob('assemble', [], 'mock', { generateMs: 3 * sec, downloadMs: 0 }, after));
+      }
+      if (request.kind === 'mock_clip') return strip(startJob('clips', request.target, 'mock'));
+      return strip(startJob(request.kind === 'clip' ? 'clips' : 'keyframes', request.target, provider));
     },
     async useVersion(shotId, assetId) {
       const shot = findShot(shotId);

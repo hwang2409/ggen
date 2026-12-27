@@ -1,4 +1,4 @@
-import type { Project } from '../data/fixtures';
+import type { Project } from '../../shared';
 import { stages, type StageKey } from '../route';
 import { Frame } from '../ui/Frame';
 
