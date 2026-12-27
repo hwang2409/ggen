@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createAssetStorage } from '../src/server/assets/storage.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createProjectRepository } from '../src/server/db/repositories/index.js';
+import { approveShotAsset } from '../src/server/pipeline/staleness.js';
 import { createApp, createDefaultWorker } from '../src/server/index.js';
 
 const cleanup: string[] = [];
@@ -58,6 +59,13 @@ describe('POST /api/projects/:id/assemble', () => {
       });
       expect((db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'assemble'").get() as { count: number }).count).toBe(0);
 
+      for (const shotId of shotIds) {
+        const keyframe = await storage.put(Buffer.from('keyframe'), {
+          projectId: project.id, shotId, kind: 'keyframe', provider: 'mock', model: 'fixture', mime: 'image/png', width: 720, height: 1280,
+          metadata: { referenceAssetIds: [] },
+        });
+        approveShotAsset(db, shotId, keyframe.id, 'keyframe');
+      }
       for (const [index, shotId] of shotIds.entries()) {
         const clipPath = join(directory, `clip-${index + 1}.mp4`);
         await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=c=${index ? 'blue' : 'red'}:s=64x64:r=10`, '-t', '2', '-an', clipPath]);
@@ -69,9 +77,27 @@ describe('POST /api/projects/:id/assemble', () => {
           model: 'fixture',
           mime: 'video/mp4',
           durationSeconds: 2,
+          metadata: { sourceAssetId: (db.prepare('SELECT approved_keyframe_asset_id AS id FROM shots WHERE id = ?').get(shotId) as { id: string }).id },
         });
-        db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clip.id, shotId);
+        approveShotAsset(db, shotId, clip.id, 'clip');
       }
+
+      const replacementKeyframe = await storage.put(Buffer.from('replacement keyframe'), {
+        projectId: project.id, shotId: shotIds[0], kind: 'keyframe', provider: 'mock', model: 'fixture', mime: 'image/png', width: 720, height: 1280,
+        metadata: { referenceAssetIds: [] },
+      });
+      approveShotAsset(db, shotIds[0], replacementKeyframe.id, 'keyframe');
+      const staleClipResponse = await post(base, project.id);
+      expect(staleClipResponse.status).toBe(409);
+      expect(await staleClipResponse.json()).toMatchObject({ missingShotOrdinals: [1] });
+
+      const replacementClipPath = join(directory, 'clip-replacement.mp4');
+      await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=green:s=64x64:r=10', '-t', '2', '-an', replacementClipPath]);
+      const replacementClip = await storage.put(await readFile(replacementClipPath), {
+        projectId: project.id, shotId: shotIds[0], kind: 'clip', provider: 'mock', model: 'fixture', mime: 'video/mp4', durationSeconds: 2,
+        metadata: { sourceAssetId: replacementKeyframe.id },
+      });
+      approveShotAsset(db, shotIds[0], replacementClip.id, 'clip');
       db.prepare('UPDATE settings SET paid_disabled = 1 WHERE id = 1').run();
 
       const [firstResponse, secondResponse] = await Promise.all([post(base, project.id), post(base, project.id)]);

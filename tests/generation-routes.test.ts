@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server/index';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db/index';
-import { StageRegistry, type GenerationRuntime, type Stage } from '../src/server/generation/stages';
+import type { GenerationRuntime } from '../src/server/generation/stages';
 import { getJob } from '../src/server/jobs/index';
 import { MockProvider } from '../src/server/providers/mock/index';
 import type { GenerationRequest, GenerationStatus, SubmittedGeneration } from '../src/server/providers/types';
@@ -56,14 +56,12 @@ class CountingMockProvider extends MockProvider {
   }
 }
 
-async function setup(provider:MockProvider=new MockProvider(), stages?:StageRegistry) {
+async function setup(provider:MockProvider=new MockProvider(), falProvider?:MockProvider) {
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'ggen-generation-routes-'));
   cleanup.push(directory);
   const db=openDatabase(path.join(directory,'db.sqlite'));
   const storage=createAssetStorage(db,path.join(directory,'assets'));
-  const generation:GenerationRuntime=stages
-    ? {storage,providers:{mock:provider},stages}
-    : createGenerationRuntime(storage,{mock:provider});
+  const generation:GenerationRuntime=createGenerationRuntime(storage,{mock:provider,...(falProvider ? {fal:falProvider} : {})});
   const server=createApp({db,generation}).listen(0);
   await new Promise<void>((resolve) => server.once('listening',resolve));
   const base=`http://127.0.0.1:${(server.address() as {port:number}).port}/api`;
@@ -142,6 +140,40 @@ describe('generic generation routes',() => {
     } finally { await app.close(); }
   },30_000);
 
+  it('maps the production board missing-clips request to one clips pipeline job',async() => {
+    const app=await setup();
+    try {
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      for (const kind of ['bible','script','shot_list'] as const) {
+        await generate(app,project.id,{kind,target:{scope:'project'}});
+        await approveLatestDocument(app,project.id,kind);
+      }
+      await generate(app,project.id,{kind:'character_ref',target:{scope:'missing'}});
+      const refs=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
+      for (const ref of refs) await patch(app.request,`/characters/${ref.characterId}/approved-asset`,{assetId:ref.id});
+      await generate(app,project.id,{kind:'keyframe',target:{scope:'missing'}});
+      const keyframes=await (await app.request(`/projects/${project.id}/assets?kind=keyframe`)).json() as Array<{id:string;shotId:string}>;
+      for (const keyframe of keyframes) await patch(app.request,`/shots/${keyframe.shotId}/approved-keyframe`,{assetId:keyframe.id});
+
+      const response=await post(app.request,`/projects/${project.id}/generate`,{kind:'clip',target:{scope:'missing'}});
+      expect(response.status).toBe(202);
+      const generated=GenerateResponse.parse(await response.json());
+      expect(getJob(app.db,generated.jobId)).toMatchObject({type:'pipeline',input:{action:'clips'}});
+    } finally { await app.close(); }
+  },30_000);
+
+  it('routes fal generation through the pipeline dispatcher supplied by the app',async() => {
+    const fal=new CountingMockProvider();
+    const app=await setup(new MockProvider(),fal);
+    try {
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      expect((await patch(app.request,`/projects/${project.id}`,{providerMode:'fal'})).status).toBe(200);
+      const generated=await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
+      expect(getJob(app.db,generated.jobId)).toMatchObject({type:'pipeline',provider:'fal',input:{action:'bible'}});
+      expect(fal.submitCount).toBe(1);
+    } finally { await app.close(); }
+  });
+
   it('returns blocked estimates as 200, blocks generate as 409, and reports an unavailable provider',async() => {
     const app=await setup();
     try {
@@ -155,9 +187,16 @@ describe('generic generation routes',() => {
       expect(await blocked.json()).toEqual({error:'blocked',blockedReason:'an approved bible is required'});
 
       expect((await patch(app.request,`/projects/${project.id}`,{providerMode:'fal'})).status).toBe(200);
+      const oldFalAiKey=process.env.FAL_AI_KEY;
+      const oldFalKey=process.env.FAL_KEY;
+      delete process.env.FAL_AI_KEY;
+      delete process.env.FAL_KEY;
       const unavailable=await post(app.request,`/projects/${project.id}/estimate`,{kind:'bible',target:{scope:'project'}});
-      expect(unavailable.status).toBe(200);
-      expect(await unavailable.json()).toMatchObject({provider:'fal',blockedReason:'fal provider not available'});
+      if (oldFalAiKey) process.env.FAL_AI_KEY=oldFalAiKey;
+      if (oldFalKey) process.env.FAL_KEY=oldFalKey;
+      expect(unavailable.status).toBe(500);
+      expect(await unavailable.json()).toEqual({error:'fal is unavailable: set FAL_AI_KEY in .env'});
+      expect(getSpendSummary(app.db).reservedUsdMicros).toBe(0);
     } finally { await app.close(); }
   });
 
@@ -178,7 +217,7 @@ describe('generic generation routes',() => {
     } finally { await app.close(); }
   });
 
-  it('atomically admits only one of two concurrent batches near the cap',async() => {
+  it('deduplicates two concurrent adapters into one pipeline job',async() => {
     const app=await setup(new PricedMockProvider());
     try {
       const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
@@ -191,31 +230,40 @@ describe('generic generation routes',() => {
         post(app.request,`/projects/${project.id}/generate`,body),
         post(app.request,`/projects/${project.id}/generate`,body),
       ]);
-      expect(responses.map(({status}) => status).sort()).toEqual([202,409]);
-      expect(getSpendSummary(app.db).reservedUsdMicros).toBe(30);
-      const accepted=responses.find(({status}) => status === 202)!;
-      const generated=GenerateResponse.parse(await accepted.json());
-      const reserved=app.db.prepare("SELECT SUM(estimated_usd_micros) total FROM spend_entries WHERE job_id = ? AND state = 'reserved'")
-        .get(generated.jobId) as {total:number};
-      expect(reserved.total).toBe(generated.estimate.maxReservationUsdMicros);
+      expect(responses.map(({status}) => status)).toEqual([202,202]);
+      const generated=await Promise.all(responses.map(async (response) => GenerateResponse.parse(await response.json())));
+      expect(generated[1].jobId).toBe(generated[0].jobId);
+      expect(app.db.prepare("SELECT count(*) AS count FROM jobs WHERE project_id = ? AND type = 'pipeline'")
+        .get(project.id)).toEqual({count:2});
+      expect(getSpendSummary(app.db).reservedUsdMicros).toBe(0);
     } finally { await app.close(); }
   });
 
-  it('runs the exact missing-item snapshot accepted with the 202 response',async() => {
+  it('never reserves above the shown immutable plan when source state changes after 202',async() => {
     const app=await setup(new PricedMockProvider());
     try {
       const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
       await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       await approveLatestDocument(app,project.id,'bible');
-      const response=await post(app.request,`/projects/${project.id}/generate`,{kind:'character_ref',target:{scope:'missing'}});
-      const generated=GenerateResponse.parse(await response.json());
-      expect(generated.estimate.calls).toBe(2);
-      app.db.prepare("UPDATE characters SET approved_asset_id = 'approved-after-enqueue' WHERE project_id = ?").run(project.id);
+      const [character]=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{id:string}>;
+      const body={kind:'character_ref',target:{scope:'character',characterId:character.id}};
 
+      const unchangedResponse=await post(app.request,`/projects/${project.id}/generate`,body);
+      const unchanged=GenerateResponse.parse(await unchangedResponse.json());
       expect(await app.worker.runOnce()).toBe(true);
-      expect(getJob(app.db,generated.jobId)).toMatchObject({status:'complete',progressTotal:2,progressCurrent:2});
-      expect(await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json()).toHaveLength(2);
-      expect(getSpendSummary(app.db).lineItems.filter((item) => item.jobId === generated.jobId && item.state === 'settled')).toHaveLength(2);
+      expect(app.db.prepare("SELECT coalesce(sum(estimated_usd_micros), 0) AS total FROM spend_entries WHERE job_id = ? AND state = 'reserved'").get(unchanged.jobId))
+        .toEqual({total:unchanged.estimate.maxReservationUsdMicros});
+      expect(app.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(unchanged.jobId)).toEqual({count:1});
+
+      const changedResponse=await post(app.request,`/projects/${project.id}/generate`,body);
+      const changed=GenerateResponse.parse(await changedResponse.json());
+      app.db.prepare("UPDATE documents SET content_json = json_set(content_json, '$.visualRules.palette[0]', 'changed after 202') WHERE project_id = ? AND kind = 'bible' AND status = 'approved'").run(project.id);
+      expect(await app.worker.runOnce()).toBe(true);
+      const changedLines=getSpendSummary(app.db).lineItems.filter((item) => item.jobId === changed.jobId);
+      expect(changedLines.filter(({state}) => state === 'reserved').reduce((sum,item) => sum+item.estimatedUsdMicros,0))
+        .toBeLessThanOrEqual(changed.estimate.maxReservationUsdMicros);
+      expect(changedLines).toHaveLength(0);
+      expect(app.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(changed.jobId)).toEqual({count:0});
     } finally { await app.close(); }
   });
 
@@ -232,7 +280,7 @@ describe('generic generation routes',() => {
       app.db.prepare('UPDATE documents SET content_json = ? WHERE id = ?').run(JSON.stringify(bible),approved.id);
       const timestamp=new Date().toISOString();
       app.db.prepare(`INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at)
-        VALUES ('third-character', ?, 'third', 'Third', '{}', NULL, NULL, ?, ?)`).run(project.id,timestamp,timestamp);
+        VALUES ('00000000-0000-4000-8000-000000000003', ?, 'third', 'Third', ?, NULL, NULL, ?, ?)`).run(project.id,JSON.stringify(bible.characters.at(-1)),timestamp,timestamp);
       const characters=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{id:string;slug:string}>;
       expect(characters).toHaveLength(3);
 
@@ -242,46 +290,18 @@ describe('generic generation routes',() => {
       expect(await app.worker.runOnce()).toBe(true);
       expect(getJob(app.db,firstJob.jobId)?.status).toBe('failed');
       const firstAssets=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
-      expect(firstAssets).toHaveLength(1);
-      expect((await patch(app.request,`/characters/${firstAssets[0].characterId}/approved-asset`,{assetId:firstAssets[0].id})).status).toBe(200);
+      expect(firstAssets).toHaveLength(2);
+      for (const asset of firstAssets) {
+        expect((await patch(app.request,`/characters/${asset.characterId}/approved-asset`,{assetId:asset.id})).status).toBe(200);
+      }
 
       const secondResponse=await post(app.request,`/projects/${project.id}/generate`,{kind:'character_ref',target:{scope:'missing'}});
       const secondJob=GenerateResponse.parse(await secondResponse.json());
-      expect(secondJob.estimate.calls).toBe(2);
+      expect(secondJob.estimate.calls).toBe(1);
       expect(await app.worker.runOnce()).toBe(true);
       expect(provider.submitsBySlug.get(characters[0].slug)).toBe(1);
       const assets=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{characterId:string}>;
       expect(assets.filter((asset) => asset.characterId === characters[0].id)).toHaveLength(1);
-    } finally { await app.close(); }
-  });
-
-  it('retries persistence of a settled result without submitting it again',async() => {
-    const provider=new CountingMockProvider();
-    let persistCalls=0;
-    const stage:Stage={
-      prerequisites:()=>null,
-      buildRequests:(_db,project)=>[{itemKey:'bible',request:{kind:'bible',input:{logline:project.logline,targetSeconds:project.targetSeconds}}}],
-      persist:async() => {
-        persistCalls+=1;
-        if (persistCalls === 1) throw new Error('injected storage failure');
-        return {id:'persisted-bible'};
-      },
-    };
-    const stages=new StageRegistry();
-    stages.registerStage('bible',stage);
-    const app=await setup(provider,stages);
-    try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
-      const response=await post(app.request,`/projects/${project.id}/generate`,{kind:'bible',target:{scope:'project'}});
-      const generated=GenerateResponse.parse(await response.json());
-      expect(await app.worker.runOnce()).toBe(true);
-      expect(getJob(app.db,generated.jobId)?.status).toBe('recovering');
-      app.db.prepare("UPDATE jobs SET next_attempt_at = '1970-01-01T00:00:00.000Z' WHERE id = ?").run(generated.jobId);
-
-      expect(await app.worker.runOnce()).toBe(true);
-      expect(getJob(app.db,generated.jobId)).toMatchObject({status:'complete',result:{items:{bible:{id:'persisted-bible'}}}});
-      expect(provider.submitCount).toBe(1);
-      expect(persistCalls).toBe(2);
     } finally { await app.close(); }
   });
 });

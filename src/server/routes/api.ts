@@ -63,6 +63,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const result=approveCharacterAsset(db,request.params.id,assetId);
     if (result === 'not_found') return notFound(response);
     if (result === 'invalid') return response.status(400).json({error:'asset does not belong to character'});
+    if (result === 'stale_source') return response.status(409).json({error:'asset source is no longer current'});
     const character=db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as {project_id:string};
     return response.json(characters.list(character.project_id).find((entry) => entry.id === request.params.id));
   });
@@ -73,6 +74,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const result=approveShotAsset(db,request.params.id,assetId,kind);
     if (result === 'not_found') return notFound(response);
     if (result === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
+    if (result === 'stale_source') return response.status(409).json({error:'asset source is no longer current'});
     const shot=db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as {project_id:string};
     return response.json(shots.list(shot.project_id).find((entry) => entry.id === request.params.id));
   }

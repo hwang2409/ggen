@@ -189,15 +189,31 @@ describe('story workshop', () => {
     expect(api.writes()).toEqual([]);
   });
 
-  it('picks a running job up again after a reload and follows it without queuing another', async () => {
+  it('picks a queued pipeline bible job up after reload and follows it without queuing another', async () => {
     const api = installFakeApi();
     const startedAt = new Date(Date.now() - 65_000).toISOString();
-    api.queueJob('bible', ['bible'], startedAt);
+    const job = api.queueJob('bible', ['bible'], startedAt);
+    Object.assign(job, { type: 'pipeline', input: { action: 'bible', intent: 'default', itemIds: [] } });
     await renderAt('/projects/ninety-days/story', api);
     const running = await jobBanner('Writing bible v4');
     expect(running).toHaveTextContent(/Writing bible v4\s*(queued|generating) · 1:0\d elapsed · up to \$0\.01$/);
     expect(screen.getByRole('button', { name: /^Regenerate/ })).toBeDisabled();
-    expect(await toolbarState('v4 · draft')).toBeInTheDocument();
+    await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
+    expect(api.writes()).toEqual([]);
+  });
+
+  it('picks a running pipeline character-reference job up after reload and resumes polling', async () => {
+    const api = installFakeApi();
+    const character = api.characters[0];
+    const job = api.queueJob('character_ref', [character.id]);
+    Object.assign(job, {
+      type: 'pipeline', status: 'running', phase: 'generating',
+      input: { action: 'character-references', intent: 'default', itemIds: [character.id] },
+    });
+    await renderAt('/projects/ninety-days/cast', api);
+    const card = await screen.findByRole('article', { name: character.name }, slow);
+    expect(within(card).getByRole('status')).toHaveTextContent(/generating v\d+generating · 0:0\d elapsed/);
+    await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
     expect(api.writes()).toEqual([]);
   });
 
