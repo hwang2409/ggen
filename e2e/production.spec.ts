@@ -88,7 +88,7 @@ const checkHandoff = async (page: Page, { below }: { below: boolean }) => {
   const delivery = page.getByRole('region', { name: 'Episode' });
   const handoff = delivery.getByRole('link', { name: 'Download handoff package' });
   await expect(handoff).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
-  await expect(handoff).toHaveAccessibleDescription(/^ZIP · MP4, subtitles \.srt, poster keyframe, metadata\.json/);
+  await expect(handoff).toHaveAccessibleDescription(/^ZIP · episode\.mp4, subtitles\.srt, a poster image, metadata\.json/);
   const srt = delivery.getByRole('link', { name: 'Subtitles .srt' });
   const [mp4Box, srtBox, box] = [(await delivery.getByRole('link', { name: 'MP4' }).boundingBox())!, (await srt.boundingBox())!, (await handoff.boundingBox())!];
   expect(box.y, 'the package follows the single downloads').toBeGreaterThanOrEqual(Math.max(mp4Box.y + mp4Box.height, srtBox.y + srtBox.height));

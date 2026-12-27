@@ -444,10 +444,10 @@ describe('episode review', () => {
   it('offers the handoff package after the single downloads, naming what the ZIP holds', async () => {
     await open(review, 'episode');
     const delivery = await screen.findByRole('region', { name: 'Episode' });
-    const handoff = within(delivery).getByRole('link', { name: 'Download handoff package' });
+    const handoff = await within(delivery).findByRole('link', { name: 'Download handoff package' });
     expect(handoff).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
     expect(handoff).toHaveAttribute('download');
-    expect(handoff).toHaveAccessibleDescription('ZIP · MP4, subtitles .srt, poster keyframe, metadata.json · $0');
+    expect(handoff).toHaveAccessibleDescription('ZIP · episode.mp4, subtitles.srt, a poster image, metadata.json · $0');
     // the package follows the single files and comes before the rebuild action
     const srt = within(delivery).getByRole('link', { name: 'Subtitles .srt' });
     const rebuild = within(delivery).getByRole('button', { name: /Rebuild edit/ });
@@ -458,12 +458,28 @@ describe('episode review', () => {
   it('holds the handoff package while the cut is stale, and keeps the single downloads', async () => {
     await open(review, 'episode', 'normal', (api) => { Object.assign(api.assets.find((a) => a.id === episodeId)!, { staleAt: new Date(start).toISOString() }); });
     const delivery = await screen.findByRole('region', { name: 'Episode' });
-    expect(within(delivery).queryByRole('link', { name: 'Download handoff package' })).not.toBeInTheDocument();
     const held = within(delivery).getByRole('button', { name: 'Download handoff package' });
+    await waitFor(() => expect(held).toHaveAccessibleDescription('Not ready: episode source is no longer current. Rebuild the edit, then download.'));
+    expect(within(delivery).queryByRole('link', { name: 'Download handoff package' })).not.toBeInTheDocument();
     expect(held).toBeDisabled();
-    expect(held).toHaveAccessibleDescription('Rebuild the edit before exporting.');
     expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('href', `/api/assets/${episodeId}`);
     expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
+  });
+
+  it('holds the handoff package with the server’s reason when a source is stale behind a current episode, until a rebuild', async () => {
+    // the episode itself is current; only the server sees that a clip it was cut from changed
+    const api = await open(review, 'episode', 'normal', (fake) => { fake.handoffReason = 'asset source is no longer current'; });
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    expect(within(delivery).queryByRole('link', { name: 'Download handoff package' })).not.toBeInTheDocument();
+    const held = within(delivery).getByRole('button', { name: 'Download handoff package' });
+    await waitFor(() => expect(held).toHaveAccessibleDescription('Not ready: asset source is no longer current. Rebuild the edit, then download.'));
+    expect(held).toBeDisabled();
+    // a finished rebuild asks the server again
+    delete api.handoffReason;
+    fireEvent.click(within(delivery).getByRole('button', { name: /Rebuild edit/ }));
+    await waitFor(() => expect(writes(api, /^POST .*assemble$/)).toHaveLength(1));
+    api.finishJobs();
+    expect(await within(delivery).findByRole('link', { name: 'Download handoff package' }, poll)).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
   });
 
   it('says a new project’s logline once, in the crumb, when the title is still the logline', async () => {
