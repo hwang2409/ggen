@@ -3,7 +3,7 @@ import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/sch
 import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
-import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
+import { buildPrompt, ENDPOINT, MODEL, requiredShotCount } from './prompts.js';
 
 export const LLM_COSTS = { bible: 372, script: 391, shotList: 1220, repair: 10_000 } as const;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
@@ -84,7 +84,10 @@ function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, re
     if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
     if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
     if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
-    if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) {
+    const shotCount = requiredShotCount(request.input.targetSeconds);
+    if (shots.length < shotCount.min) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots can total at most ${shots.length * 5} s`);
+    else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * 2} s`);
+    else if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) {
       const durations = issues.length ? undefined : normalizeDurations(shots.map((shot) => shot.durationSeconds), request.input.targetSeconds);
       if (durations) parsed = { shots: shots.map((shot, index) => ({ ...shot, durationSeconds: durations[index] })) };
       else issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
@@ -112,8 +115,8 @@ export class FalLlmProvider implements GenerationProvider {
 
   async submit(request: LlmRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
-    const client = getFalClient();
     const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
+    const client = getFalClient();
     const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never })) as unknown as { request_id: string };
     const requestId = response.request_id;
     if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');

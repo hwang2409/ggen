@@ -7,7 +7,7 @@ vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, resul
 
 import { FalLlmProvider, LlmSchemaError, LLM_COSTS } from '../src/server/providers/fal/llm.js';
 import { GenerationOutputError } from '../src/server/providers/types.js';
-import { PROMPT_SCHEMAS } from '../src/server/providers/fal/prompts.js';
+import { buildPrompt, PROMPT_SCHEMAS } from '../src/server/providers/fal/prompts.js';
 import { Bible, Script, ShotList } from '../src/shared/schema/index.js';
 import { FalKeyMissingError, resetFalClientForTests } from '../src/server/providers/fal/client.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
@@ -197,6 +197,14 @@ describe('fal llm provider', () => {
     const provider = new FalLlmProvider();
     await expect(provider.submit(request, { reservationId: 'reservation-3' })).rejects.toMatchObject({ name: 'FalEnvelopeError' });
   });
+  it('rejects an impossible target before touching fal', async () => {
+    submit.mockResolvedValue({ request_id: 'must-not-submit' });
+    const provider = new FalLlmProvider();
+    const impossible = { kind: 'shotList' as const, input: { bible, script: { title: 'x', targetSeconds: 61, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } }, targetSeconds: 61 } };
+    await expect(provider.submit(impossible, { reservationId: 'r' })).rejects.toThrow('targetSeconds 61 cannot fit 6-12 shots of 2-5 seconds');
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('rejects a missing reservation before touching fal', async () => {
     const provider = new FalLlmProvider();
     await expect(provider.submit(request, { reservationId: '' })).rejects.toThrow('active reservation');
@@ -227,6 +235,13 @@ describe('prompt schema contract', () => {
     expect(PROMPT_SCHEMAS.script.properties?.targetSeconds).toMatchObject({ type: 'integer', minimum: 12, maximum: 60 });
     const shotProperties = PROMPT_SCHEMAS.shotList.properties?.shots as { items?: { properties?: Record<string, unknown> } };
     expect(shotProperties.items?.properties?.durationSeconds).toMatchObject({ type: 'integer', minimum: 2, maximum: 5 });
+  });
+
+  it('states the target-specific shot count in initial and repair prompts', () => {
+    const input = { bible, script: { ...script, targetSeconds: 50 }, targetSeconds: 50 };
+    const repair = { ...input, repair: { invalidOutput: '{"shots":[]}', issues: ['wrong count'] } };
+    expect(buildPrompt('shotList', input).prompt).toContain('produce 10-12 shots');
+    expect(buildPrompt('shotList', repair).prompt).toContain('produce 10-12 shots');
   });
 });
 
@@ -280,6 +295,23 @@ describe('fal llm behavior table', () => {
     }
     await expect(collect([5, 5, 5])).rejects.toMatchObject({ name: 'LlmSchemaError' });
     expect(submit).toHaveBeenCalledTimes(3);
+  });
+
+  it('repairs a shot count that cannot reach the target with a named requirement', async () => {
+    submit.mockResolvedValue({ request_id: 'shot-count' });
+    const output = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[0], ordinal: index + 1, durationSeconds: 5 })) };
+    result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
+    const provider = new FalLlmProvider();
+    const shotRequest = { kind: 'shotList' as const, input: { bible, script: { ...script, targetSeconds: 50 }, targetSeconds: 50 } };
+    const submitted = await provider.submit(shotRequest, { reservationId: 'r' });
+    const error = await provider.collect(submitted, { state: 'completed' }).catch((value) => value);
+
+    expect(error).toBeInstanceOf(LlmSchemaError);
+    if (!(error instanceof LlmSchemaError)) throw new Error('expected a shot-list schema error');
+    expect(error.issues).toEqual(['/shots: produce 10-12 shots; 6 shots can total at most 30 s']);
+    await provider.submit({ ...shotRequest, input: { ...shotRequest.input, repair: { invalidOutput: error.invalidOutput, issues: error.issues } } }, { reservationId: 'repair-r' });
+    expect(submit.mock.calls[1][1].input.prompt).toContain('produce 10-12 shots; 6 shots can total at most 30 s');
+    expect(submit).toHaveBeenCalledTimes(2);
   });
   it('rejects only an unknown cast slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }, '/shots/castSlugs: unknown character slug'));
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
