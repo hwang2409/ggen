@@ -107,6 +107,98 @@ describe('project summaries', () => {
     app.db.close();
   });
 
+  it.each([
+    // approvedOf in src/client/data/workshop.ts:16 keeps the approved document usable after a newer draft.
+    ['bible', 'draft', 'story', 1, 0],
+    // approvedOf in src/client/data/workshop.ts:16 makes an approved bible open the cast screen.
+    ['bible', 'approved', 'cast', 0, 0],
+    // approvedOf in src/client/data/workshop.ts:16 keeps v1 approved while v2 is a draft.
+    ['bible', 'pending', 'cast', 1, 0],
+    // approvedOf in src/client/data/workshop.ts:16 no longer approves a document marked stale.
+    ['bible', 'stale', 'story', 0, 1],
+    // approvedOf in src/client/data/workshop.ts:16 uses the newly approved v2.
+    ['bible', 'reapproved', 'cast', 0, 0],
+    // CastScreen.tsx:111 counts the character approved pointer, not the newest reference.
+    ['character_ref', 'draft', 'cast', 1, 0],
+    // CastScreen.tsx:111 enables the production path when the pointer is set.
+    ['character_ref', 'approved', 'board', 0, 0],
+    // CastScreen.tsx:108-111 shows v2 for review but keeps v1 approved.
+    ['character_ref', 'pending', 'board', 1, 0],
+    // CastScreen.tsx:111 keeps the approved pointer when the source is stale.
+    ['character_ref', 'stale', 'board', 0, 1],
+    // CastScreen.tsx:111 counts the newly approved v2.
+    ['character_ref', 'reapproved', 'board', 0, 0],
+    // production/model.ts:42-54 has no approved keyframe before the pointer is set.
+    ['keyframe', 'draft', 'board', 1, 0],
+    // production/model.ts:42-54 uses the approved keyframe pointer.
+    ['keyframe', 'approved', 'board', 0, 0],
+    // production/model.ts:42-54 exposes v2 as pending while v1 remains approved.
+    ['keyframe', 'pending', 'board', 1, 0],
+    // production/model.ts:86 keeps stale approved work available for the stale-keyframe action.
+    ['keyframe', 'stale', 'board', 0, 1],
+    // production/model.ts:42-54 uses the newly approved v2.
+    ['keyframe', 'reapproved', 'board', 0, 0],
+    // production/model.ts:42-54 has no approved clip before the pointer is set.
+    ['clip', 'draft', 'board', 1, 0],
+    // production/model.ts:42-54 and assemble.ts use the approved clip pointer.
+    ['clip', 'approved', 'review', 0, 0],
+    // production/model.ts:54 exposes v2 as pending while assembly still has v1.
+    ['clip', 'pending', 'review', 1, 0],
+    // production/model.ts:86 keeps stale approved clips available for the stale shot.
+    ['clip', 'stale', 'review', 0, 1],
+    // production/model.ts:54 uses the newly approved v2.
+    ['clip', 'reapproved', 'review', 0, 0],
+    // StartScreen.tsx:100 includes archived projects in the summary list.
+    ['bible', 'archived', 'cast', 0, 0],
+  ] as const)('matches client gates for %s/%s', (kind, state, stage, needsReview, stale) => {
+    const app = setup();
+    const project = app.projects.create({ logline: `${kind}-${state}`, providerMode: 'mock', targetSeconds: 45 });
+    if (state === 'archived') app.db.prepare("UPDATE projects SET status = 'archived' WHERE id = ?").run(project.id);
+    if (kind === 'bible') {
+      insertDocument(app.db, project.id, 'bible', state === 'draft' ? 'draft' : state === 'stale' ? 'stale' : 'approved');
+      if (state === 'pending') insertDocument(app.db, project.id, 'bible', 'draft', 2);
+      if (state === 'reapproved') insertDocument(app.db, project.id, 'bible', 'approved', 2);
+    } else {
+      insertDocument(app.db, project.id, 'bible', 'approved');
+      insertDocument(app.db, project.id, 'script', 'approved');
+      insertDocument(app.db, project.id, 'shot_list', 'approved');
+      if (kind === 'character_ref') {
+        const characterId = crypto.randomUUID();
+        app.db.prepare(`INSERT INTO characters (id, project_id, slug, name, description_json, created_at, updated_at) VALUES (?, ?, 'hero', 'Hero', '{}', ?, ?)`)
+          .run(characterId, project.id, new Date().toISOString(), new Date().toISOString());
+        const v1 = insertAsset(app.db, project.id, 'character_ref', { characterId });
+        const approved = state !== 'draft';
+        if (approved) app.db.prepare('UPDATE characters SET approved_asset_id = ? WHERE id = ?').run(v1, characterId);
+        if (state === 'pending') insertAsset(app.db, project.id, 'character_ref', { characterId }, 2);
+        if (state === 'reapproved') {
+          const v2 = insertAsset(app.db, project.id, 'character_ref', { characterId }, 2);
+          app.db.prepare('UPDATE characters SET approved_asset_id = ? WHERE id = ?').run(v2, characterId);
+        }
+        if (state === 'stale') app.db.prepare('UPDATE characters SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), characterId);
+      } else {
+        const shot = insertShot(app.db, project.id, null, null, state === 'stale');
+        const first = insertAsset(app.db, project.id, kind, { shotId: shot });
+        const approved = state !== 'draft';
+        app.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ?, approved_clip_asset_id = ? WHERE id = ?')
+          .run(kind === 'keyframe' && approved ? first : null, kind === 'clip' && approved ? first : null, shot);
+        if (state === 'pending') {
+          insertAsset(app.db, project.id, kind, { shotId: shot }, 2);
+        }
+        if (state === 'reapproved') {
+          const v2 = insertAsset(app.db, project.id, kind, { shotId: shot }, 2);
+          app.db.prepare(`UPDATE shots SET approved_${kind === 'keyframe' ? 'keyframe' : 'clip'}_asset_id = ? WHERE id = ?`).run(v2, shot);
+        }
+        if (state === 'stale') app.db.prepare("UPDATE assets SET stale_at = ? WHERE shot_id = ?").run(new Date().toISOString(), shot);
+      }
+    }
+    const summary = app.summaries.list()[0];
+    expect(summary).toMatchObject({ stage, needsReview, stale });
+    if (kind === 'character_ref') expect(summary).toMatchObject({ shots: 0 });
+    if (kind === 'keyframe') expect(summary).toMatchObject({ keyframesApproved: state === 'draft' ? 0 : 1, clipsApproved: 0 });
+    if (kind === 'clip') expect(summary).toMatchObject({ keyframesApproved: 0, clipsApproved: state === 'draft' ? 0 : 1 });
+    app.db.close();
+  });
+
   it('derives stage and label from one aggregate row', () => {
     expect(deriveProjectStage({ episode_ready: 0, shots: 0, clips_approved: 0, keyframes_approved: 0, documents: 1, bible_approved: 1, script_approved: 0, shot_list_approved: 0, characters: 0, characters_approved: 0 }))
       .toEqual({ stage: 'cast', stageLabel: 'bible approved' });

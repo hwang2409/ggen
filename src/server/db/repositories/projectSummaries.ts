@@ -20,16 +20,21 @@ export type SummaryRow = {
 type StageRow = Pick<SummaryRow, 'episode_ready' | 'shots' | 'clips_approved' | 'keyframes_approved' | 'documents' | 'bible_approved' | 'script_approved' | 'shot_list_approved' | 'characters' | 'characters_approved'>;
 
 export function deriveProjectStage(row: StageRow): { stage: ProjectSummary['stage']; stageLabel: string } {
-  const completeClips = row.shots > 0 && row.clips_approved === row.shots;
   const storyReady = row.bible_approved === 1 && row.script_approved === 1 && row.shot_list_approved === 1;
   const castReady = storyReady && row.characters === row.characters_approved;
-  const stage = row.episode_ready || completeClips ? 'review'
-    : row.shots > 0 || castReady ? 'board' : row.bible_approved ? 'cast' : 'story';
-  const stageLabel = row.episode_ready ? 'episode assembled'
-    : row.clips_approved > 0 ? `${row.clips_approved}/${row.shots} clips`
-    : row.shots > 0 ? `${row.keyframes_approved}/${row.shots} keyframes`
-    : row.shot_list_approved ? 'shot list approved' : row.script_approved ? 'script approved' : row.bible_approved ? 'bible approved'
-    : row.documents > 0 ? 'bible draft' : 'no draft yet';
+  let stage: ProjectSummary['stage'] = 'story';
+  if (row.episode_ready || (row.shots > 0 && row.clips_approved === row.shots)) stage = 'review';
+  else if (row.shots > 0 || castReady) stage = 'board';
+  else if (row.bible_approved) stage = 'cast';
+
+  let stageLabel = 'no draft yet';
+  if (row.episode_ready) stageLabel = 'episode assembled';
+  else if (row.clips_approved > 0) stageLabel = `${row.clips_approved}/${row.shots} clips`;
+  else if (row.shots > 0) stageLabel = `${row.keyframes_approved}/${row.shots} keyframes`;
+  else if (row.shot_list_approved) stageLabel = 'shot list approved';
+  else if (row.script_approved) stageLabel = 'script approved';
+  else if (row.bible_approved) stageLabel = 'bible approved';
+  else if (row.documents > 0) stageLabel = 'bible draft';
   return { stage, stageLabel };
 }
 
@@ -69,23 +74,30 @@ export function createProjectSummaryRepository(db: Database.Database) {
         ),
         character_stats AS (
           SELECT c.project_id, count(c.id) AS characters,
-            sum(CASE WHEN r.id IS NOT NULL AND c.approved_asset_id IS r.id AND r.stale_at IS NULL THEN 1 ELSE 0 END) AS approved,
-            sum(CASE WHEN r.id IS NOT NULL AND c.approved_asset_id IS NOT r.id AND r.stale_at IS NULL THEN 1 ELSE 0 END) AS needs_review,
+            sum(CASE WHEN r.id IS NOT NULL AND c.approved_asset_id IS NOT r.id THEN 1 ELSE 0 END) AS needs_review,
             sum(CASE WHEN c.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
           FROM characters c LEFT JOIN latest_assets r ON r.character_id = c.id AND r.kind = 'character_ref'
           GROUP BY c.project_id
         ),
+        approved_character_stats AS (
+          SELECT c.project_id, sum(CASE WHEN c.approved_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS approved
+          FROM characters c GROUP BY c.project_id
+        ),
         shot_stats AS (
           SELECT s.project_id, count(s.id) AS shots,
-            sum(CASE WHEN k.id IS NOT NULL AND s.approved_keyframe_asset_id IS k.id AND k.stale_at IS NULL THEN 1 ELSE 0 END) AS keyframes_approved,
-            sum(CASE WHEN c.id IS NOT NULL AND s.approved_clip_asset_id IS c.id AND c.stale_at IS NULL THEN 1 ELSE 0 END) AS clips_approved,
-            sum(CASE WHEN k.id IS NOT NULL AND s.approved_keyframe_asset_id IS NOT k.id AND k.stale_at IS NULL THEN 1 ELSE 0 END)
-              + sum(CASE WHEN c.id IS NOT NULL AND s.approved_clip_asset_id IS NOT c.id AND c.stale_at IS NULL THEN 1 ELSE 0 END) AS needs_review,
+            sum(CASE WHEN k.id IS NOT NULL AND s.approved_keyframe_asset_id IS NOT k.id THEN 1 ELSE 0 END)
+              + sum(CASE WHEN c.id IS NOT NULL AND s.approved_clip_asset_id IS NOT c.id THEN 1 ELSE 0 END) AS needs_review,
             sum(CASE WHEN s.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
           FROM shots s
           LEFT JOIN latest_assets k ON k.shot_id = s.id AND k.kind = 'keyframe'
           LEFT JOIN latest_assets c ON c.shot_id = s.id AND c.kind = 'clip'
           GROUP BY s.project_id
+        ),
+        approved_shot_stats AS (
+          SELECT project_id,
+            sum(CASE WHEN approved_keyframe_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS keyframes_approved,
+            sum(CASE WHEN approved_clip_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS clips_approved
+          FROM shots GROUP BY project_id
         ),
         episode_stats AS (
           SELECT project_id, max(CASE WHEN kind = 'episode' THEN 1 ELSE 0 END) AS episode_ready
@@ -97,10 +109,10 @@ export function createProjectSummaryRepository(db: Database.Database) {
           coalesce(ad.script_approved, 0) AS script_approved,
           coalesce(ad.shot_list_approved, 0) AS shot_list_approved,
           coalesce(ch.characters, 0) AS characters,
-          coalesce(ch.approved, 0) AS characters_approved,
+          coalesce(ac.approved, 0) AS characters_approved,
           coalesce(sh.shots, 0) AS shots,
-          coalesce(sh.keyframes_approved, 0) AS keyframes_approved,
-          coalesce(sh.clips_approved, 0) AS clips_approved,
+          coalesce(ash.keyframes_approved, 0) AS keyframes_approved,
+          coalesce(ash.clips_approved, 0) AS clips_approved,
           coalesce(e.episode_ready, 0) AS episode_ready,
           coalesce(ch.needs_review, 0) + coalesce(sh.needs_review, 0)
             + coalesce((SELECT sum(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) FROM latest_documents ld WHERE ld.project_id = p.id), 0) AS needs_review,
@@ -109,7 +121,9 @@ export function createProjectSummaryRepository(db: Database.Database) {
         LEFT JOIN document_stats d ON d.project_id = p.id
         LEFT JOIN approved_documents ad ON ad.project_id = p.id
         LEFT JOIN character_stats ch ON ch.project_id = p.id
+        LEFT JOIN approved_character_stats ac ON ac.project_id = p.id
         LEFT JOIN shot_stats sh ON sh.project_id = p.id
+        LEFT JOIN approved_shot_stats ash ON ash.project_id = p.id
         LEFT JOIN episode_stats e ON e.project_id = p.id
         ORDER BY p.created_at DESC
       `).all() as SummaryRow[];
