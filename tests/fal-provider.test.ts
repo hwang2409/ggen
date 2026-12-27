@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
-import { FalProvider } from '../src/server/providers/fal';
+import { estimateFalConceptFirstPass, FalProvider } from '../src/server/providers/fal';
 
 function child(label: string): GenerationProvider {
   return {
@@ -25,6 +25,13 @@ const requests: GenerationRequest[] = [
 ];
 
 describe('FalProvider', () => {
+  it('sums the child estimates for a concept first pass', () => {
+    const estimator = child('estimate');
+    const total = estimateFalConceptFirstPass(estimator, { targetSeconds: 13, castCount: 2, maxShots: 6 });
+    expect(total).toBe(17);
+    expect(estimator.estimate).toHaveBeenCalledTimes(3 + 2 + 6 + 6);
+  });
+
   it.each(requests.map((request) => [request.kind, request] as const))('routes %s through the matching child for every method', async (kind, request) => {
     const llm = child('llm');
     const image = child('image');
