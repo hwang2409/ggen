@@ -1,5 +1,10 @@
 import type Database from 'better-sqlite3';
-import type { ProjectSummary } from '../../../shared/schema';
+import type { Asset, Character, Document, DocumentKind, ProjectSummary, Shot } from '../../../shared/schema';
+import { approvedOf, castCards, latest, shotViews, stageFromCounts } from '../../../shared/progress';
+import { mapAsset, type AssetRow } from './assets';
+import { mapCharacter, type CharacterRow } from './characters';
+import { mapDocument, type DocumentRow } from './documents';
+import { mapShot, type ShotRow } from './shots';
 
 export type SummaryRow = {
   project_id: string;
@@ -20,122 +25,72 @@ export type SummaryRow = {
 type StageRow = Pick<SummaryRow, 'episode_ready' | 'shots' | 'clips_approved' | 'keyframes_approved' | 'documents' | 'bible_approved' | 'script_approved' | 'shot_list_approved' | 'characters' | 'characters_approved'>;
 
 export function deriveProjectStage(row: StageRow): { stage: ProjectSummary['stage']; stageLabel: string } {
-  const storyReady = row.bible_approved === 1 && row.script_approved === 1 && row.shot_list_approved === 1;
-  const castReady = storyReady && row.characters === row.characters_approved;
-  let stage: ProjectSummary['stage'] = 'story';
-  if (row.episode_ready || (row.shots > 0 && row.clips_approved === row.shots)) stage = 'review';
-  else if (row.shots > 0 || castReady) stage = 'board';
-  else if (row.bible_approved) stage = 'cast';
+  return stageFromCounts({
+    episodeReady: Boolean(row.episode_ready), shots: row.shots, clipsApproved: row.clips_approved,
+    keyframesApproved: row.keyframes_approved, bibleApproved: row.bible_approved === 1,
+    scriptApproved: row.script_approved === 1, shotListApproved: row.shot_list_approved === 1,
+    characters: row.characters, charactersApproved: row.characters_approved, documents: row.documents,
+  });
+}
 
-  let stageLabel = 'no draft yet';
-  if (row.episode_ready) stageLabel = 'episode assembled';
-  else if (row.clips_approved > 0) stageLabel = `${row.clips_approved}/${row.shots} clips`;
-  else if (row.shots > 0) stageLabel = `${row.keyframes_approved}/${row.shots} keyframes`;
-  else if (row.shot_list_approved) stageLabel = 'shot list approved';
-  else if (row.script_approved) stageLabel = 'script approved';
-  else if (row.bible_approved) stageLabel = 'bible approved';
-  else if (row.documents > 0) stageLabel = 'bible draft';
-  return { stage, stageLabel };
+const groupByProject = <T extends { projectId: string }>(rows: T[]) => {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    const projectRows = grouped.get(row.projectId);
+    if (projectRows) projectRows.push(row);
+    else grouped.set(row.projectId, [row]);
+  }
+  return grouped;
+};
+
+const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
+
+function summarizeProject(documents: Document[], characters: Character[], shots: Shot[], assets: Asset[]): Omit<ProjectSummary, 'projectId'> {
+  const approved = Object.fromEntries(kinds.map((kind) => [kind, Boolean(approvedOf(documents, kind))])) as Record<DocumentKind, boolean>;
+  const cards = castCards({ characters, references: assets } as Parameters<typeof castCards>[0], {});
+  const views = shotViews({ shots, assets, jobs: [] } as unknown as Parameters<typeof shotViews>[0]);
+  const keyframesApproved = shots.filter((shot) => shot.approvedKeyframeAssetId !== null).length;
+  const clipsApproved = shots.filter((shot) => shot.approvedClipAssetId !== null).length;
+  const episodeReady = assets.some((asset) => asset.kind === 'episode');
+  return {
+    ...stageFromCounts({
+      episodeReady,
+      shots: shots.length,
+      clipsApproved,
+      keyframesApproved,
+      bibleApproved: approved.bible,
+      scriptApproved: approved.script,
+      shotListApproved: approved.shot_list,
+      characters: characters.length,
+      charactersApproved: characters.filter((character) => character.approvedAssetId !== null).length,
+      documents: documents.length,
+    }),
+    needsReview: kinds.filter((kind) => latest(documents, kind)?.status === 'draft').length
+      + cards.filter((card) => card.awaiting).length
+      + views.reduce((count, view) => count + Number(!view.keyframeApproved && view.keyframe !== null) + Number(view.pendingClip !== null), 0),
+    stale: kinds.filter((kind) => latest(documents, kind)?.status === 'stale').length
+      + characters.filter((character) => character.staleAt !== null).length
+      + shots.filter((shot) => shot.staleAt !== null).length,
+    shots: shots.length,
+    keyframesApproved,
+    clipsApproved,
+    episodeReady,
+  };
 }
 
 export function createProjectSummaryRepository(db: Database.Database) {
   return {
     list(): ProjectSummary[] {
-      const rows = db.prepare(`
-        WITH latest_documents AS (
-          SELECT d.* FROM documents d
-          INNER JOIN (SELECT project_id, kind, max(version) AS version FROM documents GROUP BY project_id, kind) latest
-            ON latest.project_id = d.project_id AND latest.kind = d.kind AND latest.version = d.version
-        ),
-        latest_assets AS (
-          SELECT a.* FROM assets a
-          INNER JOIN (
-            SELECT project_id, kind, character_id, shot_id, max(version) AS version
-            FROM assets WHERE kind IN ('character_ref', 'keyframe', 'clip')
-            GROUP BY project_id, kind, character_id, shot_id
-          ) latest ON latest.project_id = a.project_id AND latest.kind = a.kind
-            AND latest.version = a.version
-            AND latest.character_id IS a.character_id AND latest.shot_id IS a.shot_id
-        ),
-        approved_documents AS (
-          SELECT project_id,
-            max(CASE WHEN kind = 'bible' AND status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
-            max(CASE WHEN kind = 'script' AND status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
-            max(CASE WHEN kind = 'shot_list' AND status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved
-          FROM documents GROUP BY project_id
-        ),
-        document_stats AS (
-          SELECT project_id, count(*) AS documents,
-            max(CASE WHEN kind = 'bible' AND status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
-            max(CASE WHEN kind = 'script' AND status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
-            max(CASE WHEN kind = 'shot_list' AND status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved,
-            sum(CASE WHEN status = 'stale' THEN 1 ELSE 0 END) AS stale
-          FROM latest_documents GROUP BY project_id
-        ),
-        character_stats AS (
-          SELECT c.project_id, count(c.id) AS characters,
-            sum(CASE WHEN r.id IS NOT NULL AND r.stale_at IS NULL AND c.approved_asset_id IS NOT r.id THEN 1 ELSE 0 END) AS needs_review,
-            sum(CASE WHEN c.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
-          FROM characters c LEFT JOIN latest_assets r ON r.character_id = c.id AND r.kind = 'character_ref'
-          GROUP BY c.project_id
-        ),
-        approved_character_stats AS (
-          SELECT c.project_id, sum(CASE WHEN c.approved_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS approved
-          FROM characters c GROUP BY c.project_id
-        ),
-        shot_stats AS (
-          SELECT s.project_id, count(s.id) AS shots,
-            sum(CASE WHEN k.id IS NOT NULL AND k.stale_at IS NULL AND s.approved_keyframe_asset_id IS NOT k.id THEN 1 ELSE 0 END)
-              + sum(CASE WHEN c.id IS NOT NULL AND c.stale_at IS NULL AND s.approved_clip_asset_id IS NOT c.id THEN 1 ELSE 0 END) AS needs_review,
-            sum(CASE WHEN s.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
-          FROM shots s
-          LEFT JOIN latest_assets k ON k.shot_id = s.id AND k.kind = 'keyframe'
-          LEFT JOIN latest_assets c ON c.shot_id = s.id AND c.kind = 'clip'
-          GROUP BY s.project_id
-        ),
-        approved_shot_stats AS (
-          SELECT project_id,
-            sum(CASE WHEN approved_keyframe_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS keyframes_approved,
-            sum(CASE WHEN approved_clip_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS clips_approved
-          FROM shots GROUP BY project_id
-        ),
-        episode_stats AS (
-          SELECT project_id, max(CASE WHEN kind = 'episode' THEN 1 ELSE 0 END) AS episode_ready
-          FROM assets GROUP BY project_id
-        )
-        SELECT p.id AS project_id,
-          coalesce(d.documents, 0) AS documents,
-          coalesce(ad.bible_approved, 0) AS bible_approved,
-          coalesce(ad.script_approved, 0) AS script_approved,
-          coalesce(ad.shot_list_approved, 0) AS shot_list_approved,
-          coalesce(ch.characters, 0) AS characters,
-          coalesce(ac.approved, 0) AS characters_approved,
-          coalesce(sh.shots, 0) AS shots,
-          coalesce(ash.keyframes_approved, 0) AS keyframes_approved,
-          coalesce(ash.clips_approved, 0) AS clips_approved,
-          coalesce(e.episode_ready, 0) AS episode_ready,
-          coalesce(ch.needs_review, 0) + coalesce(sh.needs_review, 0)
-            + coalesce((SELECT sum(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) FROM latest_documents ld WHERE ld.project_id = p.id), 0) AS needs_review,
-          coalesce(d.stale, 0) + coalesce(ch.stale, 0) + coalesce(sh.stale, 0) AS stale
-        FROM projects p
-        LEFT JOIN document_stats d ON d.project_id = p.id
-        LEFT JOIN approved_documents ad ON ad.project_id = p.id
-        LEFT JOIN character_stats ch ON ch.project_id = p.id
-        LEFT JOIN approved_character_stats ac ON ac.project_id = p.id
-        LEFT JOIN shot_stats sh ON sh.project_id = p.id
-        LEFT JOIN approved_shot_stats ash ON ash.project_id = p.id
-        LEFT JOIN episode_stats e ON e.project_id = p.id
-        ORDER BY p.created_at DESC
-      `).all() as SummaryRow[];
-      return rows.map((row) => {
-        const { stage, stageLabel } = deriveProjectStage(row);
-        return {
-          projectId: row.project_id, stage, stageLabel,
-          needsReview: row.needs_review, stale: row.stale, shots: row.shots,
-          keyframesApproved: row.keyframes_approved, clipsApproved: row.clips_approved,
-          episodeReady: Boolean(row.episode_ready),
-        };
-      });
+      const projects = db.prepare('SELECT id FROM projects ORDER BY created_at DESC').all() as Array<{ id: string }>;
+      const documents = groupByProject((db.prepare('SELECT * FROM documents').all() as DocumentRow[]).map(mapDocument) as Document[]);
+      const characters = groupByProject((db.prepare('SELECT * FROM characters').all() as CharacterRow[]).map(mapCharacter) as Character[]);
+      const shots = groupByProject((db.prepare('SELECT * FROM shots').all() as ShotRow[]).map(mapShot) as Shot[]);
+      const assets = groupByProject((db.prepare('SELECT * FROM assets').all() as AssetRow[]).map(mapAsset) as Asset[]);
+
+      return projects.map(({ id }) => ({
+        projectId: id,
+        ...summarizeProject(documents.get(id) ?? [], characters.get(id) ?? [], shots.get(id) ?? [], assets.get(id) ?? []),
+      }));
     },
   };
 }

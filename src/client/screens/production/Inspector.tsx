@@ -7,7 +7,7 @@ import { Button } from '../../ui/Button';
 import { AlertIcon, CrossIcon, LockIcon, RefreshIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
-import { castChips, estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, type ShotView } from './model';
+import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, type CastReference, type ShotView } from './model';
 import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
@@ -23,6 +23,8 @@ type Props = {
   provider: ProviderMode;
   spend: SpendSummary;
   bible: BibleInput;
+  /** The shot's cast beside their approved references, from `castReferences`. */
+  references: CastReference[];
   busy: boolean;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
   storyHref: string;
@@ -34,13 +36,12 @@ type Props = {
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
 /** Shot inspector: the one place to read a shot's state, pick its versions, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, bible, busy, storyHref, onClose, actions }: Props) {
+export function Inspector({ view, index, total, provider, spend, bible, references, busy, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [shot.id]);
 
   const location = locationLabel(bible, shot.content.locationSlug);
-  const cast = castChips(bible);
   // the estimate route prices both actions and says why one may not run; nothing is reserved by asking
   const [estimates, setEstimates] = useState<{ shotId: string; keyframe: EstimateResponse; clip: EstimateResponse | null } | null>(null);
   const { estimate } = actions;
@@ -57,7 +58,6 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, st
   const next = animatable ? current?.clip ?? null : keyframeEstimate;
   const lock = lockOf(next);
   const error = failure?.item.error ?? null;
-  const castRefs = shot.content.castSlugs.map((slug) => cast.find((c) => c.slug === slug)).filter((c) => c !== undefined);
 
   return (
     <aside className="inspector" aria-labelledby={`${shot.id}-h`}>
@@ -94,9 +94,9 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, st
               : error ? <StatusMarker tone="failed">{`${error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
               : clip ? <StatusMarker tone="complete">{`v${clip.version} in use`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
-            <div><dt>References used</dt><dd className="flex flex-col gap-1">
-              {castRefs.length === 0 && location === null ? <span className="text-12 text-fg-3">none</span> : null}
-              {castRefs.map((c) => <span key={c.slug} className="ref"><span className="swatch" style={{ background: c.color }} aria-hidden="true" />{c.name}</span>)}
+            <div><dt>Cast references</dt><dd className="flex flex-col gap-2">
+              {references.length === 0 && location === null ? <span className="text-12 text-fg-3">none</span> : null}
+              {references.length > 0 && <ul className="cast-refs">{references.map((r) => <CastReferenceRow key={r.slug} {...r} />)}</ul>}
               {location && <span className="ref"><span className="swatch bg-ink-3" aria-hidden="true" />{location}</span>}
             </dd></div>
             {view.keyframes.length > 1 && <div><dt>Versions</dt><dd className="flex gap-2">
@@ -172,6 +172,22 @@ function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view
   );
 }
 
+/** One cast member: the approved reference thumbnail, the name, where the reference came from, and what is off. */
+function CastReferenceRow({ name, reference, issue }: CastReference) {
+  return (
+    <li className="cast-ref">
+      {reference
+        ? <img src={assetUrl(reference)} alt={`${name} reference v${reference.version}`} className="ref-img" />
+        : <span className="ref-img empty" aria-hidden="true" />}
+      <span className="flex flex-col min-w-0">
+        <span className="text-13 text-fg ellip" title={name}>{name}</span>
+        {reference && <span className="text-12 text-fg-3 num">v{reference.version} · {reference.provider === 'mock' ? 'mock' : 'paid'}</span>}
+        {issue && <StatusMarker tone={reference ? 'stale' : 'draft'}>{issue}</StatusMarker>}
+      </span>
+    </li>
+  );
+}
+
 const mediaWidth = 160;
 
 /**
@@ -187,8 +203,9 @@ function ShotMedia({ view, total }: { view: ShotView; total: number }) {
   const playable = candidate && candidate.id !== broken ? candidate : null;
   const showClip = playable !== null && (picked ?? (view.keyframeApproved ? 'clip' : 'keyframe')) === 'clip';
   const note = playable ? null : candidate ? `Clip v${candidate.version} did not load, so the keyframe shows.` : missingClip(view);
-  // the clip opens on the keyframe it was animated from, so nothing jumps when the video loads
-  const poster = view.keyframes.find((a) => a.id === shot.approvedKeyframeAssetId) ?? keyframe;
+  // the clip opens on the keyframe it was animated from, so nothing jumps when the video loads; older clips without one fall back
+  const source = (playable?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
+  const poster = view.keyframes.find((a) => a.id === source) ?? view.keyframes.find((a) => a.id === shot.approvedKeyframeAssetId) ?? keyframe;
   // ←/→ seek inside the player; they must not also step to the next shot
   const keepArrows = (event: KeyboardEvent) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') event.stopPropagation(); };
   return (

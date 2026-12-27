@@ -1,6 +1,6 @@
 import type { BibleInput, ShotListInput } from '../../../shared/schema/index.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
-import { getFalClient } from './client.js';
+import { falCall, getFalClient } from './client.js';
 import { downloadFalImage, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 
@@ -62,13 +62,13 @@ export class FalImageProvider implements GenerationProvider {
       request.input.referenceAssets.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
       input.image_urls = await Promise.all(request.input.referenceAssets.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
     }
-    const submitted = await fal.queue.submit(endpoint, { input: input as never });
+    const submitted = await falCall('submit', () => fal.queue.submit(endpoint, { input: input as never }));
     return { provider: 'fal', requestId: requestId(submitted), kind: request.kind, reservationId: options.reservationId, request };
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
     const endpoint = submitted.kind === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL;
-    const status = await getFalClient().queue.status(endpoint, { requestId: submitted.requestId, logs: true });
+    const status = await falCall('status', () => getFalClient().queue.status(endpoint, { requestId: submitted.requestId, logs: true }));
     const state = String((status as { status?: string }).status ?? '').toUpperCase();
     if (state === 'COMPLETED') return { state: 'completed', logs: (status as { logs?: Array<{ message?: string }> }).logs?.map((entry) => entry.message ?? '') };
     if (state === 'FAILED' || state === 'ERROR') return { state: 'failed', error: JSON.stringify(status) };
@@ -79,7 +79,7 @@ export class FalImageProvider implements GenerationProvider {
     if (status.state !== 'completed') throw new Error(`cannot collect ${status.state} fal image`);
     const kind = submitted.kind as 'characterReference' | 'keyframe';
     const endpoint = kind === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL;
-    const result = await getFalClient().queue.result(endpoint, { requestId: submitted.requestId }) as unknown;
+    const result = await falCall('result', () => getFalClient().queue.result(endpoint, { requestId: submitted.requestId })) as unknown;
     const data = resultData(result);
     if (data.has_nsfw_concepts?.some(Boolean)) throw new Error('fal image result was rejected as unsafe');
     const image = data.images?.[0];

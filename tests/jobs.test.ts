@@ -194,7 +194,7 @@ describe('generation attempts', () => {
     await expect(runGeneration(db, queued.id, provider, request)).rejects.toThrow();
 
     expect(provider.submitCount).toBe(1);
-    expect(getSpendSummary(db).settledUsdMicros).toBe(0);
+    expect(getSpendSummary(db).settledUsdMicros).toBe(point === 'poll-status' ? 10 : 0);
     expect(attempt(db, queued.id).state).toBe(point === 'submit' ? 'ambiguous' : point === 'poll-status' ? 'failed' : 'submitted');
   });
 

@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { GenerationOutputError } from '../providers/types.js';
+import { GenerationOutputError, ProviderTerminalError } from '../providers/types.js';
 import type { CostEstimate, GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../providers/types.js';
 import { assertActiveReservation } from '../spend/index.js';
 import {
@@ -99,6 +99,11 @@ async function submitAttempt(
     submitted = await provider.submit(request, { reservationId: attempt.reservationId });
   } catch (error) {
     const current = getAttempt(db, attempt.id);
+    if (current.state === 'submitting' && error instanceof ProviderTerminalError) {
+      markProviderTerminalFailure(db, attempt.id, error, error.confirmedNoCharge);
+      checkpoint?.('failed');
+      throw error;
+    }
     if (current.state === 'submitting') markAttemptError(db, attempt.id, 'ambiguous', error);
     throw new GenerationNeedsReconcileError(attempt.itemKey);
   }
@@ -143,7 +148,10 @@ async function collectAttempt(
     return collected;
   } catch (error) {
     const current = getAttempt(db, attempt.id);
-    if (current.state === 'submitted' && error instanceof GenerationOutputError) {
+    if (current.state === 'submitted' && error instanceof ProviderTerminalError) {
+      markProviderTerminalFailure(db, attempt.id, error, error.confirmedNoCharge);
+      checkpoint?.('failed');
+    } else if (current.state === 'submitted' && error instanceof GenerationOutputError) {
       commitOutputFailureSettlement(db, attempt.id, error);
       checkpoint?.('settled');
     } else if (current.state === 'submitted') {
