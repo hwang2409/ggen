@@ -85,7 +85,7 @@ describe('fal clip provider', () => {
     const { storage, request } = await setup();
     const submitted = await new FalClipProvider(storage).submit(request, { reservationId: 'reservation-1' });
     expect(submitted).toMatchObject({ provider: 'fal', requestId: 'req_clip_01', kind: 'clip', request });
-    expect(fal.queue.submit).toHaveBeenCalledWith(WAN_ENDPOINT, { input: {
+    expect(fal.queue.submit).toHaveBeenCalledWith('fal-ai/wan/v2.7/image-to-video', { input: {
       image_url: 'https://upload.invalid/keyframe.png',
       prompt: expect.stringContaining('Maya slowly raises one eyebrow'),
       negative_prompt: 'identity drift, face distortion, extra limbs, extra people, wardrobe change, object morphing, camera shake, fast motion, cut, transition, text, subtitles, logo',
