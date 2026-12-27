@@ -168,8 +168,8 @@ async function staleState(fixture: Fixture) {
   const byCharacter = new Map(characters.map((character) => [character.slug, character]));
   const byShot = new Map(shots.map((shot) => [shot.ordinal, shot]));
   return {
-    scriptDocument: documents.some(({ kind, status }) => kind === 'script' && status === 'stale'),
-    shotListDocument: documents.some(({ kind, status }) => kind === 'shot_list' && status === 'stale'),
+    scriptDocuments: documents.filter(({ kind }) => kind === 'script').map(({ status }) => status),
+    shotListDocuments: documents.filter(({ kind }) => kind === 'shot_list').map(({ status }) => status),
     avaCharacter: byCharacter.get('ava')?.staleAt !== null,
     benCharacter: byCharacter.get('ben')?.staleAt !== null,
     avaRef: byAsset.get(fixture.characterRefs.get('ava')!.id)?.staleAt !== null,
@@ -182,8 +182,8 @@ async function staleState(fixture: Fixture) {
 }
 
 const fresh = {
-  scriptDocument: false,
-  shotListDocument: false,
+  scriptDocuments: ['approved'],
+  shotListDocuments: ['approved'],
   avaCharacter: false,
   benCharacter: false,
   avaRef: false,
@@ -217,8 +217,8 @@ describe('approved artifact staleness table', () => {
         await fixture.approveDocument(document.id);
       },
       expected: {
-        scriptDocument: true,
-        shotListDocument: true,
+        scriptDocuments: ['stale'],
+        shotListDocuments: ['stale'],
         avaCharacter: true,
         benCharacter: true,
         avaRef: true,
@@ -237,7 +237,8 @@ describe('approved artifact staleness table', () => {
       },
       expected: {
         ...fresh,
-        shotListDocument: true,
+        scriptDocuments: ['draft', 'approved'],
+        shotListDocuments: ['stale'],
         shots: [true, true, true, true, true, true, true],
         keyframes: [true, true, true, true, true, true, true],
         clips: [true, true, true, true, true, true, true],
@@ -254,6 +255,7 @@ describe('approved artifact staleness table', () => {
       },
       expected: {
         ...fresh,
+        shotListDocuments: ['draft', 'approved'],
         shots: [true, false, false, false, false, false, true],
         keyframes: [true, false, false, false, false, false, true],
         clips: [true, false, false, false, false, false, true],
