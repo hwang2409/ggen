@@ -1,0 +1,156 @@
+import { Resvg } from '@resvg/resvg-js';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
+import type {
+  GenerationProvider,
+  GenerationRequest,
+  GenerationResult,
+  GenerationStatus,
+  SubmittedGeneration,
+} from '../types.js';
+
+const WIDTH = 720;
+const HEIGHT = 1280;
+const MODEL = 'mock';
+
+type Pending = { request: GenerationRequest; result?: GenerationResult };
+
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const number = (value: string, offset = 0) => Number.parseInt(value.slice(offset, offset + 8), 16);
+const word = (value: string, offset: number, list: string[]) => list[number(value, offset) % list.length];
+const safe = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char] ?? char);
+
+function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']) {
+  const seed = hash(`${input.logline}|${input.genre ?? ''}|${(input.tropes ?? []).join(',')}`);
+  const lead = word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
+  const rival = word(seed, 8, ['Vale', 'June', 'Theo', 'Ren']);
+  const place = word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']);
+  return Bible.parse({
+    premise: input.logline,
+    genre: input.genre ?? 'romantic suspense',
+    tropes: input.tropes ?? ['secret promise', 'one last chance'],
+    visualRules: { aspect: '9:16', palette: ['midnight blue', 'warm amber', 'soft rose'], lensLighting: ['50mm close-ups', 'neon edge light'] },
+    characters: [
+      { slug: 'lead', name: lead, role: 'the person who cannot leave', description: `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
+      { slug: 'rival', name: rival, role: 'the person holding the truth', description: `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
+    ],
+    relationships: [`${lead} and ${rival} share a promise neither will name.`],
+    locations: [
+      { slug: 'primary', name: place, description: `A compact, cinematic ${place} after midnight.` },
+      { slug: 'threshold', name: 'the blue-lit doorway', description: 'A narrow threshold where choices become public.' },
+    ],
+    promises: ['the secret will surface before sunrise', 'one choice will change their relationship'],
+    continuityNotes: ['keep the amber scarf and rose pin visible when characters face one another'],
+  });
+}
+
+function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input']['bible'], targetSeconds: number) {
+  const lead = bible.characters[0]?.name ?? 'the lead';
+  const rival = bible.characters[1]?.name ?? 'the rival';
+  const hook = `${lead} finds ${rival}'s promise written on the wrong door.`;
+  return Script.parse({
+    title: `${lead}'s last night`, targetSeconds,
+    hook: { text: hook, tag: 'hook' },
+    beats: [
+      { visual: `A phone glows in ${lead}'s hand; the message says to come alone.`, caption: 'come alone.' },
+      { visual: `${lead} crosses ${bible.locations[0]?.name ?? 'the empty street'} while the city holds its breath.`, dialogue: `${lead}: You said you would never come back.` },
+      { visual: `${rival} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: I came back for the part you stole.` },
+      { visual: 'The amber scarf catches on the door as it begins to close.', caption: 'the truth is on the other side.' },
+      { visual: `A second message appears, from someone using ${lead}'s name.`, dialogue: `${lead}: Then who sent the first one?` },
+    ],
+    cliffhanger: { text: `The door opens on ${lead}'s own face.`, tag: 'cliffhanger' },
+  });
+}
+
+function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script'], targetSeconds: number) {
+  const seed = hash(JSON.stringify({ bible, script }));
+  const totalSeconds = targetSeconds;
+  const count = Math.min(12, Math.max(6, Math.round(totalSeconds / 4)));
+  const base = Math.floor(totalSeconds / count);
+  const durations = Array.from({ length: count }, (_, index) => base + (index < totalSeconds % count ? 1 : 0));
+  return ShotList.parse({ shots: durations.map((durationSeconds, index) => ({
+    ordinal: index + 1, durationSeconds, castSlugs: index % 3 === 0 ? ['lead'] : ['lead', 'rival'],
+    locationSlug: index > 6 ? 'threshold' : 'primary', framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
+    action: script.beats[index % script.beats.length]?.visual ?? 'The silence shifts.',
+    dialogue: script.beats[index % script.beats.length]?.dialogue,
+    subtitle: script.beats[index % script.beats.length]?.caption,
+    continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
+    imagePrompt: `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${script.beats[index % script.beats.length]?.visual ?? ''}`,
+    motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
+  })) });
+}
+
+const svgCard = (title: string, subtitle: string, accent: string, scene = 'character reference') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="500" r="180" fill="${safe(accent)}" opacity=".22"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38" stroke="${safe(accent)}" stroke-width="8"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><text x="48" y="1100" fill="#f5f1e8" font-family="sans-serif" font-size="34" font-weight="bold">${safe(title)}</text><text x="48" y="1150" fill="#b7c0cc" font-family="sans-serif" font-size="24">${safe(subtitle)}</text><text x="48" y="1210" fill="${safe(accent)}" font-family="sans-serif" font-size="18" letter-spacing="4">MOCK · ${safe(scene.toUpperCase())}</text></svg>`;
+
+const run = (args: string[]) => new Promise<void>((resolve, reject) => {
+  const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = ''; child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+  child.once('error', reject); child.once('close', (code) => code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${stderr}`)));
+});
+
+export class MockProvider implements GenerationProvider {
+  readonly name = 'mock' as const;
+  private readonly pending = new Map<string, Pending>();
+  private readonly rootPromise = mkdtemp(path.join(os.tmpdir(), 'microdrama-mock-'));
+
+  estimate(request: GenerationRequest) { return { usdMicros: 0, model: MODEL, operation: request.kind }; }
+
+  async submit(request: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
+    if (!options.reservationId) throw new Error('mock generation requires an active reservation');
+    const requestId = randomUUID();
+    this.pending.set(requestId, { request });
+    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId };
+  }
+
+  async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
+    if (!this.pending.has(submitted.requestId)) return { state: 'failed', error: 'unknown request' };
+    return { state: 'completed', progress: 1, logs: ['mock generation completed locally'] };
+  }
+
+  async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
+    const pending = this.pending.get(submitted.requestId);
+    if (!pending) throw new Error('unknown request');
+    if (status.state !== 'completed') throw new Error(status.error ?? 'generation is not complete');
+    if (!pending.result) pending.result = await this.generate(pending.request, submitted.requestId);
+    return pending.result;
+  }
+
+  private async generate(request: GenerationRequest, providerRequestId: string): Promise<GenerationResult> {
+    if (request.kind === 'bible') return { kind: 'bible', content: makeBible(request.input), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'shotList') return { kind: 'shotList', content: makeShotList(request.input.bible, request.input.script, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    const root = await this.rootPromise;
+    const seedText = JSON.stringify(request);
+    const requestedSeed = request.kind === 'clip' ? undefined : request.input.seed;
+    const seed = requestedSeed ?? number(hash(seedText));
+    const accent = ['#d88c72', '#8eb8a5', '#d6b36a', '#9b9bd0'][seed % 4];
+    const title = request.kind === 'characterReference' ? request.input.character.name : `shot ${request.input.shot.ordinal}`;
+    const scene = request.kind === 'characterReference'
+      ? 'character reference'
+      : request.input.shot.action;
+    if (request.kind !== 'clip') {
+      const svgPath = path.join(root, `${hash(seedText)}.svg`);
+      const pngPath = path.join(root, `${hash(seedText)}.png`);
+      const svg = svgCard(title, request.kind === 'characterReference' ? 'identity card' : 'keyframe', accent, String(scene));
+      await writeFile(svgPath, svg);
+      await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
+      return { kind: request.kind, file: { path: pngPath, mime: 'image/png', width: WIDTH, height: HEIGHT }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
+    }
+    const keyframePath = request.input.keyframe.localPath;
+    try { await readFile(keyframePath); } catch { throw new Error(`keyframe file is missing: ${keyframePath}`); }
+    const clipPath = path.join(root, `${hash(seedText)}.mp4`);
+    await run(['-y', '-loop', '1', '-i', keyframePath, '-t', String(request.input.durationSeconds), '-vf', `zoompan=z='min(zoom+0.0008,1.08)':d=1:s=${WIDTH}x${HEIGHT}:fps=30`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
+    await readFile(clipPath);
+    return { kind: 'clip', file: { path: clipPath, mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds: request.input.durationSeconds }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
+  }
+}
+
+export async function generate(provider: MockProvider, request: GenerationRequest, reservationId = 'mock-reservation') {
+  const submitted = await provider.submit(request, { reservationId });
+  const status = await provider.poll(submitted);
+  return provider.collect(submitted, status);
+}
