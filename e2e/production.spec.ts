@@ -99,6 +99,8 @@ test.describe('tablet 900 px', () => {
     await expect(page.getByRole('button', { name: 'Play (Space)' })).toBeVisible();
     expect(await overflow(page)).toBe(0);
     await summary.blur();
+    // opening the summary scrolled the page; a full-page capture from there would paint the sticky topbar mid-page
+    await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page).toHaveScreenshot('review-900.png', { fullPage: true });
   });
 
