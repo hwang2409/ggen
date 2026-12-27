@@ -124,6 +124,76 @@ export function deriveJobOutcome(
     : { status: 'queued', phase: 'queued', error: null };
 }
 
+type FinalizeJobOptions = {
+  failure?: unknown;
+  completed?: boolean;
+  result?: unknown;
+  nextAttemptAt?: string | null;
+};
+
+type FinalizeJobRow = {
+  status: JobOutcome['status'] | 'running';
+  cancel_requested_at: string | null;
+  progress_current: number;
+  progress_total: number;
+  result_json: string | null;
+  error_json: string | null;
+};
+
+const terminalStatuses = new Set<JobOutcome['status']>(['cancelled', 'complete', 'failed']);
+
+export function finalizeJob(db: Database.Database, jobId: string, options: FinalizeJobOptions = {}): JobOutcome {
+  return immediate(db, () => {
+    const job = db.prepare(`
+      SELECT status, cancel_requested_at, progress_current, progress_total, result_json, error_json
+      FROM jobs WHERE id = ?
+    `).get(jobId) as FinalizeJobRow | undefined;
+    if (!job) throw new Error(`job ${jobId} not found`);
+
+    const wasTerminal = terminalStatuses.has(job.status as JobOutcome['status']);
+    let outcome = wasTerminal
+      ? {
+          status: job.status as Extract<JobOutcome['status'], 'cancelled' | 'complete' | 'failed'>,
+          phase: job.status === 'complete' ? 'complete' as const : 'failed' as const,
+          error: parse(job.error_json),
+        }
+      : deriveJobOutcome(jobAttempts(db, jobId), job.cancel_requested_at, options.failure, options.completed);
+
+    if (wasTerminal || terminalStatuses.has(outcome.status) || job.cancel_requested_at) {
+      releaseReservedAttempts(db, jobId, 'job_terminal');
+      if (!wasTerminal) {
+        outcome = deriveJobOutcome(jobAttempts(db, jobId), job.cancel_requested_at, options.failure, options.completed);
+      }
+    }
+
+    const attempts = jobAttempts(db, jobId);
+    const progress = new Set(attempts.filter((attempt) => attempt.state === 'settled').map((attempt) => attempt.itemKey)).size;
+    const reserved = activeReservationsForJob(db, jobId).reduce((sum, reservation) => sum + reservation.estimateUsdMicros, 0);
+    const result = options.result === undefined ? job.result_json : JSON.stringify(options.result);
+    const progressCurrent = outcome.status === 'complete' ? job.progress_total : Math.max(job.progress_current, progress);
+    const nextAttemptAt = outcome.status === 'recovering' || outcome.status === 'cancel_requested'
+      ? options.nextAttemptAt ?? null
+      : null;
+    db.prepare(`
+      UPDATE jobs
+      SET status = ?, phase = ?, progress_current = ?, reserved_usd_micros = ?, result_json = ?, error_json = ?,
+        next_attempt_at = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      outcome.status,
+      outcome.phase,
+      progressCurrent,
+      reserved,
+      result,
+      outcome.error === null ? null : JSON.stringify(outcome.error),
+      nextAttemptAt,
+      now(),
+      jobId,
+    );
+    return outcome;
+  });
+}
+
 export function isCancellationRequested(db: Database.Database, jobId: string): boolean {
   const job = db.prepare('SELECT cancel_requested_at FROM jobs WHERE id = ?').get(jobId) as { cancel_requested_at: string | null } | undefined;
   if (!job) throw new Error(`job ${jobId} not found`);
