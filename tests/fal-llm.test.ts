@@ -38,7 +38,11 @@ describe('fal llm provider', () => {
     expect(collected.kind).toBe('bible');
     expect(collected.actualUsdMicros).toBe(2);
   });
-  it.each(['submit', 'status', 'result'] as const)('classifies a 422 from %s as a terminal no-charge validation error', async (operation) => {
+  it.each([
+    ['submit', true],
+    ['status', false],
+    ['result', false],
+  ] as const)('classifies a 422 from %s as terminal with the correct charge certainty', async (operation, confirmedNoCharge) => {
     const validationError = Object.assign(new Error('Unprocessable Entity'), {
       name: 'ValidationError',
       status: 422,
@@ -61,7 +65,7 @@ describe('fal llm provider', () => {
     expect(error).toMatchObject({
       name: 'ProviderTerminalError',
       message: 'fal rejected the request: Reasoning is mandatory for this endpoint and cannot be disabled.',
-      confirmedNoCharge: true,
+      confirmedNoCharge,
     });
   });
 
@@ -98,17 +102,18 @@ describe('fal llm provider', () => {
       status: 'failed',
       error: {
         code: 'reconciled',
-        action: 'release',
+        action: 'settle',
+        actualUsdMicros: 10_000,
         message: 'fal rejected the request: Reasoning is mandatory for this endpoint and cannot be disabled.',
       },
-      items: [{ state: 'failed', error: { code: 'reconciled', action: 'release' } }],
+      items: [{ state: 'failed', error: { code: 'reconciled', action: 'settle', actualUsdMicros: 10_000 } }],
       reservedUsdMicros: 0,
     });
     expect(spend).toMatchObject({
-      settledUsdMicros: 0,
+      settledUsdMicros: 10_000,
       reservedUsdMicros: 0,
       lineItems: expect.arrayContaining([
-        expect.objectContaining({ state: 'released', reason: 'provider confirmed no charge after terminal validation error' }),
+        expect.objectContaining({ state: 'settled', actualUsdMicros: 10_000, reason: 'provider charge unknown after terminal error; settled at reserved amount' }),
       ]),
     });
   });

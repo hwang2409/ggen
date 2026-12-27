@@ -109,15 +109,15 @@ it('releases untouched batch reservations when a sibling fails terminally', asyn
 
   expect(getJob(db, job.id)).toMatchObject({
     status: 'failed',
-    reservedUsdMicros: 11_000_000,
+    reservedUsdMicros: 0,
     items: [
       { itemKey: 'failed', state: 'failed', providerRequestId: 'request-1' },
       { itemKey: 'untouched', state: 'released', providerRequestId: null },
     ],
   });
-  expect(getSpendSummary(db).reservedUsdMicros, 'only the attempt that may have been charged may retain its reservation').toBe(11_000_000);
+  expect(getSpendSummary(db)).toMatchObject({ settledUsdMicros: 11_000_000, reservedUsdMicros: 0 });
   expect(db.prepare("SELECT reason FROM spend_entries WHERE state = 'released'").get()).toEqual({ reason: 'job_terminal' });
-  expect(requestCancellation(db, job.id)).toMatchObject({ status: 'failed', reservedUsdMicros: 11_000_000 });
+  expect(requestCancellation(db, job.id)).toMatchObject({ status: 'failed', reservedUsdMicros: 0 });
   expect(db.prepare("SELECT count(*) AS count FROM spend_entries WHERE state = 'released'").get()).toEqual({ count: 1 });
   expect(submitCount).toBe(1);
 });
@@ -435,7 +435,7 @@ it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
       expect.objectContaining({ itemKey: 'default', providerRequestId: 'request-1' }),
     ]);
     expect(afterFailure.error).toMatchObject(failurePoint === 'provider-terminal'
-      ? { code: 'needs_reconcile' }
+      ? { code: 'reconciled', action: 'settle', actualUsdMicros: 10 }
       : { message: expect.stringContaining(failurePoint === 'timeout' ? 'timeout' : 'temporary') });
 
     db.prepare("UPDATE jobs SET next_attempt_at = '1970-01-01T00:00:00.000Z' WHERE id = ?").run(job.id);
@@ -445,7 +445,7 @@ it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
     expect(final.status).toBe(failurePoint === 'provider-terminal' ? 'failed' : 'complete');
     expect(submitCount, 'a restart must poll the saved provider request instead of submitting again').toBe(1);
     expect(getSpendSummary(db)).toMatchObject(failurePoint === 'provider-terminal'
-      ? { settledUsdMicros: 0, reservedUsdMicros: 10 }
+      ? { settledUsdMicros: 10, reservedUsdMicros: 0 }
       : { settledUsdMicros: 8, reservedUsdMicros: 0 });
     expect(db.prepare("SELECT count(*) AS count FROM spend_entries WHERE state = 'released'").get()).toEqual({ count: 0 });
   },

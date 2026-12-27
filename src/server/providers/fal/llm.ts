@@ -78,13 +78,13 @@ function falErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function falCall<T>(call: () => Promise<T>): Promise<T> {
+async function falCall<T>(call: () => Promise<T>, confirmedNoCharge = false): Promise<T> {
   try {
     return await call();
   } catch (error) {
     const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: unknown }).status : undefined;
     if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
-      throw new ProviderTerminalError(`fal rejected the request: ${falErrorMessage(error)}`, status === 422);
+      throw new ProviderTerminalError(`fal rejected the request: ${falErrorMessage(error)}`, status === 422 && confirmedNoCharge);
     }
     throw error;
   }
@@ -110,7 +110,7 @@ export class FalLlmProvider implements GenerationProvider {
     if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
     const client = getFalClient();
     const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
-    const response = await falCall(() => client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never })) as unknown as { request_id: string };
+    const response = await falCall(() => client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never }), true) as unknown as { request_id: string };
     const requestId = response.request_id;
     if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
     return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
