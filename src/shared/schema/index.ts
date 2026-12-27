@@ -216,3 +216,4 @@ export type ListShotsResponse = z.infer<typeof ListShotsResponse>;
 export type ListAssetsResponse = z.infer<typeof ListAssetsResponse>;
 export type GetAssetResponse = z.infer<typeof GetAssetResponse>;
 export type DocumentInput = Document;
+export * from './generation.js';

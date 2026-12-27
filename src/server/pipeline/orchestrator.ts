@@ -226,14 +226,17 @@ async function runDocument(job: Job, context: JobContext, provider: GenerationPr
       ? { kind: 'script', input: { bible: approvedDocument(context.db, job.projectId, 'bible').content, targetSeconds: project.targetSeconds } }
       : { kind: 'shotList', input: { bible: approvedDocument(context.db, job.projectId, 'bible').content, script: approvedDocument(context.db, job.projectId, 'script').content, targetSeconds: project.targetSeconds } };
   const resultItemKey = `document:${request.kind}`;
-  if (context.completedItemIds().has(resultItemKey)) return;
+  const initialItemKey = `${resultItemKey}:initial`;
+  if (context.completedItemIds().has(initialItemKey)) return;
+  let repairItemKey: string | undefined;
   let result: GenerationResult;
   try {
-    result = await runGeneration(context.db, job.id, provider, request, { itemKey: `document:${request.kind}:initial` });
+    result = await runGeneration(context.db, job.id, provider, request, { itemKey: initialItemKey });
   } catch (error) {
     if (!(error instanceof GenerationOutputError) || error.repair?.repairAllowed !== true) throw error;
     const repair = { invalidOutput: error.repair.invalidOutput, issues: error.repair.issues };
-    result = await runGeneration(context.db, job.id, provider, { ...request, input: { ...request.input, repair } } as GenerationRequest, { itemKey: `document:${request.kind}:repair` });
+    repairItemKey = `${resultItemKey}:repair`;
+    result = await runGeneration(context.db, job.id, provider, { ...request, input: { ...request.input, repair } } as GenerationRequest, { itemKey: repairItemKey });
   }
   if (!('content' in result)) throw new Error('document generation returned media');
   const documentResult = result;
@@ -243,8 +246,10 @@ async function runDocument(job: Job, context: JobContext, provider: GenerationPr
     : action === 'shot-list' ? approvedDocument(context.db, job.projectId, 'script').id : null;
   return context.db.transaction(() => {
     const document = documents.create(job.projectId, { kind, content: documentResult.content, sourceDocumentId } as never);
-    context.saveItemResult(resultItemKey, { documentId: document.id });
-    return { documentId: document.id };
+    const saved = { documentId: document.id };
+    context.saveItemResult(initialItemKey, saved);
+    if (repairItemKey) context.saveItemResult(repairItemKey, saved);
+    return saved;
   })();
 }
 
