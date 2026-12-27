@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, Character, EstimateResponse, Project } from '../../shared';
 import { assetUrl } from '../data/api';
-import { approvedOf, latest, type JobState, type RunningJob, type WorkshopApi, type WorkshopData } from '../data/workshop';
+import { approvedOf, castCards, latest, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -15,12 +15,6 @@ import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } fro
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
 
-/** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */
-const castCards = (data: WorkshopData, selected: Record<string, string>) => data.characters.map((character) => {
-  const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);
-  const shown = versions.find((v) => v.id === selected[character.id]) ?? versions.find((v) => v.id === character.approvedAssetId) ?? versions.at(-1);
-  return { character, versions, shown, awaiting: Boolean(shown && shown.id !== character.approvedAssetId) };
-});
 /** Mock fast review: characters with a shown reference and none approved; an approved reference is never replaced. */
 const readyRefsOf = (cards: ReturnType<typeof castCards>, project: Project, api: WorkshopApi): Approval[] => project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
   shown && !character.approvedAssetId ? [{ id: character.id, label: character.name, assetId: shown.id, approve: () => api.approveReference(character.id, shown.id, null) }] : []);
