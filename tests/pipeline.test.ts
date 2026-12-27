@@ -2,15 +2,17 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sampleBible } from '../src/shared/schema/fixtures';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { JobRegistry, JobWorker, getJob, registerAssemblyHandler } from '../src/server/jobs';
-import { assertActiveReservation } from '../src/server/spend';
+import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueuePipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { MockProvider } from '../src/server/providers/mock';
 import type { GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
+import { LlmSchemaError } from '../src/server/providers/fal/llm';
 import { createApp } from '../src/server';
 
 const roots: string[] = [];
@@ -161,6 +163,89 @@ describe('microdrama pipeline', () => {
     expect(createAssetRepository(context.db).list(context.project.id, 'character_ref')).toHaveLength(2);
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(retry.id)).toEqual({ count: 1 });
   }, 20_000);
+
+  it('resumes a persisted provider request after process restart without submitting again', async () => {
+    const context = setup();
+    const firstSubmit = vi.fn(async (request: GenerationRequest, options: { reservationId: string }) => ({
+      provider: 'mock' as const, requestId: 'persisted-request-1', kind: request.kind, reservationId: options.reservationId, request,
+    }));
+    const firstProvider: GenerationProvider = {
+      name: 'mock',
+      estimate: (request) => ({ usdMicros: 10, model: 'restart-test', operation: request.kind, repair: false }),
+      submit: firstSubmit,
+      poll: async () => { throw new Error('simulated process stop after submit'); },
+      collect: async () => { throw new Error('first process must not collect'); },
+    };
+    const firstRegistry = new JobRegistry();
+    registerPipelineHandler(firstRegistry, { providers: { mock: firstProvider, fal: firstProvider }, storage: context.storage });
+    const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    await new JobWorker(context.db, firstRegistry).runOnce();
+    expect(firstSubmit).toHaveBeenCalledOnce();
+    const persisted = context.db.prepare('SELECT provider_request_id, submitted_json FROM generation_attempts WHERE job_id = ?').get(job.id) as { provider_request_id: string; submitted_json: string };
+    expect(persisted.provider_request_id).toBe('persisted-request-1');
+    expect(JSON.parse(persisted.submitted_json)).toMatchObject({ requestId: 'persisted-request-1', request: { kind: 'bible' } });
+
+    context.db.prepare("UPDATE jobs SET status = 'recovering', phase = 'recovering', next_attempt_at = NULL WHERE id = ?").run(job.id);
+    const secondSubmit = vi.fn(async () => { throw new Error('recovery must not submit'); });
+    const recoveredSubmissions: SubmittedGeneration[] = [];
+    const secondProvider: GenerationProvider = {
+      name: 'mock',
+      estimate: (request) => ({ usdMicros: 10, model: 'restart-test', operation: request.kind, repair: false }),
+      submit: secondSubmit,
+      poll: async (submitted) => { recoveredSubmissions.push(submitted); return { state: 'completed' }; },
+      collect: async (submitted) => ({ kind: 'bible', content: sampleBible, actualUsdMicros: 8, model: 'restart-test', providerRequestId: submitted.requestId }),
+    };
+    const secondRegistry = new JobRegistry();
+    const recoveredStorage = createAssetStorage(context.db, path.join(context.root, 'assets'));
+    registerPipelineHandler(secondRegistry, { providers: { mock: secondProvider, fal: secondProvider }, storage: recoveredStorage });
+    await run(new JobWorker(context.db, secondRegistry), context.db, job.id);
+    expect(secondSubmit).not.toHaveBeenCalled();
+    expect(recoveredSubmissions).toHaveLength(1);
+    expect(recoveredSubmissions[0]).toMatchObject({ requestId: 'persisted-request-1', request: { kind: 'bible' } });
+    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+  });
+
+  it('settles charged invalid output once and reserves the repair separately', async () => {
+    const context = setup();
+    createProjectRepository(context.db).update(context.project.id, { providerMode: 'fal' });
+    const submittedRequests: GenerationRequest[] = [];
+    const reservationIds: string[] = [];
+    const provider: GenerationProvider = {
+      name: 'fal',
+      estimate: (request) => ({ usdMicros: 10_000, model: 'repair-test', operation: request.kind, repair: 'repair' in request.input && Boolean(request.input.repair) }),
+      async submit(request, options) {
+        assertActiveReservation(context.db, options.reservationId);
+        submittedRequests.push(request);
+        reservationIds.push(options.reservationId);
+        const requestId = submittedRequests.length === 1 ? 'charged-invalid-1' : 'repair-2';
+        return { provider: 'fal', requestId, kind: request.kind, reservationId: options.reservationId, request };
+      },
+      async poll() { return { state: 'completed' }; },
+      async collect(submitted) {
+        if (submitted.requestId === 'charged-invalid-1') {
+          throw new LlmSchemaError({ invalidOutput: '{"premise":null}', issues: ['premise is required'], repairAllowed: true }, {
+            actualUsdMicros: 7_000, providerRequestId: submitted.requestId, model: 'repair-test',
+          });
+        }
+        return { kind: 'bible', content: sampleBible, actualUsdMicros: 9_000, model: 'repair-test', providerRequestId: submitted.requestId };
+      },
+    };
+    const registry = new JobRegistry();
+    registerPipelineHandler(registry, { providers: { mock: new MockProvider(), fal: provider }, storage: context.storage });
+    const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    await run(new JobWorker(context.db, registry), context.db, job.id);
+
+    expect(submittedRequests).toHaveLength(2);
+    expect(submittedRequests[0]).not.toHaveProperty('input.repair');
+    expect(submittedRequests[1]).toMatchObject({ input: { repair: { invalidOutput: '{"premise":null}', issues: ['premise is required'] } } });
+    expect(new Set(reservationIds).size).toBe(2);
+    expect(activeReservationsForJob(context.db, job.id)).toHaveLength(0);
+    const settled = getSpendSummary(context.db).lineItems.filter((entry) => entry.state === 'settled');
+    expect(settled.filter((entry) => entry.providerRequestId === 'charged-invalid-1')).toHaveLength(1);
+    expect(settled.find((entry) => entry.providerRequestId === 'charged-invalid-1')?.actualUsdMicros).toBe(7_000);
+    expect(settled.find((entry) => entry.providerRequestId === 'repair-2')?.actualUsdMicros).toBe(9_000);
+    expect(getSpendSummary(context.db)).toMatchObject({ settledUsdMicros: 16_000, reservedUsdMicros: 0 });
+  });
 
   it('registers collected fal provenance only after an active reservation', async () => {
     const context = setup('fal');
