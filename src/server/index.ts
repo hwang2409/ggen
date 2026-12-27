@@ -101,13 +101,17 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   return app;
 }
 
+function createAvailableFalProvider(storage: ReturnType<typeof createAssetStorage>): FalProvider {
+  if (!process.env.FAL_AI_KEY && !process.env.FAL_KEY) throw new Error('fal is unavailable: set FAL_AI_KEY in .env');
+  return new FalProvider(storage);
+}
+
 export function createDefaultWorker(db: ReturnType<typeof openDatabase>, assetsRoot?: string): JobWorker {
   const registry = new JobRegistry();
   const storage = createAssetStorage(db, assetsRoot);
   const mock = new MockProvider();
-  const fal = new FalProvider(storage);
   registerGenerationHandler(registry, 'mock-generate', mock);
-  registerPipelineHandler(registry, { providers: { mock, fal }, storage });
+  registerPipelineHandler(registry, { providers: { mock, fal: () => createAvailableFalProvider(storage) }, storage });
   registerAssemblyHandler(registry, assetsRoot);
   return new JobWorker(db, registry);
 }

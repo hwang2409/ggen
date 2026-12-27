@@ -6,7 +6,7 @@ import { sampleBible } from '../src/shared/schema/fixtures';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { JobRegistry, JobWorker, getJob, registerAssemblyHandler } from '../src/server/jobs';
+import { JobRegistry, JobWorker, getJob, registerAssemblyHandler, runGeneration } from '../src/server/jobs';
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueuePipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
@@ -88,6 +88,31 @@ describe('microdrama pipeline', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   }, 30_000);
 
+  it('deduplicates overlapping actions before reservation, submission, and publication', async () => {
+    const context = setup();
+    const submit = vi.fn(async (request: GenerationRequest, options: { reservationId: string }) => ({
+      provider: 'mock' as const, requestId: 'one-request', kind: request.kind, reservationId: options.reservationId, request,
+    }));
+    const provider: GenerationProvider = {
+      name: 'mock',
+      estimate: (request) => ({ usdMicros: 10, model: 'dedupe-test', operation: request.kind, repair: false }),
+      submit,
+      poll: async () => ({ state: 'completed' }),
+      collect: async (submitted) => ({ kind: 'bible', content: sampleBible, actualUsdMicros: 8, model: 'dedupe-test', providerRequestId: submitted.requestId }),
+    };
+    const registry = new JobRegistry();
+    registerPipelineHandler(registry, { providers: { mock: provider, fal: provider }, storage: context.storage });
+
+    const first = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const second = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    expect(second.id).toBe(first.id);
+    await run(new JobWorker(context.db, registry), context.db, first.id);
+
+    expect(submit).toHaveBeenCalledOnce();
+    expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
+    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+  });
+
   it('does not publish a second document when recovery starts after atomic publication', async () => {
     const context = setup();
     const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
@@ -110,7 +135,10 @@ describe('microdrama pipeline', () => {
     const context = setup('mock');
     const first = enqueuePipelineAction(context.db, context.project.id, 'bible');
     createProjectRepository(context.db).update(context.project.id, { providerMode: 'fal' });
+    const overlapping = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    context.db.prepare("UPDATE jobs SET status = 'failed', phase = 'failed' WHERE id = ?").run(first.id);
     const second = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    expect(overlapping.id).toBe(first.id);
     expect(first.provider).toBe('mock');
     expect(second.provider).toBe('fal');
     const app = createApp({ db: context.db, assetsRoot: path.join(context.root, 'route-assets') }).listen(0);
@@ -157,7 +185,7 @@ describe('microdrama pipeline', () => {
 
     const retry = enqueuePipelineAction(context.db, context.project.id, 'character-references');
     expect(retry.progressTotal).toBe(1);
-    expect(retry.input).toMatchObject({ itemIds: [expect.any(String)] });
+    expect(retry.input).toEqual({ action: 'character-references' });
     await run(worker, context.db, retry.id);
     expect(submittedSlugs).toHaveLength(3);
     expect(createAssetRepository(context.db).list(context.project.id, 'character_ref')).toHaveLength(2);
@@ -210,29 +238,45 @@ describe('microdrama pipeline', () => {
     createProjectRepository(context.db).update(context.project.id, { providerMode: 'fal' });
     const submittedRequests: GenerationRequest[] = [];
     const reservationIds: string[] = [];
-    const provider: GenerationProvider = {
+    const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const initialRequest: GenerationRequest = { kind: 'bible', input: { logline: context.project.logline, targetSeconds: context.project.targetSeconds } };
+    const firstProvider: GenerationProvider = {
+      name: 'fal',
+      estimate: (request) => ({ usdMicros: 10_000, model: 'repair-test', operation: request.kind, repair: false }),
+      async submit(request, options) {
+        assertActiveReservation(context.db, options.reservationId);
+        submittedRequests.push(request);
+        reservationIds.push(options.reservationId);
+        return { provider: 'fal', requestId: 'charged-invalid-1', kind: request.kind, reservationId: options.reservationId, request };
+      },
+      async poll() { return { state: 'completed' }; },
+      async collect(submitted) {
+        throw new LlmSchemaError({ invalidOutput: '{"premise":null}', issues: ['premise is required'], repairAllowed: true }, {
+          actualUsdMicros: 7_000, providerRequestId: submitted.requestId, model: 'repair-test',
+        });
+      },
+    };
+    await expect(runGeneration(context.db, job.id, firstProvider, initialRequest, {
+      itemKey: 'document:bible:initial',
+      onDurableTransitionForTest: (state) => { if (state === 'settled') throw new Error('simulated process stop after output settlement'); },
+    })).rejects.toThrow('simulated process stop after output settlement');
+
+    const repairProvider: GenerationProvider = {
       name: 'fal',
       estimate: (request) => ({ usdMicros: 10_000, model: 'repair-test', operation: request.kind, repair: 'repair' in request.input && Boolean(request.input.repair) }),
       async submit(request, options) {
         assertActiveReservation(context.db, options.reservationId);
         submittedRequests.push(request);
         reservationIds.push(options.reservationId);
-        const requestId = submittedRequests.length === 1 ? 'charged-invalid-1' : 'repair-2';
-        return { provider: 'fal', requestId, kind: request.kind, reservationId: options.reservationId, request };
+        return { provider: 'fal', requestId: 'repair-2', kind: request.kind, reservationId: options.reservationId, request };
       },
       async poll() { return { state: 'completed' }; },
       async collect(submitted) {
-        if (submitted.requestId === 'charged-invalid-1') {
-          throw new LlmSchemaError({ invalidOutput: '{"premise":null}', issues: ['premise is required'], repairAllowed: true }, {
-            actualUsdMicros: 7_000, providerRequestId: submitted.requestId, model: 'repair-test',
-          });
-        }
         return { kind: 'bible', content: sampleBible, actualUsdMicros: 9_000, model: 'repair-test', providerRequestId: submitted.requestId };
       },
     };
     const registry = new JobRegistry();
-    registerPipelineHandler(registry, { providers: { mock: new MockProvider(), fal: provider }, storage: context.storage });
-    const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    registerPipelineHandler(registry, { providers: { mock: new MockProvider(), fal: repairProvider }, storage: context.storage });
     await run(new JobWorker(context.db, registry), context.db, job.id);
 
     expect(submittedRequests).toHaveLength(2);

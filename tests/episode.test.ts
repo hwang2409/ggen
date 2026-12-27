@@ -44,14 +44,14 @@ const decodeFrame = (path: string, seconds: number) => run('ffmpeg', [
 describe('assembleEpisode validation', () => {
   it('reports all missing approved clip ordinals before creating output', async () => {
     await expect(assembleEpisode(deps([shot(3, null), shot(1, null), shot(2, 'clip')]), 'project')).rejects.toMatchObject({
-      name: 'EpisodeAssemblyError', missingShotOrdinals: [1, 3],
+      name: 'EpisodeAssemblyError', missingShotOrdinals: [1, 2, 3],
     } satisfies Partial<EpisodeAssemblyError>);
   });
 
   it('refuses a missing approved clip asset before resolving a path', async () => {
     const missing = shot(1, 'clip');
     const value = deps([missing]);
-    await expect(assembleEpisode(value, 'project')).rejects.toThrow('approved clip asset not found for shot 1');
+    await expect(assembleEpisode(value, 'project')).rejects.toThrow('missing approved clips for shots: 1');
   });
 
   it('assembles immutable episode versions with real sqlite, storage, and ffmpeg', { timeout: 120_000 }, async () => {

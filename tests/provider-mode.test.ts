@@ -1,0 +1,77 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const spies = vi.hoisted(() => ({
+  falConstructor: vi.fn(),
+  falConfig: vi.fn(),
+  falSubmit: vi.fn(),
+}));
+
+vi.mock('../src/server/providers/fal/index.js', () => ({
+  FalProvider: class {
+    constructor() { spies.falConstructor(); }
+  },
+}));
+vi.mock('@fal-ai/client', () => ({
+  fal: { config: spies.falConfig, queue: { submit: spies.falSubmit } },
+}));
+
+import { migrate, openDatabase } from '../src/server/db/index.js';
+import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
+import { createDefaultWorker } from '../src/server/index.js';
+import { enqueuePipelineAction } from '../src/server/pipeline/orchestrator.js';
+import { getJob } from '../src/server/jobs/index.js';
+
+const roots: string[] = [];
+const originalFalAiKey = process.env.FAL_AI_KEY;
+const originalFalKey = process.env.FAL_KEY;
+
+afterEach(async () => {
+  vi.clearAllMocks();
+  if (originalFalAiKey === undefined) delete process.env.FAL_AI_KEY; else process.env.FAL_AI_KEY = originalFalAiKey;
+  if (originalFalKey === undefined) delete process.env.FAL_KEY; else process.env.FAL_KEY = originalFalKey;
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+async function setup(providerMode: 'mock' | 'fal') {
+  delete process.env.FAL_AI_KEY;
+  delete process.env.FAL_KEY;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ggen-provider-mode-'));
+  roots.push(root);
+  const db = openDatabase(path.join(root, 'db.sqlite'));
+  migrate(db);
+  const project = createProjectRepository(db).create({ logline: 'A secret changes everything.', providerMode, targetSeconds: 12 });
+  return { db, project, worker: createDefaultWorker(db, path.join(root, 'assets')) };
+}
+
+describe('project provider mode', () => {
+  it('completes a mock action without constructing fal or touching its client', async () => {
+    const { db, project, worker } = await setup('mock');
+    try {
+      const job = enqueuePipelineAction(db, project.id, 'bible');
+      expect(await worker.runOnce()).toBe(true);
+      expect(getJob(db, job.id)).toMatchObject({ status: 'complete' });
+      expect(createDocumentRepository(db).list(project.id, 'bible')).toHaveLength(1);
+      expect(spies.falConstructor).not.toHaveBeenCalled();
+      expect(spies.falConfig).not.toHaveBeenCalled();
+      expect(spies.falSubmit).not.toHaveBeenCalled();
+    } finally { db.close(); }
+  });
+
+  it('fails fal mode without a key before reservation with an actionable error', async () => {
+    const { db, project, worker } = await setup('fal');
+    try {
+      const job = enqueuePipelineAction(db, project.id, 'bible');
+      expect(await worker.runOnce()).toBe(true);
+      expect(getJob(db, job.id)).toMatchObject({
+        status: 'failed', error: { message: 'fal is unavailable: set FAL_AI_KEY in .env' },
+      });
+      expect(db.prepare('SELECT count(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });
+      expect(spies.falConstructor).not.toHaveBeenCalled();
+      expect(spies.falConfig).not.toHaveBeenCalled();
+      expect(spies.falSubmit).not.toHaveBeenCalled();
+    } finally { db.close(); }
+  });
+});

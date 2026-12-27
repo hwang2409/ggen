@@ -7,9 +7,14 @@ import type { JobRegistry } from './worker.js';
 
 export function missingApprovedClipOrdinals(db: Database.Database, projectId: string): number[] {
   return (db.prepare(`
-    SELECT ordinal FROM shots
-    WHERE project_id = ? AND approved_clip_asset_id IS NULL
-    ORDER BY ordinal
+    SELECT shots.ordinal FROM shots
+    LEFT JOIN assets ON assets.id = shots.approved_clip_asset_id
+      AND assets.project_id = shots.project_id
+      AND assets.shot_id = shots.id
+      AND assets.kind = 'clip'
+      AND assets.stale_at IS NULL
+    WHERE shots.project_id = ? AND shots.stale_at IS NULL AND assets.id IS NULL
+    ORDER BY shots.ordinal
   `).all(projectId) as Array<{ ordinal: number }>).map(({ ordinal }) => ordinal);
 }
 

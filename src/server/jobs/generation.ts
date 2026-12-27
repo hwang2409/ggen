@@ -161,6 +161,13 @@ async function runAttempt(
   checkpoint?: RunGenerationOptions['onDurableTransitionForTest'],
 ): Promise<GenerationResult> {
   if (attempt.state === 'settled' && attempt.result) return attempt.result;
+  if (attempt.state === 'settled') {
+    const error = attempt.error as Partial<GenerationOutputError> & { code?: string } | null;
+    if (error?.code === 'generation_output_error' && typeof error.actualUsdMicros === 'number'
+      && typeof error.providerRequestId === 'string' && typeof error.model === 'string') {
+      throw new GenerationOutputError(error.actualUsdMicros, error.providerRequestId, error.model, error.repair);
+    }
+  }
   if (attempt.state === 'submitting') {
     markAttemptError(db, attempt.id, 'ambiguous', needsReconcileError(attempt.itemKey));
     throw new GenerationNeedsReconcileError(attempt.itemKey);

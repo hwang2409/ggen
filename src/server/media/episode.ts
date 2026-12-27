@@ -36,22 +36,21 @@ export async function assembleEpisode(
   projectId: string,
   options: { onProgress?: AssemblyProgress } = {},
 ): Promise<AssembleEpisodeResult> {
-  const shots = deps.shots.list(projectId).sort((left, right) => left.ordinal - right.ordinal);
-  const missing = shots.filter((shot) => !shot.approvedClipAssetId).map((shot) => shot.ordinal);
+  const shots = deps.shots.list(projectId).filter((shot) => shot.staleAt === null).sort((left, right) => left.ordinal - right.ordinal);
+  const clips = shots.map((shot) => ({
+    shot,
+    asset: shot.approvedClipAssetId ? deps.assets.get(shot.approvedClipAssetId) : undefined,
+  }));
+  const missing = clips.filter(({ shot, asset }) => !asset || asset.projectId !== projectId || asset.shotId !== shot.id
+    || asset.kind !== 'clip' || asset.staleAt !== null).map(({ shot }) => shot.ordinal);
   if (missing.length) throw new EpisodeAssemblyError(missing);
-
-  const clips = shots.map((shot) => {
-    const asset = deps.assets.get(shot.approvedClipAssetId!);
-    if (!asset) throw new Error(`approved clip asset not found for shot ${shot.ordinal}`);
-    return { shot, asset };
-  });
   const durationSeconds = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
   const directory = await mkdtemp(join(tmpdir(), 'ggen-episode-'));
   try {
     options.onProgress?.({ phase: 'assembling', current: 0, total: shots.length });
     const result = await assemble(
       clips.map(({ shot, asset }) => ({
-        path: deps.storage.pathForTrustedAsset(asset.id),
+        path: deps.storage.pathForTrustedAsset(asset!.id),
         durationSeconds: shot.durationSeconds,
       })),
       shots.map((shot): SubtitleItem => ({ text: subtitleText(shot), durationSeconds: shot.durationSeconds })),
@@ -60,7 +59,7 @@ export async function assembleEpisode(
         if (current < total) options.onProgress?.({ phase: 'assembling', current, total });
       },
     );
-    const sourceClipAssetIds = clips.map(({ asset }) => asset.id);
+    const sourceClipAssetIds = clips.map(({ asset }) => asset!.id);
     const durations = shots.map((shot) => shot.durationSeconds);
     const metadata = { sourceClipAssetIds, durations };
     const published = await deps.storage.putGroup([
