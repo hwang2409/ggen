@@ -32,7 +32,7 @@ describe('database migrations', () => {
       'id','job_id','state','model','operation','estimated_usd_micros','actual_usd_micros','provider_request_id','created_at','updated_at',
     ]);
     migrate(db);
-    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(1);
+    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(2);
     expect(db.pragma('journal_mode',{simple:true})).toBe('wal');
     expect(db.pragma('foreign_keys',{simple:true})).toBe(1);
     expect(db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, default_provider FROM settings WHERE id=1').get()).toEqual({planned_cap_usd_micros:22_000_000,hard_cap_usd_micros:25_000_000,default_provider:'mock'});
@@ -62,7 +62,7 @@ describe('asset storage', () => {
     const {storage,project,db}=setup();
     const timestamp=new Date().toISOString();
     const characterIds=[crypto.randomUUID(),crypto.randomUUID()];
-    for (const [index,id] of characterIds.entries()) db.prepare('INSERT INTO characters VALUES (?, ?, ?, ?, ?, NULL, ?, ?)').run(id,project.id,`c${index}`,`C${index}`,'{}',timestamp,timestamp);
+    for (const [index,id] of characterIds.entries()) db.prepare('INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)').run(id,project.id,`c${index}`,`C${index}`,'{}',timestamp,timestamp);
     const shotIds=[crypto.randomUUID(),crypto.randomUUID()];
     for (const [index,id] of shotIds.entries()) db.prepare('INSERT INTO shots VALUES (?, ?, ?, 3, ?, NULL, NULL, NULL, ?, ?)').run(id,project.id,index+1,'{}',timestamp,timestamp);
     const characters=await Promise.all(characterIds.map((characterId) => storage.put(Buffer.from('x'),{projectId:project.id,characterId,kind:'character_ref',mime:'image/png',provider:'mock'})));
