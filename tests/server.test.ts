@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { createApp, checkMediaTools, configureFalKey } from '../src/server/index';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createApp, checkFalConfiguration, checkMediaTools, configureFalKey } from '../src/server/index';
+import { openDatabase } from '../src/server/db/index';
+import { Project } from '../src/shared/schema/index';
 
 const originalKey = process.env.FAL_KEY;
 const originalAiKey = process.env.FAL_AI_KEY;
@@ -10,6 +16,32 @@ afterEach(() => {
 });
 
 describe('bootstrap server', () => {
+  it('mounts the concepts router through createApp', async () => {
+    const db = openDatabase(':memory:');
+    const server = createApp({ db }).listen(0);
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/concepts`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ concepts: [{ logline: 'A door remembers.' }] }),
+      });
+      expect(response.status, 'createApp exposes manual concept creation').toBe(201);
+    } finally { server.close(); db.close(); }
+  });
+
+  it('derives a valid short title while keeping the full project logline', async () => {
+    const db = openDatabase(':memory:');
+    const server = createApp({ db }).listen(0);
+    const logline = `${'A '.repeat(119)}A`;
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ logline }),
+      });
+      const project = await response.json() as unknown;
+      expect(response.status).toBe(201);
+      expect(Project.safeParse(project).success, 'project response parses with a long logline').toBe(true);
+      expect(project).toMatchObject({ logline });
+    } finally { server.close(); db.close(); }
+  });
+
   it('reports health without exposing the key', async () => {
     process.env.FAL_KEY = 'fake-secret-key';
     const server = createApp().listen(0);
@@ -42,5 +74,26 @@ describe('bootstrap server', () => {
 
   it('names ffprobe when ffmpeg exists but ffprobe is missing', () => {
     expect(() => checkMediaTools({ ffmpeg: 'true', ffprobe: 'not-a-real-ffprobe' })).toThrow('missing ffprobe');
+  });
+
+  it('allows mock mode without a fal key', () => {
+    delete process.env.FAL_KEY;
+    delete process.env.FAL_AI_KEY;
+    expect(() => checkFalConfiguration('mock')).not.toThrow();
+  });
+
+  it('fails executable startup in paid mode without a fal key', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'microdrama-startup-'));
+    try {
+      const result = spawnSync('pnpm', ['exec', 'tsx', 'src/server/index.ts'], {
+        cwd: process.cwd(),
+        env: { ...process.env, FAL_KEY: '', FAL_AI_KEY: '', GENERATION_PROVIDER: 'fal', GGEN_DB_PATH: path.join(root, 'var', 'microdrama.sqlite'), GGEN_ASSETS_ROOT: path.join(root, 'assets') },
+        encoding: 'utf8',
+        timeout: 5_000,
+      });
+      expect(`${result.stdout}\n${result.stderr}`).toContain('missing FAL_KEY for paid mode');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

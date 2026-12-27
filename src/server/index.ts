@@ -11,6 +11,7 @@ import { jobsRouter } from './routes/jobs';
 import { spendRouter } from './routes/spend';
 import { assembleRouter } from './routes/assemble';
 import { pipelineRouter } from './routes/pipeline';
+import { conceptsRouter } from './routes/concepts';
 import { JobRegistry, JobWorker, registerAssemblyHandler } from './jobs/index';
 import { type GenerationRuntime, type ProviderRegistry } from './generation/stages';
 import { MockProvider } from './providers/mock/index';
@@ -30,6 +31,12 @@ export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe
   for (const [name, command] of Object.entries(commands)) {
     const result = spawnSync(command, ['-version'], { stdio: 'ignore' });
     if (result.error || result.status !== 0) throw new Error(`missing ${name}; install with: brew install ffmpeg (macOS) or apt-get install ffmpeg (Linux)`);
+  }
+}
+
+export function checkFalConfiguration(mode = process.env.GENERATION_PROVIDER ?? 'mock'): void {
+  if ((mode === 'fal' || mode === 'paid') && !process.env.FAL_KEY && !process.env.FAL_AI_KEY) {
+    throw new Error('missing FAL_KEY for paid mode; set FAL_AI_KEY in .env or use mock mode');
   }
 }
 
@@ -71,9 +78,10 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
   app.use('/api', apiRouter(db,generation));
   app.use('/api', jobsRouter(db));
-  app.use('/api', spendRouter(db));
+  app.use('/api', spendRouter(db, generation));
   app.use('/api', assembleRouter(db));
   app.use('/api', pipelineRouter(db, generation));
+  app.use('/api', conceptsRouter(db));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);
@@ -137,6 +145,7 @@ const port = Number(process.env.PORT || 5173);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   checkMediaTools();
+  checkFalConfiguration();
   const start = async () => {
     const db = openDatabase();
     migrate(db);

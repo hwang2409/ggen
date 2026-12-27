@@ -26,6 +26,18 @@ test('board with the inspector', async ({ page }) => {
   await expect(page).toHaveScreenshot('board-inspector.png');
 });
 
+test('inspector plays the shot clip, paused on its poster', async ({ page }) => {
+  await open(page, `${board}?shot=${shotId(2)}`);
+  const player = page.getByRole('complementary').getByLabel('Shot 02 clip v2');
+  await expect(player).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Clip' })).toBeChecked();
+  expect(await player.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
+  const box = (await player.boundingBox())!;
+  expect(box.width / box.height).toBeCloseTo(9 / 16, 2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1440);
+  await expect(page.getByRole('complementary')).toHaveScreenshot('inspector-clip.png');
+});
+
 test('board at the planned stop', async ({ page }) => {
   await open(page, board, 'board', 'stop');
   await expect(page.getByRole('button', { name: /planned stop reached/ })).toBeVisible();
@@ -133,6 +145,14 @@ test.describe('tablet 900 px', () => {
     await open(page, `${board}?shot=${shotId(7)}`);
     await expect(page.getByRole('heading', { name: 'Shot 07' })).toBeVisible();
     await expect(page).toHaveScreenshot('board-inspector-900.png');
+  });
+  test('inspector clip fits the overlay sheet', async ({ page }) => {
+    await open(page, `${board}?shot=${shotId(2)}`);
+    await expect(page.getByRole('complementary').getByLabel('Shot 02 clip v2')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(900);
+    const sheet = page.getByRole('complementary');
+    expect(await sheet.evaluate((el) => el.querySelector('.inspector-b')!.scrollWidth <= el.querySelector('.inspector-b')!.clientWidth)).toBe(true);
+    await expect(sheet).toHaveScreenshot('inspector-clip-900.png');
   });
 });
 

@@ -48,8 +48,8 @@ export type WorkshopApi = {
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
   setDocumentStatus(documentId: string, status: DocumentStatus): Promise<void>;
-  /** Points the character at one reference version; older versions stay. */
-  approveReference(characterId: string, assetId: string): Promise<void>;
+  /** Points the character at one reference version; older versions stay. `expectedApprovedId`: see `approveCharacterAsset`. */
+  approveReference(characterId: string, assetId: string, expectedApprovedId?: string | null): Promise<void>;
 };
 
 const ended = new Set<Job['status']>(['complete', 'failed', 'cancelled']);
@@ -112,8 +112,8 @@ export function createWorkshopApi(): WorkshopApi {
     async setDocumentStatus(documentId, status) {
       await setDocumentStatus(documentId, status);
     },
-    async approveReference(characterId, assetId) {
-      await approveCharacterAsset(characterId, assetId);
+    async approveReference(characterId, assetId, expectedApprovedId) {
+      await approveCharacterAsset(characterId, assetId, expectedApprovedId);
     },
   };
 }
