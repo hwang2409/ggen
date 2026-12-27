@@ -89,6 +89,7 @@ describe('durable jobs', () => {
     const db = setup();
     const provider = new FakeProvider();
     const job = createJob(db, { type: 'generate', projectId: 'project-1', provider: 'mock', input: request, progressTotal: 2 });
+    updateJob(db, job.id, { result: { items: { completed: { value: 'kept' } } }, progressCurrent: 1 });
     const reservations = reserveBatch(db, [
       { jobId: job.id, estimateUsdMicros: 10, model: 'fake', operation: 'bible' },
       { jobId: job.id, estimateUsdMicros: 10, model: 'fake', operation: 'bible' },
@@ -97,7 +98,7 @@ describe('durable jobs', () => {
     await runGeneration(db, job.id, provider, request, { reservationId: reservations[0].reservationId, timeoutMs: 100 });
 
     expect(getSpendSummary(db)).toMatchObject({ settledUsdMicros: 10, reservedUsdMicros: 10 });
-    expect(getJob(db, job.id)?.reservedUsdMicros).toBe(10);
+    expect(getJob(db, job.id)).toMatchObject({ reservedUsdMicros: 10, result: { items: { completed: { value: 'kept' } } } });
     db.close();
   });
 

@@ -34,6 +34,15 @@ function reservedTotal(db: Database.Database, jobId: string): number {
   return activeReservationsForJob(db, jobId).reduce((total, reservation) => total + reservation.estimateUsdMicros, 0);
 }
 
+function savedProviderResult(db: Database.Database, jobId: string): ResultMeta | undefined {
+  const row = db.prepare('SELECT provider_result_json FROM jobs WHERE id = ?').get(jobId) as { provider_result_json: string | null } | undefined;
+  return row?.provider_result_json ? JSON.parse(row.provider_result_json) as ResultMeta : undefined;
+}
+
+function saveProviderResult(db: Database.Database, jobId: string, result: ResultMeta | null): void {
+  db.prepare('UPDATE jobs SET provider_result_json = ?, updated_at = ? WHERE id = ?').run(result ? JSON.stringify(result) : null, new Date().toISOString(), jobId);
+}
+
 async function beforeDeadline<T>(promise: Promise<T>, deadline: number, providerRequestId: string): Promise<T> {
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new ProviderTimeoutError(providerRequestId);
@@ -67,14 +76,15 @@ export async function runGeneration(
       : undefined;
   let submitted: SubmittedGeneration;
 
-  if (options.resumeProviderRequestId && job.result) {
-    const savedResult = job.result as ResultMeta;
-    if (isProviderRequestSettled(db, jobId, options.resumeProviderRequestId)) return savedResult;
-    if (reservation) {
+  const savedResult = options.resumeProviderRequestId ? savedProviderResult(db, jobId) : undefined;
+  if (options.resumeProviderRequestId && savedResult?.providerRequestId === options.resumeProviderRequestId) {
+    if (!isProviderRequestSettled(db, jobId, options.resumeProviderRequestId)) {
+      if (!reservation) throw new Error(`active reservation for provider request ${options.resumeProviderRequestId} not found`);
       settle(db, reservation.reservationId, savedResult.actualUsdMicros, options.resumeProviderRequestId);
-      updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
-      return savedResult;
     }
+    saveProviderResult(db, jobId, null);
+    updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
+    return savedResult;
   }
 
   if (options.resumeProviderRequestId) {
@@ -122,8 +132,9 @@ export async function runGeneration(
   const result = await beforeDeadline(provider.collect(submitted, { state: 'completed' }), deadline, submitted.requestId) as ResultMeta;
   if (!Number.isSafeInteger(result.actualUsdMicros) || result.actualUsdMicros < 0) throw new Error('provider returned invalid actualUsdMicros');
   if (result.providerRequestId !== submitted.requestId) throw new Error('provider result request id does not match the submitted request');
-  updateJob(db, jobId, { result });
+  saveProviderResult(db, jobId, result);
   settle(db, reservation.reservationId, result.actualUsdMicros, submitted.requestId);
+  saveProviderResult(db, jobId, null);
   updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
   return result;
 }
