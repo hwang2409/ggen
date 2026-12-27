@@ -194,6 +194,8 @@ async function runDocument(job: Job, context: JobContext, provider: GenerationPr
     : action === 'script'
       ? { kind: 'script', input: { bible: approvedDocument(context.db, job.projectId, 'bible').content, targetSeconds: project.targetSeconds } }
       : { kind: 'shotList', input: { bible: approvedDocument(context.db, job.projectId, 'bible').content, script: approvedDocument(context.db, job.projectId, 'script').content, targetSeconds: project.targetSeconds } };
+  const resultItemKey = `document:${request.kind}`;
+  if (context.completedItemIds().has(resultItemKey)) return;
   let result: GenerationResult;
   try {
     result = await runGeneration(context.db, job.id, provider, request, { itemKey: `document:${request.kind}:initial` });
@@ -210,7 +212,7 @@ async function runDocument(job: Job, context: JobContext, provider: GenerationPr
     : action === 'shot-list' ? approvedDocument(context.db, job.projectId, 'script').id : null;
   return context.db.transaction(() => {
     const document = documents.create(job.projectId, { kind, content: documentResult.content, sourceDocumentId } as never);
-    context.saveItemResult(`document:${documentResult.kind}`, { documentId: document.id });
+    context.saveItemResult(resultItemKey, { documentId: document.id });
     return { documentId: document.id };
   })();
 }

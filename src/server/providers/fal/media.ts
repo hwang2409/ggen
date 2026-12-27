@@ -20,7 +20,7 @@ const HEIGHT = 1280;
 const VIDEO_DURATION_TOLERANCE_SECONDS = 0.25;
 
 type ProbeOutput = {
-  streams?: Array<{ width?: number; height?: number; codec_type?: string; codec_name?: string; duration?: string }>;
+  streams?: Array<{ width?: number; height?: number; codec_type?: string; codec_name?: string; pix_fmt?: string; duration?: string }>;
   format?: { format_name?: string; duration?: string };
 };
 
@@ -43,7 +43,7 @@ function probe(file: string): Promise<ProbeOutput> {
   return new Promise((resolve, reject) => {
     const child = spawn('ffprobe', [
       '-v', 'error', '-select_streams', 'v:0',
-      '-show_entries', 'stream=codec_type,codec_name,width,height,duration:format=format_name,duration',
+      '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,duration:format=format_name,duration',
       '-of', 'json', file,
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -82,7 +82,7 @@ async function validateMedia(file: string, expected: MediaExpectation): Promise<
     }
     return { path: file, mime: expected.mime, width: expected.width, height: expected.height };
   }
-  if (stream.codec_name !== 'h264' || !formats.includes('mp4')) throw new Error('fal output has wrong mp4 codec or format');
+  if (stream.codec_name !== 'h264' || stream.pix_fmt !== 'yuv420p' || !formats.includes('mp4')) throw new Error('fal output has wrong browser-playable mp4 codec or format');
   const duration = Number(stream.duration ?? parsed.format?.duration);
   if (!Number.isFinite(duration) || duration <= 0 || Math.abs(duration - expected.durationSeconds) > VIDEO_DURATION_TOLERANCE_SECONDS) {
     throw new Error('fal output has wrong video duration');

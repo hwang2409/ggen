@@ -34,9 +34,9 @@ function ffmpeg(args: string[]): Promise<void> {
   });
 }
 
-async function videoFixture(duration = 2, codec = 'libx264'): Promise<Buffer> {
-  const file = path.join(os.tmpdir(), `fal-video-${process.pid}-${duration}-${codec}.mp4`);
-  await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=720x1280:r=24', '-t', String(duration), '-an', '-c:v', codec, '-pix_fmt', 'yuv420p', file]);
+async function videoFixture(duration = 2, codec = 'libx264', pixelFormat = 'yuv420p'): Promise<Buffer> {
+  const file = path.join(os.tmpdir(), `fal-video-${process.pid}-${duration}-${codec}-${pixelFormat}.mp4`);
+  await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=720x1280:r=24', '-t', String(duration), '-an', '-c:v', codec, '-pix_fmt', pixelFormat, file]);
   try { return await fsp.readFile(file); } finally { await fsp.rm(file, { force: true }); }
 }
 
@@ -121,11 +121,11 @@ describe('fal clip provider', () => {
     expect(status).not.toHaveProperty('confirmedNoCharge');
   });
 
-  it('rejects wrong codec and duration and removes every failed download', async () => {
+  it('rejects wrong codec, pixel format, and duration and removes every failed download', async () => {
     const { storage, request } = await setup();
     const provider = new FalClipProvider(storage);
     const submitted = { provider: 'fal' as const, requestId: 'req_clip_01', kind: 'clip' as const, reservationId: 'reservation-1', request };
-    for (const bytes of [await videoFixture(2, 'mpeg4'), await videoFixture(3)]) {
+    for (const bytes of [await videoFixture(2, 'mpeg4'), await videoFixture(2, 'libx264', 'yuv444p'), await videoFixture(3)]) {
       vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { status: 200, headers: { 'content-type': 'video/mp4' } })));
       await expect(provider.collect(submitted, { state: 'completed' })).rejects.toThrow(/codec|duration/);
       expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);

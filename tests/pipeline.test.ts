@@ -86,6 +86,16 @@ describe('microdrama pipeline', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   }, 30_000);
 
+  it('does not publish a second document when recovery starts after atomic publication', async () => {
+    const context = setup();
+    const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    await run(context.worker, context.db, job.id);
+    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+    context.db.prepare("UPDATE jobs SET status = 'recovering', phase = 'recovering' WHERE id = ?").run(job.id);
+    await run(context.worker, context.db, job.id);
+    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+  });
+
   it('enforces approval gates before a job can reserve or submit', async () => {
     const context = setup();
     expect(() => enqueuePipelineAction(context.db, context.project.id, 'script')).toThrow('bible must be approved');
