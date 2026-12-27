@@ -145,7 +145,11 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     setScrollTarget(fieldId(path));
   };
   // the checkpoint reads the current drafts on every render, so an edit, save, or regeneration shows at once
-  const now = (k: DocumentKind) => (k === kind ? content : ((d) => d && (drafts[d.id] ?? d.content))(latest(data.documents, k)));
+  const now = (k: DocumentKind) => {
+    if (k === kind) return content;
+    const d = latest(data.documents, k);
+    return d && (drafts[d.id] ?? d.content);
+  };
   const checkpoint = doc && content && kind !== 'bible' ? firstSeconds(kind, {
     bible: now('bible') as ContentOf<'bible'> | undefined, script: now('script') as ContentOf<'script'> | undefined, shotList: now('shot_list') as ContentOf<'shot_list'> | undefined,
   }) : null;
