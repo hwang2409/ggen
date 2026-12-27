@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type ToggleEvent } from 'react';
+import { flushSync } from 'react-dom';
 import type { Asset, EstimateResponse, Project, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { isActive, type Job, type Production, type ProductionApi, type ShotGenerateRequest } from '../../data/production';
@@ -356,13 +357,23 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
   const lock = blocked ?? paidLock(spend, provider, maxReservation);
   const model = plan.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : 'flux-3 klein · 1K';
   const anchor = { anchorName: `--${id}` } as CSSProperties;
+  // while the confirm is open it is the only decision: the trigger goes quiet, focus moves to Cancel, and returns on close
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const onToggle = (event: ToggleEvent<HTMLDivElement>) => {
+    const next = event.newState === 'open';
+    flushSync(() => setOpen(next)); // the trigger must be enabled again before it can take focus back
+    if (next) cancel.current?.focus();
+    else if (document.activeElement === document.body || event.currentTarget.contains(document.activeElement)) trigger.current?.focus();
+  };
   return (
     <>
-      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(maxReservation, provider, n > 1)} disabled={busy || Boolean(lock)} title={lock ?? undefined}
-        popoverTarget={id} style={anchor}>
+      <Button ref={trigger} variant={lock || open ? 'secondary' : variant} estimate={estimateLabel(maxReservation, provider, n > 1)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined}
+        popoverTarget={id} aria-expanded={open} style={anchor}>
         {lock && <LockIcon />}{label}
       </Button>
-      <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`} style={{ positionAnchor: `--${id}` } as CSSProperties}>
+      <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`} style={{ positionAnchor: `--${id}` } as CSSProperties} onToggle={onToggle}>
         <h2 id={`${id}-h`} className="text-14 font-semibold">{label}</h2>
         <p className="text-12 text-fg-3">{n} {n === 1 ? 'call' : 'calls'} · {provider === 'mock' ? 'mock · $0' : model}</p>
         <table className="ptable">
@@ -376,7 +387,7 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
             : `Each call reserves its price before it is sent; whatever a call does not use is released. ${modelLabel(plan.type === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image')} runs one call at a time.`}
         </p>
         <div className="flex justify-end gap-2">
-          <Button variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
+          <Button ref={cancel} variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
           <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" onClick={() => onStart(requests)} disabled={busy || maxReservation === null || Boolean(lock)}>
             {provider === 'mock' ? `Start ${n} mock ${noun}` : maxReservation === null ? 'Reserve and start' : `Reserve up to ${usd(maxReservation)} and start`}
           </Button>
