@@ -86,7 +86,7 @@ export class JobWorker {
       const result = await handler(getJob(this.db, job.id)!, context);
       const cancelled = getJob(this.db, job.id)?.status === 'cancel_requested';
       updateJob(this.db, job.id, cancelled
-        ? { status: 'failed', phase: 'failed', result, error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
+        ? { status: 'cancelled', phase: 'failed', result, error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
         : { status: 'complete', phase: 'complete', result, error: null, progressCurrent: getJob(this.db, job.id)?.progressTotal ?? 1, reservedUsdMicros: 0 });
     } catch (error) {
       updateJob(this.db, job.id, {

@@ -11,6 +11,9 @@ export function jobsRouter(db: Database.Database): Router {
     if (typeof body.type !== 'string' || !body.type || typeof body.provider !== 'string' || !body.provider) {
       return response.status(400).json({ error: 'type and provider are required' });
     }
+    if (body.progressTotal !== undefined && (typeof body.progressTotal !== 'number' || !Number.isSafeInteger(body.progressTotal) || body.progressTotal < 0)) {
+      return response.status(400).json({ error: 'progressTotal must be a non-negative integer' });
+    }
     const job = createJob(db, {
       type: body.type,
       projectId: request.params.id,

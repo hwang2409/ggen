@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import {
@@ -26,6 +28,31 @@ function databaseFile() {
   const db = openDatabase(filename);
   migrate(db);
   return { db, filename };
+}
+
+function reserveInChild(filename: string): Promise<void> {
+  const databaseUrl = pathToFileURL(path.resolve('src/server/db/connection.ts')).href;
+  const spendUrl = pathToFileURL(path.resolve('src/server/spend/index.ts')).href;
+  const script = `
+    import { openDatabase } from ${JSON.stringify(databaseUrl)};
+    import { CapExceededError, reserve } from ${JSON.stringify(spendUrl)};
+    const db = openDatabase(process.env.TEST_DB);
+    for (let index = 0; index < 10; index += 1) {
+      try { reserve(db, { jobId: 'job-1', estimateUsdMicros: 1, model: 'x', operation: 'clip' }); }
+      catch (error) { if (!(error instanceof CapExceededError)) throw error; }
+    }
+    db.close();
+  `;
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      env: { ...process.env, TEST_DB: filename },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(stderr || `reservation child exited ${code}`)));
+  });
 }
 
 function addJob(db: ReturnType<typeof openDatabase>, id = 'job-1') {
@@ -116,17 +143,13 @@ describe('spend ledger', () => {
     db.close();
   });
 
-  it('serializes reservations made through two database connections', async () => {
+  it('serializes concurrent reservations from separate processes and connections', async () => {
     const { db, filename } = databaseFile();
     addJob(db);
     db.prepare('UPDATE settings SET planned_cap_usd_micros = 10, hard_cap_usd_micros = 10 WHERE id = 1').run();
-    const second = openDatabase(filename);
-    const results = await Promise.allSettled(Array.from({ length: 20 }, (_, index) => Promise.resolve().then(() => reserve(index % 2 ? db : second, {
-      jobId: 'job-1', estimateUsdMicros: 1, model: 'x', operation: 'clip',
-    }))));
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(10);
+    await Promise.all([reserveInChild(filename), reserveInChild(filename)]);
     expect(getSpendSummary(db).reservedUsdMicros).toBe(10);
-    second.close();
+    expect(getSpendSummary(db).lineItems.filter((item) => item.state === 'reserved')).toHaveLength(10);
     db.close();
   });
 });

@@ -11,9 +11,10 @@ import type {
 } from '../src/server/providers/types.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp } from '../src/server/index.js';
-import { createJob, getJob, recoverStaleJobs, updateJob } from '../src/server/jobs/store.js';
+import { createJob, getJob, recoverStaleJobs, requestCancellation, updateJob } from '../src/server/jobs/store.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
 import { getSpendSummary, markSubmitted, reserve } from '../src/server/spend/index.js';
+import { MockProvider } from '../src/server/providers/mock/index.js';
 
 const directories: string[] = [];
 const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
@@ -69,6 +70,20 @@ afterEach(async () => {
 });
 
 describe('durable jobs', () => {
+  it('runs mock generation through a zero-cost reservation and settlement', async () => {
+    const db = setup();
+    const job = createJob(db, { type: 'mock-generate', projectId: 'project-1', provider: 'mock', input: request });
+    const registry = new JobRegistry();
+    registerGenerationHandler(registry, 'mock-generate', new MockProvider(), { pollIntervalMs: 0, timeoutMs: 100 });
+    await new JobWorker(db, registry).runOnce();
+
+    expect(getJob(db, job.id)).toMatchObject({ status: 'complete', phase: 'complete', reservedUsdMicros: 0 });
+    const summary = getSpendSummary(db);
+    expect(summary).toMatchObject({ settledUsdMicros: 0, reservedUsdMicros: 0 });
+    expect(summary.lineItems.some((item) => item.state === 'settled' && item.actualUsdMicros === 0)).toBe(true);
+    db.close();
+  });
+
   it('recovers a submitted request by polling without submitting again', async () => {
     const db = setup();
     const provider = new FakeProvider();
@@ -99,6 +114,15 @@ describe('durable jobs', () => {
 
     expect(recoverStaleJobs(db, new Date())).toEqual({ polling: 0, requeued: 1 });
     expect(getJob(db, job.id)).toMatchObject({ status: 'queued', phase: 'queued', reservedUsdMicros: 0 });
+    expect(getSpendSummary(db).reservedUsdMicros).toBe(0);
+    db.close();
+  });
+
+  it('cancels queued work and releases its unsubmitted reservations', () => {
+    const db = setup();
+    const job = createJob(db, { type: 'generate', projectId: 'project-1', provider: 'mock', input: request });
+    reserve(db, { jobId: job.id, estimateUsdMicros: 10, model: 'fake', operation: 'bible' });
+    expect(requestCancellation(db, job.id)).toMatchObject({ status: 'cancelled', phase: 'failed', error: { code: 'cancelled' } });
     expect(getSpendSummary(db).reservedUsdMicros).toBe(0);
     db.close();
   });

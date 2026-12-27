@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { activeReservationsForJob, release } from '../spend/index.js';
 
-export type JobStatus = 'queued' | 'running' | 'recovering' | 'cancel_requested' | 'complete' | 'failed';
+export type JobStatus = 'queued' | 'running' | 'recovering' | 'cancel_requested' | 'cancelled' | 'complete' | 'failed';
 export type JobPhase = 'queued' | 'generating' | 'downloading' | 'assembling' | 'recovering' | 'complete' | 'failed';
 
 export type Job = {
@@ -71,13 +71,15 @@ export function mapJob(row: JobRow): Job {
 }
 
 export function createJob(db: Database.Database, input: { type: string; projectId: string; provider: string; input: unknown; progressTotal?: number }): Job {
+  const progressTotal = input.progressTotal ?? 1;
+  if (!Number.isSafeInteger(progressTotal) || progressTotal < 0) throw new TypeError('progressTotal must be a non-negative integer');
   const id = randomUUID();
   const timestamp = now();
   db.prepare(`
     INSERT INTO jobs
       (id, project_id, type, provider, status, progress_current, progress_total, phase, input_json, result_json, error_json, provider_request_id, attempt, reserved_usd_micros, heartbeat_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, 'queued', 0, ?, 'queued', ?, NULL, NULL, NULL, 0, 0, NULL, ?, ?)
-  `).run(id, input.projectId, input.type, input.provider, input.progressTotal ?? 1, JSON.stringify(input.input), timestamp, timestamp);
+  `).run(id, input.projectId, input.type, input.provider, progressTotal, JSON.stringify(input.input), timestamp, timestamp);
   return getJob(db, id)!;
 }
 
@@ -163,7 +165,7 @@ export function requestCancellation(db: Database.Database, id: string): Job | un
   if (!job) return undefined;
   if (job.status === 'queued' || (job.status === 'recovering' && !job.providerRequestId)) {
     for (const reservation of activeReservationsForJob(db, id)) release(db, reservation.reservationId, 'job cancelled before submission');
-    return updateJob(db, id, { status: 'failed', phase: 'failed', reservedUsdMicros: 0, error: { code: 'cancelled', message: 'job cancelled' } });
+    return updateJob(db, id, { status: 'cancelled', phase: 'failed', reservedUsdMicros: 0, error: { code: 'cancelled', message: 'job cancelled' } });
   }
   if (job.status === 'running' || job.status === 'recovering') return updateJob(db, id, { status: 'cancel_requested' });
   return job;

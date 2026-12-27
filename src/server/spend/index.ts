@@ -94,6 +94,7 @@ function now(): string {
 }
 
 function beginImmediate<T>(db: Database.Database, work: () => T): T {
+  db.pragma('busy_timeout = 5000');
   db.exec('BEGIN IMMEDIATE');
   try {
     const result = work();
