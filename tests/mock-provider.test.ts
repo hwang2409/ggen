@@ -101,9 +101,11 @@ describe('mock provider', () => {
     await expect(generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'missing', localPath: '/missing/keyframe.png' }, durationSeconds: 4 } })).rejects.toThrow('keyframe file is missing');
   });
 
-  it('reports zero cost and rejects submission without a reservation', async () => {
+  it('reports zero cost, preserves the repair flag, and rejects submission without a reservation', async () => {
     const provider = new MockProvider();
-    expect(provider.estimate(bibleRequest('x')).usdMicros).toBe(0);
+    expect(provider.estimate(bibleRequest('x'))).toMatchObject({ usdMicros: 0, repair: false });
+    expect(provider.estimate({ kind: 'script', input: { bible: Bible.parse({ premise: 'x', genre: 'x', tropes: [], visualRules, characters: [character], relationships: [], locations: [{ slug: 'primary', name: 'room', description: 'room' }], promises: [], continuityNotes: [] }), targetSeconds: 45, repair: { invalidOutput: '{}', issues: ['bad'] } } })).toMatchObject({ usdMicros: 0, repair: true });
+    expect(provider.estimate({ kind: 'clip', input: { shot, keyframe: { assetId: 'keyframe', localPath: '/tmp/keyframe.png' }, durationSeconds: 4 } })).toMatchObject({ usdMicros: 0, repair: false });
     await expect(provider.submit(bibleRequest('x'), { reservationId: '' })).rejects.toThrow('active reservation');
   });
 });

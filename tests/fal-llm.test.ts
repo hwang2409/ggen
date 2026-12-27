@@ -1,18 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), status: vi.fn(), result: vi.fn(), config: vi.fn() }));
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
-import { FalLlmProvider, LlmSchemaError } from '../src/server/providers/fal/llm.js';
+import { FalLlmProvider, LlmSchemaError, LLM_COSTS } from '../src/server/providers/fal/llm.js';
 import { PROMPT_SCHEMAS } from '../src/server/providers/fal/prompts.js';
 import { Bible, Script, ShotList } from '../src/shared/schema/index.js';
-import { resetFalClientForTests } from '../src/server/providers/fal/client.js';
+import { FalKeyMissingError, resetFalClientForTests } from '../src/server/providers/fal/client.js';
 
 const bible = { premise: 'A secret changes everything.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const request = { kind: 'bible' as const, input: { logline: 'A secret changes everything.', targetSeconds: 45 } };
 
+beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
+
 describe('fal llm provider', () => {
-  beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
   it('submits the exact router policy and collects a schema-valid document', async () => {
     submit.mockResolvedValue({ request_id: 'req-1' });
     status.mockResolvedValue({ status: 'COMPLETED', logs: [] });
@@ -72,8 +74,12 @@ describe('prompt schema contract', () => {
     };
     for (const [kind, schema] of Object.entries({ bible: Bible, script: Script, shotList: ShotList })) {
       const promptSchema = PROMPT_SCHEMAS[kind as keyof typeof PROMPT_SCHEMAS];
-      expect(Object.keys(promptSchema.properties)).toEqual(Object.keys(keyTree(schema)));
+      expect(promptSchema).toEqual(z.toJSONSchema(schema));
+      expect(Object.keys(promptSchema.properties ?? {})).toEqual(Object.keys(keyTree(schema)));
     }
+    expect(PROMPT_SCHEMAS.script.properties?.targetSeconds).toMatchObject({ type: 'integer', exclusiveMinimum: 0, maximum: 600 });
+    const shotProperties = PROMPT_SCHEMAS.shotList.properties?.shots as { items?: { properties?: Record<string, unknown> } };
+    expect(shotProperties.items?.properties?.durationSeconds).toMatchObject({ type: 'integer', minimum: 2, maximum: 5 });
   });
 });
 
@@ -93,15 +99,37 @@ describe('fal llm behavior table', () => {
     }
   });
 
-  it('checks target seconds, shot duration totals, and bible slugs', async () => {
-    submit.mockResolvedValue({ request_id: 'cross' }); status.mockResolvedValue({ status: 'COMPLETED' });
+  it('rejects a script with the wrong target seconds only', async () => {
+    submit.mockResolvedValue({ request_id: 'script-target' }); status.mockResolvedValue({ status: 'COMPLETED' });
     result.mockResolvedValue({ data: { output: JSON.stringify({ ...script, targetSeconds: 45 }), usage: { cost: 0 } } });
-    const scriptRequest = { kind: 'script' as const, input: { bible, targetSeconds: 48 } }; const provider = new FalLlmProvider();
-    const scriptSubmitted = await provider.submit(scriptRequest, { reservationId: 'r' });
-    await expect(provider.collect(scriptSubmitted, await provider.poll(scriptSubmitted))).rejects.toMatchObject({ name: 'LlmSchemaError' });
-    result.mockResolvedValue({ data: { output: JSON.stringify({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }), usage: { cost: 0 } } });
-    const shotRequest = { kind: 'shotList' as const, input: { bible, script, targetSeconds: 48 } }; const shotSubmitted = await provider.submit(shotRequest, { reservationId: 'r' });
-    await expect(provider.collect(shotSubmitted, await provider.poll(shotSubmitted))).rejects.toMatchObject({ name: 'LlmSchemaError' });
+    const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'script', input: { bible, targetSeconds: 48 } }, { reservationId: 'r' });
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ issues: ['/targetSeconds: must equal requested targetSeconds'] });
+  });
+
+  const shotFailure = async (output: object, issue: string) => {
+    submit.mockResolvedValue({ request_id: issue }); status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
+    const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'shotList', input: { bible, script, targetSeconds: 48 } }, { reservationId: 'r' });
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', issues: [issue] });
+  };
+  it('rejects only a wrong duration sum', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, durationSeconds: 3 } : shot) }, '/shots/durationSeconds: total must equal requested targetSeconds'));
+  it('rejects only an unknown cast slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }, '/shots/castSlugs: unknown character slug'));
+  it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
+  it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));
+
+  it('uses token estimates with a ten-thousand-micro floor and marks repairs', () => {
+    const provider = new FalLlmProvider();
+    expect(provider.estimate(request)).toMatchObject({ usdMicros: 10_000, repair: false });
+    expect(provider.estimate({ kind: 'shotList', input: { bible, script, targetSeconds: 48 } })).toMatchObject({ usdMicros: 10_000, repair: false });
+    expect(provider.estimate({ ...request, input: { ...request.input, repair: { invalidOutput: '{}', issues: ['bad'] } } })).toMatchObject({ usdMicros: LLM_COSTS.repair, repair: true });
+  });
+
+  it('maps FAL_AI_KEY and rejects a missing key', async () => {
+    delete process.env.FAL_KEY; process.env.FAL_AI_KEY = 'mapped-secret'; submit.mockResolvedValue({ request_id: 'mapped' });
+    const provider = new FalLlmProvider(); await provider.submit(request, { reservationId: 'r' });
+    expect(config).toHaveBeenCalledWith({ credentials: 'mapped-secret' });
+    resetFalClientForTests(); delete process.env.FAL_KEY; delete process.env.FAL_AI_KEY;
+    await expect(provider.submit(request, { reservationId: 'r' })).rejects.toBeInstanceOf(FalKeyMissingError);
   });
 
   it('never fetches the network', async () => {
