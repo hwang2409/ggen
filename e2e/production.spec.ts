@@ -39,6 +39,15 @@ test('episode review', async ({ page }) => {
   await expect(page).toHaveScreenshot('review.png');
 });
 
+// the popover sits over the provenance table; its surface must hide it completely
+test('spend popover, this project, over the review', async ({ page }) => {
+  await open(page, `/projects/${ninetyDaysId}/review`, 'episode');
+  await page.getByRole('button', { name: /^Spend / }).click();
+  await page.locator('label', { hasText: 'This project' }).click();
+  await expect(page.getByRole('dialog', { name: 'Spend on this project' })).toContainText('up to $2.50');
+  await expect(page).toHaveScreenshot('spend-popover-project.png');
+});
+
 test.describe('tablet 900 px', () => {
   test.use({ viewport: { width: 900, height: 1100 } });
   test('board with the inspector as an overlay sheet', async ({ page }) => {
