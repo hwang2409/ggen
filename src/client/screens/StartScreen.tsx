@@ -5,7 +5,7 @@ import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Field } from '../ui/Field';
 import { Frame } from '../ui/Frame';
-import { CheckIcon } from '../ui/icons';
+import { CheckIcon, CrossIcon } from '../ui/icons';
 import { ModeBadge } from '../ui/ModeBadge';
 import { StatusMarker } from '../ui/StatusMarker';
 import { usd } from '../ui/SpendMeter';
@@ -57,6 +57,7 @@ function ProjectList({ load, onRetry, onUseExample }: { load: ProjectsLoad; onRe
   if (load.status === 'error') {
     return (
       <div className="banner err" role="alert">
+        <CrossIcon className="i size-[18px] text-red-text" />
         <div className="flex-1 flex flex-col gap-0.5">
           <span className="what">Projects did not load.</span>
           <span className="text-12 text-fg-3">{load.message}. Nothing was charged, and nothing on disk changed.</span>
