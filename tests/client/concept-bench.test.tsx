@@ -87,6 +87,48 @@ describe('concept bench', () => {
     await waitFor(() => expect(rows()).toHaveLength(5));
   });
 
+  it('reports a committed save whose reload failed, and its retry only reloads', async () => {
+    const api = await openBench(installFakeApi());
+    fireEvent.click(await screen.findByRole('button', { name: 'Add logline' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Logline' }), { target: { value: nurse } });
+    api.failNext(/^GET \/api\/concepts\?status=active$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Save logline' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('The logline was saved, but the bench could not refresh.')).toBeInTheDocument();
+    expect(alert).toHaveTextContent('The local server did not answer. The change is stored; reloading shows it and writes nothing.');
+    // the saved text is not offered again as unsaved, so nothing invites a second POST
+    expect(screen.queryByRole('textbox', { name: 'Logline' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save / })).not.toBeInTheDocument();
+
+    fireEvent.click(within(alert).getByRole('button', { name: 'Reload' }));
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.writes()).toEqual(['POST /api/concepts']);
+    expect(api.concepts).toHaveLength(1);
+  });
+
+  it('reports a committed archive whose reload failed as done', async () => {
+    const api = await openBench(installFakeApi({ concepts: true }));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    const [first] = api.concepts;
+    api.failNext(/^GET \/api\/concepts\?status=active$/);
+    fireEvent.click(screen.getByRole('button', { name: `Archive ${first.logline}` }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The concept was archived, but the bench could not refresh.');
+    expect(api.writes()).toEqual([`PATCH /api/concepts/${first.id}`]);
+  });
+
+  it('keeps the typed loglines when the save does not reach the server', async () => {
+    const api = await openBench(installFakeApi());
+    fireEvent.click(await screen.findByRole('button', { name: 'Add logline' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Logline' }), { target: { value: nurse } });
+    api.failNext(/^POST \/api\/concepts$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Save logline' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The loglines were not saved. The local server did not answer. Your text is kept.');
+    expect(screen.getByRole('textbox', { name: 'Logline' })).toHaveValue(nurse);
+    expect(api.concepts).toHaveLength(0);
+  });
+
   it('promotes exactly one selected concept into a mock project and leaves the others active', async () => {
     const api = await openBench(installFakeApi({ concepts: true }));
     await waitFor(() => expect(rows()).toHaveLength(3));
@@ -105,7 +147,7 @@ describe('concept bench', () => {
     expect(api.concepts.filter((c) => c.status === 'promoted')).toHaveLength(1);
   });
 
-  it('says plainly when a promotion fails and keeps the bench and the choice', async () => {
+  it('says plainly when a promotion fails and shows the bench the server holds', async () => {
     const api = await openBench(installFakeApi({ concepts: true }));
     await waitFor(() => expect(rows()).toHaveLength(3));
     const [first] = api.concepts;
@@ -114,8 +156,10 @@ describe('concept bench', () => {
     fireEvent.click(screen.getByRole('button', { name: /Promote selected to mock project/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('No project was opened. The server answered 409 (only active concepts can be promoted). Nothing was charged.');
     expect(window.location.pathname).toBe('/');
-    expect(screen.getByRole('radio', { name: `Select ${first.logline}` })).toBeChecked();
     expect(api.projects).toHaveLength(1);
+    // like every failed write, the bench re-reads: the concept archived elsewhere leaves the active rows
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(screen.queryByRole('radio', { name: `Select ${first.logline}` })).not.toBeInTheDocument();
   });
 
   it('archives and restores a concept, one write at a time', async () => {

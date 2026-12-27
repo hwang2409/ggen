@@ -7,7 +7,7 @@ import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Field } from '../ui/Field';
-import { CheckIcon, CrossIcon } from '../ui/icons';
+import { AlertIcon, CheckIcon, CrossIcon } from '../ui/icons';
 import { usd } from '../ui/SpendMeter';
 
 /** One logline being written on the bench. Counts stay text while typed; they are checked on save. */
@@ -53,6 +53,77 @@ const fromConcept = (c: Concept): Draft => ({
   castCount: c.castCount?.toString() ?? '', locationCount: c.locationCount?.toString() ?? '', targetSeconds: c.targetSeconds,
 });
 
+/** One bench write: what to send, what to clear once it commits, and how to name the outcome. */
+type Write<T> = {
+  write: () => Promise<T>;
+  /** Runs once the write has committed, before the reload: clear drafts here, never earlier. */
+  committed?: (result: T) => void;
+  /** What the committed write did: "The loglines were saved". */
+  written: string;
+  /** The message when the write did not commit, so nothing changed. */
+  failed: (cause: unknown) => string;
+  /** What follows the commit; by default the bench reloads. */
+  next?: (result: T) => Promise<void>;
+};
+
+/**
+ * The bench's one write owner: one write at a time (`busy`). A failed write changes nothing and re-reads the bench quietly, since another tab is the usual cause.
+ * A committed write whose reload fails is reported as stored, and its retry only reloads.
+ */
+function useBenchWrites(show: (lists: Lists) => void) {
+  const [busy, setBusy] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [unrefreshed, setUnrefreshed] = useState<{ written: string; detail: string }>();
+  const [reloading, setReloading] = useState(false);
+
+  const reload = async (written: string) => {
+    try {
+      show(await fetchLists());
+      setUnrefreshed(undefined);
+    } catch (cause) {
+      setUnrefreshed({ written, detail: reason(cause) });
+    }
+  };
+
+  const run = async <T,>(key: string, { write, committed, written, failed, next }: Write<T>) => {
+    setBusy(key);
+    setError(undefined);
+    setUnrefreshed(undefined);
+    try {
+      let result: T;
+      try {
+        result = await write();
+      } catch (cause) {
+        setError(failed(cause));
+        await fetchLists().then(show, () => undefined);
+        return;
+      }
+      committed?.(result);
+      await (next ? next(result) : reload(written));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const retry = async (written: string) => {
+    setReloading(true);
+    try { await reload(written); } finally { setReloading(false); }
+  };
+
+  const refreshAlert = unrefreshed && (
+    <div className="banner err" role="alert">
+      <AlertIcon className="i size-[18px] text-red-text" />
+      <div className="flex-1 flex flex-col gap-0.5">
+        <span className="what">{unrefreshed.written}, but the bench could not refresh.</span>
+        <span className="text-12 text-fg-3">{unrefreshed.detail}. The change is stored; reloading shows it and writes nothing.</span>
+      </div>
+      <Button size="sm" busy={reloading} disabled={busy !== undefined} onClick={() => void retry(unrefreshed.written)}>Reload</Button>
+    </div>
+  );
+
+  return { busy, error, setError, run, reload, refreshAlert };
+}
+
 type Props = {
   /** Unsaved rows live with the start screen, so leaving the bench for the project list keeps them. */
   drafts: Draft[];
@@ -68,9 +139,6 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
   const [filter, setFilter] = useState<'active' | 'archived'>('active');
   const [selected, setSelected] = useState<string>();
   const [editing, setEditing] = useState<Draft>();
-  // one write at a time: every other write control is disabled while this is set
-  const [busy, setBusy] = useState<string>();
-  const [error, setError] = useState<string>();
   // draft errors show after the first save attempt
   const [tried, setTried] = useState(false);
   const [note, setNote] = useState<string>();
@@ -87,27 +155,15 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
     void refresh();
   }, [refresh]);
 
+  const show = useCallback((lists: Lists) => setLoad({ status: 'ready', lists }), []);
+  // one write at a time: every other write control is disabled while `busy` is set
+  const { busy, error, setError, run, reload, refreshAlert } = useBenchWrites(show);
+
   const lists = load.status === 'ready' ? load.lists : undefined;
   const active = lists?.active ?? [];
   const room = benchSize - active.length - drafts.length;
   const chosen = active.find((c) => c.id === selected);
   const writing = busy !== undefined;
-
-  const write = async (key: string, action: () => Promise<unknown>, failed: (cause: unknown) => string) => {
-    setBusy(key);
-    setError(undefined);
-    try {
-      await action();
-      await refresh();
-    } catch (cause) {
-      setError(failed(cause));
-      // another tab may have changed the bench (the usual cause of a 409): show what the server holds now,
-      // but keep the current view if that read fails too
-      await fetchLists().then((lists) => setLoad({ status: 'ready', lists }), () => undefined);
-    } finally {
-      setBusy(undefined);
-    }
-  };
 
   const focusFirstError = () => requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-bench-editor] [aria-invalid="true"]')?.focus());
 
@@ -135,45 +191,47 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
   const save = () => {
     setTried(true);
     if (!drafts.every(isValid)) { focusFirstError(); return; }
-    void write('save', async () => {
-      await createConcepts(drafts.map(toRequest));
-      setDrafts([]);
-      setTried(false);
-      setNote(undefined);
-    }, (cause) => `The loglines were not saved. ${addReason(cause)}. Your text is kept.`);
+    void run('save', {
+      write: () => createConcepts(drafts.map(toRequest)),
+      committed: () => { setDrafts([]); setTried(false); setNote(undefined); },
+      written: drafts.length === 1 ? 'The logline was saved' : 'The loglines were saved',
+      failed: (cause) => `The loglines were not saved. ${addReason(cause)}. Your text is kept.`,
+    });
   };
 
   const saveEdit = () => {
     if (!editing) return;
     if (!isValid(editing)) { setTried(true); focusFirstError(); return; }
     const id = editing.key;
-    void write(`edit:${id}`, async () => { await updateConcept(id, toPatch(editing)); setEditing(undefined); },
-      (cause) => `The changes were not saved. ${reason(cause)}. Your edits are kept.`);
+    void run(`edit:${id}`, {
+      write: () => updateConcept(id, toPatch(editing)),
+      committed: () => setEditing(undefined),
+      written: 'The changes were saved',
+      failed: (cause) => `The changes were not saved. ${reason(cause)}. Your edits are kept.`,
+    });
   };
 
-  const setStatus = (concept: Concept, status: 'active' | 'archived') => void write(`${status}:${concept.id}`,
-    () => updateConcept(concept.id, { status }),
-    (cause) => status === 'archived' ? `Archive did not go through. ${reason(cause)}. Nothing changed.` : `Restore did not go through. ${addReason(cause)}. Nothing changed.`);
+  const setStatus = (concept: Concept, status: 'active' | 'archived') => void run(`${status}:${concept.id}`, {
+    write: () => updateConcept(concept.id, { status }),
+    written: status === 'archived' ? 'The concept was archived' : 'The concept was restored',
+    failed: (cause) => status === 'archived' ? `Archive did not go through. ${reason(cause)}. Nothing changed.` : `Restore did not go through. ${addReason(cause)}. Nothing changed.`,
+  });
 
-  const promote = async () => {
+  const promote = () => {
     if (!chosen) return;
-    setBusy('promote');
-    setError(undefined);
-    let project: Project;
-    try {
-      project = (await promoteConcept(chosen.id)).project;
-    } catch (cause) {
-      setError(`No project was opened. ${reason(cause)}. Nothing was charged.`);
-      setBusy(undefined);
-      return;
-    }
-    try {
-      await onOpened(project);
-    } catch (cause) {
-      setError(`The mock project was created but did not open. ${reason(cause)}. It is in the project list.`);
-      setBusy(undefined);
-      void refresh();
-    }
+    void run('promote', {
+      write: async () => (await promoteConcept(chosen.id)).project,
+      written: 'The mock project was created',
+      failed: (cause) => `No project was opened. ${reason(cause)}. Nothing was charged.`,
+      next: async (project) => {
+        try {
+          await onOpened(project);
+        } catch (cause) {
+          setError(`The mock project was created but did not open. ${reason(cause)}. It is in the project list.`);
+          await reload('The mock project was created');
+        }
+      },
+    });
   };
 
   const archivedCount = lists?.archived.length ?? 0;
@@ -218,6 +276,9 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
             <Button size="sm" onClick={() => { setLoad({ status: 'loading' }); void refresh(); }}>Try again</Button>
           </div>
         )}
+
+        {/* outside the filtered views: after a committed save the stale list can still read as empty */}
+        {refreshAlert}
 
         {lists && filter === 'archived' && (
           lists.archived.length === 0
@@ -308,7 +369,7 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
               ) : (
                 <>
                   <span className="text-12 text-fg-3">{chosen ? 'The others stay on the bench.' : 'Select one concept to promote.'}</span>
-                  <Button variant="primary" busy={busy === 'promote'} disabled={writing || !chosen || editing !== undefined} estimate="$0 · mock" onClick={() => void promote()}>
+                  <Button variant="primary" busy={busy === 'promote'} disabled={writing || !chosen || editing !== undefined} estimate="$0 · mock" onClick={promote}>
                     Promote selected to mock project
                   </Button>
                 </>
