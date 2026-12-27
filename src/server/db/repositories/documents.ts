@@ -1,0 +1,53 @@
+import { randomUUID } from 'node:crypto';
+import type Database from 'better-sqlite3';
+import type { CreateDocumentInput, Document, DocumentKind, DocumentStatus } from '../../../shared/schema';
+
+type DocumentRow = {
+  id: string; project_id: string; kind: DocumentKind; version: number; status: DocumentStatus;
+  content_json: string; source_document_id: string | null; created_at: string; updated_at: string;
+};
+
+const mapDocument = (row: DocumentRow): Document => ({
+  id: row.id,
+  projectId: row.project_id,
+  kind: row.kind,
+  version: row.version,
+  status: row.status,
+  content: JSON.parse(row.content_json) as never,
+  sourceDocumentId: row.source_document_id,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+} as Document);
+
+export function createDocumentRepository(db: Database.Database) {
+  const get = (id: string) => {
+    const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as DocumentRow | undefined;
+    return row && mapDocument(row);
+  };
+  const create = db.transaction((projectId: string, input: CreateDocumentInput): Document => {
+    const { version } = db.prepare(`SELECT coalesce(max(version), 0) + 1 AS version
+      FROM documents WHERE project_id = ? AND kind = ?`).get(projectId, input.kind) as { version: number };
+    const id = randomUUID();
+    const timestamp = new Date().toISOString();
+    db.prepare(`INSERT INTO documents
+      (id, project_id, kind, version, status, content_json, source_document_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`)
+      .run(id, projectId, input.kind, version, JSON.stringify(input.content), input.sourceDocumentId ?? null, timestamp, timestamp);
+    return get(id)!;
+  });
+  return {
+    create,
+    get,
+    list(projectId: string, kind?: DocumentKind): Document[] {
+      const rows = kind
+        ? db.prepare('SELECT * FROM documents WHERE project_id = ? AND kind = ? ORDER BY kind, version').all(projectId, kind)
+        : db.prepare('SELECT * FROM documents WHERE project_id = ? ORDER BY kind, version').all(projectId);
+      return (rows as DocumentRow[]).map(mapDocument);
+    },
+    setStatus(id: string, status: DocumentStatus): Document | undefined {
+      const result = db.prepare('UPDATE documents SET status = ?, updated_at = ? WHERE id = ?')
+        .run(status, new Date().toISOString(), id);
+      return result.changes ? get(id) : undefined;
+    },
+  };
+}
