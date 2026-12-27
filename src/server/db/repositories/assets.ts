@@ -25,7 +25,11 @@ export function createAssetRepository(db:Database.Database) {
     return get(id)!;
   });
   const insertNext = db.transaction((input:AssetInsert, id:string, publish:(version:number)=>string):Asset => insertRows([{ input, id, publish }])[0]);
-  const insertGroup = db.transaction(insertRows);
+  const insertGroup = db.transaction((rows:Array<{ input:AssetInsert; id:string; publish:(version:number)=>string }>, finalize?: (assets:Asset[]) => void) => {
+    const assets = insertRows(rows);
+    finalize?.(assets);
+    return assets.map((asset) => get(asset.id)!);
+  });
   return {
     row,
     get,

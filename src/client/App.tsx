@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Project } from '../shared';
-import { createProject, listProjects } from './data/api';
+import type { Project, UpdateProjectRequest } from '../shared';
+import { createProject, listProjects, listProjectSummaries, updateProject } from './data/api';
 import type { NewProjectInput, SpendSummary } from './data/fixtures';
 import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
 import { Link, navigate, stagePath, useRoute } from './route';
@@ -9,6 +9,10 @@ import { ReviewScreen } from './screens/production/ReviewScreen';
 import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
+
+// progress is extra: when the summary read fails, the rows still list and open every project
+const fetchProjects = () => Promise.all([listProjects(), listProjectSummaries().catch(() => null)])
+  .then(([projects, summaries]) => ({ projects, summaries }));
 
 export default function App() {
   // the meter reads the server ledger; the board and review replace it with every poll
@@ -29,8 +33,8 @@ export default function App() {
 
   const reload = useCallback(() => {
     setLoad({ status: 'loading' });
-    listProjects().then(
-      (projects) => setLoad({ status: 'ready', projects }),
+    fetchProjects().then(
+      (ready) => setLoad({ status: 'ready', ...ready }),
       (error: unknown) => setLoad({ status: 'error', message: error instanceof Error ? error.message : String(error) }),
     );
   }, []);
@@ -44,15 +48,19 @@ export default function App() {
 
   const create = async (input: NewProjectInput) => {
     const project = await createProject(input);
-    setLoad({ status: 'ready', projects: await listProjects() });
+    setLoad({ status: 'ready', ...await fetchProjects() });
     navigate(stagePath(project.id, 'story'));
+  };
+
+  const update = async (projectId: string, input: UpdateProjectRequest) => {
+    const project = await updateProject(projectId, input);
+    setLoad((current) => current.status === 'ready' ? { ...current, projects: current.projects.map((p) => p.id === project.id ? project : p) } : current);
   };
 
   if (route.screen === 'start') {
     return (
       <Shell spend={spend}>
-        <StartScreen load={load} onRetry={reload} onCreate={create}
-          spendLine={spend && { spentUsdMicros: spend.settledUsdMicros + spend.reservedUsdMicros, plannedCapUsdMicros: spend.plannedCapUsdMicros, hardCapUsdMicros: spend.hardCapUsdMicros }} />
+        <StartScreen load={load} onRetry={reload} onCreate={create} onUpdate={update} plannedCapUsdMicros={spend?.plannedCapUsdMicros ?? null} />
       </Shell>
     );
   }
