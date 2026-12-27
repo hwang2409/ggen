@@ -11,10 +11,10 @@ import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { SideSheet } from '../ui/SideSheet';
 import { StatusMarker } from '../ui/StatusMarker';
 import { Chip, initials, Tag } from '../ui/Tag';
-import { BibleDoc, fieldId, ScriptDoc, sectionId, ShotListDoc, shotRowId } from './workshop/editors';
+import { BibleDoc, fieldId, FirstSeconds, ScriptDoc, sectionId, ShotListDoc, shotRowId } from './workshop/editors';
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useFocusedShot, useWorkshopData } from './workshop/useWorkshop';
 import { useMutations, type Mutation } from './workshop/useMutations';
-import { clean, validate, type Issues } from './workshop/validate';
+import { clean, firstSeconds, validate, type Issues, type Jump } from './workshop/validate';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 const names: Record<DocumentKind, { rail: string; title: string; noun: string }> = {
@@ -24,6 +24,12 @@ const names: Record<DocumentKind, { rail: string; title: string; noun: string }>
 };
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** Opens, scrolls to, and focuses one document field (a collapsed prompt section opens first). */
+const reveal = (field: HTMLElement) => {
+  field.closest('details')?.setAttribute('open', '');
+  field.scrollIntoView?.({ block: 'center' });
+  field.focus({ preventScroll: true });
+};
 
 type Props = { project: Project; api: WorkshopApi };
 
@@ -72,16 +78,19 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
 
   useEffect(() => {
-    if (!scrollTarget) return;
-    document.getElementById(sectionId(scrollTarget))?.scrollIntoView?.({ block: 'start' });
-    setScrollTarget(null);
-  }, [scrollTarget, kind]);
-  useEffect(() => {
     if (!focusShot) return;
     const row = document.getElementById(shotRowId(focusShot.ordinal));
     row?.scrollIntoView?.({ block: 'start' });
     row?.focus({ preventScroll: true });
   }, [focusShot?.id]); // once per shot, not again on each refresh
+  // after the shot focus above, so a jump to one field of a newly focused shot ends on that field
+  useEffect(() => {
+    if (!scrollTarget) return;
+    const el = document.getElementById(scrollTarget);
+    if (el?.matches('textarea, input')) reveal(el);
+    else el?.scrollIntoView?.({ block: 'start' });
+    setScrollTarget(null);
+  }, [scrollTarget, kind, focusShot?.id]);
 
   const docsOf = (k: DocumentKind) => data.documents.filter((d) => d.kind === k).sort((a, b) => b.version - a.version);
   const latestDoc = latest(data.documents, kind);
@@ -109,7 +118,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     setConfirmRegen(false);
     setAttempted(false);
     setTouched(new Set());
-    if (section) setScrollTarget(section);
+    if (section) setScrollTarget(sectionId(section));
   };
   const resetEdits = (k: DocumentKind, id: string | undefined) => {
     setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)));
@@ -121,11 +130,25 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     if (!issueCount) return true;
     flushSync(() => setAttempted(true)); // a collapsed shot with an issue opens before its field is focused
     const first = document.getElementById(fieldId(Object.keys(allIssues)[0]));
-    first?.closest('details')?.setAttribute('open', '');
-    first?.scrollIntoView?.({ block: 'center' });
-    first?.focus({ preventScroll: true });
+    if (first) reveal(first);
     return false;
   };
+  /** A checkpoint line opens its document at the field; a shot hidden by the one-shot view becomes the focused shot. */
+  const jump = ({ kind: k, path }: Jump) => {
+    if (k !== kind) select(k);
+    const ordinal = k === kind && focusShot && !showAll ? (content as ContentOf<'shot_list'>).shots[Number(path.split('.')[1])]?.ordinal : undefined;
+    if (ordinal !== undefined && ordinal !== focusShot?.ordinal) {
+      const shot = data.shots.find((s) => s.ordinal === ordinal);
+      if (shot) replaceUrl(`${stagePath(project.id, 'story')}?shot=${encodeURIComponent(shot.id)}`);
+      else setShowAll(true);
+    }
+    setScrollTarget(fieldId(path));
+  };
+  // the checkpoint reads the current drafts on every render, so an edit, save, or regeneration shows at once
+  const now = (k: DocumentKind) => (k === kind ? content : ((d) => d && (drafts[d.id] ?? d.content))(latest(data.documents, k)));
+  const checkpoint = doc && content && kind !== 'bible' ? firstSeconds(kind, {
+    bible: now('bible') as ContentOf<'bible'> | undefined, script: now('script') as ContentOf<'script'> | undefined, shotList: now('shot_list') as ContentOf<'shot_list'> | undefined,
+  }) : null;
   /** Every document write goes through `mutation`, one at a time; a failed write keeps the draft and says nothing changed. */
   const write = <T,>(tag: Omit<Busy, 'startedAt'>, writing: Mutation<T>, startedAt = Date.now()) => {
     setFailure(null);
@@ -333,6 +356,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite from v{upstream.version}</Button>
           </div>
         )}
+
+        {checkpoint && <FirstSeconds lines={checkpoint} onJump={jump} />}
 
         {kind === 'shot_list' && focusShot && doc && (
           // sticky under the top bar, so the way back stays in reach while the shot is edited further down

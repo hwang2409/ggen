@@ -73,3 +73,86 @@ export function clean<K extends DocumentKind>(kind: K, content: ContentOf<K>): C
   bible.continuityNotes = keep(bible.continuityNotes);
   return bible as ContentOf<K>;
 }
+
+/** The field a checkpoint line comes from: its document and validation path (also its DOM id). */
+export type Jump = { kind: DocumentKind; path: string };
+/**
+ * One line of the first-3-seconds checkpoint: the evidence from the documents, or, when it is missing, an advisory
+ * `warning` that says what is missing. A warning never blocks save or approve.
+ */
+export type CheckLine = { label: 'Opening' | 'Line' | 'Conflict' | 'Promise' | 'Second 3'; text: string; warning?: true; jump?: Jump };
+
+/** The 3-second window a vertical episode has to hold a scrolling viewer. */
+export const hookSeconds = 3;
+
+const two = (n: number) => String(n).padStart(2, '0');
+const has = (value: string | undefined): value is string => Boolean(value?.trim());
+
+/** Which shot plays during second 3 (from 2 s up to 3 s), from the durations in timeline order. */
+function secondThree(list: ShotListInput | undefined): CheckLine {
+  const label = 'Second 3';
+  if (!list) return { label, text: 'Timing shows once the shot list is written.' };
+  let start = 0;
+  for (const [i, shot] of list.shots.entries()) {
+    const jump: Jump = { kind: 'shot_list', path: `shots.${i}.durationSeconds` };
+    if (!(shot.durationSeconds > 0)) return { label, text: `Shot ${two(shot.ordinal)} has no duration.`, warning: true, jump };
+    const end = start + shot.durationSeconds;
+    if (end >= hookSeconds) {
+      const span = `Shot ${two(shot.ordinal)} · ${start}–${end} s`;
+      if (i === 0 && end > hookSeconds) return { label, text: `${span}. The first cut comes after second 3.`, warning: true, jump };
+      return { label, text: end === hookSeconds ? `${span}, cuts on second 3` : span, jump };
+    }
+    start = end;
+  }
+  return { label, text: `The shots end at ${start} s.`, warning: true };
+}
+
+/**
+ * The first-3-seconds checkpoint of the episode (`script`) or shot-list view, derived from the current documents:
+ * opening visual, its line or caption, the hook's conflict, the bible's promise, and the shot that spans second 3.
+ * The script's beat 1 realizes the hook (the writer's prompt says so); the shot list adds timing.
+ */
+export function firstSeconds(view: 'script' | 'shot_list', docs: { bible?: BibleInput; script?: ScriptInput; shotList?: ShotListInput }): CheckLine[] {
+  const { bible, script, shotList } = docs;
+  const lines: CheckLine[] = [];
+  if (view === 'script' && script) {
+    const beat = script.beats[0];
+    lines.push(has(beat?.visual)
+      ? { label: 'Opening', text: beat.visual, jump: { kind: 'script', path: 'beats.0.visual' } }
+      : { label: 'Opening', text: 'Beat 01 has no action.', warning: true, jump: { kind: 'script', path: 'beats.0.visual' } });
+    // a line emptied in the editor keeps its speaker ("Julian:"), which says nothing
+    const dialogue = beat?.dialogue === undefined || /^[^:]{1,40}:\s*$/.test(beat.dialogue) ? undefined : splitDialogue(beat.dialogue);
+    if (dialogue && has(dialogue.line)) lines.push({ label: 'Line', text: dialogue.speaker ? `${dialogue.speaker}: ${dialogue.line}` : dialogue.line, jump: { kind: 'script', path: 'beats.0.dialogue' } });
+    else if (has(beat?.caption)) lines.push({ label: 'Line', text: `caption · ${beat.caption}`, jump: { kind: 'script', path: 'beats.0.caption' } });
+    else {
+      // the beat's own line or caption field when it has one, else its action
+      const path = beat?.dialogue !== undefined ? 'beats.0.dialogue' : beat?.caption !== undefined ? 'beats.0.caption' : 'beats.0.visual';
+      lines.push({ label: 'Line', text: 'No line or caption. With the sound off, the picture is all.', warning: true, jump: { kind: 'script', path } });
+    }
+  }
+  if (view === 'shot_list' && shotList) {
+    const first = shotList.shots[0];
+    lines.push(has(first?.action)
+      ? { label: 'Opening', text: first.action, jump: { kind: 'shot_list', path: 'shots.0.action' } }
+      : { label: 'Opening', text: 'Shot 01 has no action.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.action' } });
+    // every shot that starts before second 3 is on screen in the hook window
+    let start = 0;
+    const opening = shotList.shots.filter((shot) => { const before = start < hookSeconds; start += Number(shot.durationSeconds) || 0; return before; });
+    const at = opening.findIndex((shot) => has(shot.subtitle ?? shot.dialogue));
+    const spoken = opening[at];
+    lines.push(spoken
+      ? { label: 'Line', text: `${two(spoken.ordinal)} · ${spoken.subtitle ?? spoken.dialogue}`, jump: { kind: 'shot_list', path: `shots.${at}.subtitle` } }
+      : { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } });
+  }
+  lines.push(!script
+    ? { label: 'Conflict', text: 'No episode script yet.', warning: true }
+    : has(script.hook.text)
+      ? { label: 'Conflict', text: script.hook.text, jump: { kind: 'script', path: 'hook.text' } }
+      : { label: 'Conflict', text: 'The hook is empty.', warning: true, jump: { kind: 'script', path: 'hook.text' } });
+  const promises = bible?.promises.filter(has) ?? [];
+  lines.push(promises.length
+    ? { label: 'Promise', text: promises.length > 1 ? `${promises[0]} · +${promises.length - 1} more` : promises[0], jump: { kind: 'bible', path: 'promises' } }
+    : { label: 'Promise', text: 'The bible names no promise.', warning: true, ...(bible && { jump: { kind: 'bible', path: 'promises' } }) });
+  lines.push(secondThree(shotList));
+  return lines;
+}

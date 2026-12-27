@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import type { BibleInput, ScriptInput, ShotListInput } from '../../src/shared';
+import * as rules from '../../src/client/screens/workshop/validate';
+
+// `?.` and `?? []` so the old base, without the checkpoint, still reaches the assertions below
+const derive: typeof rules.firstSeconds = (view, docs) => rules.firstSeconds?.(view, docs) ?? [];
+const line = (lines: rules.CheckLine[], label: rules.CheckLine['label']) => lines.find((l) => l.label === label);
+
+const script: ScriptInput = {
+  title: 'The Signature', targetSeconds: 44,
+  hook: { text: 'A man names the terms: ninety days, then she disappears.', tag: 'hook' },
+  beats: [{ visual: 'Julian slides a contract across the marble.', dialogue: 'Julian: Sign, and the debt is gone.' }, { visual: 'She signs.' }],
+  cliffhanger: { text: 'He saw everything.', tag: 'cliffhanger' },
+};
+const bible = { promises: ['The father’s debt', 'The ledger'] } as BibleInput;
+const shot = (ordinal: number, durationSeconds: number, subtitle?: string): ShotListInput['shots'][number] => ({
+  ordinal, durationSeconds, subtitle, castSlugs: [], locationSlug: 'kitchen', framing: 'CU', action: `Action ${ordinal}`, continuityNotes: '', imagePrompt: 'p', motionPrompt: 'm',
+});
+const list = (...durations: number[]): ShotListInput => ({ shots: durations.map((d, i) => shot(i + 1, d)) });
+
+describe('first 3 seconds checkpoint', () => {
+  it.each<{ name: string; view: 'script' | 'shot_list'; docs: Parameters<typeof rules.firstSeconds>[1]; label: rules.CheckLine['label']; expected: rules.CheckLine }>([
+    {
+      name: 'empty script: the opening is a warning at beat 01', view: 'script',
+      docs: { bible, script: { ...script, hook: { text: ' ', tag: 'hook' }, beats: [{ visual: '' }] } }, label: 'Opening',
+      expected: { label: 'Opening', text: 'Beat 01 has no action.', warning: true, jump: { kind: 'script', path: 'beats.0.visual' } },
+    },
+    {
+      name: 'empty script: no line or caption', view: 'script', docs: { script: { ...script, beats: [{ visual: 'x' }] } }, label: 'Line',
+      expected: { label: 'Line', text: 'No line or caption. With the sound off, the picture is all.', warning: true, jump: { kind: 'script', path: 'beats.0.visual' } },
+    },
+    {
+      name: 'a line emptied in the editor, its speaker left', view: 'script', docs: { script: { ...script, beats: [{ visual: 'x', dialogue: 'Julian:' }] } }, label: 'Line',
+      expected: { label: 'Line', text: 'No line or caption. With the sound off, the picture is all.', warning: true, jump: { kind: 'script', path: 'beats.0.dialogue' } },
+    },
+    {
+      name: 'hook missing', view: 'script', docs: { bible, script: { ...script, hook: { text: '', tag: 'hook' } } }, label: 'Conflict',
+      expected: { label: 'Conflict', text: 'The hook is empty.', warning: true, jump: { kind: 'script', path: 'hook.text' } },
+    },
+    {
+      name: 'hook written, read from the episode in the shot-list view', view: 'shot_list', docs: { script, shotList: list(2, 3, 4, 4, 4, 4) }, label: 'Conflict',
+      expected: { label: 'Conflict', text: script.hook.text, jump: { kind: 'script', path: 'hook.text' } },
+    },
+    {
+      name: 'opening line split into speaker and line', view: 'script', docs: { script }, label: 'Line',
+      expected: { label: 'Line', text: 'Julian: Sign, and the debt is gone.', jump: { kind: 'script', path: 'beats.0.dialogue' } },
+    },
+    {
+      name: 'first shot longer than 3 s', view: 'shot_list', docs: { script, shotList: list(5, 3, 3, 3, 3, 3) }, label: 'Second 3',
+      expected: { label: 'Second 3', text: 'Shot 01 · 0–5 s. The first cut comes after second 3.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.durationSeconds' } },
+    },
+    {
+      name: 'second 3 on a shot boundary', view: 'shot_list', docs: { script, shotList: list(3, 4, 4, 4, 4, 4) }, label: 'Second 3',
+      expected: { label: 'Second 3', text: 'Shot 01 · 0–3 s, cuts on second 3', jump: { kind: 'shot_list', path: 'shots.0.durationSeconds' } },
+    },
+    {
+      name: 'second 3 inside the second shot, from the episode view', view: 'script', docs: { script, shotList: list(2, 4, 4, 4, 4, 4) }, label: 'Second 3',
+      expected: { label: 'Second 3', text: 'Shot 02 · 2–6 s', jump: { kind: 'shot_list', path: 'shots.1.durationSeconds' } },
+    },
+    {
+      name: 'durations missing in an edited draft', view: 'shot_list', docs: { script, shotList: list(2, Number.NaN, 4, 4, 4, 4) }, label: 'Second 3',
+      expected: { label: 'Second 3', text: 'Shot 02 has no duration.', warning: true, jump: { kind: 'shot_list', path: 'shots.1.durationSeconds' } },
+    },
+    {
+      name: 'no shot list yet: a note, nothing to jump to', view: 'script', docs: { script }, label: 'Second 3',
+      expected: { label: 'Second 3', text: 'Timing shows once the shot list is written.' },
+    },
+    {
+      name: 'the first subtitle that plays before second 3', view: 'shot_list',
+      docs: { script, shotList: { shots: [shot(1, 2), shot(2, 4, 'Ninety days.'), shot(3, 4, 'Later.'), shot(4, 4), shot(5, 4), shot(6, 4)] } }, label: 'Line',
+      expected: { label: 'Line', text: '02 · Ninety days.', jump: { kind: 'shot_list', path: 'shots.1.subtitle' } },
+    },
+    {
+      name: 'no subtitle before second 3, though a later shot has one', view: 'shot_list',
+      docs: { script, shotList: { shots: [shot(1, 4), shot(2, 4, 'Too late.'), shot(3, 4), shot(4, 4), shot(5, 4), shot(6, 4)] } }, label: 'Line',
+      expected: { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } },
+    },
+    {
+      name: 'bible promises: the first, and how many more', view: 'script', docs: { bible, script }, label: 'Promise',
+      expected: { label: 'Promise', text: 'The father’s debt · +1 more', jump: { kind: 'bible', path: 'promises' } },
+    },
+  ])('$name', ({ view, docs, label, expected }) => {
+    expect(line(derive(view, docs), label)).toEqual(expected);
+  });
+
+  it('is never a score: every line is evidence or a plain warning, in a fixed order', () => {
+    const lines = derive('shot_list', { bible, script, shotList: list(4, 4, 4, 4, 4, 4) });
+    expect(lines.map((l) => l.label)).toEqual(['Opening', 'Line', 'Conflict', 'Promise', 'Second 3']);
+    expect(lines.map((l) => l.text).join(' ')).not.toMatch(/\d+\s*(%|\/\s*10|points?)/);
+  });
+});
