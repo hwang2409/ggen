@@ -117,9 +117,9 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await waitForIdle(page);
 
   await page.getByRole('link', { name: /episode review|review/i }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Subway Violinist');
   const video = page.locator('video');
   await expect(video).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Subway Violinist');
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThan(0);
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).duration)).toBeGreaterThan(0);
   const download = page.getByRole('link', { name: /mp4/i });
