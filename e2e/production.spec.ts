@@ -125,6 +125,15 @@ test('episode review', async ({ page }) => {
 
 test('the handoff package follows the single downloads', async ({ page }) => { await checkHandoff(page, { below: false }); });
 
+// the popover sits over the provenance table; its surface must hide it completely
+test('spend popover, this project, over the review', async ({ page }) => {
+  await open(page, review, 'episode');
+  await page.getByRole('button', { name: /^Spend / }).click();
+  await page.locator('label', { hasText: 'This project' }).click();
+  await expect(page.getByRole('dialog', { name: 'Spend on this project' })).toContainText('up to $2.50');
+  await expect(page).toHaveScreenshot('spend-popover-project.png');
+});
+
 test('the shot strip seeks the player from the keyboard and opens the shot under the playhead', async ({ page }) => {
   await open(page, review, 'episode');
   const segment = page.getByRole('button', { name: /^Shot 07, 0:26.0 to 0:31.0/ });

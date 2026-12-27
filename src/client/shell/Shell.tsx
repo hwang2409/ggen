@@ -39,7 +39,7 @@ export function Shell({ spend, project, children }: Props) {
         )}
         <div className="right">
           {project && <ModeBadge mode={project.project.providerMode} />}
-          {spend ? <SpendMeter spend={spend} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
+          {spend ? <SpendMeter spend={spend} project={project?.project} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
         </div>
       </header>
       {children}
