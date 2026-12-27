@@ -1,9 +1,15 @@
 import type { BibleInput, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
 
 export type GenerationRequest =
-  | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number } }
-  | { kind: 'script'; input: { bible: BibleInput } }
-  | { kind: 'shotList'; input: { bible: BibleInput; script: ScriptInput } }
+  | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } }
+  | {
+      kind: 'script';
+      input: { bible: BibleInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } };
+    }
+  | {
+      kind: 'shotList';
+      input: { bible: BibleInput; script: ScriptInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } };
+    }
   | {
       kind: 'characterReference';
       input: { character: BibleInput['characters'][number]; visualRules: BibleInput['visualRules']; seed?: number };
