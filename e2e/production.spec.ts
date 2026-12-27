@@ -104,9 +104,9 @@ test('the shot strip seeks the player from the keyboard and opens the shot under
   await expect(player.getByText('0:26.0')).toBeVisible();
   await expect(segment).toHaveAttribute('aria-current', 'true');
   await expect(page).toHaveURL(review);
-  // a pointer lands where it clicked: the middle of shot 02 (4 s to 9 s) is 6.5 s
+  // a pointer click seeks to the shot's exact start, same as a key press: shot 02 starts at 4 s
   await page.getByRole('button', { name: /^Shot 02,/ }).click();
-  await expect(player.getByText('0:06.5')).toBeVisible();
+  await expect(player.getByText('0:04.0')).toBeVisible();
   await page.getByRole('link', { name: 'Open shot 02 in production' }).click();
   await expect(page.getByRole('heading', { name: 'Shot 02' })).toBeVisible();
 });

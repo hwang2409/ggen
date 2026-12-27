@@ -387,7 +387,7 @@ describe('episode review', () => {
     await open(review, 'episode');
     const video = await screen.findByLabelText('Ninety Days a Wife, episode 1') as HTMLVideoElement;
     const segment = screen.getByRole('button', { name: /^Shot 07, 0:26.0 to 0:31.0/ });
-    fireEvent.click(segment); // a key press: detail 0 seeks to the shot's start
+    fireEvent.click(segment, { detail: 1, clientX: 9999 }); // a pointer click seeks to the shot's exact start, wherever it lands
     // a click on the timeline moves the playhead; it does not leave the review
     expect(window.location.pathname).toBe(review);
     expect(video.currentTime).toBe(26);

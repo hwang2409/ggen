@@ -229,12 +229,7 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
             {cut.map((v, i) => (
               <button key={v.shot.id} type="button" className="segment" style={{ flexGrow: v.shot.durationSeconds, backgroundImage: v.keyframe ? `url("${assetUrl(v.keyframe)}")` : undefined }}
                 aria-current={i === current || undefined}
-                onClick={(event) => {
-                  // a pointer seeks to where it landed inside the shot; a key press (detail 0) seeks to the shot's start
-                  const box = event.currentTarget.getBoundingClientRect();
-                  const into = event.detail && box.width ? (event.clientX - box.left) / box.width : 0;
-                  seek(starts[i] + Math.min(Math.max(into, 0) * v.shot.durationSeconds, v.shot.durationSeconds - 0.1));
-                }}
+                onClick={() => seek(starts[i])}
                 aria-label={`Shot ${pad2(v.shot.ordinal)}, ${timecode(starts[i])} to ${timecode(starts[i] + v.shot.durationSeconds)}. Seek to this shot`}>
                 <span className="mk">{pad2(v.shot.ordinal)}</span>
               </button>
