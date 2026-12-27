@@ -29,6 +29,12 @@ const inspector = () => screen.getByRole('complementary');
 const later = (ms: number) => act(() => { vi.setSystemTime(Date.now() + ms); });
 // the next poll (1.5 s) reads the jobs again
 const poll = { timeout: 4000 };
+// the confirm's start button stays disabled until the estimate answers; a click before that starts nothing
+const startFrom = async (confirm: HTMLElement, name: string) => {
+  const button = await within(confirm).findByRole('button', { name, hidden: true });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+};
 const writes = (api: FakeApi, pattern: RegExp) => api.requests.filter((r) => pattern.test(r));
 
 describe('production board', () => {
@@ -37,7 +43,7 @@ describe('production board', () => {
     // shots 06–08 have an approved keyframe and no clip
     fireEvent.click(await screen.findByRole('button', { name: /Generate 3 missing clips/ }));
     const confirm = document.getElementById(screen.getByRole('button', { name: /Generate 3 missing clips/ }).getAttribute('popovertarget')!)!;
-    fireEvent.click(await within(confirm).findByRole('button', { name: 'Start 3 mock clips', hidden: true }));
+    await startFrom(confirm, 'Start 3 mock clips');
     const job = await screen.findByRole('region', { name: 'Running job' });
     expect(job).toHaveTextContent('Generate 3 clips');
     expect(within(job).getByText('items').nextSibling).toHaveTextContent('0 of 3');
@@ -61,7 +67,7 @@ describe('production board', () => {
     await open(`${board}?generate=fail`);
     fireEvent.click(await screen.findByRole('button', { name: /Generate 3 missing clips/ }));
     const confirm = document.getElementById(screen.getByRole('button', { name: /Generate 3 missing clips/ }).getAttribute('popovertarget')!)!;
-    fireEvent.click(await within(confirm).findByRole('button', { name: 'Start 3 mock clips', hidden: true }));
+    await startFrom(confirm, 'Start 3 mock clips');
     await screen.findByRole('region', { name: 'Running job' });
     later(10_000);
     const banner = await screen.findByText(/2 of 3 clips finished/, {}, poll);
@@ -106,7 +112,7 @@ describe('production board', () => {
     expect(confirm).toHaveTextContent('1 call');
     await waitFor(() => expect(confirm).toHaveTextContent('105.0 s$0.00'));
     expect(confirm).toHaveTextContent('Mock work costs nothing and makes no network calls.');
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Start 1 mock keyframe', hidden: true }));
+    await startFrom(confirm, 'Start 1 mock keyframe');
     expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Redo 1 keyframe');
   });
 
