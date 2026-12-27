@@ -60,6 +60,7 @@ export type Production = {
   shots: BoardShot[];
   assets: Asset[];
   jobs: Job[];
+  /** Present whenever there are shots: `load` refuses shots without a readable bible. */
   bible: BibleInput | null;
   spend: SpendSummary;
   entries: SpendEntry[];
@@ -197,7 +198,8 @@ export function createProductionApi(projectId: string, standIn: ProductionStandI
         call('/spend', shaped<ServerSpend>('/spend', (b) => typeof b.settledUsdMicros === 'number' && Array.isArray(b.lineItems))),
       ]);
       const shotList = (newest(documents, 'shot_list') ?? null) as ShotListDocument | null;
-      const bibleDocument = newest(documents, 'bible');
+      // the approved bible is what the shots were built from; a newer draft does not change the board
+      const bibleDocument = newest(documents.filter((d) => d.status === 'approved'), 'bible') ?? newest(documents, 'bible');
       const bible = bibleDocument ? Bible.safeParse(bibleDocument.content).data ?? null : null;
       shots = rawShots.map((shot) => {
         const content = shotContent.safeParse(shot.content);
@@ -208,6 +210,7 @@ export function createProductionApi(projectId: string, standIn: ProductionStandI
       const entries = spend.lineItems.filter((l) => l.state === 'settled' && l.jobId && jobIds.has(l.jobId)).map((l) => ({
         id: l.id, jobId: l.jobId, state: l.state, model: l.model ?? '', operation: l.operation, usdMicros: l.actualUsdMicros ?? l.estimatedUsdMicros,
       }));
+      if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       const local = standIn.overlay(shots, assets);
       shots = local.shots;
       return {

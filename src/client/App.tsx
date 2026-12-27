@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { NewProjectInput, Project } from '../shared';
-import { createFixtureStudio, fixtureVariantFromUrl, type SpendSummary } from './data/fixtures';
+import type { Project } from '../shared';
+import { createProject, listProjects } from './data/api';
+import type { NewProjectInput, SpendSummary } from './data/fixtures';
 import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
 import { createProductionStandIn, standInOptionsFromUrl } from './data/productionStandIn';
 import { Link, navigate, stagePath, useRoute } from './route';
@@ -11,16 +12,19 @@ import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
 
 export default function App() {
-  // slices 6/7 swap this fixture studio for API hooks with the same shape
-  const [studio] = useState(() => createFixtureStudio(fixtureVariantFromUrl()));
-  // the meter reads the server ledger once here; the board and review replace it with every poll
+  // the meter reads the server ledger; the board and review replace it with every poll
   const [spend, setSpend] = useState<SpendSummary | null>(null);
+  const [spendError, setSpendError] = useState(false);
+  const reloadSpend = useCallback(() => {
+    setSpendError(false);
+    loadSpend().then(setSpend, () => setSpendError(true));
+  }, []);
   const spendLoaded = useRef(false);
   useEffect(() => {
     if (spendLoaded.current) return;
     spendLoaded.current = true;
-    loadSpend().then(setSpend, () => undefined); // the meter stays in its loading state; the board names any server error
-  }, []);
+    reloadSpend();
+  }, [reloadSpend]);
   // one API (and its in-memory stand-in work) per project for the life of the page
   const [productions] = useState(() => new Map<string, ProductionApi>());
   const productionFor = (project: Project) => productions.get(project.id)
@@ -30,11 +34,11 @@ export default function App() {
 
   const reload = useCallback(() => {
     setLoad({ status: 'loading' });
-    studio.listProjects().then(
+    listProjects().then(
       (projects) => setLoad({ status: 'ready', projects }),
       (error: unknown) => setLoad({ status: 'error', message: error instanceof Error ? error.message : String(error) }),
     );
-  }, [studio]);
+  }, []);
   // load once per mount; StrictMode's second effect run would otherwise send a second request that hides the first one's error
   const loaded = useRef(false);
   useEffect(() => {
@@ -44,8 +48,8 @@ export default function App() {
   }, [reload]);
 
   const create = async (input: NewProjectInput) => {
-    const project = await studio.createProject(input);
-    setLoad({ status: 'ready', projects: await studio.listProjects() });
+    const project = await createProject(input);
+    setLoad({ status: 'ready', projects: await listProjects() });
     navigate(stagePath(project.id, 'story'));
   };
 
@@ -53,7 +57,7 @@ export default function App() {
     return (
       <Shell spend={spend}>
         <StartScreen load={load} onRetry={reload} onCreate={create}
-          spendLine={{ spentUsdMicros: (spend ?? studio.spend).settledUsdMicros + (spend ?? studio.spend).reservedUsdMicros, plannedCapUsdMicros: (spend ?? studio.spend).plannedCapUsdMicros, hardCapUsdMicros: (spend ?? studio.spend).hardCapUsdMicros }} />
+          spendLine={spend && { spentUsdMicros: spend.settledUsdMicros + spend.reservedUsdMicros, plannedCapUsdMicros: spend.plannedCapUsdMicros, hardCapUsdMicros: spend.hardCapUsdMicros }} />
       </Shell>
     );
   }
@@ -61,7 +65,8 @@ export default function App() {
   if (route.screen !== 'not-found' && project) {
     const screen = route.screen === 'board' ? <BoardScreen project={project} api={productionFor(project)} onSpend={setSpend} />
       : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
-      : <StageScreen project={project} stage={route.screen} />;
+      : spend ? <StageScreen project={project} stage={route.screen} spend={spend} />
+      : <SpendPending failed={spendError} onRetry={reloadSpend} />;
     return <Shell spend={spend} project={{ project, stage: route.screen }}>{screen}</Shell>;
   }
   return (
@@ -76,5 +81,19 @@ export default function App() {
         )}
       </main>
     </Shell>
+  );
+}
+
+/** Story and cast price their actions against the ledger, so they wait for it. */
+function SpendPending({ failed, onRetry }: { failed: boolean; onRetry: () => void }) {
+  return (
+    <main className="flex-1 px-16 py-16 flex flex-col gap-4 items-start">
+      {failed ? (
+        <>
+          <p role="alert" className="text-fg-2">The spend ledger did not load, so nothing can be priced yet.</p>
+          <button type="button" className="btn secondary" onClick={onRetry}>Try again</button>
+        </>
+      ) : <p role="status" className="text-fg-3">Loading…</p>}
+    </main>
   );
 }

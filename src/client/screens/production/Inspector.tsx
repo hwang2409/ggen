@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { assetUrl, estimateUsdMicros, type Estimate, type ShotEdit } from '../../data/production';
+import { assetUrl, type Estimate, type ShotEdit } from '../../data/production';
 import { Button } from '../../ui/Button';
 import { Field } from '../../ui/Field';
 import { AlertIcon, CrossIcon, LockIcon, RefreshIcon } from '../../ui/icons';
@@ -43,8 +43,9 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, on
 
   const location = locationLabel(bible, shot.content.locationSlug);
   const cast = castChips(bible);
-  const clipEstimate = estimateUsdMicros('clips', shot, provider);
-  const keyframeEstimate = estimateUsdMicros('keyframes', shot, provider);
+  // shortcut: generation is the $0 stand-in; the estimate route prices these when slice 3b lands
+  const clipEstimate = 0;
+  const keyframeEstimate = 0;
   // the server's blockedReason is the lock; the local check covers the moment before the estimate answers
   const nextType = keyframe ? 'clips' : 'keyframes';
   const [blocked, setBlocked] = useState<{ shotId: string; reason: string | null } | null>(null);

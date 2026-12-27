@@ -1,6 +1,6 @@
 import type { ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { assetUrl, estimateUsdMicros } from '../../data/production';
+import { assetUrl } from '../../data/production';
 import { LockIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
@@ -76,9 +76,9 @@ type CardStatus = { left: { tone: Parameters<typeof StatusMarker>[0]['tone']; te
 
 /** Footer: where the shot stands (left) and the next step with its exact price, retry count, or reservation (right). */
 export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendSummary, now: number): CardStatus {
-  const { shot, active, failure, clip, clips, keyframe } = view;
+  const { active, failure, clip, clips, keyframe } = view;
   if (active) {
-    const reserved = { text: `${usd(active.item.reservedUsdMicros)} reserved` };
+    const reserved = { text: active.item.reservedUsdMicros > 0 ? `${usd(active.item.reservedUsdMicros)} reserved` : '$0' };
     const what = active.job.type === 'clips' ? 'clip' : 'keyframe';
     if (active.item.status === 'queued') return { left: { tone: 'queued', text: `queued ${active.position} of ${active.job.progressTotal}` }, right: reserved };
     if (active.item.status === 'downloading') return { left: { tone: 'downloading', text: 'downloading' }, right: reserved };
@@ -92,16 +92,16 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
       right: { text: error?.mayHaveBeenCharged ? `${usd(error.heldUsdMicros)} held` : `attempt ${failure.job.attempt} · $0.00` },
     };
   }
-  const next = (verb: string, type: 'keyframes' | 'clips') => {
-    const estimate = estimateUsdMicros(type, shot, provider);
+  const next = (verb: string) => {
+    const estimate = 0; // shortcut: the $0 stand-in; the estimate route prices it when slice 3b lands
     return paidLock(spend, provider, estimate) ? { text: 'paid stop', lock: true } : { text: `${verb} · ${provider === 'mock' ? '$0' : usd(estimate)}` };
   };
-  if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo', 'keyframes') };
+  if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };
   if (clip) {
     const retries = clips.length - 1;
     return { left: { tone: 'complete', text: `clip v${clip.version}` }, right: retries > 0 ? { text: `${retries} ${retries === 1 ? 'retry' : 'retries'}` } : null };
   }
-  if (!keyframe) return { left: { tone: 'draft', text: 'no keyframe' }, right: next('draw', 'keyframes') };
+  if (!keyframe) return { left: { tone: 'draft', text: 'no keyframe' }, right: next('draw') };
   if (!view.keyframeApproved) return { left: { tone: 'draft', text: `keyframe v${keyframe.version}` }, right: { text: 'needs review' } };
-  return { left: { tone: 'approved', text: 'keyframe' }, right: next('animate', 'clips') };
+  return { left: { tone: 'approved', text: 'keyframe' }, right: next('animate') };
 }

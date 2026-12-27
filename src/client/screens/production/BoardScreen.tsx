@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import type { Asset, Project, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { estimateUsdMicros, isActive, type Estimate, type GenerateRequest, type Production, type ProductionApi, type ShotEdit } from '../../data/production';
+import { isActive, type Estimate, type GenerateRequest, type Production, type ProductionApi, type ShotEdit } from '../../data/production';
 import { Link, stagePath } from '../../route';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
@@ -10,6 +10,7 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, spendLevel, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
+import { generationProvider } from '../../data/productionStandIn';
 import { batchPlans, castChips, estimateLabel, modelLabel, pad2, paidLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
 import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
@@ -130,7 +131,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const overlaid = useSyncExternalStore(subscribeOverlay, isOverlaid);
   const { busy, failure } = writes;
   const start = writes.generate;
-  const provider = project.providerMode;
+  const provider = generationProvider(project);
   const views = shotViews(data);
   const running = data.jobs.filter(isActive);
   const now = useNow(running.length > 0);
@@ -160,7 +161,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           <EmptyState title="No shots yet">
             <p className="text-fg-2 max-w-[520px] -mt-4">
               An approved shot list creates one card per shot here.
-              {list && ` Your shot list is drafted (${list.content.shots.length} shots, ${seconds(list.content.shots.reduce((sum, s) => sum + s.durationSeconds, 0))}) but not approved yet.`}
+              {list && ` Your shot list is ${list.status === 'draft' ? 'drafted' : list.status} (${list.content.shots.length} shots, ${seconds(list.content.shots.reduce((sum, s) => sum + s.durationSeconds, 0))}) but not approved yet.`}
             </p>
             <div className="flex items-center gap-4">
               <Link href={stagePath(project.id, 'story')} className="btn primary no-underline">Review shot list<ArrowRightIcon /></Link>
@@ -180,7 +181,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const failed = views.filter((v) => v.failure);
   const partial = failed.length > 0 ? failed[0].failure!.job : null;
   const partialBatch = partial && partial.items.length > 1 ? partial : null;
-  const retryUsd = failed.reduce((sum, v) => sum + estimateUsdMicros(v.failure!.job.type === 'clips' ? 'clips' : 'keyframes', v.shot, provider), 0);
+  const retryUsd = 0; // shortcut: stand-in retries are $0; the estimate route prices them when slice 3b lands
   const retryLock = paidLock(data.spend, provider, retryUsd);
   const stopped = level === 'stop' && provider === 'fal';
   const noClip = views.filter((v) => !v.clip);
@@ -284,7 +285,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           <ol className="shot-grid" aria-label="Shots in timeline order">
             {views.map((view) => (
               <li key={view.shot.id}>
-                <ShotCard view={view} total={views.length} cast={castChips(data.bible)} provider={provider} spend={data.spend} now={now} selected={view.shot.id === selected} onOpen={() => onSelect(view.shot.id)} />
+                <ShotCard view={view} total={views.length} cast={castChips(data.bible!)} provider={provider} spend={data.spend} now={now} selected={view.shot.id === selected} onOpen={() => onSelect(view.shot.id)} />
               </li>
             ))}
           </ol>
@@ -294,7 +295,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       {open && (
         <>
           <button type="button" className="scrim" data-backdrop aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
-          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible} busy={busy} onClose={onClose} actions={actions(open)} />
+          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} busy={busy} onClose={onClose} actions={actions(open)} />
         </>
       )}
     </div>

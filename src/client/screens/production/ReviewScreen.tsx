@@ -124,10 +124,15 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
 
   const clipsBy = (provider: string) => cut.filter((v) => v.clip?.provider === provider).length;
   const entriesFor = (ops: string[]) => data.entries.filter((e) => e.state === 'settled' && ops.includes(e.operation));
+  // the model column names what actually made each row; '—' when nothing did yet
+  const models = (names: (string | null)[]) => [...new Set(names.map(modelLabel))].join(', ') || '—';
+  const keyframes = views.flatMap((v) => v.keyframes);
+  const references = data.assets.filter((a) => a.kind === 'character_ref');
+  const writing = entriesFor(['bible', 'script', 'shot_list']);
   const extras = [
-    { label: `${views.reduce((n, v) => n + v.keyframes.length, 0)} keyframes`, model: 'flux-3 klein', usdMicros: views.reduce((n, v) => n + v.keyframes.reduce((s, a) => s + a.costUsdMicros, 0), 0) },
-    { label: `${entriesFor(['character_ref']).length} references`, model: 'flux-3 klein', usdMicros: entriesFor(['character_ref']).reduce((s, e) => s + e.usdMicros, 0) },
-    { label: 'bible, script, shots', model: 'gpt-oss-20b', usdMicros: entriesFor(['bible', 'script', 'shot_list']).reduce((s, e) => s + e.usdMicros, 0) },
+    { label: `${keyframes.length} keyframes`, model: models(keyframes.map((a) => a.model)), usdMicros: keyframes.reduce((s, a) => s + a.costUsdMicros, 0) },
+    { label: `${references.length} references`, model: models(references.map((a) => a.model)), usdMicros: references.reduce((s, a) => s + a.costUsdMicros, 0) },
+    { label: 'bible, script, shots', model: models(writing.map((e) => e.model)), usdMicros: writing.reduce((s, e) => s + e.usdMicros, 0) },
   ];
   const clipCost = (v: ShotView) => v.clips.reduce((sum, a) => sum + a.costUsdMicros, 0);
   const episodeCost = views.reduce((sum, v) => sum + clipCost(v), 0) + extras.reduce((sum, e) => sum + e.usdMicros, 0);

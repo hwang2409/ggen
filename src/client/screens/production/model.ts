@@ -1,6 +1,6 @@
 import type { Asset, BibleInput, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { estimateUsdMicros, isActive, type BoardShot, type Job, type JobItem, type Production } from '../../data/production';
+import { isActive, type BoardShot, type Job, type JobItem, type Production } from '../../data/production';
 import { spendLevel, usd } from '../../ui/SpendMeter';
 
 /** One shot with everything the card and inspector read, newest versions first. */
@@ -64,7 +64,8 @@ export type BatchPlan = { type: 'keyframes' | 'clips'; shots: BoardShot[]; usdMi
 /** The bulk actions the board offers: stale keyframes to redo, and clips missing behind an approved keyframe. */
 export function batchPlans(views: ShotView[], provider: ProviderMode): { staleKeyframes: BatchPlan; missingClips: BatchPlan } {
   const idle = views.filter((v) => !v.active && !v.failure);
-  const plan = (type: BatchPlan['type'], shots: BoardShot[]): BatchPlan => ({ type, shots, usdMicros: shots.reduce((sum, s) => sum + estimateUsdMicros(type, s, provider), 0) });
+  const plan = (type: BatchPlan['type'], shots: BoardShot[]): BatchPlan => ({ type, shots, usdMicros: 0 });
+  void provider; // shortcut: every plan is the $0 stand-in until the estimate route (slice 3b) prices it
   return {
     staleKeyframes: plan('keyframes', idle.filter((v) => v.stale).map((v) => v.shot)),
     missingClips: plan('clips', idle.filter((v) => !v.stale && v.keyframeApproved && !v.clip).map((v) => v.shot)),

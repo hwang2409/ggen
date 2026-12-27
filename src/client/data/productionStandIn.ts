@@ -4,10 +4,13 @@
 // - `updateShot` (subtitle and prompt edits): a shot content route.
 // The stand-in never calls a provider or the spend ledger: every estimate is $0, the model reads "mock stand-in",
 // and nothing is reserved. Its keyframes and clips have no upload route, so they live in memory and vanish on reload.
-import type { Asset } from '../../shared';
-import type { BoardShot, Estimate, GenerateRequest, Job, JobItem, ShotEdit } from './production';
+import type { Asset, Project, ProviderMode } from '../../shared';
+import type { BoardShot, Estimate, GenerateRequest, Job, JobItem, JobType, ShotEdit } from './production';
 
 export const standInModel = 'mock stand-in';
+
+/** Generation runs through this $0 stand-in in every project mode, so the board prices and labels it as mock work. */
+export const generationProvider = (project: Project): ProviderMode => { void project; return 'mock'; };
 
 export type StandInOptions = {
   /** Time one item takes to generate; it then downloads for half as long. */
@@ -120,7 +123,7 @@ export function createProductionStandIn({ itemMs = 1_500, fail = false, now = ()
         failNext = false; // trying again succeeds, as a recovered provider would
         items[items.length - 1].error = { title: 'The stand-in rejected the clip', cause: 'A forced failure (?generate=fail) to show this state. Nothing was charged.', mayHaveBeenCharged: false, heldUsdMicros: 0, retryable: true };
       }
-      const type = request.kind === 'clip' ? 'clips' : 'keyframes';
+      const type: JobType = request.kind === 'clip' ? 'clips' : 'keyframes';
       const attempt = 1 + Math.max(0, ...jobs.filter((j) => j.type === type && j.items.some((i) => targets.some((s) => s.id === i.shotId))).map((j) => j.attempt));
       const job = { id: crypto.randomUUID(), type, provider: 'mock' as const, model: standInModel, status: 'running' as const, progressCurrent: 0, progressTotal: items.length,
         items, attempt, reservedUsdMicros: 0, createdAt: iso(at), finishedAt: null, error: null, startedAtMs: at };

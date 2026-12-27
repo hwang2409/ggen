@@ -1,4 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { ninetyDaysId } from '../tests/support/ninetyDays';
+import { shotId, type ProductionVariant, type SpendVariant } from '../tests/support/ninetyDaysProduction';
+import { mockApi } from './api';
 
 // Every control on the production screens must offer a 44 x 44 px hit area: its own box joined with an
 // absolutely positioned ::after, and no two hit areas may overlap, so a tap never lands on a neighbour.
@@ -52,24 +55,38 @@ const targets = (page: Page) => page.evaluate(() => {
   return { count: found.length, small, overlaps };
 });
 
-const screens = [
-  ['board', '/projects/ninety-days/board'],
-  ['board with inspector', '/projects/ninety-days/board?shot=shot-07'],
-  ['provider error', '/projects/ninety-days/board?production=provider-error&shot=shot-08'],
-  ['long job', '/projects/ninety-days/board?production=long-job'],
-  ['planned stop', '/projects/ninety-days/board?fixture=stop&production=partial&shot=shot-09'],
-  ['empty board', '/projects/ninety-days/board?production=empty'],
-  ['review', '/projects/ninety-days/review?production=episode'],
-] as const;
+const board = `/projects/${ninetyDaysId}/board`;
+const at = new Date('2026-12-28T09:00:00Z').getTime();
+// starts the $0 stand-in on shots 06-08; with `?generate=fail` its last clip fails once the clock moves on
+const startMissingClips = async (page: Page, finish = false) => {
+  await page.getByRole('button', { name: /Generate 3 missing clips/ }).click();
+  await page.getByRole('button', { name: 'Start 3 mock clips' }).click();
+  await expect(page.getByRole('region', { name: 'Running job' })).toBeVisible();
+  if (!finish) return;
+  await page.clock.setFixedTime(at + 60_000);
+  await expect(page.getByText(/2 of 3 clips finished/)).toBeVisible();
+  await page.getByRole('button', { name: /^Shot 08,/ }).click();
+};
+const screens: [string, string, ProductionVariant, SpendVariant, ((page: Page) => Promise<void>)?][] = [
+  ['board', board, 'board', 'normal'],
+  ['board with inspector', `${board}?shot=${shotId(7)}`, 'board', 'normal'],
+  ['running job', `${board}?generate=slow`, 'board', 'normal', (page) => startMissingClips(page)],
+  ['failed clip', `${board}?generate=fail`, 'board', 'normal', (page) => startMissingClips(page, true)],
+  ['planned stop', `${board}?shot=${shotId(9)}`, 'board', 'stop'],
+  ['empty board', board, 'empty', 'normal'],
+  ['review', `/projects/${ninetyDaysId}/review`, 'episode', 'normal'],
+];
 
 for (const width of [1440, 900]) {
   test.describe(`${width} px`, () => {
     test.use({ viewport: { width, height: 900 } });
-    for (const [label, path] of screens) {
+    for (const [label, path, production, spend, setup] of screens) {
       test(`${label}: every control has a separate 44 px target`, async ({ page }) => {
-        await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+        await mockApi(page, { production, spend });
+        await page.clock.setFixedTime(at);
         await page.goto(path);
         await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+        await setup?.(page);
         const result = await targets(page);
         expect(result.count).toBeGreaterThan(5);
         expect({ small: result.small, overlaps: result.overlaps }).toEqual({ small: [], overlaps: [] });

@@ -2,8 +2,11 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fixtureProjects, fixtureSpend } from '../../src/client/data/fixtures';
-import { ApiError, createProductionFixture, type ProductionApi, type ProductionVariant } from '../../src/client/data/production';
+import { ApiError, createProductionApi, type ProductionApi } from '../../src/client/data/production';
+import { createProductionStandIn } from '../../src/client/data/productionStandIn';
+import { installFakeApi } from '../support/fakeApi';
+import { ninetyDaysId, ninetyDaysProject as project } from '../support/ninetyDays';
+import { shotId, type ProductionVariant } from '../support/ninetyDaysProduction';
 import { BoardScreen } from '../../src/client/screens/production/BoardScreen';
 import { ReviewScreen } from '../../src/client/screens/production/ReviewScreen';
 
@@ -11,12 +14,12 @@ import { ReviewScreen } from '../../src/client/screens/production/ReviewScreen';
 // and a failed reload after a committed write never turns into a second write.
 const start = new Date('2026-12-28T09:00:00Z').getTime();
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(start); });
-afterEach(() => { cleanup(); vi.useRealTimers(); window.history.replaceState(null, '', '/'); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
-const project = fixtureProjects[0];
-const fixture = (variant: ProductionVariant) => {
-  const api = createProductionFixture(variant, fixtureSpend, project);
-  // spy on every write and on the reload; the fixture behind them stays real
+const fixture = (variant: ProductionVariant, { fail = false } = {}) => {
+  installFakeApi({ production: variant });
+  const api = createProductionApi(ninetyDaysId, createProductionStandIn({ itemMs: 1_500, fail }));
+  // spy on every write and on the reload; the API and the fake server behind them stay real
   const spied: ProductionApi = {
     ...api,
     load: vi.fn(api.load),
@@ -26,14 +29,14 @@ const fixture = (variant: ProductionVariant) => {
   };
   return spied;
 };
-const board = (api: ProductionApi, path = '/projects/ninety-days/board') => {
+const board = (api: ProductionApi, path = `/projects/${ninetyDaysId}/board`) => {
   window.history.replaceState(null, '', path);
   return render(<BoardScreen project={project} api={api} onSpend={() => undefined} />);
 };
 
 describe('production writes', () => {
   it('sends one assembly for a double click', async () => {
-    const api = fixture('episode');
+    const api = fixture('ready');
     board(api);
     const assemble = await screen.findByRole('button', { name: /^Assemble/ });
     fireEvent.click(assemble);
@@ -43,7 +46,12 @@ describe('production writes', () => {
   });
 
   it('sends one retry for a double click', async () => {
-    const api = fixture('partial');
+    // a stand-in batch whose last clip (shot 08) failed
+    const api = fixture('board', { fail: true });
+    await api.load();
+    await api.generate({ kind: 'clip', target: { scope: 'missing' } });
+    vi.setSystemTime(Date.now() + 10_000);
+    vi.mocked(api.generate).mockClear();
     board(api);
     const retry = await screen.findByRole('button', { name: /Retry 1 failed clip/ });
     fireEvent.click(retry);
@@ -54,7 +62,7 @@ describe('production writes', () => {
 
   it('reports a committed write whose reload failed, and its retry only reloads', async () => {
     const api = fixture('board');
-    board(api, '/projects/ninety-days/board?shot=shot-07');
+    board(api, `/projects/${ninetyDaysId}/board?shot=${shotId(7)}`);
     const use = await screen.findByRole('button', { name: 'Use keyframe v1' });
     vi.mocked(api.load).mockRejectedValueOnce(new Error('connection reset'));
     fireEvent.click(use);
@@ -71,7 +79,7 @@ describe('production writes', () => {
   });
 
   it('says nothing changed when the write itself fails', async () => {
-    const api = fixture('episode');
+    const api = fixture('ready');
     vi.mocked(api.assemble).mockRejectedValueOnce(new Error('ffmpeg is not installed'));
     board(api);
     fireEvent.click(await screen.findByRole('button', { name: /^Assemble/ }));
@@ -81,7 +89,7 @@ describe('production writes', () => {
 
   it('names the shot without a clip when a rebuild is refused', async () => {
     const api = fixture('episode');
-    window.history.replaceState(null, '', '/projects/ninety-days/review');
+    window.history.replaceState(null, '', `/projects/${ninetyDaysId}/review`);
     render(<ReviewScreen project={project} api={api} onSpend={() => undefined} />);
     const rebuild = await screen.findByRole('button', { name: /Rebuild edit/ });
     vi.mocked(api.assemble).mockRejectedValueOnce(new ApiError(409, '1 shot has no approved clip.'));
