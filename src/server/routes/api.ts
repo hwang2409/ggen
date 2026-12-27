@@ -59,22 +59,28 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     return document ? response.json(document) : notFound(response);
   });
   router.patch('/characters/:id/approved-asset',(request,response) => {
-    const {assetId}=parse(request.body,z.object({assetId:z.string().uuid()}).strict());
-    const result=approveCharacterAsset(db,request.params.id,assetId);
+    const {assetId, expectedApprovedId}=parse(request.body,z.object({
+      assetId:z.string().uuid(), expectedApprovedId:z.string().uuid().nullable().optional(),
+    }).strict());
+    const result=approveCharacterAsset(db,request.params.id,assetId,expectedApprovedId);
     if (result === 'not_found') return notFound(response);
     if (result === 'invalid') return response.status(400).json({error:'asset does not belong to character'});
     if (result === 'stale_source') return response.status(409).json({error:'asset source is no longer current'});
+    if (typeof result === 'object') return response.status(409).json({error:'approval changed', currentApprovedId:result.currentApprovedId});
     const character=db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as {project_id:string};
     return response.json(characters.list(character.project_id).find((entry) => entry.id === request.params.id));
   });
   router.patch('/shots/:id/approved-keyframe',(request,response) => updateShotAsset('keyframe',request,response));
   router.patch('/shots/:id/approved-clip',(request,response) => updateShotAsset('clip',request,response));
   function updateShotAsset(kind:'keyframe'|'clip',request:Request<{id:string}>,response:Response) {
-    const {assetId}=parse(request.body,z.object({assetId:z.string().uuid()}).strict());
-    const result=approveShotAsset(db,request.params.id,assetId,kind);
+    const {assetId, expectedApprovedId}=parse(request.body,z.object({
+      assetId:z.string().uuid(), expectedApprovedId:z.string().uuid().nullable().optional(),
+    }).strict());
+    const result=approveShotAsset(db,request.params.id,assetId,kind,expectedApprovedId);
     if (result === 'not_found') return notFound(response);
     if (result === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
     if (result === 'stale_source') return response.status(409).json({error:'asset source is no longer current'});
+    if (typeof result === 'object') return response.status(409).json({error:'approval changed', currentApprovedId:result.currentApprovedId});
     const shot=db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as {project_id:string};
     return response.json(shots.list(shot.project_id).find((entry) => entry.id === request.params.id));
   }

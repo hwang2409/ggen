@@ -1,4 +1,5 @@
 import type { createAssetStorage } from '../../assets/storage.js';
+import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
 import type {
   CostEstimate,
   GenerationProvider,
@@ -58,3 +59,27 @@ export class FalProvider implements GenerationProvider {
 export { FalClipProvider } from './video.js';
 export { FalImageProvider } from './images.js';
 export { FalLlmProvider } from './llm.js';
+
+type FirstPassInput = { targetSeconds: number; castCount: number; maxShots: number };
+type FalEstimator = Pick<GenerationProvider, 'estimate'>;
+
+const bibleFixture = (): BibleInput => ({
+  premise: 'concept estimate', genre: 'drama', tropes: [],
+  visualRules: { aspect: '9:16', palette: ['neutral'], lensLighting: ['soft'] },
+  characters: [{ slug: 'lead', name: 'lead', role: 'lead', description: 'lead', wardrobe: 'wardrobe', identityRules: ['identity'] }],
+  relationships: [], locations: [{ slug: 'place', name: 'place', description: 'place' }], promises: [], continuityNotes: [],
+});
+
+export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeconds, castCount, maxShots }: FirstPassInput): number {
+  const bible = bibleFixture();
+  const script: ScriptInput = { title: 'concept estimate', targetSeconds, hook: { text: 'hook', tag: 'hook' }, beats: [{ visual: 'visual' }], cliffhanger: { text: 'cliffhanger', tag: 'cliffhanger' } };
+  const requests: GenerationRequest[] = [
+    { kind: 'bible', input: { logline: 'concept estimate', targetSeconds } },
+    { kind: 'script', input: { bible, targetSeconds } },
+    { kind: 'shotList', input: { bible, script, targetSeconds } },
+    ...Array.from({ length: castCount }, () => ({ kind: 'characterReference', input: { character: bible.characters[0], visualRules: bible.visualRules } } as GenerationRequest)),
+    ...Array.from({ length: maxShots }, () => ({ kind: 'keyframe', input: { shot: {} as ShotListInput['shots'][number], referenceAssets: [], visualRules: bible.visualRules } } as GenerationRequest)),
+    ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'clip', input: { shot: {} as ShotListInput['shots'][number], keyframe: { assetId: 'estimate', localPath: 'estimate' }, durationSeconds: Math.floor(targetSeconds / maxShots) + (index < targetSeconds % maxShots ? 1 : 0) } } as GenerationRequest)),
+  ];
+  return requests.reduce((sum, request) => sum + provider.estimate(request).usdMicros, 0);
+}
