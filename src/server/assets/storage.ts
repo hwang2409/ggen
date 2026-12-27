@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type Database from 'better-sqlite3';
 import { AssetKind, Id, type Asset } from '../../shared/schema';
 import { createAssetRepository, type AssetInsert } from '../db/repositories';
+import { finalizeAssetSourceCurrency } from '../pipeline/staleness';
 
 const allowed = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml', 'video/mp4', 'text/plain', 'application/x-subrip']);
 const extension = (mime:string) => ({
@@ -30,7 +31,10 @@ export function createAssetStorage(db:Database.Database, root=process.env.GGEN_A
   fs.mkdirSync(root,{recursive:true});
   const realRoot=fs.realpathSync(root);
 
-  const putGroup=async(items:Array<{ input:Buffer|NodeJS.ReadableStream; meta:PutAssetMetadata }>) => {
+  const putGroup=async(
+    items:Array<{ input:Buffer|NodeJS.ReadableStream; meta:PutAssetMetadata }>,
+    options: { finalize?: (assets: Asset[]) => void } = {},
+  ) => {
     const pairAssetId=randomUUID();
     const staged:Array<{ id:string; meta:PutAssetMetadata; temp:string; directory:string; published?:string }> = [];
     try {
@@ -64,13 +68,20 @@ export function createAssetStorage(db:Database.Database, root=process.env.GGEN_A
           item.published=final;
           return path.relative(realRoot,final);
         },
-      })));
+      })), (assets) => {
+        for (const asset of assets) finalizeAssetSourceCurrency(db, asset.id);
+        options.finalize?.(assets);
+      });
     } catch (error) {
       await Promise.all(staged.flatMap((item) => [fsp.rm(item.temp,{force:true}), item.published ? fsp.rm(item.published,{force:true}) : Promise.resolve()]));
       throw error;
     }
   };
-  const put=async(input:Buffer|NodeJS.ReadableStream, meta:PutAssetMetadata) => (await putGroup([{ input, meta }]))[0];
+  const put=async(
+    input:Buffer|NodeJS.ReadableStream,
+    meta:PutAssetMetadata,
+    options: { finalize?: (assets: Asset[]) => void } = {},
+  ) => (await putGroup([{ input, meta }], options))[0];
 
   const pathForTrustedAsset=(id:string) => {
     Id.parse(decodeURIComponent(id));

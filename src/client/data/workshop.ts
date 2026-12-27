@@ -5,6 +5,7 @@ import {
   approveCharacterAsset, createDocument, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
   setDocumentStatus, type Job,
 } from './api';
+import { generationJobKind } from './production';
 
 export const upstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: null, script: 'bible', shot_list: 'script' };
 export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 'script', script: 'shot_list', shot_list: null };
@@ -60,8 +61,8 @@ const errorOf = (job: Job) => {
 };
 const screenKinds = new Set<string>(['bible', 'script', 'shot_list', 'character_ref']);
 const asRunning = (job: Job): RunningJob | null => {
-  const kind = job.type.replace(/^generate:/, '');
-  if (ended.has(job.status) || !job.type.startsWith('generate:') || !screenKinds.has(kind)) return null;
+  const kind = generationJobKind(job);
+  if (ended.has(job.status) || !kind || !screenKinds.has(kind)) return null;
   return { id: job.id, state: stateOf(job), kind: kind as ScreenKind, itemKeys: job.items.map((i) => i.itemKey), startedAt: Date.parse(job.createdAt) };
 };
 
