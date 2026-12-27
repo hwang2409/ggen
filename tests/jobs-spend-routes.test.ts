@@ -27,6 +27,10 @@ describe('jobs and spend routes', () => {
     db.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,status,created_at,updated_at) VALUES ('project-2','title 2','logline 2','mock',45,'active',?,?)").run(timestamp, timestamp);
     db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,progress_current,progress_total,phase,input_json,attempt,reserved_usd_micros,created_at,updated_at) VALUES ('job-2','project-2','pipeline','mock','queued',0,1,'queued','{\"action\":\"clips\"}',0,70,?,?)").run(timestamp, timestamp);
     db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('reservation-2','job-2','reserved','fake-2','clip',70,?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,actual_usd_micros,created_at,updated_at) VALUES ('jobless-settled',NULL,'settled','legacy','manual',11,11,?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('jobless-active',NULL,'reserved','legacy','manual',13,?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('jobless-reserved',NULL,'reserved','legacy','manual',17,?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at,reservation_id,reason) VALUES ('jobless-released',NULL,'released','legacy','manual',17,?,?,'jobless-reserved','no charge')").run(timestamp, timestamp);
     const server = createApp({ db }).listen(0);
     servers.push(server);
     const port = (server.address() as { port: number }).port;
@@ -57,16 +61,18 @@ describe('jobs and spend routes', () => {
     const project2Spend = await project2SpendResponse.json() as { buckets: Array<{ settledUsdMicros: number; reservedUsdMicros: number }> };
     const spendResponse = await fetch(`http://127.0.0.1:${port}/api/spend`);
     expect(spendResponse.status, 'GET /api/spend must expose the cap read model').toBe(200);
-    const globalSpend = await spendResponse.json() as { settledUsdMicros: number; reservedUsdMicros: number };
+    const globalSpend = await spendResponse.json() as { settledUsdMicros: number; reservedUsdMicros: number; unattributedSettledUsdMicros: number; unattributedReservedUsdMicros: number };
     expect(globalSpend).toMatchObject({
-      settledUsdMicros: 0,
-      reservedUsdMicros: 80,
-      availableToPlannedUsdMicros: 21_999_920,
-      availableToHardUsdMicros: 24_999_920,
+      settledUsdMicros: 11,
+      reservedUsdMicros: 93,
+      unattributedSettledUsdMicros: 11,
+      unattributedReservedUsdMicros: 13,
+      availableToPlannedUsdMicros: 21_999_896,
+      availableToHardUsdMicros: 24_999_896,
       paidDisabled: false,
     });
-    expect([project1Spend, project2Spend].flatMap(({ buckets }) => buckets).reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(globalSpend.settledUsdMicros);
-    expect([project1Spend, project2Spend].flatMap(({ buckets }) => buckets).reduce((sum, bucket) => sum + bucket.reservedUsdMicros, 0)).toBe(globalSpend.reservedUsdMicros);
+    expect([project1Spend, project2Spend].flatMap(({ buckets }) => buckets).reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0) + globalSpend.unattributedSettledUsdMicros).toBe(globalSpend.settledUsdMicros);
+    expect([project1Spend, project2Spend].flatMap(({ buckets }) => buckets).reduce((sum, bucket) => sum + bucket.reservedUsdMicros, 0) + globalSpend.unattributedReservedUsdMicros).toBe(globalSpend.reservedUsdMicros);
     db.close();
   });
 });
