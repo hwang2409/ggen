@@ -84,7 +84,7 @@ export type ScriptInput = z.infer<typeof Script>;
 export const ShotList = z.object({
   shots: z.array(z.object({
     ordinal: z.number().int().positive(),
-    durationSeconds: z.number().min(2).max(5),
+    durationSeconds: z.number().int().min(2).max(5),
     castSlugs: z.array(text(100)).max(30),
     locationSlug: text(100),
     framing: text(500),
@@ -135,6 +135,7 @@ export const Character = z.object({
   name: text(200),
   description: z.unknown(),
   approvedAssetId: Id.nullable(),
+  staleAt: timestamp.nullable(),
   createdAt: timestamp,
   updatedAt: timestamp,
 }).strict();
@@ -174,6 +175,7 @@ export const Asset = z.object({
   seed: z.number().int().nullable(),
   costUsdMicros: z.number().int(),
   metadata: z.unknown(),
+  staleAt: timestamp.nullable(),
   createdAt: timestamp,
 }).strict();
 export type Asset = z.infer<typeof Asset>;
