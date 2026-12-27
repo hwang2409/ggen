@@ -211,6 +211,33 @@ test.describe('tablet 900 px', () => {
 test.describe('phone 390 px', () => {
   test.use({ viewport: { width: 390, height: 844 } });
   test('the handoff package follows the single downloads, below the player and strip', async ({ page }) => { await checkHandoff(page, { below: true }); });
+
+  test('production board reflows to one column; actions and the inspector stay on screen', async ({ page }) => {
+    await open(page, board);
+    const bulk = page.getByRole('button', { name: /Generate 3 missing clips/ });
+    await expect(bulk).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    const first = (await page.getByRole('button', { name: /^Shot 01,/ }).boundingBox())!;
+    const second = (await page.getByRole('button', { name: /^Shot 02,/ }).boundingBox())!;
+    expect(second.y).toBeGreaterThan(first.y + first.height - 1);
+    expect(first.x + first.width).toBeLessThanOrEqual(390);
+
+    await bulk.click();
+    const confirm = page.getByRole('dialog', { name: 'Generate 3 missing clips' });
+    await expect(confirm.getByRole('button', { name: /Reserve up to \$1.30 and start/ })).toBeInViewport({ ratio: 1 });
+    const popover = (await confirm.boundingBox())!;
+    expect(popover.x).toBeGreaterThanOrEqual(0);
+    expect(popover.x + popover.width).toBeLessThanOrEqual(390);
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('button', { name: /^Shot 02,/ }).click();
+    const sheet = page.getByRole('complementary');
+    await expect(sheet.getByRole('heading', { name: 'Shot 02' })).toBeInViewport();
+    const box = (await sheet.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  });
+
   test('episode review fits the phone', async ({ page }) => {
     await open(page, review, 'episode');
     await expect(page.getByRole('region', { name: 'Player' }).locator('video')).toBeVisible();

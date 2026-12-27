@@ -37,6 +37,33 @@ function firstFrame(path: string) {
 describe('mock provider', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('builds the bible, script, and shots from the logline’s own people, place, and discovery', async () => {
+    const provider = new MockProvider();
+    const logline = 'A night-shift florist discovers every bouquet predicts a customer’s death, and must break the pattern before her sister arrives.';
+    const bible = await generate(provider, bibleRequest(logline));
+    if (bible.kind !== 'bible') throw new Error('expected bible result');
+    const content = Bible.parse(bible.content);
+    expect(content.premise).toContain('florist');
+    expect(content.characters[0].role).toBe('the night-shift florist');
+    expect(content.characters[1].role).toBe(`${content.characters[0].name}'s sister`);
+    expect(content.locations[0].name).toBe('the flower shop');
+    const script = await generate(provider, { kind: 'script', input: { bible: content, targetSeconds: 45 } });
+    if (script.kind !== 'script') throw new Error('expected script result');
+    const scriptContent = Script.parse(script.content);
+    expect(scriptContent.hook.text).toContain('every bouquet predicts');
+    const shots = await generate(provider, { kind: 'shotList', input: { bible: content, script: scriptContent, targetSeconds: 45 } });
+    if (shots.kind !== 'shotList') throw new Error('expected shot list result');
+    const actions = ShotList.parse(shots.content).shots.map((shot) => shot.action);
+    expect(actions.some((action) => action.includes('bouquet') && action.includes('flower shop'))).toBe(true);
+    expect(actions.some((action) => action.includes('before her sister arrives'))).toBe(true);
+  });
+
+  it('takes the lead’s name from the logline, and keeps the generic role when it cannot read one', async () => {
+    const bible = await generate(new MockProvider(), bibleRequest('Lena, a widow, hides a letter.'));
+    if (bible.kind !== 'bible') throw new Error('expected bible result');
+    expect(Bible.parse(bible.content).characters[0]).toMatchObject({ name: 'Lena', role: 'the person who cannot leave' });
+  });
+
   it('generates deterministic, schema-valid documents that vary by logline', async () => {
     const provider = new MockProvider();
     const first = await generate(provider, bibleRequest('A baker steals the moon'));

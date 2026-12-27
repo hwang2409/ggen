@@ -7,15 +7,10 @@ import {
 } from './api';
 import { generationJobKind } from './production';
 
+export { approvedOf, castCards, latest } from '../../shared/progress';
+
 export const upstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: null, script: 'bible', shot_list: 'script' };
 export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 'script', script: 'shot_list', shot_list: null };
-
-const newest = (documents: Document[]) => documents.reduce<Document | undefined>((top, d) => (!top || d.version > top.version ? d : top), undefined);
-/** Latest version of one kind: the one the screens edit and approve. */
-export const latest = (documents: Document[], kind: DocumentKind) => newest(documents.filter((d) => d.kind === kind));
-/** Newest approved version of one kind: what downstream work is built from, even when a newer draft exists. */
-export const approvedOf = <K extends DocumentKind>(documents: Document[], kind: K) =>
-  newest(documents.filter((d) => d.kind === kind && d.status === 'approved')) as Extract<Document, { kind: K }> | undefined;
 
 /** What the screens show for a job that has not ended: the server's own status, no invented percent. */
 export type JobState = 'queued' | 'generating';
