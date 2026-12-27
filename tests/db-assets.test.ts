@@ -21,6 +21,18 @@ function setup() {
 }
 
 describe('database migrations', () => {
+  it('clamps legacy project targets when reading them', () => {
+    const { db } = setup();
+    const id = crypto.randomUUID();
+    const timestamp = new Date().toISOString();
+    db.prepare(`INSERT INTO projects
+      (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, 'legacy', 'legacy', null, '[]', 'mock', 600, 'active', timestamp, timestamp);
+    expect(createProjectRepository(db).get(id)?.targetSeconds).toBe(60);
+    db.close();
+  });
+
   it('creates the exact eight data tables and is idempotent', () => {
     const {db}=setup();
     const expected=['assets','characters','documents','jobs','projects','settings','shots','spend_entries'];

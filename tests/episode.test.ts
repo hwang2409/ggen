@@ -60,7 +60,7 @@ describe('assembleEpisode validation', () => {
     const db = openDatabase(join(directory, 'db.sqlite'));
     try {
       migrate(db);
-      const project = createProjectRepository(db).create({ logline: 'The hidden heir returns.', providerMode: 'mock', targetSeconds: 9 });
+      const project = createProjectRepository(db).create({ logline: 'The hidden heir returns.', providerMode: 'mock', targetSeconds: 12 });
       const assetsRoot = join(directory, 'assets');
       const storage = createAssetStorage(db, assetsRoot);
       const timestamp = new Date().toISOString();
