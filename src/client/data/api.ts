@@ -2,9 +2,9 @@
 // fails here with a named error instead of somewhere in a screen.
 import type { ZodType } from 'zod';
 import {
-  Character, CreateDocumentResponse, CreateProjectResponse, ListAssetsResponse, ListCharactersResponse, ListDocumentsResponse,
-  ListProjectsResponse, UpdateDocumentStatusResponse,
-  type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus,
+  Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
+  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, UpdateDocumentStatusResponse,
+  type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest,
 } from '../../shared';
 
 /** A refused request: the route's status and its readable text. */
@@ -21,8 +21,9 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
   }
   const body: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
-    const error = (body as { error?: string; issues?: { path?: (string | number)[]; message?: string }[] } | undefined);
+    const error = (body as { error?: string; blockedReason?: string; issues?: { path?: (string | number)[]; message?: string }[] } | undefined);
     const issue = error?.issues?.[0];
+    if (error?.blockedReason) throw new ApiError(response.status, `The server refused to queue it: ${error.blockedReason}`);
     throw new ApiError(response.status, issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`);
   }
   const parsed = schema.safeParse(body);
@@ -40,6 +41,15 @@ export const setDocumentStatus = (documentId: string, status: DocumentStatus) =>
 /** Points a character at one stored reference; the server marks shots that used the old one stale in the same write. */
 export const approveCharacterAsset = (characterId: string, assetId: string) => call(`/characters/${id(characterId)}/approved-asset`, Character, { method: 'PATCH', body: { assetId } });
 export const listCharacters = (projectId: string) => call(`/projects/${id(projectId)}/characters`, ListCharactersResponse);
-export const listAssets = (projectId: string, kind: AssetKind) => call(`/projects/${id(projectId)}/assets?kind=${kind}`, ListAssetsResponse);
+export const listAssets = (projectId: string, kind?: AssetKind) => call(`/projects/${id(projectId)}/assets${kind ? `?kind=${kind}` : ''}`, ListAssetsResponse);
 /** Streams a stored asset file (images, clips) by id. */
 export const assetUrl = (assetId: string) => `/api/assets/${id(assetId)}`;
+
+export type { Job } from '../../shared';
+
+/** Prices one generate request before anything is queued; nothing is reserved. */
+export const estimateGeneration = (projectId: string, input: GenerateRequest) => call(`/projects/${id(projectId)}/estimate`, EstimateResponse, { method: 'POST', body: input });
+/** Queues one generation job; the server reserves its spend when the job runs. */
+export const generate = (projectId: string, input: GenerateRequest) => call(`/projects/${id(projectId)}/generate`, GenerateResponse, { method: 'POST', body: input });
+export const getJob = (jobId: string) => call(`/jobs/${id(jobId)}`, GetJobResponse);
+export const listJobs = (projectId: string) => call(`/projects/${id(projectId)}/jobs`, ListJobsResponse);

@@ -13,17 +13,13 @@ import { Shell } from './shell/Shell';
 export default function App() {
   // the meter reads the server ledger; the board and review replace it with every poll
   const [spend, setSpend] = useState<SpendSummary | null>(null);
-  const [spendError, setSpendError] = useState(false);
-  const reloadSpend = useCallback(() => {
-    setSpendError(false);
-    loadSpend().then(setSpend, () => setSpendError(true));
-  }, []);
+  // a failed read leaves the meter empty; the board and review load it again with every poll
   const spendLoaded = useRef(false);
   useEffect(() => {
     if (spendLoaded.current) return;
     spendLoaded.current = true;
-    reloadSpend();
-  }, [reloadSpend]);
+    loadSpend().then(setSpend, () => undefined);
+  }, []);
   // one API per project for the life of the page
   const [productions] = useState(() => new Map<string, ProductionApi>());
   const productionFor = (project: Project) => productions.get(project.id)
@@ -64,8 +60,7 @@ export default function App() {
   if (route.screen !== 'not-found' && project) {
     const screen = route.screen === 'board' ? <BoardScreen project={project} api={productionFor(project)} onSpend={setSpend} />
       : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
-      : spend ? <StageScreen project={project} stage={route.screen} spend={spend} />
-      : <SpendPending failed={spendError} onRetry={reloadSpend} />;
+      : <StageScreen project={project} stage={route.screen} />;
     return <Shell spend={spend} project={{ project, stage: route.screen }}>{screen}</Shell>;
   }
   return (
@@ -80,19 +75,5 @@ export default function App() {
         )}
       </main>
     </Shell>
-  );
-}
-
-/** Story and cast price their actions against the ledger, so they wait for it. */
-function SpendPending({ failed, onRetry }: { failed: boolean; onRetry: () => void }) {
-  return (
-    <main className="flex-1 px-16 py-16 flex flex-col gap-4 items-start">
-      {failed ? (
-        <>
-          <p role="alert" className="text-fg-2">The spend ledger did not load, so nothing can be priced yet.</p>
-          <button type="button" className="btn secondary" onClick={onRetry}>Try again</button>
-        </>
-      ) : <p role="status" className="text-fg-3">Loading…</p>}
-    </main>
   );
 }

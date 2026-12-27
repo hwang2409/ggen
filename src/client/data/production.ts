@@ -1,13 +1,12 @@
 // Production data for the board and review: every read and write goes to /api and is parsed with the shared schemas.
 // This module keeps only the board's view of a job; the transport shapes live in src/shared.
 import {
-  AssembleResponse, Bible, CancelJobResponse, EstimateResponse, GenerateResponse, ListAssetsResponse, ListDocumentsResponse, ListJobsResponse,
-  ListShotsResponse, Shot, ShotList, SpendSummaryResponse,
+  AssembleResponse, Bible, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
   type Asset, type BibleInput, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
   type ShotListInput,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
-import { call, id } from './api';
+import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listDocuments, listJobs } from './api';
 
 export { ApiError } from './api';
 
@@ -16,7 +15,7 @@ export type BoardShot = Shot & { content: ShotContent };
 export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
 
 /** Files stream from `GET /api/assets/:id`. */
-export const assetUrl = (asset: Asset): string => `/api/assets/${encodeURIComponent(asset.id)}`;
+export const assetUrl = (asset: Asset): string => fileUrl(asset.id);
 
 export type JobItemStatus = 'queued' | 'generating' | 'downloading' | 'complete' | 'failed' | 'cancelled';
 
@@ -184,9 +183,9 @@ export function createProductionApi(projectId: string): ProductionApi {
     async load() {
       const [rawShots, assets, documents, jobs, spend] = await Promise.all([
         call(`/projects/${p}/shots`, ListShotsResponse),
-        call(`/projects/${p}/assets`, ListAssetsResponse),
-        call(`/projects/${p}/documents`, ListDocumentsResponse),
-        call(`/projects/${p}/jobs`, ListJobsResponse),
+        listAssets(projectId),
+        listDocuments(projectId),
+        listJobs(projectId),
         call('/spend', SpendSummaryResponse),
       ]);
       const shotList = (newest(documents, 'shot_list') ?? null) as ShotListDocument | null;
@@ -208,8 +207,8 @@ export function createProductionApi(projectId: string): ProductionApi {
         jobs: jobs.map(jobView).filter((j): j is Job => j !== null),
       };
     },
-    estimate: (request) => call(`/projects/${p}/estimate`, EstimateResponse, { method: 'POST', body: request }),
-    generate: (request) => call(`/projects/${p}/generate`, GenerateResponse, { method: 'POST', body: request }),
+    estimate: (request) => estimateGeneration(projectId, request),
+    generate: (request) => generate(projectId, request),
     async assemble() {
       const { job } = await call(`/projects/${p}/assemble`, AssembleResponse, { method: 'POST', body: {} });
       return jobView(job)!;

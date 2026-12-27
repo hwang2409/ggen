@@ -53,27 +53,44 @@ describe('cast & look', () => {
     expect(await screen.findByRole('heading', { name: 'Cast references' }, slow)).toBeInTheDocument();
   });
 
-  it('labels stand-in generation as a $0 mock in a fal project, with no reservation, and a failure as uncharged', async () => {
-    await renderAt('/projects/ninety-days/cast?generate=fail');
+  it('prices generation from the server, shows the job status, and says what a failed job may have cost', async () => {
+    const api = installFakeApi();
+    api.failNextJob('The provider timed out after 60 s');
+    await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
-    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0$/ }));
+    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*up to \$0\.01$/ }));
     const running = within(card('Celeste Vance')).getByRole('status');
-    expect(running).toHaveTextContent(/generating v1\s*mock stand-in · 0:00 elapsed · \$0$/);
-    expect(running).not.toHaveTextContent(/reserved|flux/);
+    expect(running).toHaveTextContent(/generating v1\s*queued · 0:00 elapsed · up to \$0\.01$/);
+    await waitFor(() => expect(running).toHaveTextContent(/generating v1\s*generating · 0:0\d elapsed · up to \$0\.01$/), slow);
+    expect(running).not.toHaveTextContent(/reserved|%/);
     const alert = await within(card('Celeste Vance')).findByRole('alert', {}, slow);
-    expect(alert).toHaveTextContent('Reference v1 was not generated. The provider timed out after 60 s. Nothing was charged.');
-    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0$/ }));
+    expect(alert).toHaveTextContent('Reference v1 was not generated. The provider timed out after 60 s. It may have been charged up to $0.01; the ledger settles it.');
+    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*up to \$0\.01$/ }));
     await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
-    expect(within(card('Celeste Vance')).getByText('v1 · mock')).toBeInTheDocument();
     expect(within(card('Celeste Vance')).queryByRole('alert')).not.toBeInTheDocument();
+    const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
+    expect(api.jobs.map((j) => [j.type, j.items.map((i) => i.itemKey)])).toEqual([1, 2].map(() => ['generate:character_ref', [celeste.id]]));
   });
 
-  it('keeps the $0 stand-in open at the planned stop, since it spends nothing', async () => {
-    await renderAt('/projects/ninety-days/cast', installFakeApi({ spend: 'stop' }));
+  it('turns paid references off with the server\'s reason when the cap would be passed, and keeps approving open', async () => {
+    const api = installFakeApi();
+    api.capReached = true;
+    await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
-    expect(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0$/ })).toBeEnabled();
+    expect(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ })).toBeDisabled();
+    expect(within(card('Celeste Vance')).getByText('The server will not queue a new version: up to $0.01 would pass the spend cap.')).toBeInTheDocument();
     expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeEnabled();
-    expect(screen.queryByText(/Planned spend reached/)).not.toBeInTheDocument();
+  });
+
+  it('picks a running reference job up again after a reload and follows it without queuing another', async () => {
+    const api = installFakeApi();
+    const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
+    api.queueJob('character_ref', [celeste.id]);
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    await waitFor(() => expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1\s*(queued|generating) · 0:0\d elapsed · up to \$0\.01$/), slow);
+    await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(api.writes()).toEqual([]);
   });
 
   it('keeps the approved cast visible after a newer bible draft is saved, and names the draft', async () => {
