@@ -107,6 +107,51 @@ function secondThree(list: ShotListInput | undefined): CheckLine {
   return { label, text: `The shots end at ${start} s.`, warning: true };
 }
 
+/** The script view's opening: beat 1's action, then its line or caption. */
+function scriptOpening(script: ScriptInput): CheckLine[] {
+  const beat = script.beats[0];
+  const opening: CheckLine = has(beat?.visual)
+    ? { label: 'Opening', text: beat.visual, jump: { kind: 'script', path: 'beats.0.visual' } }
+    : { label: 'Opening', text: 'Beat 01 has no action.', warning: true, jump: { kind: 'script', path: 'beats.0.visual' } };
+  // a line emptied in the editor keeps its speaker ("Julian:"), which says nothing
+  const dialogue = beat?.dialogue === undefined || /^[^:]{1,40}:\s*$/.test(beat.dialogue) ? undefined : splitDialogue(beat.dialogue);
+  if (dialogue && has(dialogue.line)) return [opening, { label: 'Line', text: dialogue.speaker ? `${dialogue.speaker}: ${dialogue.line}` : dialogue.line, jump: { kind: 'script', path: 'beats.0.dialogue' } }];
+  if (has(beat?.caption)) return [opening, { label: 'Line', text: `caption · ${beat.caption}`, jump: { kind: 'script', path: 'beats.0.caption' } }];
+  // the beat's own line or caption field when it has one, else its action
+  const path = beat?.dialogue !== undefined ? 'beats.0.dialogue' : beat?.caption !== undefined ? 'beats.0.caption' : 'beats.0.visual';
+  return [opening, { label: 'Line', text: 'No line or caption. With the sound off, the picture is all.', warning: true, jump: { kind: 'script', path } }];
+}
+
+/** The shot-list view's opening: shot 1's action, then the first subtitle or line before second 3. */
+function shotListOpening(shotList: ShotListInput): CheckLine[] {
+  const first = shotList.shots[0];
+  const opening: CheckLine = has(first?.action)
+    ? { label: 'Opening', text: first.action, jump: { kind: 'shot_list', path: 'shots.0.action' } }
+    : { label: 'Opening', text: 'Shot 01 has no action.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.action' } };
+  // every shot that starts before second 3 is on screen in the hook window
+  let start = 0;
+  const onScreen = shotList.shots.filter((shot) => { const before = start < hookSeconds; start += Number(shot.durationSeconds) || 0; return before; });
+  const at = onScreen.findIndex((shot) => has(shot.subtitle ?? shot.dialogue));
+  const spoken = onScreen[at];
+  return [opening, spoken
+    ? { label: 'Line', text: `${two(spoken.ordinal)} · ${spoken.subtitle ?? spoken.dialogue}`, jump: { kind: 'shot_list', path: `shots.${at}.subtitle` } }
+    : { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } }];
+}
+
+/** The hook's conflict, from the script. */
+function conflict(script: ScriptInput | undefined): CheckLine {
+  if (!script) return { label: 'Conflict', text: 'No episode script yet.', warning: true };
+  const jump: Jump = { kind: 'script', path: 'hook.text' };
+  return has(script.hook.text) ? { label: 'Conflict', text: script.hook.text, jump } : { label: 'Conflict', text: 'The hook is empty.', warning: true, jump };
+}
+
+/** The bible's first promise, with a count of the rest. */
+function promise(bible: BibleInput | undefined): CheckLine {
+  const promises = bible?.promises.filter(has) ?? [];
+  if (promises.length) return { label: 'Promise', text: promises.length > 1 ? `${promises[0]} · +${promises.length - 1} more` : promises[0], jump: { kind: 'bible', path: 'promises' } };
+  return { label: 'Promise', text: 'The bible names no promise.', warning: true, ...(bible && { jump: { kind: 'bible', path: 'promises' } }) };
+}
+
 /**
  * The first-3-seconds checkpoint of the episode (`script`) or shot-list view, derived from the current documents:
  * opening visual, its line or caption, the hook's conflict, the bible's promise, and the shot that spans second 3.
@@ -114,45 +159,6 @@ function secondThree(list: ShotListInput | undefined): CheckLine {
  */
 export function firstSeconds(view: 'script' | 'shot_list', docs: { bible?: BibleInput; script?: ScriptInput; shotList?: ShotListInput }): CheckLine[] {
   const { bible, script, shotList } = docs;
-  const lines: CheckLine[] = [];
-  if (view === 'script' && script) {
-    const beat = script.beats[0];
-    lines.push(has(beat?.visual)
-      ? { label: 'Opening', text: beat.visual, jump: { kind: 'script', path: 'beats.0.visual' } }
-      : { label: 'Opening', text: 'Beat 01 has no action.', warning: true, jump: { kind: 'script', path: 'beats.0.visual' } });
-    // a line emptied in the editor keeps its speaker ("Julian:"), which says nothing
-    const dialogue = beat?.dialogue === undefined || /^[^:]{1,40}:\s*$/.test(beat.dialogue) ? undefined : splitDialogue(beat.dialogue);
-    if (dialogue && has(dialogue.line)) lines.push({ label: 'Line', text: dialogue.speaker ? `${dialogue.speaker}: ${dialogue.line}` : dialogue.line, jump: { kind: 'script', path: 'beats.0.dialogue' } });
-    else if (has(beat?.caption)) lines.push({ label: 'Line', text: `caption · ${beat.caption}`, jump: { kind: 'script', path: 'beats.0.caption' } });
-    else {
-      // the beat's own line or caption field when it has one, else its action
-      const path = beat?.dialogue !== undefined ? 'beats.0.dialogue' : beat?.caption !== undefined ? 'beats.0.caption' : 'beats.0.visual';
-      lines.push({ label: 'Line', text: 'No line or caption. With the sound off, the picture is all.', warning: true, jump: { kind: 'script', path } });
-    }
-  }
-  if (view === 'shot_list' && shotList) {
-    const first = shotList.shots[0];
-    lines.push(has(first?.action)
-      ? { label: 'Opening', text: first.action, jump: { kind: 'shot_list', path: 'shots.0.action' } }
-      : { label: 'Opening', text: 'Shot 01 has no action.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.action' } });
-    // every shot that starts before second 3 is on screen in the hook window
-    let start = 0;
-    const opening = shotList.shots.filter((shot) => { const before = start < hookSeconds; start += Number(shot.durationSeconds) || 0; return before; });
-    const at = opening.findIndex((shot) => has(shot.subtitle ?? shot.dialogue));
-    const spoken = opening[at];
-    lines.push(spoken
-      ? { label: 'Line', text: `${two(spoken.ordinal)} · ${spoken.subtitle ?? spoken.dialogue}`, jump: { kind: 'shot_list', path: `shots.${at}.subtitle` } }
-      : { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } });
-  }
-  lines.push(!script
-    ? { label: 'Conflict', text: 'No episode script yet.', warning: true }
-    : has(script.hook.text)
-      ? { label: 'Conflict', text: script.hook.text, jump: { kind: 'script', path: 'hook.text' } }
-      : { label: 'Conflict', text: 'The hook is empty.', warning: true, jump: { kind: 'script', path: 'hook.text' } });
-  const promises = bible?.promises.filter(has) ?? [];
-  lines.push(promises.length
-    ? { label: 'Promise', text: promises.length > 1 ? `${promises[0]} · +${promises.length - 1} more` : promises[0], jump: { kind: 'bible', path: 'promises' } }
-    : { label: 'Promise', text: 'The bible names no promise.', warning: true, ...(bible && { jump: { kind: 'bible', path: 'promises' } }) });
-  lines.push(secondThree(shotList));
-  return lines;
+  const opening = view === 'script' ? (script ? scriptOpening(script) : []) : shotList ? shotListOpening(shotList) : [];
+  return [...opening, conflict(script), promise(bible), secondThree(shotList)];
 }
