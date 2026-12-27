@@ -76,6 +76,7 @@ test.describe('tablet 900 px', () => {
     await expect(page.getByRole('table')).toBeHidden();
     await expect(page.getByRole('button', { name: 'Play (Space)' })).toBeVisible();
     expect(await overflow(page)).toBe(0);
+    await summary.blur();
     await expect(page).toHaveScreenshot('review-900.png', { fullPage: true });
   });
 
