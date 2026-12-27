@@ -212,7 +212,7 @@ describe('story workshop', () => {
     });
     await renderAt('/projects/ninety-days/cast', api);
     const card = await screen.findByRole('article', { name: character.name }, slow);
-    expect(within(card).getByRole('status')).toHaveTextContent(/generating v\d+generating · 0:0\d elapsed/);
+    expect(await within(card).findByRole('status', {}, slow)).toHaveTextContent(/generating v\d+generating · 0:0\d elapsed/);
     await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
     expect(api.writes()).toEqual([]);
   });
