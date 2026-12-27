@@ -198,7 +198,7 @@ export const ListShotsResponse = z.array(Shot);
 export const ListAssetsResponse = z.array(Asset);
 export const GetAssetResponse = Asset;
 
-export type CreateProjectRequest = z.infer<typeof CreateProjectRequest>;
+export type CreateProjectRequest = z.input<typeof CreateProjectRequest>;
 export type CreateProjectResponse = z.infer<typeof CreateProjectResponse>;
 export type ListProjectsResponse = z.infer<typeof ListProjectsResponse>;
 export type GetProjectResponse = z.infer<typeof GetProjectResponse>;

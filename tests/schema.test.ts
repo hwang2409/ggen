@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { Bible, Document, NewProject, Script, ShotList } from '../src/shared/schema';
+import { Bible, Document, NewProject, Script, ShotList, type CreateProjectRequest } from '../src/shared/schema';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
+const minimumCreateProjectRequest: CreateProjectRequest = { logline: 'x' };
 const clone = <T>(value:T):T => structuredClone(value);
 
 describe('shared schemas', () => {
+  it('types the minimum project request input', () => {
+    expect(minimumCreateProjectRequest).toEqual({ logline: 'x' });
+  });
+
   it('accepts the reusable microdrama fixtures', () => {
     expect(Bible.parse(sampleBible)).toEqual(sampleBible);
     expect(Script.parse(sampleScript)).toEqual(sampleScript);

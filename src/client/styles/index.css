@@ -1,0 +1,7 @@
+@import "tailwindcss";
+/* fonts ship locally (works offline); fallbacks are named in the --font-* tokens */
+@import "@fontsource-variable/instrument-sans/wght.css";
+@import "@fontsource-variable/newsreader/opsz.css";
+@import "@fontsource-variable/newsreader/opsz-italic.css";
+@import "./tokens.css";
+@import "./components.css";
