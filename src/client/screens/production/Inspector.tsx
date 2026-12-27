@@ -24,7 +24,7 @@ type Props = {
   spend: SpendSummary;
   bible: BibleInput;
   busy: boolean;
-  /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited. */
+  /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
   storyHref: string;
   onClose: () => void;
   actions: InspectorActions;
@@ -110,7 +110,7 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, st
         <section aria-labelledby={`${shot.id}-text`} className="flex flex-col gap-3">
           <div className="flex items-center justify-between pb-2 border-b border-line">
             <h3 id={`${shot.id}-text`} className="text-12 text-fg-3 font-normal">Subtitle and prompts</h3>
-            <Link href={storyHref} className="btn text sm -mr-2 no-underline">Edit in shot list</Link>
+            <Link href={`${storyHref}?shot=${encodeURIComponent(shot.id)}`} className="btn text sm -mr-2 no-underline">Edit in shot list</Link>
           </div>
           <dl className="inspector-facts inspector-text">
             <div><dt>Subtitle</dt><dd className="serif text-16">{shot.content.subtitle ?? <span className="text-fg-3">none</span>}</dd></div>
