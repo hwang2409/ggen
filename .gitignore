@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+var/
+assets/
+node_modules/
+.worktrees/
+dist/
+test-results/
+playwright-report/
+coverage/
