@@ -173,7 +173,7 @@ export function ShotListDoc(props: Props<ShotListInput> & { cast: { slug: string
                 <div className="flex items-center gap-3 flex-wrap text-12 text-on-paper-2">
                   <label className="inline-flex items-center gap-1.5">
                     <span className="sr-only">Shot {n} duration in seconds</span>
-                    <input id={fieldId(`shots.${i}.durationSeconds`)} type="number" min={2} max={5} step={0.5} value={shot.durationSeconds}
+                    <input id={fieldId(`shots.${i}.durationSeconds`)} type="number" min={2} max={5} step={1} value={shot.durationSeconds}
                       aria-invalid={Boolean(props.issues[`shots.${i}.durationSeconds`])} aria-describedby={props.issues[`shots.${i}.durationSeconds`] ? `${fieldId(`shots.${i}.durationSeconds`)}-error` : undefined}
                       onBlur={() => props.onTouch(`shots.${i}.durationSeconds`)}
                       onChange={(e) => { const next = structuredClone(content); next.shots[i].durationSeconds = e.target.valueAsNumber; props.onChange(next); }}

@@ -3,7 +3,7 @@
 // through the stand-in (standIn.ts) until their backend routes exist.
 import type { Asset, Character, Document, DocumentKind, DocumentStatus, Project } from '../../shared';
 import { listAssets, listCharacters, listDocuments, createDocument, setDocumentStatus } from './api';
-import { createStandIn, latest, type StandIn } from './standIn';
+import { createStandIn, generationKind, latest, type StandIn } from './standIn';
 
 export { downstreamOf, latest, upstreamOf } from './standIn';
 
@@ -37,14 +37,14 @@ export function createWorkshopApi(standIn: StandIn = createStandIn()): WorkshopA
     async load(project) {
       const [documents, characters, references, document, reference] = await Promise.all([
         listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'),
-        standIn.estimate(project, { kind: 'bible' }), standIn.estimate(project, { kind: 'character_ref' }),
+        standIn.estimate(project, { kind: 'bible' }), standIn.estimate(project, { kind: 'characterReference' }),
       ]);
       // shortcut: approved-bible character rows come from the stand-in until the server creates them
       const bible = latest(documents, 'bible');
       if (bible?.kind === 'bible' && bible.status === 'approved') standIn.syncCharacters(project.id, bible.content, characters);
       return { documents, characters: standIn.characters(project.id, characters), references: standIn.references(project.id, references), estimates: { document, reference } };
     },
-    generateDocument: (project, kind) => finished(standIn.generate(project, { kind })),
+    generateDocument: (project, kind) => finished(standIn.generate(project, { kind: generationKind(kind) })),
     async saveDocument(projectId, input) {
       await createDocument(projectId, input);
       await standIn.markDownstreamStale(projectId, input.kind);
@@ -54,7 +54,7 @@ export function createWorkshopApi(standIn: StandIn = createStandIn()): WorkshopA
     },
     async generateReference(project, characterId) {
       const existing = standIn.references(project.id, await listAssets(project.id, 'character_ref'));
-      await finished(standIn.generate(project, { kind: 'character_ref', target: characterId }, existing));
+      await finished(standIn.generate(project, { kind: 'characterReference', target: characterId }, existing));
     },
     approveReference: (characterId, assetId) => standIn.approve(characterId, assetId),
     referenceUrl: (asset) => standIn.referenceUrl(asset),

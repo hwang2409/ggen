@@ -49,6 +49,7 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
   } else {
     (content as ShotListInput).shots.forEach((s, i) => {
       if (!(s.durationSeconds >= 2 && s.durationSeconds <= 5)) issues[`shots.${i}.durationSeconds`] = 'Clips are 2–5 s in v0. Split the beat into two shots or shorten it.';
+      else if (!Number.isInteger(s.durationSeconds)) issues[`shots.${i}.durationSeconds`] = 'Clips are whole seconds in v0. Round it to 2, 3, 4, or 5 s.';
       required(issues, `shots.${i}.action`, s.action, 'The action');
       subtitle(issues, `shots.${i}.subtitle`, s.subtitle);
       required(issues, `shots.${i}.imagePrompt`, s.imagePrompt, 'The image prompt');

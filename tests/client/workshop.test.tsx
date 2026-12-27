@@ -107,7 +107,7 @@ describe('story workshop', () => {
     expect(screen.getByRole('button', { name: 'Keep v1 and approve' })).toBeEnabled();
   });
 
-  it('points a too-long clip at its duration field', async () => {
+  it('points a too-long or fractional clip at its duration field', async () => {
     await renderAt('/projects/ninety-days/story');
     await doc();
     fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
@@ -117,6 +117,9 @@ describe('story workshop', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
     expect(duration).toHaveFocus();
     expect(duration).toHaveAccessibleDescription('Clips are 2–5 s in v0. Split the beat into two shots or shorten it.');
+    fireEvent.change(duration, { target: { value: '3.5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(duration).toHaveAccessibleDescription('Clips are whole seconds in v0. Round it to 2, 3, 4, or 5 s.');
   });
 
   it('shows a load error with one recovery action', async () => {

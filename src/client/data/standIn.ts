@@ -9,7 +9,9 @@
 import type { Asset, BibleInput, Character, Document, DocumentKind, Project, ScriptInput, ShotListInput } from '../../shared';
 import { assetUrl, createDocument, listDocuments, setDocumentStatus } from './api';
 
-export type GenerateRequest = { kind: DocumentKind | 'character_ref'; target?: string };
+/** Kinds named like the provider seam's `GenerationKind` (src/server/providers/types.ts); `target` is the character id for a reference. */
+export type GenerateRequest = { kind: 'bible' | 'script' | 'shotList' | 'characterReference'; target?: string };
+export const generationKind = (kind: DocumentKind): GenerateRequest['kind'] => (kind === 'shot_list' ? 'shotList' : kind);
 export type Job = { id: string; status: 'complete' | 'failed'; error?: string };
 
 export type StandInOptions = { delayMs?: number; failGenerate?: boolean };
@@ -80,12 +82,12 @@ export function createStandIn({ delayMs = 0, failGenerate = false }: StandInOpti
         failGenerate = false; // "try again" succeeds, as a recovered provider would
         return { id, status: 'failed', error: 'The provider timed out after 60 s' };
       }
-      if (request.kind === 'character_ref') {
+      if (request.kind === 'characterReference') {
         const asset = writeReference(project, request.target!);
         asset.version = existing.filter((a) => a.characterId === request.target).length + 1;
         art.set(asset.id, mannequin(request.target!, asset.version));
       } else {
-        await writeDocument(project, request.kind);
+        await writeDocument(project, request.kind === 'shotList' ? 'shot_list' : request.kind);
       }
       return { id, status: 'complete' };
     },
