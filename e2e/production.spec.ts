@@ -95,6 +95,15 @@ test('episode review', async ({ page }) => {
   await expect(page).toHaveScreenshot('review.png');
 });
 
+// the popover sits over the provenance table; its surface must hide it completely
+test('spend popover, this project, over the review', async ({ page }) => {
+  await open(page, review, 'episode');
+  await page.getByRole('button', { name: /^Spend / }).click();
+  await page.locator('label', { hasText: 'This project' }).click();
+  await expect(page.getByRole('dialog', { name: 'Spend on this project' })).toContainText('up to $2.50');
+  await expect(page).toHaveScreenshot('spend-popover-project.png');
+});
+
 test('the shot strip seeks the player from the keyboard and opens the shot under the playhead', async ({ page }) => {
   await open(page, review, 'episode');
   const segment = page.getByRole('button', { name: /^Shot 07, 0:26.0 to 0:31.0/ });
@@ -179,6 +188,32 @@ test.describe('tablet 900 px', () => {
 // phone authoring is out, but the assembled 9:16 cut must still play on a phone
 test.describe('phone 390 px', () => {
   test.use({ viewport: { width: 390, height: 844 } });
+  test('production board reflows to one column; actions and the inspector stay on screen', async ({ page }) => {
+    await open(page, board);
+    const bulk = page.getByRole('button', { name: /Generate 3 missing clips/ });
+    await expect(bulk).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    const first = (await page.getByRole('button', { name: /^Shot 01,/ }).boundingBox())!;
+    const second = (await page.getByRole('button', { name: /^Shot 02,/ }).boundingBox())!;
+    expect(second.y).toBeGreaterThan(first.y + first.height - 1);
+    expect(first.x + first.width).toBeLessThanOrEqual(390);
+
+    await bulk.click();
+    const confirm = page.getByRole('dialog', { name: 'Generate 3 missing clips' });
+    await expect(confirm.getByRole('button', { name: /Reserve up to \$1.30 and start/ })).toBeInViewport({ ratio: 1 });
+    const popover = (await confirm.boundingBox())!;
+    expect(popover.x).toBeGreaterThanOrEqual(0);
+    expect(popover.x + popover.width).toBeLessThanOrEqual(390);
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('button', { name: /^Shot 02,/ }).click();
+    const sheet = page.getByRole('complementary');
+    await expect(sheet.getByRole('heading', { name: 'Shot 02' })).toBeInViewport();
+    const box = (await sheet.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  });
+
   test('episode review fits the phone', async ({ page }) => {
     await open(page, review, 'episode');
     await expect(page.getByRole('region', { name: 'Player' }).locator('video')).toBeVisible();

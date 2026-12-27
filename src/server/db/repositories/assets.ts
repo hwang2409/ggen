@@ -6,7 +6,7 @@ export type AssetInsert = {
   sourceUrl?:string; mime:string; width?:number; height?:number; durationSeconds?:number; prompt?:string;
   seed?:number; costUsdMicros?:number; metadata?:unknown;
 };
-type AssetRow = { id:string; project_id:string; character_id:string|null; shot_id:string|null; kind:AssetKind; version:number; provider:string; model:string|null; local_path:string; source_url:string|null; mime_type:string; width:number|null; height:number|null; duration_seconds:number|null; prompt:string|null; seed:number|null; cost_usd_micros:number; metadata_json:string|null; stale_at:string|null; created_at:string };
+export type AssetRow = { id:string; project_id:string; character_id:string|null; shot_id:string|null; kind:AssetKind; version:number; provider:string; model:string|null; local_path:string; source_url:string|null; mime_type:string; width:number|null; height:number|null; duration_seconds:number|null; prompt:string|null; seed:number|null; cost_usd_micros:number; metadata_json:string|null; stale_at:string|null; created_at:string };
 export const mapAsset = (row:AssetRow):Asset => ({ id:row.id, projectId:row.project_id, characterId:row.character_id, shotId:row.shot_id, kind:row.kind, version:row.version, provider:row.provider, model:row.model, sourceUrl:row.source_url, mime:row.mime_type, width:row.width, height:row.height, durationSeconds:row.duration_seconds, prompt:row.prompt, seed:row.seed, costUsdMicros:row.cost_usd_micros, metadata:row.metadata_json ? JSON.parse(row.metadata_json) : {}, staleAt:row.stale_at, createdAt:row.created_at });
 
 export function createAssetRepository(db:Database.Database) {

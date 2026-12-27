@@ -27,19 +27,55 @@ const number = (value: string, offset = 0) => Number.parseInt(value.slice(offset
 const word = (value: string, offset: number, list: string[]) => list[number(value, offset) % list.length];
 const safe = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char] ?? char);
 
+// a mock first scene that does not fit the logline reads as a fixed template, so the mock borrows the logline's own nouns
+const PLACES: [RegExp, string][] = [
+  [/florist|bouquet|flower/i, 'the flower shop'], [/bak(?:er|ery)|pastry|cake/i, 'the bakery'], [/chef|kitchen|restaurant/i, 'the restaurant kitchen'],
+  [/nurse|doctor|surgeon|hospital/i, 'the hospital ward'], [/courier|delivery|parcel/i, 'the dispatch depot'], [/campaign|election|mayor/i, 'the campaign office'],
+  [/diver|ocean|sea\b|ship/i, 'the dive boat'], [/bride|groom|wedding|marriage/i, 'the wedding hall'], [/hotel|maid|concierge/i, 'the hotel corridor'],
+  [/train|station|conductor/i, 'the night train'], [/school|teacher|student/i, 'the empty classroom'], [/bar\b|bartender/i, 'the bar after closing'],
+  [/ceo|boss|office|intern/i, 'the glass office'], [/detective|police|cop/i, 'the precinct'], [/mansion|heir|heiress|billionaire/i, 'the mansion'],
+];
+const RELATION = /\b(?:her|his|their)\s+(?:[a-z]+\s+)?(sister|brother|mother|father|husband|wife|ex|boss|fianc[eé]e?|son|daughter|partner|best friend|twin|rival)\b/i;
+
+/**
+ * Reads "A <who> <verb>s <discovery>, and must <stake>" loglines: who the lead is, what they find, what is at stake,
+ * the person the logline names beside them, and a proper name if it gives one. Anything else leaves the generic template.
+ * shortcut: english-only heuristics for the mock; the fal writer reads the logline itself.
+ */
+export function readLogline(logline: string) {
+  const text = logline.trim().replace(/[.!?]+$/, '');
+  const words = text.replace(/^(?:a|an|the)\s+/i, '').split(/\s+/);
+  const found = words.findIndex((w, index) => index > 0 && index <= 4 && /^[a-z]+s$/.test(w) && !/ss$/.test(w));
+  // the lead is plain lowercase words ("night-shift florist"); a name or an aside ("Lena, a widow,") is not a role
+  const verbAt = found > 0 && words.slice(0, found).every((w) => /^[a-z][a-z'-]*$/.test(w)) ? found : -1;
+  const action = verbAt > 0 ? words.slice(verbAt).join(' ') : null;
+  const [discovery, stake] = action ? action.split(/,?\s+and\s+(?=must\b|has to\b|needs to\b|tries to\b)/i) : [];
+  const first = text.split(/\s+/)[0];
+  return {
+    who: verbAt > 0 ? words.slice(0, verbAt).join(' ') : null,
+    discovery: discovery ?? null,
+    stake: stake ?? null,
+    relation: RELATION.exec(text)?.[1]?.toLowerCase() ?? null,
+    name: text.match(/\b[A-Z][a-z]+\b/g)?.find((w) => w !== first && w !== 'I') ?? null,
+    place: PLACES.find(([pattern]) => pattern.test(text))?.[1] ?? null,
+  };
+}
+
 function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']) {
   const seed = hash(`${input.logline}|${input.genre ?? ''}|${(input.tropes ?? []).join(',')}`);
-  const lead = word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
+  const story = readLogline(input.logline);
+  const lead = story.name ?? word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
   const rival = word(seed, 8, ['Vale', 'June', 'Theo', 'Ren']);
-  const place = word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']);
+  const place = story.place ?? word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']);
   return Bible.parse({
     premise: input.logline,
     genre: input.genre ?? 'romantic suspense',
     tropes: input.tropes ?? ['secret promise', 'one last chance'],
     visualRules: { aspect: '9:16', palette: ['midnight blue', 'warm amber', 'soft rose'], lensLighting: ['50mm close-ups', 'neon edge light'] },
     characters: [
-      { slug: 'lead', name: lead, role: 'the person who cannot leave', description: `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
-      { slug: 'rival', name: rival, role: 'the person holding the truth', description: `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
+      { slug: 'lead', name: lead, role: story.who ? `the ${story.who}` : 'the person who cannot leave',
+        description: story.who && story.discovery ? `${lead}, a ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
+      { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
     relationships: [`${lead} and ${rival} share a promise neither will name.`],
     locations: [
@@ -54,15 +90,19 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
 function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input']['bible'], targetSeconds: number) {
   const lead = bible.characters[0]?.name ?? 'the lead';
   const rival = bible.characters[1]?.name ?? 'the rival';
-  const hook = `${lead} finds ${rival}'s promise written on the wrong door.`;
+  const story = readLogline(bible.premise);
+  const place = bible.locations[0]?.name ?? 'the empty street';
+  const hook = story.discovery ? `${lead} ${story.discovery}.` : `${lead} finds ${rival}'s promise written on the wrong door.`;
   return Script.parse({
     title: `${lead}'s last night`, targetSeconds,
     hook: { text: hook, tag: 'hook' },
     beats: [
-      { visual: `A phone glows in ${lead}'s hand; the message says to come alone.`, caption: 'come alone.' },
-      { visual: `${lead} crosses ${bible.locations[0]?.name ?? 'the empty street'} while the city holds its breath.`, dialogue: `${lead}: You said you would never come back.` },
+      story.discovery ? { visual: `In ${place}, ${lead} ${story.discovery}.`, caption: 'it starts tonight.' }
+        : { visual: `A phone glows in ${lead}'s hand; the message says to come alone.`, caption: 'come alone.' },
+      { visual: `${lead} crosses ${place} while the city holds its breath.`, dialogue: `${lead}: You said you would never come back.` },
       { visual: `${rival} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: I came back for the part you stole.` },
-      { visual: 'The amber scarf catches on the door as it begins to close.', caption: 'the truth is on the other side.' },
+      story.stake ? { visual: `The amber scarf catches on the door: ${lead} ${story.stake}.`, caption: 'no time left.' }
+        : { visual: 'The amber scarf catches on the door as it begins to close.', caption: 'the truth is on the other side.' },
       { visual: `A second message appears, from someone using ${lead}'s name.`, dialogue: `${lead}: Then who sent the first one?` },
     ],
     cliffhanger: { text: `The door opens on ${lead}'s own face.`, tag: 'cliffhanger' },

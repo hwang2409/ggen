@@ -4,7 +4,7 @@ import { migrate, openDatabase } from '../src/server/db';
 import { runGeneration } from '../src/server/jobs/generation';
 import { createJob, getJob } from '../src/server/jobs/store';
 import { createApp } from '../src/server/index';
-import type { GenerationProvider, GenerationRequest, GenerationResult, SubmittedGeneration } from '../src/server/providers/types';
+import type { GenerationProvider, GenerationRequest, GenerationResult } from '../src/server/providers/types';
 import { getSpendSummary } from '../src/server/spend';
 
 const databases: Database.Database[] = [];
@@ -20,15 +20,13 @@ async function setupFailedAttempt() {
   const provider: GenerationProvider = {
     name: 'mock',
     estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
-    submit: async (submittedRequest, options) => ({
-      provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId, request: submittedRequest,
-    } as SubmittedGeneration),
-    poll: async () => ({ state: 'failed', error: 'provider failed' }),
+    submit: async () => { throw new Error('network failed before submission was confirmed'); },
+    poll: async () => ({ state: 'completed' }),
     collect: async (submitted) => ({
       kind: 'bible', content: {}, actualUsdMicros: 0, model: 'fake', providerRequestId: submitted.requestId,
     } as GenerationResult),
   };
-  await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('provider failed');
+  await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('submission state for item default is ambiguous');
   const attempt = db.prepare('SELECT id FROM generation_attempts WHERE job_id = ?').get(job.id) as { id: string };
   const server = createApp({ db }).listen(0);
   servers.push(server);

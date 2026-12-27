@@ -53,22 +53,23 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
   .stage .n { display: none; }
   .stage[aria-current="page"]::after { left: 10px; right: 10px; }
 }
-/* authoring needs 900 px; only the review screen (the 9:16 player) goes narrower, so only its top bar collapses further */
-body:has(.app[data-stage="review"]) { min-width: 0; }
+/* writing needs 900 px; the review screen (the 9:16 player) and the production board (read cards, open a shot) go narrower,
+   so only their top bar collapses further */
+body:has(.app:is([data-stage="review"], [data-stage="board"])) { min-width: 0; }
 @media (max-width: 899px) {
-  [data-stage="review"] .topbar { padding-right: 16px; }
-  [data-stage="review"] .crumb { display: none; }
-  [data-stage="review"] .stages { margin-left: 0; }
-  [data-stage="review"] .stage { padding: 0 12px; }
-  [data-stage="review"] .stage[aria-current="page"]::after { left: 12px; right: 12px; }
-  [data-stage="review"] .topbar .right { gap: 12px; }
-  [data-stage="review"] .meter { width: auto; }
-  [data-stage="review"] .meter .cap { display: none; }
-  [data-stage="review"] .popover { right: 16px; max-width: calc(100vw - 32px); }
+  :is([data-stage="review"], [data-stage="board"]) .topbar { padding-right: 16px; }
+  :is([data-stage="review"], [data-stage="board"]) .crumb { display: none; }
+  :is([data-stage="review"], [data-stage="board"]) .stages { margin-left: 0; }
+  :is([data-stage="review"], [data-stage="board"]) .stage { padding: 0 12px; }
+  :is([data-stage="review"], [data-stage="board"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
+  :is([data-stage="review"], [data-stage="board"]) .topbar .right { gap: 12px; }
+  :is([data-stage="review"], [data-stage="board"]) .meter { width: auto; }
+  :is([data-stage="review"], [data-stage="board"]) .meter .cap { display: none; }
+  :is([data-stage="review"], [data-stage="board"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
 }
 /* phone: authoring is out, so the bar keeps the home mark, the current stage, the mode, and the spend meter */
 @media (max-width: 699px) {
-  [data-stage="review"] .stage:not([aria-current="page"]) { display: none; }
+  :is([data-stage="review"], [data-stage="board"]) .stage:not([aria-current="page"]) { display: none; }
 }
 .rail { width: var(--rail-stage); flex: none; border-right: 1px solid var(--line); background: var(--ink-1); padding: 24px 16px; display: flex; flex-direction: column; gap: 24px; }
 .sec-h { font-size: 12px; line-height: 16px; color: var(--fg-3); font-weight: 500; display: flex; justify-content: space-between; align-items: center; }
