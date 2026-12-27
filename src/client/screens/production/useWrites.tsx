@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { ApiError } from '../../data/production';
 import { Button } from '../../ui/Button';
-import { AlertIcon } from '../../ui/icons';
+import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -75,4 +75,46 @@ export function useWrites(reload: () => Promise<unknown>) {
   );
 
   return { run, busy: pending.length > 0, isPending: (key: string) => pending.includes(key), failure, setFailure, refreshAlert };
+}
+
+/** One item of a mock batch approval. `label` names it when it fails ("Shot 04"); `approve` is its existing PATCH route. */
+export type Approval = { id: string; label: string; approve: () => Promise<unknown> };
+/** How a batch approval ended. `failed` names the item that stopped it; `remaining` holds the ids not approved, that one first. */
+export type ApprovalReport = { noun: string; approved: number; total: number; failed: { label: string; cause: string } | null; remaining: string[] };
+
+const plural = (n: number, noun: string) => `${n} mock ${n === 1 ? noun : `${noun}s`}`;
+export const approveLabel = (n: number, noun: string) => `Approve ${plural(n, noun)}`;
+
+/** Mock fast review: one approval route call at a time; the first refusal stops the rest, so nothing runs behind an error. Never throws. */
+export async function approveEach(noun: string, items: Approval[]): Promise<ApprovalReport> {
+  for (const [index, item] of items.entries()) {
+    try {
+      await item.approve();
+    } catch (error) {
+      return { noun, approved: index, total: items.length, failed: { label: item.label, cause: messageOf(error) }, remaining: items.slice(index).map((i) => i.id) };
+    }
+  }
+  return { noun, approved: items.length, total: items.length, failed: null, remaining: [] };
+}
+
+/** The batch's count, and on a stop: what was approved, why it stopped, and a retry for only the items still waiting. */
+export function ApprovalBanner({ report, retry, busy, onRetry }: { report: ApprovalReport; retry: number; busy: boolean; onRetry: () => void }) {
+  if (!report.failed) {
+    return (
+      <div className="banner" role="status">
+        <CheckIcon className="i size-[18px] text-fg-3" />
+        <p className="flex-1 text-13 text-fg-2"><span className="what">Approved {plural(report.approved, report.noun)}.</span> Every earlier version is kept.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="banner err" role="alert">
+      <CrossIcon className="i size-[18px] text-red-text" />
+      <div className="flex-1 flex flex-col gap-0.5">
+        <span className="what num">Approved {report.approved} of {plural(report.total, report.noun)}.</span>
+        <span className="text-13 text-fg-2">{report.failed.label} was not approved: {report.failed.cause}. The batch stopped there; what was approved stays approved.</span>
+      </div>
+      {retry > 0 && <Button size="sm" busy={busy} onClick={onRetry}>Approve {retry} remaining</Button>}
+    </div>
+  );
 }

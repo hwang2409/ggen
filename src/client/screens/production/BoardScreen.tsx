@@ -13,7 +13,7 @@ import { JobRow } from './JobRow';
 import { batchPlans, castChips, estimateLabel, modelLabel, pad2, paidLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
 import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
-import { useWrites } from './useWrites';
+import { ApprovalBanner, approveEach, approveLabel, useWrites, type Approval, type ApprovalReport } from './useWrites';
 
 type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSummary) => void };
 
@@ -94,6 +94,7 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>) {
       return run(`version:${shotId}:${kind}`, () => api.useVersion(shotId, kind, asset.id), () => `Now using ${kind} v${asset.version}`);
     },
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
+    approveAll: (noun: string, items: Approval[]) => run('approve', () => approveEach(noun, items), (r) => `Approved ${r.approved} of ${r.total} ${noun}s`),
   };
 }
 type BoardWrites = ReturnType<typeof boardWrites>;
@@ -128,6 +129,7 @@ const isOverlaid = () => window.matchMedia?.(overlayQuery).matches ?? false;
 function Board({ project, data, api, selected, onSelect, onClose, writes }: BoardProps) {
   const overlaid = useSyncExternalStore(subscribeOverlay, isOverlaid);
   const { busy, failure } = writes;
+  const [report, setReport] = useState<ApprovalReport | null>(null);
   const start = writes.generate;
   const provider = project.providerMode;
   const views = shotViews(data);
@@ -188,13 +190,27 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const stopped = level === 'stop' && provider === 'fal';
   const noClip = views.filter((v) => !v.clip);
   const missing = noClip.length;
+  // mock fast review: shots with a ready version and none approved; a shot the user already approved is never touched
+  const approvals = (kind: 'keyframe' | 'clip'): Approval[] => provider !== 'mock' ? [] : views.flatMap((v) => {
+    const asset = kind === 'keyframe' ? (v.shot.approvedKeyframeAssetId ? null : v.keyframe) : (v.shot.approvedClipAssetId ? null : v.pendingClip);
+    return asset && !v.active ? [{ id: v.shot.id, label: `Shot ${pad2(v.shot.ordinal)}`, approve: () => api.useVersion(v.shot.id, kind, asset.id) }] : [];
+  });
+  const readyKeyframes = approvals('keyframe');
+  const readyClips = approvals('clip');
+  const approveAll = async (noun: 'keyframe' | 'clip', items: Approval[]) => {
+    const outcome = await writes.approveAll(noun, items);
+    if (outcome.status === 'written') setReport(outcome.result);
+  };
+  const retryItems = report?.failed ? (report.noun === 'keyframe' ? readyKeyframes : readyClips).filter((i) => report.remaining.includes(i.id)) : [];
 
   // one filled primary per view: the inspector's when open, else the board's next step
   const primary = open ? null
     : partialBatch && !retryLock ? 'retry'
     : missingKeyframes.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'keyframes'
     : missingClips.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'clips'
-    : missing === 0 ? 'assemble' : null;
+    : missing === 0 ? 'assemble'
+    : readyKeyframes.length > 0 ? 'approve-keyframes'
+    : readyClips.length > 0 ? 'approve-clips' : null;
 
   // $0 and allowed at the stop; the route refuses (409) while a shot has no clip, and the board names which
   const assemble = () => void writes.assemble();
@@ -230,6 +246,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingClips, (v) => Boolean(v.clip))} onStart={start} />}
             </>
           )}
+          {readyKeyframes.length > 0 && <Button variant={primary === 'approve-keyframes' ? 'primary' : 'secondary'} disabled={busy} onClick={() => void approveAll('keyframe', readyKeyframes)}>{approveLabel(readyKeyframes.length, 'keyframe')}</Button>}
+          {readyClips.length > 0 && <Button variant={primary === 'approve-clips' ? 'primary' : 'secondary'} disabled={busy} onClick={() => void approveAll('clip', readyClips)}>{approveLabel(readyClips.length, 'clip')}</Button>}
           <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch)} busy={Boolean(assembling)} onClick={assemble}>
             {assembling ? 'Assembling' : 'Assemble'}
           </Button>
@@ -237,6 +255,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
 
         <div className="board-body">
           {writes.refreshAlert}
+          {report && <ApprovalBanner report={report} retry={retryItems.length} busy={busy} onRetry={() => void approveAll(report.noun as 'keyframe' | 'clip', retryItems)} />}
           {failure?.status === 409 && noClip.length > 0 ? (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />

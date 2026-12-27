@@ -8,6 +8,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { Frame } from '../ui/Frame';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { StatusMarker } from '../ui/StatusMarker';
+import { ApprovalBanner, approveEach, approveLabel, type Approval, type ApprovalReport } from './production/useWrites';
 import { Chip } from '../ui/Tag';
 import { useMutations } from './workshop/useMutations';
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
@@ -24,6 +25,7 @@ export function CastScreen({ project, api }: Props) {
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [jobStates, setJobStates] = useState<Record<string, JobState>>({});
+  const [report, setReport] = useState<ApprovalReport | null>(null);
 
   /** Queues one reference job (or follows `job`, already running after a reload) and waits for the server to store it. */
   const generate = async (character: Character, version: number, price: EstimateResponse, job?: RunningJob) => {
@@ -51,6 +53,10 @@ export function CastScreen({ project, api }: Props) {
       written: () => `${character.name} reference v${asset.version} was approved`,
     });
     if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
+  };
+  const approveAll = async (items: Approval[]) => {
+    const out = await run('approve-all', -1, { write: () => approveEach('reference', items), written: (r) => `Approved ${r.approved} of ${r.total} references` });
+    if (out.status === 'written') setReport(out.result);
   };
 
   // reference jobs still running from before a reload: show them and follow each to the end, without queuing another
@@ -109,8 +115,13 @@ export function CastScreen({ project, api }: Props) {
     return { character, info, versions, shown, awaiting: Boolean(shown && shown.id !== character.approvedAssetId) };
   });
   const approvedCount = cards.filter((c) => c.character.approvedAssetId).length;
-  // one filled primary per view: the first card waiting for approval, or the way on once every reference is approved
-  const primaryId = cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
+  // mock fast review: characters with a ready reference and none approved; an approved reference is never replaced
+  const readyRefs: Approval[] = project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
+    shown && !character.approvedAssetId && pending[character.id] === undefined ? [{ id: character.id, label: character.name, approve: () => api.approveReference(character.id, shown.id) }] : []);
+  const retryRefs = report?.failed ? readyRefs.filter((i) => report.remaining.includes(i.id)) : [];
+  const batchBusy = pending['approve-all'] !== undefined;
+  // one filled primary per view: the batch approval when it is offered, else the first card waiting for approval, or the way on once every reference is approved
+  const primaryId = readyRefs.length > 0 ? undefined : cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
 
 
@@ -136,7 +147,10 @@ export function CastScreen({ project, api }: Props) {
             <p className="text-13 text-fg-3">One approved 9:16 reference per character. Every keyframe is generated from these.</p>
           </div>
           <span className="text-13 text-fg-3 num">{approvedCount} of {cards.length} approved</span>
+          {readyRefs.length > 0 && <Button variant="primary" busy={batchBusy} onClick={() => void approveAll(readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
         </div>
+
+        {report && <ApprovalBanner report={report} retry={retryRefs.length} busy={batchBusy} onRetry={() => void approveAll(retryRefs)} />}
 
         {approvedBible && bibleDoc && bibleDoc.version > approvedBible.version && (
           <div className="banner" role="status">
