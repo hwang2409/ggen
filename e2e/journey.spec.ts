@@ -26,9 +26,7 @@ async function approveDocument(page: Page, name: RegExp) {
 // The real server gets isolated storage from the webServer command in playwright.config.ts.
 // This is intentionally not the fixture API used by shell.spec.ts.
 test('mock mode creates, assembles, plays, and downloads an episode', async ({ page }) => {
-  // slice 10: the durable end-to-end orchestrator and its production routes are not on any phase-a branch yet.
-  test.fixme(true, 'slice 10 must wire the full mock pipeline from approved documents through assembly');
-
+  test.setTimeout(120_000);
   await blockExternalNetwork(page);
   await page.goto('/');
   await page.getByLabel('Logline').fill(logline);
@@ -45,26 +43,70 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
 
   await page.getByRole('link', { name: /cast references/i }).click();
   await expect(page.getByRole('heading', { name: /cast references/i })).toBeVisible();
-  const reference = page.getByRole('button', { name: /generate v1/i }).first();
-  await reference.click();
-  await waitForIdle(page);
-  await page.getByRole('button', { name: /approve v1/i }).first().click();
+  for (let character = 0; character < 2; character += 1) {
+    await page.getByRole('button', { name: /generate v1/i }).first().click();
+    await waitForIdle(page);
+    await page.getByRole('button', { name: /approve v1/i }).first().click();
+  }
   await expect(page.getByRole('link', { name: /production board/i })).toBeVisible();
 
   await page.getByRole('link', { name: /production board/i }).click();
   await expect(page.getByRole('heading', { name: /^production$/i })).toBeVisible();
-  await page.getByRole('button', { name: /shot 01/i }).click();
+  const shot = (ordinal: number) => new RegExp(`shot ${String(ordinal).padStart(2, '0')}`, 'i');
+  await page.route('**/api/projects/*/generate', async (route) => {
+    const response = await route.fetch();
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await route.fulfill({ response });
+  });
+  await page.getByRole('button', { name: shot(1) }).first().click();
   await page.getByRole('button', { name: /draw keyframe/i }).click();
-  await expect(page.getByRole('button', { name: /^(in queue|drawing)$/i })).toBeVisible({ timeout: 10_000 });
+  const projectId = page.url().match(/\/projects\/([^/]+)/)?.[1];
+  expect(projectId).toBeTruthy();
+  await expect.poll(async () => {
+    const response = await page.request.get(new URL(`/api/projects/${projectId}/jobs`, page.url()).toString());
+    return (await response.json() as unknown[]).length;
+  }, { timeout: 10_000 }).toBeGreaterThan(0);
   await page.reload();
+  await page.unroute('**/api/projects/*/generate');
   await waitForIdle(page);
-  await page.getByRole('button', { name: /shot 01/i }).click();
-  await expect(page.getByText(/keyframe/i).first()).toBeVisible();
-  await page.getByRole('button', { name: /approve keyframe/i }).click();
-  await page.getByRole('button', { name: /shot 01/i }).click();
-  await page.getByRole('button', { name: /animate/i }).click();
-  await waitForIdle(page);
-  await page.getByRole('button', { name: /^assemble$/i }).click();
+
+  for (let ordinal = 1; ordinal <= 11; ordinal += 1) {
+    await page.getByRole('button', { name: shot(ordinal) }).first().click();
+    const draw = page.getByRole('button', { name: /draw keyframe/i });
+    if (await draw.isVisible()) {
+      await draw.click();
+      await expect(page.getByRole('button', { name: /approve keyframe/i })).toBeVisible({ timeout: 30_000 });
+    }
+    const approveKeyframe = page.getByRole('button', { name: /approve keyframe/i });
+    if (await approveKeyframe.isVisible()) {
+      await approveKeyframe.click();
+      await expect.poll(async () => {
+        const response = await page.request.get(new URL(`/api/projects/${projectId}/shots`, page.url()).toString());
+        const rows = await response.json() as Array<{ ordinal: number; approvedKeyframeAssetId?: string | null }>;
+        return Boolean(rows.find((row) => row.ordinal === ordinal)?.approvedKeyframeAssetId);
+      }).toBe(true);
+    }
+    const animate = page.getByRole('button', { name: /^animate/i }).last();
+    await expect(animate).toBeVisible();
+    await animate.click();
+    const approveKeyframeAfterClip = page.getByRole('button', { name: /approve keyframe/i });
+    if (await approveKeyframeAfterClip.isVisible()) await approveKeyframeAfterClip.click();
+    const approveClip = page.getByRole('button', { name: /approve clip/i });
+    await expect(approveClip, `clip generation failed for shot ${ordinal}`).toBeVisible({ timeout: 30_000 });
+    await approveClip.click();
+      await expect.poll(async () => {
+        const response = await page.request.get(new URL(`/api/projects/${projectId}/shots`, page.url()).toString());
+        const rows = await response.json() as Array<{ ordinal: number; approvedClipAssetId?: string | null }>;
+        return Boolean(rows.find((row) => row.ordinal === ordinal)?.approvedClipAssetId);
+      }).toBe(true);
+    const closeInspector = page.getByRole('button', { name: /close inspector/i });
+    if (await closeInspector.isVisible()) await closeInspector.click();
+  }
+  const shotResponse = await page.request.get(new URL(`/api/projects/${projectId}/shots`, page.url()).toString());
+  const shotRows = await shotResponse.json() as Array<{ approvedClipAssetId?: string | null }>;
+  expect(shotRows).toHaveLength(11);
+  expect(shotRows.filter((row) => row.approvedClipAssetId).length, JSON.stringify(shotRows)).toBe(11);
+  await page.getByRole('button', { name: /^assemble/i }).click();
   await waitForIdle(page);
 
   await page.getByRole('link', { name: /episode review|review/i }).click();
