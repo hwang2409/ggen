@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi } from '../support/fakeApi';
 import { ninetyDaysId } from '../support/ninetyDays';
 import { shotId } from '../support/ninetyDaysProduction';
@@ -16,7 +16,9 @@ const renderAt = async (path: string, api = installFakeApi()) => {
   render(<StrictMode><App /></StrictMode>);
   return api;
 };
-const slow = { timeout: 4000 };
+// fake timers (below) run the 1 s job polls at once, and Testing Library advances them (it reads `jest` to find them),
+// so this budget is fake time: 200 checks 50 ms apart, the same under any CI load
+const slow = { timeout: 10_000 };
 /** Accessible name of a button with its estimate inside the label ("Regenerate" + "up to $0.01"). */
 const priced = (label: string, estimate: string) => new RegExp(`^${label.replace(/[&]/g, '\\$&')}\\s*${estimate.replace('$', '\\$').replace('.', '\\.')}$`);
 const fal = 'up to $0.01'; // the fake prices one fal call at falCallUsdMicros
@@ -28,10 +30,12 @@ const doc = () => screen.findByRole('article', {}, slow);
 const jobBanner = async (marker: string) => (await screen.findByText(marker, {}, slow)).closest('[role="status"]') as HTMLElement;
 const versions = (rail: string) => within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('heading', { name: `${rail} versions` }).parentElement!;
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
+beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('jest', { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) }); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 describe('story workshop', () => {
   it('shows a loading state, then opens the first document waiting for approval with hook and cliffhanger tagged', async () => {
+    vi.useRealTimers(); // fake time flushes the load in one step; real time lets the DOM observer see the loading paint
     await renderAt('/projects/ninety-days/story');
     expect(await screen.findByText('Loading the story…')).toHaveAttribute('role', 'status');
     const script = await doc();
@@ -256,6 +260,35 @@ describe('story workshop', () => {
     window.dispatchEvent(new PopStateEvent('popstate'));
     expect(await screen.findByRole('link', { name: /Ninety Days a Wife/ }, slow)).toBeInTheDocument();
   });
+
+  it('leaves without asking the moment a save lands', async () => {
+    vi.useRealTimers(); // the passive-effect gap only exists when React schedules its own work
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v3' }));
+    // click in the same task the saved state reaches the DOM, as a fast user could
+    let observer: MutationObserver | undefined;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        deadline = setTimeout(() => reject(new Error('the saved state "v3 · draft" never reached the toolbar within 10 s')), 10_000);
+        observer = new MutationObserver(() => {
+          if (document.querySelector('h1 + span')?.textContent !== 'v3 · draft') return;
+          fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+          resolve();
+        });
+        observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+      });
+    } finally {
+      observer?.disconnect();
+      clearTimeout(deadline);
+    }
+    expect(confirm).not.toHaveBeenCalled();
+    expect(await screen.findByRole('heading', { name: 'Cast references' }, slow)).toBeInTheDocument();
+  }, 20_000);
 
   it('saves with one server write; stale marking is left to the server', async () => {
     const api = await renderAt('/projects/ninety-days/story');
