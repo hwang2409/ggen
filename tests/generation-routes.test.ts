@@ -239,21 +239,31 @@ describe('generic generation routes',() => {
     } finally { await app.close(); }
   });
 
-  it('runs the exact missing-item snapshot accepted with the 202 response',async() => {
+  it('never reserves above the shown immutable plan when source state changes after 202',async() => {
     const app=await setup(new PricedMockProvider());
     try {
       const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
       await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       await approveLatestDocument(app,project.id,'bible');
-      const response=await post(app.request,`/projects/${project.id}/generate`,{kind:'character_ref',target:{scope:'missing'}});
-      const generated=GenerateResponse.parse(await response.json());
-      expect(generated.estimate.calls).toBe(2);
-      app.db.prepare("UPDATE characters SET approved_asset_id = 'approved-after-enqueue' WHERE project_id = ?").run(project.id);
+      const [character]=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{id:string}>;
+      const body={kind:'character_ref',target:{scope:'character',characterId:character.id}};
 
+      const unchangedResponse=await post(app.request,`/projects/${project.id}/generate`,body);
+      const unchanged=GenerateResponse.parse(await unchangedResponse.json());
       expect(await app.worker.runOnce()).toBe(true);
-      expect(getJob(app.db,generated.jobId)).toMatchObject({status:'complete',progressTotal:2,progressCurrent:2});
-      expect(await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json()).toHaveLength(2);
-      expect(getSpendSummary(app.db).lineItems.filter((item) => item.jobId === generated.jobId && item.state === 'settled')).toHaveLength(2);
+      expect(app.db.prepare("SELECT coalesce(sum(estimated_usd_micros), 0) AS total FROM spend_entries WHERE job_id = ? AND state = 'reserved'").get(unchanged.jobId))
+        .toEqual({total:unchanged.estimate.maxReservationUsdMicros});
+      expect(app.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(unchanged.jobId)).toEqual({count:1});
+
+      const changedResponse=await post(app.request,`/projects/${project.id}/generate`,body);
+      const changed=GenerateResponse.parse(await changedResponse.json());
+      app.db.prepare("UPDATE documents SET content_json = json_set(content_json, '$.visualRules.palette[0]', 'changed after 202') WHERE project_id = ? AND kind = 'bible' AND status = 'approved'").run(project.id);
+      expect(await app.worker.runOnce()).toBe(true);
+      const changedLines=getSpendSummary(app.db).lineItems.filter((item) => item.jobId === changed.jobId);
+      expect(changedLines.filter(({state}) => state === 'reserved').reduce((sum,item) => sum+item.estimatedUsdMicros,0))
+        .toBeLessThanOrEqual(changed.estimate.maxReservationUsdMicros);
+      expect(changedLines).toHaveLength(0);
+      expect(app.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(changed.jobId)).toEqual({count:0});
     } finally { await app.close(); }
   });
 
@@ -270,7 +280,7 @@ describe('generic generation routes',() => {
       app.db.prepare('UPDATE documents SET content_json = ? WHERE id = ?').run(JSON.stringify(bible),approved.id);
       const timestamp=new Date().toISOString();
       app.db.prepare(`INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at)
-        VALUES ('third-character', ?, 'third', 'Third', '{}', NULL, NULL, ?, ?)`).run(project.id,timestamp,timestamp);
+        VALUES ('00000000-0000-4000-8000-000000000003', ?, 'third', 'Third', ?, NULL, NULL, ?, ?)`).run(project.id,JSON.stringify(bible.characters.at(-1)),timestamp,timestamp);
       const characters=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{id:string;slug:string}>;
       expect(characters).toHaveLength(3);
 
@@ -280,12 +290,14 @@ describe('generic generation routes',() => {
       expect(await app.worker.runOnce()).toBe(true);
       expect(getJob(app.db,firstJob.jobId)?.status).toBe('failed');
       const firstAssets=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
-      expect(firstAssets).toHaveLength(1);
-      expect((await patch(app.request,`/characters/${firstAssets[0].characterId}/approved-asset`,{assetId:firstAssets[0].id})).status).toBe(200);
+      expect(firstAssets).toHaveLength(2);
+      for (const asset of firstAssets) {
+        expect((await patch(app.request,`/characters/${asset.characterId}/approved-asset`,{assetId:asset.id})).status).toBe(200);
+      }
 
       const secondResponse=await post(app.request,`/projects/${project.id}/generate`,{kind:'character_ref',target:{scope:'missing'}});
       const secondJob=GenerateResponse.parse(await secondResponse.json());
-      expect(secondJob.estimate.calls).toBe(2);
+      expect(secondJob.estimate.calls).toBe(1);
       expect(await app.worker.runOnce()).toBe(true);
       expect(provider.submitsBySlug.get(characters[0].slug)).toBe(1);
       const assets=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{characterId:string}>;

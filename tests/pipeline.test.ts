@@ -8,7 +8,7 @@ import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, runGeneration } from '../src/server/jobs';
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
-import { enqueuePipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator';
+import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { MockProvider } from '../src/server/providers/mock';
 import type { GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
@@ -37,10 +37,21 @@ function setup(
   const storage = createAssetStorage(db, path.join(root, 'assets'));
   const mock = createMock?.({ db, storage }) ?? new MockProvider();
   const registry = new JobRegistry();
-  registerPipelineHandler(registry, { providers: { mock, fal: provider ?? mock }, storage });
+  const pipeline = { providers: { mock, fal: provider ?? mock }, storage };
+  registerPipelineHandler(registry, pipeline);
   registerAssemblyHandler(registry, path.join(root, 'assets'));
   const worker = new JobWorker(db, registry);
-  return { db, project, storage, worker, root };
+  return { db, project, storage, worker, root, pipeline };
+}
+
+function enqueuePipelineAction(
+  context: ReturnType<typeof setup>,
+  action: PipelineAction,
+  itemIds?: string[],
+) {
+  if (action === 'assembly') return enqueueAssemblyAction(context.db, context.project.id, itemIds);
+  const plan = planPipelineAction(context.db, context.pipeline, context.project.id, action, itemIds)!;
+  return enqueuePipelinePlan(context.db, context.project.id, action, plan, itemIds === undefined ? 'default' : 'explicit');
 }
 
 async function run(worker: JobWorker, db: ReturnType<typeof openDatabase>, jobId: string) {
@@ -58,14 +69,14 @@ function approveLatestDocument(db: ReturnType<typeof openDatabase>, projectId: s
 
 async function prepareThroughShots(context: ReturnType<typeof setup>) {
   for (const [action, kind] of [['bible', 'bible'], ['script', 'script'], ['shot-list', 'shot_list']] as const) {
-    const job = enqueuePipelineAction(context.db, context.project.id, action);
+    const job = enqueuePipelineAction(context, action);
     await run(context.worker, context.db, job.id);
     approveLatestDocument(context.db, context.project.id, kind);
   }
 }
 
 async function approveGeneratedAssets(context: ReturnType<typeof setup>, action: 'character-references' | 'keyframes' | 'clips') {
-  const job = enqueuePipelineAction(context.db, context.project.id, action);
+  const job = enqueuePipelineAction(context, action);
   await run(context.worker, context.db, job.id);
   const assets = createAssetRepository(context.db).list(context.project.id, action === 'character-references' ? 'character_ref' : action === 'keyframes' ? 'keyframe' : 'clip');
   for (const asset of assets) {
@@ -83,7 +94,7 @@ describe('microdrama pipeline', () => {
     await approveGeneratedAssets(context, 'character-references');
     await approveGeneratedAssets(context, 'keyframes');
     await approveGeneratedAssets(context, 'clips');
-    const assembly = enqueuePipelineAction(context.db, context.project.id, 'assembly');
+    const assembly = enqueuePipelineAction(context, 'assembly');
     expect(assembly.type).toBe('assemble');
     await run(context.worker, context.db, assembly.id);
     const assets = createAssetRepository(context.db).list(context.project.id);
@@ -107,8 +118,8 @@ describe('microdrama pipeline', () => {
     const registry = new JobRegistry();
     registerPipelineHandler(registry, { providers: { mock: provider, fal: provider }, storage: context.storage });
 
-    const first = enqueuePipelineAction(context.db, context.project.id, 'bible');
-    const second = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const first = enqueuePipelineAction(context, 'bible');
+    const second = enqueuePipelineAction(context, 'bible');
     expect(second.id).toBe(first.id);
     await run(new JobWorker(context.db, registry), context.db, first.id);
 
@@ -119,17 +130,17 @@ describe('microdrama pipeline', () => {
 
   it('reuses identical explicit intent and rejects a different active item set', async () => {
     const context = await setup();
-    const bible = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const bible = enqueuePipelineAction(context, 'bible');
     await run(context.worker, context.db, bible.id);
     const bibleId = createDocumentRepository(context.db).list(context.project.id, 'bible')[0].id;
     setDocumentStatus(context.db, bibleId, 'approved');
     const characterIds = (context.db.prepare('SELECT id FROM characters WHERE project_id = ? ORDER BY slug')
       .all(context.project.id) as Array<{ id: string }>).map(({ id }) => id);
 
-    const first = enqueuePipelineAction(context.db, context.project.id, 'character-references', [characterIds[0]]);
-    const identical = enqueuePipelineAction(context.db, context.project.id, 'character-references', [characterIds[0]]);
+    const first = enqueuePipelineAction(context, 'character-references', [characterIds[0]]);
+    const identical = enqueuePipelineAction(context, 'character-references', [characterIds[0]]);
     expect(identical.id).toBe(first.id);
-    expect(() => enqueuePipelineAction(context.db, context.project.id, 'character-references', [characterIds[1]]))
+    expect(() => enqueuePipelineAction(context, 'character-references', [characterIds[1]]))
       .toThrow('another character-references job is running for this project; retry after it finishes');
     expect((context.db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'pipeline' AND json_extract(input_json, '$.action') = 'character-references'")
       .get() as { count: number }).count).toBe(1);
@@ -201,7 +212,7 @@ describe('microdrama pipeline', () => {
 
     armed = timing !== 'unchanged' && timing !== 'after-publication';
     const action = kind === 'keyframe' ? 'keyframes' : 'clips';
-    const job = enqueuePipelineAction(context.db, context.project.id, action, [shot.id]);
+    const job = enqueuePipelineAction(context, action, [shot.id]);
     await run(context.worker, context.db, job.id);
     const assetKind = kind === 'keyframe' ? 'keyframe' : 'clip';
     const asset = createAssetRepository(context.db).list(context.project.id, assetKind)
@@ -216,7 +227,7 @@ describe('microdrama pipeline', () => {
 
   it('does not publish a second document when recovery starts after atomic publication', async () => {
     const context = setup();
-    const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const job = enqueuePipelineAction(context, 'bible');
     await run(context.worker, context.db, job.id);
     expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
     context.db.prepare("UPDATE jobs SET status = 'recovering', phase = 'recovering' WHERE id = ?").run(job.id);
@@ -226,19 +237,19 @@ describe('microdrama pipeline', () => {
 
   it('enforces approval gates before a job can reserve or submit', async () => {
     const context = setup();
-    expect(() => enqueuePipelineAction(context.db, context.project.id, 'script')).toThrow('bible must be approved');
-    expect(() => enqueuePipelineAction(context.db, context.project.id, 'character-references')).toThrow('bible must be approved');
+    expect(() => enqueuePipelineAction(context, 'script')).toThrow('bible must be approved');
+    expect(() => enqueuePipelineAction(context, 'character-references')).toThrow('bible must be approved');
     expect(context.db.prepare('SELECT count(*) AS count FROM jobs').get()).toEqual({ count: 0 });
     expect(context.db.prepare('SELECT count(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });
   });
 
   it('snapshots project provider mode and rejects a browser provider override', async () => {
     const context = setup('mock');
-    const first = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const first = enqueuePipelineAction(context, 'bible');
     createProjectRepository(context.db).update(context.project.id, { providerMode: 'fal' });
-    const overlapping = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const overlapping = enqueuePipelineAction(context, 'bible');
     context.db.prepare("UPDATE jobs SET status = 'failed', phase = 'failed' WHERE id = ?").run(first.id);
-    const second = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const second = enqueuePipelineAction(context, 'bible');
     expect(overlapping.id).toBe(first.id);
     expect(first.provider).toBe('mock');
     expect(second.provider).toBe('fal');
@@ -277,16 +288,16 @@ describe('microdrama pipeline', () => {
     const registry = new JobRegistry();
     registerPipelineHandler(registry, { providers: { mock: flaky, fal: flaky }, storage: context.storage });
     const worker = new JobWorker(context.db, registry);
-    const first = enqueuePipelineAction(context.db, context.project.id, 'character-references');
+    const first = enqueuePipelineAction(context, 'character-references');
     expect(first.progressTotal).toBe(2);
     await worker.runOnce();
     const successfulAssets = createAssetRepository(context.db).list(context.project.id, 'character_ref');
     expect(successfulAssets).toHaveLength(1);
     expect(submittedSlugs).toHaveLength(2);
 
-    const retry = enqueuePipelineAction(context.db, context.project.id, 'character-references');
+    const retry = enqueuePipelineAction(context, 'character-references');
     expect(retry.progressTotal).toBe(1);
-    expect(retry.input).toEqual({ action: 'character-references' });
+    expect(retry.input).toMatchObject({ action: 'character-references', intent: 'default', itemIds: [expect.any(String)] });
     await run(worker, context.db, retry.id);
     expect(submittedSlugs).toHaveLength(3);
     expect(createAssetRepository(context.db).list(context.project.id, 'character_ref')).toHaveLength(2);
@@ -307,7 +318,7 @@ describe('microdrama pipeline', () => {
     };
     const firstRegistry = new JobRegistry();
     registerPipelineHandler(firstRegistry, { providers: { mock: firstProvider, fal: firstProvider }, storage: context.storage });
-    const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const job = enqueuePipelineAction(context, 'bible');
     await new JobWorker(context.db, firstRegistry).runOnce();
     expect(firstSubmit).toHaveBeenCalledOnce();
     const persisted = context.db.prepare('SELECT provider_request_id, submitted_json FROM generation_attempts WHERE job_id = ?').get(job.id) as { provider_request_id: string; submitted_json: string };
@@ -346,7 +357,7 @@ describe('microdrama pipeline', () => {
       keyframe: { assetId: shot.approved_keyframe_asset_id, localPath: context.storage.pathForTrustedAsset(shot.approved_keyframe_asset_id) },
       durationSeconds: 2,
     } };
-    const job = enqueuePipelineAction(context.db, context.project.id, 'clips', [shot.id]);
+    const job = enqueuePipelineAction(context, 'clips', [shot.id]);
     const provider = new MockProvider();
     const submit = vi.spyOn(provider, 'submit');
     await expect(runGeneration(context.db, job.id, provider, request, {
@@ -383,7 +394,7 @@ describe('microdrama pipeline', () => {
     createProjectRepository(context.db).update(context.project.id, { providerMode: 'fal' });
     const submittedRequests: GenerationRequest[] = [];
     const reservationIds: string[] = [];
-    const job = enqueuePipelineAction(context.db, context.project.id, 'bible');
+    const job = enqueuePipelineAction(context, 'bible');
     const initialRequest: GenerationRequest = { kind: 'bible', input: { logline: context.project.logline, targetSeconds: context.project.targetSeconds } };
     const firstProvider: GenerationProvider = {
       name: 'fal',
@@ -468,7 +479,7 @@ describe('microdrama pipeline', () => {
     registerPipelineHandler(registry, { providers: { mock: new MockProvider(), fal: falProvider }, storage: context.storage });
     const worker = new JobWorker(context.db, registry);
     const shotId = (context.db.prepare('SELECT id FROM shots ORDER BY ordinal LIMIT 1').get() as { id: string }).id;
-    const job = enqueuePipelineAction(context.db, context.project.id, 'keyframes', [shotId]);
+    const job = enqueuePipelineAction(context, 'keyframes', [shotId]);
     await run(worker, context.db, job.id);
     expect(submitted).toBeDefined();
     const row = createAssetRepository(context.db).list(context.project.id, 'keyframe').at(-1)!;

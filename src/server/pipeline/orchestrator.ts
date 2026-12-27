@@ -10,7 +10,7 @@ import {
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, getJob, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
-import { GenerationOutputError, type GenerationProvider, type GenerationRequest, type GenerationResult } from '../providers/types.js';
+import { GenerationOutputError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult } from '../providers/types.js';
 import { characterPrompt, keyframePrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
@@ -21,8 +21,22 @@ export const PipelineActionSchema = z.enum([
 ]);
 export type PipelineAction = z.infer<typeof PipelineActionSchema>;
 
-const PipelineInput = z.object({ action: PipelineActionSchema.exclude(['assembly']), itemIds: z.array(z.string().uuid()).optional() }).strict();
+const GenerationRequestValue = z.custom<GenerationRequest>((value) => Boolean(value && typeof value === 'object' && 'kind' in value));
+const CostEstimateValue = z.custom<CostEstimate>((value) => Boolean(value && typeof value === 'object' && 'usdMicros' in value));
+const PipelineInput = z.object({
+  action: PipelineActionSchema.exclude(['assembly']),
+  intent: z.enum(['default', 'explicit']),
+  itemIds: z.array(z.string().uuid()),
+  requests: z.array(GenerationRequestValue),
+  estimates: z.array(CostEstimateValue),
+}).strict();
 type PipelineInput = z.infer<typeof PipelineInput>;
+export type PipelinePlan = Readonly<{
+  provider: GenerationProvider;
+  resolvedItemIds: readonly string[];
+  requests: readonly GenerationRequest[];
+  estimates: readonly CostEstimate[];
+}>;
 type Storage = ReturnType<typeof createAssetStorage>;
 
 export type PipelineDeps = {
@@ -127,44 +141,50 @@ function immediate<T>(db: Database.Database, work: () => T): T {
   }
 }
 
-export function enqueuePipelineAction(
+export function enqueuePipelinePlan(
   db: Database.Database,
   projectId: string,
-  action: PipelineAction,
-  itemIds?: string[],
+  action: Exclude<PipelineAction, 'assembly'>,
+  plan: PipelinePlan,
+  intent: 'default' | 'explicit',
 ): Job {
-  const parsedAction = PipelineActionSchema.parse(action);
-  if (parsedAction === 'assembly') {
-    if (itemIds !== undefined) throw new Error('assembly does not accept itemIds');
-    return enqueueAssemblyJob(db, projectId);
-  }
   return immediate(db, () => {
     const project = createProjectRepository(db).get(projectId);
     if (!project) throw new Error('project not found');
-    const resolved = validateAndResolveItems(db, projectId, parsedAction, itemIds);
+    const resolved = [...plan.resolvedItemIds];
     const active = db.prepare(`
       SELECT id, input_json FROM jobs
       WHERE project_id = ? AND type = 'pipeline'
         AND status IN ('queued', 'running', 'recovering', 'cancel_requested')
         AND json_extract(input_json, '$.action') = ?
       ORDER BY created_at LIMIT 1
-    `).get(projectId, parsedAction) as { id: string; input_json: string } | undefined;
+    `).get(projectId, action) as { id: string; input_json: string } | undefined;
     if (active) {
       const activeInput = PipelineInput.parse(JSON.parse(active.input_json));
-      const activeIds = activeInput.itemIds;
-      const coversRequest = activeIds === undefined
-        || (itemIds === undefined ? resolved?.every((id) => activeIds.includes(id)) === true : itemIds.every((id) => activeIds.includes(id)));
+      const coversRequest = (activeInput.intent === 'default' || intent === 'explicit')
+        && resolved.every((id) => activeInput.itemIds.includes(id));
       if (coversRequest) return getJob(db, active.id)!;
-      throw new Error(`another ${parsedAction} job is running for this project; retry after it finishes`);
+      throw new Error(`another ${action} job is running for this project; retry after it finishes`);
     }
     return createJob(db, {
       type: 'pipeline',
       projectId,
       provider: project.providerMode,
-      input: { action: parsedAction, ...(itemIds !== undefined ? { itemIds } : {}) },
-      progressTotal: resolved?.length ?? 1,
+      input: {
+        action,
+        intent,
+        itemIds: resolved,
+        requests: [...plan.requests],
+        estimates: [...plan.estimates],
+      },
+      progressTotal: Math.max(resolved.length, plan.requests.length),
     });
   });
+}
+
+export function enqueueAssemblyAction(db: Database.Database, projectId: string, itemIds?: string[]): Job {
+  if (itemIds !== undefined) throw new Error('assembly does not accept itemIds');
+  return enqueueAssemblyJob(db, projectId);
 }
 
 function mediaPrompt(request: GenerationRequest): string {
@@ -243,16 +263,22 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
       : { kind: 'shotList', input: { bible: approvedDocument(db, projectId, 'bible').content, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
 }
 
-async function runDocument(job: Job, context: JobContext, provider: GenerationProvider, action: 'bible' | 'script' | 'shot-list') {
+async function runDocument(
+  job: Job,
+  context: JobContext,
+  provider: GenerationProvider,
+  action: 'bible' | 'script' | 'shot-list',
+  request: GenerationRequest,
+  estimate: CostEstimate,
+) {
   const documents = createDocumentRepository(context.db);
-  const request = documentRequest(context.db, job.projectId, action);
   const resultItemKey = `document:${request.kind}`;
   const initialItemKey = `${resultItemKey}:initial`;
   if (context.completedItemIds().has(initialItemKey)) return;
   let repairItemKey: string | undefined;
   let result: GenerationResult;
   try {
-    result = await runGeneration(context.db, job.id, provider, request, { itemKey: initialItemKey });
+    result = await runGeneration(context.db, job.id, provider, request, { itemKey: initialItemKey, plannedEstimate: estimate });
   } catch (error) {
     if (!(error instanceof GenerationOutputError) || error.repair?.repairAllowed !== true) throw error;
     const repair = { invalidOutput: error.repair.invalidOutput, issues: error.repair.issues };
@@ -329,19 +355,55 @@ function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDe
   throw new Error(`action ${action} does not generate media`);
 }
 
+function mediaItem(action: PipelineInput['action'], id: string) {
+  if (action === 'character-references') return { itemKey: `character:${id}:reference`, identity: { characterId: id } };
+  if (action === 'keyframes') return { itemKey: `shot:${id}:keyframe`, identity: { shotId: id } };
+  if (action === 'clips') return { itemKey: `shot:${id}:clip`, identity: { shotId: id } };
+  throw new Error(`action ${action} does not generate media`);
+}
+
+function hasAttempt(db: Database.Database, jobId: string, itemKey: string): boolean {
+  return Boolean(db.prepare('SELECT 1 FROM generation_attempts WHERE job_id = ? AND item_key = ? LIMIT 1').get(jobId, itemKey));
+}
+
+function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps, input: PipelineInput, index: number): boolean {
+  const id = input.itemIds[index];
+  const kind = input.action === 'character-references' ? 'character_ref' : input.action === 'keyframes' ? 'keyframe' : 'clip';
+  const column = input.action === 'character-references' ? 'character_id' : 'shot_id';
+  if (input.intent === 'default' && currentAssetExists(db, column, id, kind)) return false;
+  try {
+    const planned = input.requests[index];
+    if (input.action === 'clips' && planned.kind === 'clip') {
+      return shots(db, job.projectId).find((shot) => shot.id === id)?.approved_keyframe_asset_id === planned.input.keyframe.assetId;
+    }
+    const current = mediaWork(input.action, id, deps, approvedDocument(db, job.projectId, 'bible').content, characters(db, job.projectId), shots(db, job.projectId));
+    if (input.action === 'keyframes' && planned.kind === 'keyframe' && current.request.kind === 'keyframe') {
+      return current.request.input.referenceAssets.map(({ assetId }) => assetId).join() === planned.input.referenceAssets.map(({ assetId }) => assetId).join();
+    }
+    if (input.action === 'character-references' && planned.kind === 'characterReference' && current.request.kind === 'characterReference') {
+      const same = JSON.stringify(current.request.input.character) === JSON.stringify(planned.input.character)
+        && JSON.stringify(current.request.input.visualRules) === JSON.stringify(planned.input.visualRules);
+      return same;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, provider: GenerationProvider, input: PipelineInput) {
   const failures: Array<{ itemId: string; error: string }> = [];
-  const bible = approvedDocument(context.db, job.projectId, 'bible').content;
-  const characterRows = characters(context.db, job.projectId);
-  const shotRows = shots(context.db, job.projectId);
-  for (const id of input.itemIds ?? []) {
+  for (const [index, id] of input.itemIds.entries()) {
     if (context.isCancellationRequested()) break;
+    const work = mediaItem(input.action, id);
+    if (context.completedItemIds().has(work.itemKey)) continue;
+    if (!hasAttempt(context.db, job.id, work.itemKey) && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
     try {
-      const work = mediaWork(input.action, id, deps, bible, characterRows, shotRows);
-      if (context.completedItemIds().has(work.itemKey)) continue;
-      const result = await runGeneration(context.db, job.id, provider, work.request, { itemKey: work.itemKey });
+      const request = input.requests[index];
+      if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList') throw new Error('media plan contains a document request');
+      const result = await runGeneration(context.db, job.id, provider, request, { itemKey: work.itemKey, plannedEstimate: input.estimates[index] });
       if (!('file' in result)) throw new Error('media generation returned a document');
-      const asset = await publishMedia(job, context, deps, provider, work.request, result, work.itemKey, work.identity);
+      const asset = await publishMedia(job, context, deps, provider, request, result, work.itemKey, work.identity);
       context.saveItemResult(work.itemKey, { assetId: asset.id });
     } catch (error) {
       failures.push({ itemId: id, error: error instanceof Error ? error.message : String(error) });
@@ -357,16 +419,16 @@ function pipelineProvider(deps: PipelineDeps, providerName: 'mock' | 'fal'): Gen
   return typeof adapter === 'function' ? adapter() : adapter;
 }
 
-export function estimatePipelineAction(
+export function planPipelineAction(
   db: Database.Database,
   deps: PipelineDeps,
   projectId: string,
   action: Exclude<PipelineAction, 'assembly'>,
   itemIds?: string[],
-) {
+): PipelinePlan | null {
   const project = createProjectRepository(db).get(projectId);
   if (!project) return null;
-  const resolvedItemIds = validateAndResolveItems(db, projectId, action, itemIds);
+  const resolvedItemIds = validateAndResolveItems(db, projectId, action, itemIds) ?? [];
   const provider = pipelineProvider(deps, project.providerMode);
   const requests = action === 'bible' || action === 'script' || action === 'shot-list'
     ? [documentRequest(db, projectId, action)]
@@ -374,23 +436,29 @@ export function estimatePipelineAction(
         const bible = approvedDocument(db, projectId, 'bible').content;
         const characterRows = characters(db, projectId);
         const shotRows = shots(db, projectId);
-        return (resolvedItemIds ?? []).map((id) => mediaWork(action, id, deps, bible, characterRows, shotRows).request);
+        return resolvedItemIds.map((id) => mediaWork(action, id, deps, bible, characterRows, shotRows).request);
       })();
-  return { project, resolvedItemIds, estimates: requests.map((request) => provider.estimate(request)), provider };
+  return Object.freeze({
+    provider,
+    resolvedItemIds: Object.freeze([...resolvedItemIds]),
+    requests: Object.freeze([...requests]),
+    estimates: Object.freeze(requests.map((request) => provider.estimate(request))),
+  });
 }
 
 export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDeps): void {
   registry.register('pipeline', async (job, context) => {
     const input = PipelineInput.parse(job.input);
-    const resolvedItemIds = validateAndResolveItems(context.db, job.projectId, input.action, input.itemIds);
-    const executionInput = input.itemIds === undefined ? { ...input, itemIds: resolvedItemIds } : input;
     if (job.provider !== 'mock' && job.provider !== 'fal') throw new Error(`unsupported persisted provider ${job.provider}`);
     const provider = pipelineProvider(deps, job.provider);
     context.heartbeat('generating');
     if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
-      await runDocument(job, context, provider, input.action);
+      const itemKey = `document:${input.requests[0].kind}:initial`;
+      if (!hasAttempt(context.db, job.id, itemKey)
+        && JSON.stringify(documentRequest(context.db, job.projectId, input.action)) !== JSON.stringify(input.requests[0])) return undefined;
+      await runDocument(job, context, provider, input.action, input.requests[0], input.estimates[0]);
     } else {
-      await runMediaBatch(job, context, deps, provider, executionInput);
+      await runMediaBatch(job, context, deps, provider, input);
     }
     return undefined;
   });

@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { GenerationOutputError } from '../providers/types.js';
-import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../providers/types.js';
+import type { CostEstimate, GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../providers/types.js';
 import { assertActiveReservation } from '../spend/index.js';
 import {
   commitOutputFailureSettlement,
@@ -49,6 +49,7 @@ export type DurableGenerationTransition = 'reserved' | 'submitting' | 'submitted
 export type RunGenerationOptions = {
   timeoutMs?: number;
   itemKey?: string;
+  plannedEstimate?: CostEstimate;
   onDurableTransitionForTest?: (state: DurableGenerationTransition) => void;
 };
 
@@ -251,7 +252,7 @@ export async function runGeneration(
   });
   const estimates = await Promise.all(missing.map(async (item) => ({
     itemKey: item.itemKey,
-    estimate: await provider.estimate(item.request),
+    estimate: options.plannedEstimate ?? await provider.estimate(item.request),
   })));
   const attempts = ensureAttempts(db, jobId, provider.name, estimates);
   if ([...attempts.values()].some((attempt) => attempt.state === 'reserved')) options.onDurableTransitionForTest?.('reserved');

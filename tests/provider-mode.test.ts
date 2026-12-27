@@ -20,8 +20,9 @@ vi.mock('@fal-ai/client', () => ({
 
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
-import { createDefaultWorker } from '../src/server/index.js';
-import { enqueuePipelineAction } from '../src/server/pipeline/orchestrator.js';
+import { createDefaultWorker, createGenerationRuntime } from '../src/server/index.js';
+import { createAssetStorage } from '../src/server/assets/storage.js';
+import { enqueuePipelinePlan, planPipelineAction } from '../src/server/pipeline/orchestrator.js';
 import { getJob } from '../src/server/jobs/index.js';
 
 const roots: string[] = [];
@@ -43,14 +44,16 @@ async function setup(providerMode: 'mock' | 'fal') {
   const db = openDatabase(path.join(root, 'db.sqlite'));
   migrate(db);
   const project = createProjectRepository(db).create({ logline: 'A secret changes everything.', providerMode, targetSeconds: 12 });
-  return { db, project, worker: createDefaultWorker(db, path.join(root, 'assets')) };
+  const runtime = createGenerationRuntime(createAssetStorage(db, path.join(root, 'assets')));
+  return { db, project, runtime, worker: createDefaultWorker(db, runtime) };
 }
 
 describe('project provider mode', () => {
   it('completes a mock action without constructing fal or touching its client', async () => {
-    const { db, project, worker } = await setup('mock');
+    const { db, project, runtime, worker } = await setup('mock');
     try {
-      const job = enqueuePipelineAction(db, project.id, 'bible');
+      const plan = planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, project.id, 'bible')!;
+      const job = enqueuePipelinePlan(db, project.id, 'bible', plan, 'default');
       expect(await worker.runOnce()).toBe(true);
       expect(getJob(db, job.id)).toMatchObject({ status: 'complete' });
       expect(createDocumentRepository(db).list(project.id, 'bible')).toHaveLength(1);
@@ -61,13 +64,11 @@ describe('project provider mode', () => {
   });
 
   it('fails fal mode without a key before reservation with an actionable error', async () => {
-    const { db, project, worker } = await setup('fal');
+    const { db, project, runtime } = await setup('fal');
     try {
-      const job = enqueuePipelineAction(db, project.id, 'bible');
-      expect(await worker.runOnce()).toBe(true);
-      expect(getJob(db, job.id)).toMatchObject({
-        status: 'failed', error: { message: 'fal is unavailable: set FAL_AI_KEY in .env' },
-      });
+      expect(() => planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, project.id, 'bible'))
+        .toThrow('fal is unavailable: set FAL_AI_KEY in .env');
+      expect(db.prepare('SELECT count(*) AS count FROM jobs').get()).toEqual({ count: 0 });
       expect(db.prepare('SELECT count(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });
       expect(spies.falConstructor).not.toHaveBeenCalled();
       expect(spies.falConfig).not.toHaveBeenCalled();
