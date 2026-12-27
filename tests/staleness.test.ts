@@ -377,4 +377,17 @@ describe('approval compare-and-set precondition', () => {
       expect(absent.status).toBe(200); expect(entry.read(fixture, id)).toBe(current.id);
     } finally { await fixture.close(); }
   });
+
+  it.each(cases)('$name gives stale source precedence over an approval mismatch without writing', async (entry) => {
+    const fixture = await createFixture();
+    try {
+      const id = entry.id(fixture); const current = entry.current(fixture); const alternate = await entry.createAlternate(fixture);
+      fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), alternate.id);
+      const response = await fixture.request(entry.route(id), { method: 'PATCH', body: JSON.stringify({ assetId: alternate.id, expectedApprovedId: null }) });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'asset source is no longer current' });
+      expect(entry.read(fixture, id)).toBe(current.id);
+      expect((fixture.db.prepare('SELECT stale_at FROM assets WHERE id = ?').get(alternate.id) as { stale_at: string | null }).stale_at).not.toBeNull();
+    } finally { await fixture.close(); }
+  });
 });

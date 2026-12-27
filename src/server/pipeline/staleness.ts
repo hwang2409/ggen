@@ -280,10 +280,10 @@ export function approveCharacterAsset(
     if (asset.project_id !== character.project_id || asset.character_id !== character.id || asset.kind !== 'character_ref') {
       return 'invalid';
     }
+    if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
     if (expectedApprovedId !== undefined && character.approved_asset_id !== expectedApprovedId) {
       return { conflict: true, currentApprovedId: character.approved_asset_id };
     }
-    if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
 
     const timestamp = now();
     db.prepare(`UPDATE characters
@@ -328,10 +328,10 @@ export function approveShotAsset(
       return 'invalid';
     }
     const previous = kind === 'keyframe' ? shot.approved_keyframe_asset_id : shot.approved_clip_asset_id;
+    if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
     if (expectedApprovedId !== undefined && previous !== expectedApprovedId) {
       return { conflict: true, currentApprovedId: previous };
     }
-    if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
 
     const timestamp = now();
     const column = kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';
