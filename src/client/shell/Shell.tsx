@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import type { Project, SpendSummary } from '../data/fixtures';
+import type { Project } from '../../shared';
+import type { SpendSummary } from '../data/fixtures';
 import { Link, stagePath, stages, type StageKey } from '../route';
 import { ModeBadge } from '../ui/ModeBadge';
 import { SpendMeter } from '../ui/SpendMeter';
