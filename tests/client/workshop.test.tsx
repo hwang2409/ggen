@@ -191,7 +191,7 @@ describe('story workshop', () => {
   it('picks a running job up again after a reload and follows it without queuing another', async () => {
     const api = installFakeApi();
     const startedAt = new Date(Date.now() - 65_000).toISOString();
-    api.jobs.push({ id: '00000000-0000-4000-8000-000000008888', projectId: ninetyDaysId, type: 'generate:bible', status: 'queued', items: [{ itemKey: 'bible' }], error: null, createdAt: startedAt });
+    api.queueJob('bible', ['bible'], startedAt);
     await renderAt('/projects/ninety-days/story', api);
     const running = await jobBanner('Writing bible v4');
     expect(running).toHaveTextContent(/Writing bible v4\s*(queued|generating) · 1:0\d elapsed · up to \$0\.01$/);

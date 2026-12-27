@@ -64,7 +64,7 @@ export function navigate(path: string): void {
   if (path === window.location.pathname) return;
   if (leaveWarning && !window.confirm(leaveWarning)) return;
   window.history.pushState(null, '', path);
-  shownPath = path;
+  shownPath = window.location.pathname; // `path` may carry a query (`?shot=`); routes match the pathname
   notify();
 }
 

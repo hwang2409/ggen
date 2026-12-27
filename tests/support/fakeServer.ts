@@ -1,0 +1,382 @@
+// In-memory stand-in for the local server's /api routes: `fetch` in jsdom tests (fakeApi.ts), route mocks in e2e.
+// It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
+// would reject fails here too.
+import {
+  CreateDocument, GenerateRequest, NewProject, UpdateDocumentStatus,
+  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ScriptInput, type Shot,
+  type SpendLineItem, type SpendSummaryResponse,
+} from '../../src/shared';
+import { mockBible, mockScript, mockShotList } from './mockContent';
+import { falCallUsdMicros, ninetyDays } from './ninetyDays';
+import { assembleJob, ninetyDaysProduction, ninetyDaysSpend, type ProductionVariant, type SpendVariant } from './ninetyDaysProduction';
+
+type Store = { projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse };
+export type FakeApi = Store & {
+  /** Fail the next request whose "METHOD /path" matches, as an unreachable server would. */
+  failNext(request: RegExp): void;
+  /** True once for a request `failNext` matched: the caller then fails it as a dropped connection. */
+  takeFailure(request: string): boolean;
+  requests: string[];
+  /** Runs every queued job to the end, as the job worker would: assemblies cut an episode, generation stores one asset per item. */
+  finishJobs(): void;
+  /** Moves each queued generation job's first item to the provider (`submitted`), as the worker does when it starts. */
+  startJobs(): void;
+  /** Ends a generation item as failed: `charged` leaves it unconfirmed (reservation held), else the reservation is released. */
+  failItem(shotId: string, charged: boolean): void;
+  /** Make the next job that a poll runs end failed with this provider error. */
+  failNextJob(message: string): void;
+  /** Set to make every estimate carry this blockedReason, as a missing provider would. */
+  blockedReason?: string;
+  /** Set to make every paid estimate pass the spend cap. */
+  capReached?: boolean;
+  /** Requests from index `from` on that change server state: every non-GET except estimates, which only read. */
+  writes(from?: number): string[];
+  /** Puts a queued generation job straight into the store, as one left running before a reload. It reserved nothing. */
+  queueJob(kind: string, itemKeys: string[], createdAt?: string): Job;
+};
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+/** `now`: the server's clock, for jobs and assets it creates (the e2e pins it to the page's clock). */
+export type Options = { seed?: boolean; production?: ProductionVariant; spend?: SpendVariant; now?: () => Date };
+
+/** The fake server's store and its request handler, without any test runner: the e2e route mocks use it too. */
+export function createFakeServer({ seed = true, production, spend = 'normal', now: clock = () => new Date() }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
+  const sample = ninetyDays();
+  const made = production && ninetyDaysProduction(production);
+  const api: FakeApi = {
+    projects: seed ? [sample.project] : [],
+    documents: !seed ? [] : made ? made.documents : sample.documents,
+    characters: seed ? sample.characters : [],
+    assets: seed ? [...sample.references, ...(made?.assets ?? [])] : [],
+    shots: seed && made ? made.shots : [],
+    jobs: seed && made ? made.jobs : [],
+    spend: ninetyDaysSpend(spend),
+    requests: [],
+    failNext(request) { failures.push(request); },
+    failNextJob(message) { jobFailures.push(message); },
+    writes(from = 0) { return api.requests.slice(from).filter((r) => !r.startsWith('GET') && !r.endsWith('/estimate')); },
+    queueJob(kind, itemKeys, createdAt = now()) {
+      const job: Job = {
+        id: id(), projectId: api.projects[0].id, type: `generate:${kind}`, provider: api.projects[0].providerMode, status: 'queued', phase: 'queued',
+        progressCurrent: 0, progressTotal: itemKeys.length, reservedUsdMicros: 0, input: { kind }, result: null, error: null, attempt: 0,
+        heartbeatAt: null, cancelRequestedAt: null, nextAttemptAt: null,
+        items: itemKeys.map((itemKey) => ({ itemKey, state: 'reserved', providerRequestId: null, error: null })), createdAt, updatedAt: createdAt,
+      };
+      api.jobs.push(job);
+      return job;
+    },
+    takeFailure(request) {
+      const index = failures.findIndex((f) => f.test(request));
+      if (index < 0) return false;
+      failures.splice(index, 1);
+      return true;
+    },
+    startJobs() {
+      for (const job of api.jobs.filter((j) => j.type.startsWith('generate:') && j.status === 'queued')) startJob(job);
+    },
+    failItem(shotId, charged) {
+      const job = api.jobs.find((j) => j.type.startsWith('generate:') && j.items.some((i) => i.itemKey === shotId && !terminal(i)))!;
+      const item = job.items.find((i) => i.itemKey === shotId)!;
+      Object.assign(item, charged
+        ? { state: 'failed', error: { code: 'needs_reconcile', message: 'The provider did not confirm the request', itemKey: shotId } }
+        : { state: 'failed', error: { name: 'Error', message: 'The provider rejected the request' } });
+      if (!charged) closeReservation(job.id, shotId, 'released', 0);
+      settleJob(job);
+    },
+    finishJobs() {
+      for (const job of api.jobs.filter((j) => j.type.startsWith('generate:') && (j.status === 'queued' || j.status === 'running'))) finishJob(job);
+      for (const job of api.jobs.filter((j) => j.type === 'assemble' && (j.status === 'queued' || j.status === 'running'))) {
+        const version = api.assets.filter((a) => a.projectId === job.projectId && a.kind === 'episode').length + 1;
+        const seconds = api.shots.filter((x) => x.projectId === job.projectId).reduce((sum, x) => sum + x.durationSeconds, 0);
+        const output = (kind: 'episode' | 'subtitle', mime: string): Asset => ({ id: id(), projectId: job.projectId, characterId: null, shotId: null, kind, version, provider: 'local', model: 'ffmpeg',
+          sourceUrl: null, mime, width: null, height: null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0, metadata: null, staleAt: null, createdAt: now() });
+        const episode = output('episode', 'video/mp4');
+        const subtitle = output('subtitle', 'application/x-subrip');
+        api.assets.push(episode, subtitle);
+        Object.assign(job, { status: 'complete', phase: 'complete', progressCurrent: job.progressTotal, result: { episodeAssetId: episode.id, subtitleAssetId: subtitle.id }, updatedAt: now() });
+      }
+    },
+  };
+  const failures: RegExp[] = [];
+  const jobFailures: string[] = [];
+  let ids = 1000;
+  const id = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`;
+  const now = () => clock().toISOString();
+  const terminal = (item: JobItem) => item.state === 'settled' || item.state === 'released' || item.state === 'failed' || item.state === 'ambiguous';
+
+  // the ledger (src/server/spend/index.ts): a reservation line per generation item, closed by a settled or released line
+  const reservations = new Map<string, SpendLineItem>(); // `${jobId}:${itemKey}`
+  const recount = () => {
+    const closed = new Set(api.spend.lineItems.filter((l) => l.state !== 'reserved').map((l) => l.reservationId));
+    const settled = api.spend.lineItems.filter((l) => l.state === 'settled').reduce((sum, l) => sum + (l.actualUsdMicros ?? 0), 0);
+    const reserved = api.spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id) && !closed.has(l.reservationId)).reduce((sum, l) => sum + l.estimatedUsdMicros, 0);
+    Object.assign(api.spend, {
+      settledUsdMicros: settled, reservedUsdMicros: reserved,
+      availableToPlannedUsdMicros: Math.max(0, 22_000_000 - settled - reserved), availableToHardUsdMicros: Math.max(0, 25_000_000 - settled - reserved),
+    });
+  };
+  /** Closes an item's reservation; `actual` -1 settles at the estimate. Returns what was settled. A job put straight into the store reserved nothing. */
+  const closeReservation = (jobId: string, itemKey: string, state: 'settled' | 'released', actual: number) => {
+    const line = reservations.get(`${jobId}:${itemKey}`);
+    if (!line) return 0;
+    const usd = state === 'settled' ? (actual < 0 ? line.estimatedUsdMicros : actual) : 0;
+    api.spend.lineItems.push({ ...line, id: id(), reservationId: line.id, state, estimatedUsdMicros: line.estimatedUsdMicros, actualUsdMicros: state === 'settled' ? usd : null, createdAt: now() });
+    recount();
+    return usd;
+  };
+  /** src/server/jobs/attempts.ts finalizeJob: done when every item ended; failed when one failed. */
+  const settleJob = (job: Job) => {
+    const unconfirmed = (i: JobItem) => i.state === 'ambiguous' || (i.error as { code?: string } | null)?.code === 'needs_reconcile';
+    const held = job.items.filter((i) => !terminal(i) || unconfirmed(i)).map((i) => reservations.get(`${job.id}:${i.itemKey}`)?.estimatedUsdMicros ?? 0);
+    const done = job.items.every(terminal);
+    const failed = job.items.find((i) => i.state === 'failed' || i.state === 'ambiguous');
+    Object.assign(job, {
+      progressCurrent: job.items.filter((i) => i.state === 'settled').length, reservedUsdMicros: held.reduce((a, b) => a + b, 0), updatedAt: now(),
+      ...(done ? { status: failed ? 'failed' : 'complete', phase: failed ? 'failed' : 'complete', error: failed ? failed.error : null } : {}),
+    });
+  };
+
+  const approved = (projectId: string, kind: DocumentKind) => api.documents.filter((d) => d.projectId === projectId && d.kind === kind && d.status === 'approved').sort((a, b) => b.version - a.version)[0];
+
+  /** src/server/generation/enqueue.ts buildPlan and the stage prerequisites: one item per shot, character, or document. */
+  const plan = (project: Project, body: unknown): { error: Response } | { estimate: EstimateResponse; itemKeys: string[] } => {
+    const input = GenerateRequest.safeParse(body);
+    if (!input.success) return { error: json(400, { error: 'validation failed', issues: input.error.issues }) };
+    const { kind, target } = input.data;
+    const fal = project.providerMode === 'fal';
+    const has = (k: DocumentKind) => Boolean(approved(project.id, k));
+    let items: { key: string; usd: number }[];
+    let prerequisite: string | null;
+    if (kind === 'keyframe' || kind === 'clip') {
+      const all = api.shots.filter((x) => x.projectId === project.id);
+      const shots = target.scope === 'shot' ? all.filter((x) => x.id === target.shotId)
+        : target.scope === 'missing' ? all.filter((x) => !(kind === 'keyframe' ? x.approvedKeyframeAssetId : x.approvedClipAssetId)) : [];
+      // shortcut: the keyframe stage's cast-reference check is not faked; the fixtures stand after the cast was approved
+      prerequisite = !has('shot_list') ? 'an approved shot list is required'
+        : target.scope === 'shot' && shots.length === 0 ? 'shot not found'
+        : target.scope === 'missing' && shots.length === 0 ? `no missing ${kind} items`
+        : kind === 'clip' && shots.some((x) => !x.approvedKeyframeAssetId) ? 'an approved keyframe is required for every clip' : null;
+      items = shots.map((x) => ({ key: x.id, usd: !fal ? 0 : kind === 'keyframe' ? 9_000 : x.durationSeconds * 100_000 }));
+    } else {
+      prerequisite = kind === 'script' ? (!has('bible') ? 'an approved bible is required' : null)
+        : kind === 'shot_list' ? (!has('script') ? 'an approved script is required' : !has('bible') ? 'an approved bible is required' : null)
+        : kind === 'character_ref' ? (!has('bible') ? 'an approved bible is required'
+          : target.scope === 'character' && !api.characters.some((c) => c.id === target.characterId) ? 'character not found' : null)
+        : null;
+      items = [{ key: target.scope === 'character' ? target.characterId : kind, usd: fal ? falCallUsdMicros : 0 }];
+    }
+    const blockedReason = api.blockedReason ?? prerequisite ?? undefined;
+    if (blockedReason) items = [];
+    const perCallUsdMicros = items.map((i) => i.usd);
+    const max = perCallUsdMicros.reduce((a, b) => a + b, 0);
+    const { lineItems, paidDisabled, ...spend } = api.spend;
+    void lineItems; void paidDisabled;
+    const model = !fal ? 'mock' : kind === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : kind === 'keyframe' ? 'blackforestlabs/flux-3/klein/edit-image'
+      : kind === 'character_ref' ? 'blackforestlabs/flux-3/klein/text-to-image' : 'openai/gpt-oss-20b';
+    return {
+      itemKeys: items.map((i) => i.key),
+      estimate: {
+        kind, provider: project.providerMode, model, calls: items.length, perCallUsdMicros, maxReservationUsdMicros: max, spend,
+        wouldExceedCap: max > 0 && (Boolean(api.capReached) || max > Math.min(spend.availableToPlannedUsdMicros, spend.availableToHardUsdMicros)),
+        ...(blockedReason ? { blockedReason } : {}),
+      },
+    };
+  };
+
+  /** What the worker stores when a job's items complete: a shot or character asset, or a draft document version. */
+  const output = (job: Job, itemKey: string, usd: number) => {
+    const project = api.projects.find((p) => p.id === job.projectId)!;
+    const kind = job.type.slice('generate:'.length);
+    const at = now();
+    const file = { sourceUrl: null, width: 720, height: 1280, prompt: null, seed: null, metadata: null, staleAt: null, createdAt: at, costUsdMicros: usd, provider: job.provider };
+    if (kind === 'keyframe' || kind === 'clip') {
+      const shot = api.shots.find((x) => x.id === itemKey)!;
+      const version = api.assets.filter((a) => a.shotId === shot.id && a.kind === kind).length + 1;
+      api.assets.push({ ...file, id: id(), projectId: job.projectId, characterId: null, shotId: shot.id, kind, version, model: kind === 'clip' ? 'mock/ffmpeg-push' : 'mock/keyframe',
+        mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', durationSeconds: kind === 'clip' ? shot.durationSeconds : null });
+      return;
+    }
+    if (kind === 'character_ref') {
+      const version = api.assets.filter((a) => a.characterId === itemKey).length + 1;
+      api.assets.push({ ...file, id: id(), projectId: job.projectId, characterId: itemKey, shotId: null, kind, version, model: job.provider === 'fal' ? 'flux-3/klein/text-to-image' : 'mock',
+        mime: 'image/png', durationSeconds: null });
+      return;
+    }
+    const bible = approved(project.id, 'bible');
+    const script = approved(project.id, 'script');
+    const content = kind === 'bible' ? mockBible(project) : kind === 'script' ? mockScript(bible!.content as BibleInput, project.targetSeconds) : mockShotList(bible!.content as BibleInput, script!.content as ScriptInput);
+    const version = Math.max(0, ...api.documents.filter((d) => d.projectId === project.id && d.kind === kind).map((d) => d.version)) + 1;
+    const source = kind === 'script' ? bible : kind === 'shot_list' ? script : undefined;
+    api.documents.push({ id: id(), projectId: project.id, version, status: 'draft', sourceDocumentId: source?.id ?? null, createdAt: at, updatedAt: at, kind, content } as Document);
+  };
+  const startJob = (job: Job) => {
+    Object.assign(job, { status: 'running', phase: 'generating', updatedAt: now() });
+    const first = job.items.find((i) => i.state === 'reserved');
+    if (first) Object.assign(first, { state: 'submitted', providerRequestId: `req-${first.itemKey.slice(-4)}` });
+  };
+  const finishJob = (job: Job) => {
+    for (const item of job.items.filter((i) => !terminal(i))) {
+      output(job, item.itemKey, closeReservation(job.id, item.itemKey, 'settled', -1));
+      Object.assign(item, { state: 'settled', providerRequestId: item.providerRequestId ?? `req-${item.itemKey.slice(-4)}` });
+    }
+    settleJob(job);
+  };
+
+  const handle = (method: string, path: string, body: unknown): Response => {
+    let m: RegExpExecArray | null;
+    if (path === '/api/projects' && method === 'GET') return json(200, [...api.projects].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+    if (path === '/api/projects' && method === 'POST') {
+      const input = NewProject.safeParse(body);
+      if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+      const at = now();
+      const project: Project = { id: id(), title: input.data.logline, status: 'active', createdAt: at, updatedAt: at, ...input.data, tropes: input.data.tropes ?? [] };
+      api.projects.push(project);
+      return json(201, project);
+    }
+    if (path === '/api/spend' && method === 'GET') return json(200, api.spend);
+    if ((m = /^\/api\/projects\/([^/]+)\/(shots|jobs)$/.exec(path)) && method === 'GET') {
+      if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
+      return json(200, m[2] === 'shots' ? api.shots.filter((x) => x.projectId === m![1]) : api.jobs.filter((j) => j.projectId === m![1]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+    }
+    if ((m = /^\/api\/projects\/([^/]+)\/(estimate|generate)$/.exec(path)) && method === 'POST') {
+      // src/server/routes/api.ts: estimate answers 200 even when blocked; generate refuses a blocked or over-cap plan with 409
+      const project = api.projects.find((p) => p.id === m![1]);
+      if (!project) return json(404, { error: 'not found' });
+      const result = plan(project, body);
+      if ('error' in result) return result.error;
+      const { estimate, itemKeys } = result;
+      if (m[2] === 'estimate') return json(200, estimate);
+      if (estimate.blockedReason) return json(409, { error: 'blocked', blockedReason: estimate.blockedReason });
+      if (estimate.wouldExceedCap && estimate.maxReservationUsdMicros > 0) return json(409, { error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
+      const at = now();
+      const job: Job = {
+        id: id(), projectId: project.id, type: `generate:${estimate.kind}`, provider: project.providerMode, status: 'queued', phase: 'queued',
+        progressCurrent: 0, progressTotal: itemKeys.length, reservedUsdMicros: estimate.maxReservationUsdMicros, input: { kind: estimate.kind }, result: null, error: null,
+        attempt: 0, heartbeatAt: null, cancelRequestedAt: null, nextAttemptAt: null,
+        items: itemKeys.map((itemKey) => ({ itemKey, state: 'reserved', providerRequestId: null, error: null })), createdAt: at, updatedAt: at,
+      };
+      itemKeys.forEach((itemKey, index) => {
+        const line: SpendLineItem = { id: id(), reservationId: null, jobId: job.id, state: 'reserved', model: estimate.model, operation: estimate.kind, kind: estimate.kind, repair: false,
+          estimatedUsdMicros: estimate.perCallUsdMicros[index], actualUsdMicros: null, providerRequestId: null, reason: null, createdAt: at };
+        reservations.set(`${job.id}:${itemKey}`, line);
+        api.spend.lineItems.push(line);
+      });
+      recount();
+      api.jobs.push(job);
+      return json(202, { jobId: job.id, estimate });
+    }
+    if ((m = /^\/api\/projects\/([^/]+)\/assemble$/.exec(path)) && method === 'POST') {
+      // src/server/routes/assemble.ts: 409 names the shots without an approved clip; a running assembly is returned, not doubled
+      const projectId = m[1];
+      if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'project not found' });
+      const missing = api.shots.filter((x) => x.projectId === projectId && !x.approvedClipAssetId).map((x) => x.ordinal).sort((a, b) => a - b);
+      if (missing.length) return json(409, { error: `missing approved clips for shot ordinals: ${missing.join(', ')}`, missingShotOrdinals: missing });
+      const running = api.jobs.find((j) => j.projectId === projectId && j.type === 'assemble' && (j.status === 'queued' || j.status === 'running'));
+      if (running) return json(202, { job: running });
+      const job = { ...assembleJob(id(), 'queued', api.shots.filter((x) => x.projectId === projectId).length), projectId, createdAt: now(), updatedAt: now() };
+      api.jobs.push(job);
+      return json(202, { job });
+    }
+    if ((m = /^\/api\/jobs\/([^/]+)(\/cancel)?$/.exec(path))) {
+      const job = api.jobs.find((j) => j.id === m![1]);
+      if (!job) return json(404, { error: 'job not found' });
+      if (!m[2]) {
+        // the worker moves a generation job one step per poll: queued, running, then done or failed
+        if (job.type.startsWith('generate:') && job.status === 'queued') startJob(job);
+        else if (job.type.startsWith('generate:') && job.status === 'running') {
+          const failure = jobFailures.shift();
+          if (!failure) finishJob(job);
+          else {
+            for (const item of job.items.filter((i) => !terminal(i))) {
+              Object.assign(item, { state: 'failed', error: { name: 'Error', message: failure } });
+              closeReservation(job.id, item.itemKey, 'released', 0);
+            }
+            settleJob(job);
+            job.error = { code: 'provider_error', message: failure };
+          }
+        }
+        return json(200, job);
+      }
+      if (method !== 'POST') return json(404, { error: 'not found' });
+      // src/server/jobs: queued items release their reservation; the route answers 202 with the job's new status
+      for (const item of job.items.filter((i) => i.state === 'reserved')) {
+        Object.assign(item, { state: 'released', error: { message: 'job cancelled' } });
+        closeReservation(job.id, item.itemKey, 'released', 0);
+      }
+      const running = job.items.some((i) => !terminal(i));
+      Object.assign(job, { status: running ? 'cancel_requested' : 'cancelled', phase: running ? job.phase : 'failed', cancelRequestedAt: now(), updatedAt: now() });
+      settleJob(job);
+      if (!running) Object.assign(job, { status: 'cancelled', phase: 'failed' });
+      return json(202, { jobId: job.id, status: job.status });
+    }
+    if ((m = /^\/api\/shots\/([^/]+)\/approved-(keyframe|clip)$/.exec(path)) && method === 'PATCH') {
+      // src/server/pipeline/staleness.ts approveShotAsset: a new keyframe stales the shot's clips; any change stales the episode
+      const shot = api.shots.find((x) => x.id === m![1]);
+      const asset = api.assets.find((a) => a.id === (body as { assetId?: string }).assetId);
+      if (!shot || !asset) return json(404, { error: 'not found' });
+      const kind = m[2] as 'keyframe' | 'clip';
+      if (asset.shotId !== shot.id || asset.kind !== kind) return json(400, { error: 'asset does not belong to shot' });
+      const at = now();
+      const previous = kind === 'keyframe' ? shot.approvedKeyframeAssetId : shot.approvedClipAssetId;
+      Object.assign(shot, kind === 'keyframe' ? { approvedKeyframeAssetId: asset.id } : { approvedClipAssetId: asset.id }, { staleAt: null, updatedAt: at });
+      asset.staleAt = null;
+      if (previous !== asset.id) {
+        for (const a of api.assets) {
+          if ((kind === 'keyframe' && a.shotId === shot.id && a.kind === 'clip') || (a.projectId === shot.projectId && (a.kind === 'episode' || a.kind === 'subtitle'))) a.staleAt ??= at;
+        }
+      }
+      return json(200, shot);
+    }
+    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets)(?:\?kind=(\w+))?$/.exec(path))) {
+      const [, projectId, what, kind] = m;
+      if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
+      if (what === 'documents' && method === 'POST') {
+        const input = CreateDocument.safeParse(body);
+        if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+        const version = Math.max(0, ...api.documents.filter((d) => d.projectId === projectId && d.kind === input.data.kind).map((d) => d.version)) + 1;
+        const at = now();
+        const document = { id: id(), projectId, version, status: 'draft', sourceDocumentId: input.data.sourceDocumentId ?? null, createdAt: at, updatedAt: at, kind: input.data.kind, content: input.data.content } as Document;
+        api.documents.push(document);
+        return json(201, document);
+      }
+      if (what === 'documents') return json(200, api.documents.filter((d) => d.projectId === projectId));
+      if (what === 'characters') return json(200, api.characters.filter((c) => c.projectId === projectId));
+      return json(200, api.assets.filter((a) => a.projectId === projectId && (!kind || a.kind === kind)));
+    }
+    if ((m = /^\/api\/documents\/([^/]+)\/status$/.exec(path)) && method === 'PATCH') {
+      const input = UpdateDocumentStatus.safeParse(body);
+      if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+      const document = api.documents.find((d) => d.id === m![1]);
+      if (!document) return json(404, { error: 'not found' });
+      const at = now();
+      // the server's approval rules (src/server/pipeline/staleness.ts) for the documents and characters this fake keeps
+      if (input.data.status === 'approved') {
+        for (const d of api.documents) if (d.projectId === document.projectId && d.kind === document.kind && d.status === 'approved') d.status = 'draft';
+        const below = document.kind === 'bible' ? ['script', 'shot_list'] : document.kind === 'script' ? ['shot_list'] : [];
+        for (const d of api.documents) if (d.projectId === document.projectId && below.includes(d.kind)) Object.assign(d, { status: 'stale', updatedAt: at });
+        if (document.kind === 'bible') {
+          for (const c of document.content.characters) {
+            const row = api.characters.find((x) => x.projectId === document.projectId && x.slug === c.slug);
+            if (!row) api.characters.push({ id: id(), projectId: document.projectId, slug: c.slug, name: c.name, description: c, approvedAssetId: null, staleAt: null, createdAt: at, updatedAt: at });
+            else if (JSON.stringify(row.description) !== JSON.stringify(c)) Object.assign(row, { name: c.name, description: c, staleAt: at, updatedAt: at });
+          }
+        }
+      }
+      document.status = input.data.status;
+      document.updatedAt = at;
+      return json(200, document);
+    }
+    if ((m = /^\/api\/characters\/([^/]+)\/approved-asset$/.exec(path)) && method === 'PATCH') {
+      const character = api.characters.find((c) => c.id === m![1]);
+      const asset = api.assets.find((a) => a.id === (body as { assetId?: string }).assetId);
+      if (!character || !asset) return json(404, { error: 'not found' });
+      if (asset.characterId !== character.id || asset.kind !== 'character_ref') return json(400, { error: 'asset does not belong to character' });
+      Object.assign(character, { approvedAssetId: asset.id, staleAt: null, updatedAt: now() });
+      return json(200, character);
+    }
+    return json(404, { error: 'not found' });
+  };
+
+  return Object.assign(api, { handle });
+}

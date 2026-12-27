@@ -1,14 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Project } from '../shared';
 import { createProject, listProjects } from './data/api';
-import { spendFromUrl, type NewProjectInput } from './data/fixtures';
+import type { NewProjectInput, SpendSummary } from './data/fixtures';
+import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
 import { Link, navigate, stagePath, useRoute } from './route';
+import { BoardScreen } from './screens/production/BoardScreen';
+import { ReviewScreen } from './screens/production/ReviewScreen';
 import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
 
 export default function App() {
-  // shortcut: spend is fixed until the ledger route lands (slice 3)
-  const [spend] = useState(spendFromUrl);
+  // the meter reads the server ledger; the board and review replace it with every poll
+  const [spend, setSpend] = useState<SpendSummary | null>(null);
+  // a failed read leaves the meter empty; the board and review load it again with every poll
+  const spendLoaded = useRef(false);
+  useEffect(() => {
+    if (spendLoaded.current) return;
+    spendLoaded.current = true;
+    loadSpend().then(setSpend, () => undefined);
+  }, []);
+  // one API per project for the life of the page
+  const [productions] = useState(() => new Map<string, ProductionApi>());
+  const productionFor = (project: Project) => productions.get(project.id)
+    ?? productions.set(project.id, createProductionApi(project.id)).get(project.id)!;
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 
@@ -37,13 +52,16 @@ export default function App() {
     return (
       <Shell spend={spend}>
         <StartScreen load={load} onRetry={reload} onCreate={create}
-          spendLine={{ spentUsdMicros: spend.settledUsdMicros + spend.reservedUsdMicros, plannedCapUsdMicros: spend.plannedCapUsdMicros, hardCapUsdMicros: spend.hardCapUsdMicros }} />
+          spendLine={spend && { spentUsdMicros: spend.settledUsdMicros + spend.reservedUsdMicros, plannedCapUsdMicros: spend.plannedCapUsdMicros, hardCapUsdMicros: spend.hardCapUsdMicros }} />
       </Shell>
     );
   }
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
-    return <Shell spend={spend} project={{ project, stage: route.screen }}><StageScreen project={project} stage={route.screen} /></Shell>;
+    const screen = route.screen === 'board' ? <BoardScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+      : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+      : <StageScreen project={project} stage={route.screen} />;
+    return <Shell spend={spend} project={{ project, stage: route.screen }}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend}>

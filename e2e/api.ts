@@ -1,24 +1,32 @@
+import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
-import { falCallUsdMicros, ninetyDays } from '../tests/support/ninetyDays';
+import { createFakeServer, type Options } from '../tests/support/fakeServer';
 
-/** Serves the /api reads the screens make from the design sample project, so screenshots do not depend on a database. */
-export async function mockApi(page: Page, { seed = true }: { seed?: boolean } = {}) {
-  const sample = ninetyDays();
-  await page.route('**/api/**', (route) => {
-    const url = new URL(route.request().url());
-    const path = url.pathname;
-    // one priced fal call per estimate and no running jobs, so the screens show their idle, priced state
-    if (path.endsWith('/estimate')) {
-      const { kind } = route.request().postDataJSON() as { kind: string };
-      return route.fulfill({ json: { kind, provider: 'fal', model: 'fal', calls: 1, perCallUsdMicros: [falCallUsdMicros], maxReservationUsdMicros: falCallUsdMicros,
-        spend: { settledUsdMicros: 0, reservedUsdMicros: 0, availableToPlannedUsdMicros: 22_000_000, availableToHardUsdMicros: 25_000_000 }, wouldExceedCap: false } });
+const art = (name: string) => readFileSync(new URL(`../tests/support/art/${name}`, import.meta.url));
+
+/**
+ * Serves /api from the same in-memory fake server the jsdom tests use (tests/support/fakeServer.ts), seeded with the
+ * design sample project, so screenshots do not depend on a database. `GET /api/assets/:id` streams the sample art:
+ * a shot's keyframe card, or the mock episode MP4 for clips and episodes.
+ */
+export async function mockApi(page: Page, options: Options = {}) {
+  // the server's clock matches the pinned page clock, so a job started in the page reads 0:00 elapsed
+  const server = createFakeServer({ now: () => new Date('2026-12-28T09:00:00Z'), ...options });
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const asset = /^\/api\/assets\/([^/]+)$/.exec(url.pathname);
+    if (asset && request.method() === 'GET') {
+      const row = server.assets.find((a) => a.id === asset[1]);
+      if (!row) return route.fulfill({ status: 404, json: { error: 'not found' } });
+      if (row.kind === 'subtitle') return route.fulfill({ contentType: 'application/x-subrip', body: '1\n00:00:00,000 --> 00:00:04,000\nNinety days.\n' });
+      if (row.kind === 'clip' || row.kind === 'episode') return route.fulfill({ contentType: 'video/mp4', body: art('mock-episode.mp4') });
+      const ordinal = server.shots.find((s) => s.id === row.shotId)?.ordinal ?? 1;
+      return route.fulfill({ contentType: 'image/svg+xml', body: art(`shot-${String(ordinal).padStart(2, '0')}.svg`) });
     }
-    if (path.endsWith('/jobs')) return route.fulfill({ json: [] });
-    const body = path === '/api/projects' ? (seed ? [sample.project] : [])
-      : path.endsWith('/documents') ? sample.documents
-        : path.endsWith('/characters') ? sample.characters
-          : path.endsWith('/assets') ? sample.references
-            : undefined;
-    return body === undefined ? route.fulfill({ status: 404, json: { error: 'not found' } }) : route.fulfill({ json: body });
+    const body = request.postData();
+    const response = server.handle(request.method(), url.pathname + url.search, body ? JSON.parse(body) : undefined);
+    return route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() });
   });
+  return server;
 }

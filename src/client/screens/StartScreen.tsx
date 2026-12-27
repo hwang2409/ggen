@@ -17,7 +17,8 @@ type Props = {
   onRetry: () => void;
   onCreate: (input: NewProjectInput) => Promise<void>;
   /** Shown under the list: the planned and hard stops from the spend ledger. */
-  spendLine: { spentUsdMicros: number; plannedCapUsdMicros: number; hardCapUsdMicros: number };
+  /** Null until the ledger answers. */
+  spendLine: { spentUsdMicros: number; plannedCapUsdMicros: number; hardCapUsdMicros: number } | null;
 };
 
 export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
@@ -30,7 +31,7 @@ export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
             <h1 className="serif text-44 font-normal tracking-[-0.02em]">Logline in.<br />Episode out.</h1>
             <p className="text-fg-2 text-16 max-w-[440px]">Write the hook, approve each frame, and watch a 9:16 episode — one shot at a time, with every cent on the meter.</p>
           </div>
-          <NewProjectForm logline={logline} setLogline={setLogline} onCreate={onCreate} plannedCapUsdMicros={spendLine.plannedCapUsdMicros}
+          <NewProjectForm logline={logline} setLogline={setLogline} onCreate={onCreate} plannedCapUsdMicros={spendLine?.plannedCapUsdMicros ?? null}
             offerExample={!(load.status === 'ready' && load.projects.length === 0)} />
         </div>
         <section aria-labelledby="projects-h" className="flex flex-col gap-2">
@@ -41,7 +42,7 @@ export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
             {load.status === 'ready' && load.projects.length > 0 && <span className="text-12 text-fg-3">newest first</span>}
           </div>
           <ProjectList load={load} onRetry={onRetry} onUseExample={() => setLogline(exampleLogline)} />
-          {load.status === 'ready' && load.projects.length > 0 && (
+          {spendLine && load.status === 'ready' && load.projects.length > 0 && (
             <p className="mt-2 px-4 py-4 border-t border-line text-12 text-fg-3 num">
               Spend tonight <span className="text-fg-2">{usd(spendLine.spentUsdMicros)}</span> of {usd(spendLine.plannedCapUsdMicros, { whole: true })} planned · hard stop {usd(spendLine.hardCapUsdMicros, { whole: true })}
             </p>
@@ -131,7 +132,7 @@ type FormProps = {
   logline: string;
   setLogline: (value: string) => void;
   onCreate: Props['onCreate'];
-  plannedCapUsdMicros: number;
+  plannedCapUsdMicros: number | null;
   /** Hidden when the empty project list already shows the example card. */
   offerExample: boolean;
 };
@@ -205,7 +206,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
             <label className="radio">
               <input className="sr-only" type="radio" name="provider" value="fal" checked={providerMode === 'fal'} onChange={() => setProviderMode('fal')} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">fal <span className="text-fg-3">· paid</span></span><span className="d2 block num">First pass up to {usd(falFirstPassUsdMicros)}. Counts toward {usd(plannedCapUsdMicros, { whole: true })}.</span></span>
+              <span><span className="t block">fal <span className="text-fg-3">· paid</span></span><span className="d2 block num">First pass up to {usd(falFirstPassUsdMicros)}. {plannedCapUsdMicros !== null && <>Counts toward {usd(plannedCapUsdMicros, { whole: true })}.</>}</span></span>
             </label>
           </div>
         )}
