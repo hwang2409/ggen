@@ -62,6 +62,14 @@ const allAnimatable = (api: FakeApi) => {
 };
 
 describe('production board', () => {
+  it('gives every card its full continuity note as its description and hover title, even when two lines cut it short', async () => {
+    const note = 'Keep the amber scarf and rose pin visible when they face each other, and match the rain on the window from shot 02 so the cut does not jump.';
+    await open(board, 'board', 'normal', (api) => { Object.assign(api.shots.find((s) => s.id === shotId(3))!.content as object, { continuityNotes: note }); });
+    await screen.findByRole('button', { name: /^Shot 03,/ });
+    expect(card('03')).toHaveAccessibleDescription(note);
+    expect(within(card('03')).getByText(note)).toHaveAttribute('title', note);
+  });
+
   it('shows queued and generating cards with what the server reserved, and never invents a percent', async () => {
     const api = await open(board);
     // shots 06–08 have an approved keyframe and no clip; 09 and 10 cannot be animated, so each shot is its own request
