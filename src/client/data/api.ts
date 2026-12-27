@@ -12,6 +12,10 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
+const patchListeners = new Set<() => void>();
+/** Calls `listener` after every successful PATCH (approvals and project edits move progress); returns the unsubscribe. */
+export const onPatch = (listener: () => void) => { patchListeners.add(listener); return () => { patchListeners.delete(listener); }; };
+
 export async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<T> {
   let response: Response;
   try {
@@ -28,6 +32,7 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new Error(`The server sent an unexpected ${path} response`);
+  if (init?.method === 'PATCH') patchListeners.forEach((listener) => listener());
   return parsed.data;
 }
 

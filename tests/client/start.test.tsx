@@ -166,4 +166,24 @@ describe('start screen', () => {
     expect(screen.getByText('mock')).toBeInTheDocument();
     expect(api.projects).toEqual([expect.objectContaining({ providerMode: 'mock', targetSeconds: 45, tropes: ['revenge'] })]);
   });
+  it('sets the paid provider apart and switches to it only after one explicit confirm', async () => {
+    const api = renderAt('/', installFakeApi({ seed: false }));
+    await screen.findByRole('heading', { name: 'No projects yet' });
+    const fal = screen.getByRole('radio', { name: /^fal/ });
+    expect(fal).toHaveAccessibleName(/paid · spends from the \$22 plan/);
+    fireEvent.click(fal);
+    expect(fal).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: /mock/ })).toBeChecked();
+    const confirm = screen.getByRole('group', { name: 'Confirm paid provider' });
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Keep mock' }));
+    expect(screen.queryByRole('group', { name: 'Confirm paid provider' })).toBeNull();
+    expect(fal).not.toBeChecked();
+
+    fireEvent.click(fal);
+    fireEvent.click(within(screen.getByRole('group', { name: 'Confirm paid provider' })).getByRole('button', { name: 'Use fal · paid' }));
+    expect(fal).toBeChecked();
+    fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create project/ }));
+    await waitFor(() => expect(api.projects).toEqual([expect.objectContaining({ providerMode: 'fal' })]));
+  });
 });

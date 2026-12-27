@@ -33,7 +33,7 @@ const PLACES: [RegExp, string][] = [
   [/nurse|doctor|surgeon|hospital/i, 'the hospital ward'], [/courier|delivery|parcel/i, 'the dispatch depot'], [/campaign|election|mayor/i, 'the campaign office'],
   [/diver|ocean|sea\b|ship/i, 'the dive boat'], [/bride|groom|wedding|marriage/i, 'the wedding hall'], [/hotel|maid|concierge/i, 'the hotel corridor'],
   [/train|station|conductor/i, 'the night train'], [/school|teacher|student/i, 'the empty classroom'], [/bar\b|bartender/i, 'the bar after closing'],
-  [/ceo|boss|office|intern/i, 'the glass office'], [/detective|police|cop/i, 'the precinct'], [/mansion|heir|heiress|billionaire/i, 'the mansion'],
+  [/ceo|boss|office|intern/i, 'the glass office'], [/subway|metro|underground/i, 'the subway platform'], [/detective|police|cop/i, 'the precinct'], [/mansion|heir|heiress|billionaire/i, 'the mansion'],
 ];
 const RELATION = /\b(?:her|his|their)\s+(?:[a-z]+\s+)?(sister|brother|mother|father|husband|wife|ex|boss|fianc[eé]e?|son|daughter|partner|best friend|twin|rival)\b/i;
 
@@ -66,7 +66,8 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   const story = readLogline(input.logline);
   const lead = story.name ?? word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
   const rival = word(seed, 8, ['Vale', 'June', 'Theo', 'Ren']);
-  const place = story.place ?? word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']);
+  // no known place: the lead's own corner keeps the logline's nouns on screen
+  const place = story.place ?? (story.who ? `the ${story.who}'s corner` : word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']));
   return Bible.parse({
     premise: input.logline,
     genre: input.genre ?? 'romantic suspense',
@@ -87,6 +88,12 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   });
 }
 
+/** "The Subway Violinist" from the lead's role, else the logline's first words: never one fixed title. */
+function episodeTitle(logline: string, who: string | null) {
+  const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/).slice(0, 5);
+  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ').slice(0, 120) || 'Episode 1';
+}
+
 function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input']['bible'], targetSeconds: number) {
   const lead = bible.characters[0]?.name ?? 'the lead';
   const rival = bible.characters[1]?.name ?? 'the rival';
@@ -94,10 +101,10 @@ function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input
   const place = bible.locations[0]?.name ?? 'the empty street';
   const hook = story.discovery ? `${lead} ${story.discovery}.` : `${lead} finds ${rival}'s promise written on the wrong door.`;
   return Script.parse({
-    title: `${lead}'s last night`, targetSeconds,
+    title: episodeTitle(bible.premise, story.who), targetSeconds,
     hook: { text: hook, tag: 'hook' },
     beats: [
-      story.discovery ? { visual: `In ${place}, ${lead} ${story.discovery}.`, caption: 'it starts tonight.' }
+      story.discovery ? { visual: `At ${place}, ${lead} ${story.discovery}.`, caption: 'it starts tonight.' }
         : { visual: `A phone glows in ${lead}'s hand; the message says to come alone.`, caption: 'come alone.' },
       { visual: `${lead} crosses ${place} while the city holds its breath.`, dialogue: `${lead}: You said you would never come back.` },
       { visual: `${rival} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: I came back for the part you stole.` },

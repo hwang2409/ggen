@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-const logline = 'A courier discovers her missing sister is trapped inside the city election campaign.';
+// the logline from the slice 12 re-test, whose mock story used to ignore it (m4, n6)
+const logline = 'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.';
 
 async function blockExternalNetwork(page: Page) {
   await page.route('**/*', async (route) => {
@@ -37,9 +38,16 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await expect(page.getByRole('heading', { name: /series bible/i })).toBeVisible();
   await page.getByRole('button', { name: /write bible/i }).click();
   await waitForIdle(page);
+  // the mock story is built from the logline's own words, and says it is sample text
+  await expect(page.getByRole('textbox', { name: 'Location 1 name' })).toHaveValue('the subway platform');
+  await expect(page.getByText(/mock writer · sample text/)).toBeVisible();
   await approveDocument(page, /approve & write episode script/i);
   await approveDocument(page, /approve & write shot list/i);
   await approveDocument(page, /approve shot list/i);
+
+  const projectAtStory = page.url().match(/\/projects\/([^/]+)/)?.[1];
+  const storyShots = await (await page.request.get(new URL(`/api/projects/${projectAtStory}/shots`, page.url()).toString())).json() as Array<{ content: { action: string } }>;
+  expect(storyShots.some((row) => row.content.action.includes('subway platform') && row.content.action.includes('every song predicts'))).toBe(true);
 
   await page.getByRole('link', { name: /cast references/i }).click();
   await expect(page.getByRole('heading', { name: /cast references/i })).toBeVisible();
@@ -109,6 +117,7 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await waitForIdle(page);
 
   await page.getByRole('link', { name: /episode review|review/i }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Subway Violinist');
   const video = page.locator('video');
   await expect(video).toBeVisible({ timeout: 60_000 });
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThan(0);

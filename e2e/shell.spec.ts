@@ -44,10 +44,15 @@ test('project shell, keyboard to a stage', async ({ page }) => {
   await page.getByRole('link', { name: /Ninety Days a Wife/ }).click();
   // the row opens the furthest stage: the sample's bible is approved, so cast
   await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/cast$`));
+  // production has no shots yet: its tab says why instead of opening an empty board
   await page.getByRole('link', { name: /production/ }).focus();
+  await expect(page.getByText('after the shot list is approved')).toBeVisible();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('link', { name: /production/ })).toHaveAttribute('aria-current', 'page');
-  await expect(page).toHaveScreenshot('shell-production.png', { fullPage: true });
+  await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/cast$`));
+  await expect(page).toHaveScreenshot('shell-stage-closed.png', { fullPage: true });
+  await page.getByRole('link', { name: /story/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('link', { name: /story/ })).toHaveAttribute('aria-current', 'page');
 });
 
 test.describe('tablet 900 px', () => {

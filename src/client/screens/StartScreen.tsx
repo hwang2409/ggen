@@ -7,7 +7,7 @@ import { ConceptBench, type Draft } from './ConceptBench';
 import { EmptyState } from '../ui/EmptyState';
 import { Field } from '../ui/Field';
 import { Frame } from '../ui/Frame';
-import { CheckIcon, CrossIcon } from '../ui/icons';
+import { AlertIcon, CheckIcon, CrossIcon } from '../ui/icons';
 import { ModeBadge } from '../ui/ModeBadge';
 import { StatusMarker } from '../ui/StatusMarker';
 import { usd } from '../ui/SpendMeter';
@@ -277,6 +277,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
   const [tropes, setTropes] = useState<string[]>([]);
   const [targetSeconds, setTargetSeconds] = useState(45);
   const [providerMode, setProviderMode] = useState<ProviderMode>('mock');
+  const [confirmFal, setConfirmFal] = useState(false);
   // validate on blur and on submit, then live while the error shows
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -335,18 +336,27 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
         {() => (
           <div className="flex gap-3 items-stretch">
             <label className="radio">
-              <input className="sr-only" type="radio" name="provider" value="mock" checked={providerMode === 'mock'} onChange={() => setProviderMode('mock')} />
+              <input className="sr-only" type="radio" name="provider" value="mock" checked={providerMode === 'mock'} onChange={() => { setProviderMode('mock'); setConfirmFal(false); }} />
               <span className="o" aria-hidden="true" />
               <span><span className="t block">mock <span className="text-fg-3 num">· $0</span></span><span className="d2 block">Template writing and local frames. Nothing leaves this machine.</span></span>
             </label>
-            <label className="radio">
-              <input className="sr-only" type="radio" name="provider" value="fal" checked={providerMode === 'fal'} onChange={() => setProviderMode('fal')} />
+            <label className="radio paid">
+              {/* paid needs one explicit confirm below; choosing it only opens that */}
+              <input className="sr-only" type="radio" name="provider" value="fal" checked={providerMode === 'fal'} onChange={() => setConfirmFal(true)} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">fal <span className="text-fg-3">· paid</span></span><span className="d2 block num">First pass up to {usd(falFirstPassUsdMicros)}. {plannedCapUsdMicros !== null && <>Counts toward {usd(plannedCapUsdMicros, { whole: true })}.</>}</span></span>
+              <span><span className="t block">fal <span className="paid-tag">· paid{plannedCapUsdMicros !== null && <> · spends from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}</span></span><span className="d2 block num">Model writing, frames and clips. First pass up to {usd(falFirstPassUsdMicros)}.</span></span>
             </label>
           </div>
         )}
       </Field>
+      {confirmFal && (
+        <div className="banner" role="group" aria-label="Confirm paid provider">
+          <AlertIcon className="i size-[18px] text-amber" />
+          <p className="flex-1 text-13 text-fg-2"><span className="what">Use fal for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. Creating the project costs nothing.</p>
+          <Button variant="text" size="sm" onClick={() => setConfirmFal(false)}>Keep mock</Button>
+          <Button size="sm" onClick={() => { setProviderMode('fal'); setConfirmFal(false); }}>Use fal · paid</Button>
+        </div>
+      )}
       {createError && (
         <div className="banner err" role="alert">
           <span className="flex-1"><span className="what">The project was not created.</span> <span className="text-fg-3">{createError}. Your logline is kept; nothing was charged.</span></span>

@@ -71,6 +71,12 @@ describe('production board', () => {
     expect(within(card('03')).getByText(note)).toHaveAttribute('title', note);
   });
 
+  it('shows each card\'s shot number once', async () => {
+    await open(board);
+    await screen.findByRole('button', { name: /^Shot 03,/ });
+    expect(within(card('03')).getAllByText('03')).toHaveLength(1);
+  });
+
   it('shows queued and generating cards with what the server reserved, and never invents a percent', async () => {
     const api = await open(board);
     // shots 06–08 have an approved keyframe and no clip; 09 and 10 cannot be animated, so each shot is its own request

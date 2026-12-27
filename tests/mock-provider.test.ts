@@ -58,6 +58,33 @@ describe('mock provider', () => {
     expect(actions.some((action) => action.includes('before her sister arrives'))).toBe(true);
   });
 
+  it('names the episode, the first location, and shots from a logline with no known place', async () => {
+    const provider = new MockProvider();
+    const bible = await generate(provider, bibleRequest('A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.'));
+    if (bible.kind !== 'bible') throw new Error('expected bible result');
+    const content = Bible.parse(bible.content);
+    expect(content.locations[0].name).toBe('the subway platform');
+    const script = await generate(provider, { kind: 'script', input: { bible: content, targetSeconds: 45 } });
+    if (script.kind !== 'script') throw new Error('expected script result');
+    expect(Script.parse(script.content).title).toBe('The Subway Violinist');
+    const shots = await generate(provider, { kind: 'shotList', input: { bible: content, script: script.content, targetSeconds: 45 } });
+    if (shots.kind !== 'shotList') throw new Error('expected shot list result');
+    const list = ShotList.parse(shots.content).shots;
+    expect(list.some((s) => s.action.includes('subway platform') && s.action.includes('every song predicts'))).toBe(true);
+    expect(list.every((s) => ['primary', 'threshold'].includes(s.locationSlug) && s.castSlugs.every((slug) => content.characters.some((c) => c.slug === slug)))).toBe(true);
+    expect(list.reduce((total, s) => total + s.durationSeconds, 0)).toBe(45);
+
+    // an unknown setting still lands in the lead's own corner, and the title follows the logline when no role reads out
+    const lighthouse = await generate(provider, bibleRequest('A lighthouse keeper finds a message in a bottle.'));
+    if (lighthouse.kind !== 'bible') throw new Error('expected bible result');
+    expect(lighthouse.content.locations[0].name).toBe("the lighthouse keeper's corner");
+    const lena = await generate(provider, bibleRequest('Lena, a widow, hides a letter.'));
+    if (lena.kind !== 'bible') throw new Error('expected bible result');
+    const lenaScript = await generate(provider, { kind: 'script', input: { bible: lena.content, targetSeconds: 30 } });
+    if (lenaScript.kind !== 'script') throw new Error('expected script result');
+    expect(lenaScript.content.title).toBe('Lena');
+  });
+
   it('takes the lead’s name from the logline, and keeps the generic role when it cannot read one', async () => {
     const bible = await generate(new MockProvider(), bibleRequest('Lena, a widow, hides a letter.'));
     if (bible.kind !== 'bible') throw new Error('expected bible result');

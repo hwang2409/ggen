@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Project, UpdateProjectRequest } from '../shared';
-import { createProject, listProjects, listProjectSummaries, updateProject } from './data/api';
+import { createProject, listProjects, listProjectSummaries, onPatch, updateProject } from './data/api';
 import type { NewProjectInput, SpendSummary } from './data/fixtures';
 import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
 import { Link, navigate, stagePath, useRoute } from './route';
@@ -46,6 +46,11 @@ export default function App() {
     reload();
   }, [reload]);
 
+  // an approval can open the next stage tab, so progress reloads after each one; a failed read keeps the last progress
+  useEffect(() => onPatch(() => {
+    listProjectSummaries().then((summaries) => setLoad((current) => current.status === 'ready' ? { ...current, summaries } : current), () => undefined);
+  }), []);
+
   // a new project (from the form or the concept bench): load it so the route can find it, then open its story
   const opened = async (project: Project) => {
     setLoad({ status: 'ready', ...await fetchProjects() });
@@ -70,7 +75,8 @@ export default function App() {
     const screen = route.screen === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} onSpend={setSpend} />
       : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
       : <StageScreen project={project} stage={route.screen} />;
-    return <Shell spend={spend} project={{ project, stage: route.screen }}>{screen}</Shell>;
+    const reached = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id)?.stage ?? null : null;
+    return <Shell spend={spend} project={{ project, stage: route.screen, reached }}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend}>

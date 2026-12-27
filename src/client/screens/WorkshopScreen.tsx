@@ -307,6 +307,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               {!doc ? 'not written yet' : viewingOld ? `viewing v${doc.version} · v${latestDoc!.version} is the latest` : `v${doc.version} · ${doc.status}${dirty ? ' · unsaved edits' : ''}`}
               {attempted && issueCount > 0 && <span className="text-red-text"> · {issueCount === 1 ? '1 field needs' : `${issueCount} fields need`} fixing</span>}
             </span>
+            {/* shortcut: reads the project's mode, not who wrote this version; switch to document provenance if a project changes mode mid-story */}
+            {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3">mock writer · sample text from your logline's words, not written by a model</span>}
           </div>
           <Button className="min-[1280px]:hidden" size="sm" onClick={() => setContinuityOpen(true)}>Continuity</Button>
           {doc && viewingOld && <Button variant="text" onClick={() => setViewing((v) => ({ ...v, [kind]: undefined }))}>Back to v{latestDoc!.version}</Button>}
