@@ -17,25 +17,52 @@ const object = (value: unknown): Record<string, unknown> => value && typeof valu
 const ids = (value: unknown): string[] | undefined => Array.isArray(value) && value.every((id) => typeof id === 'string') ? value : undefined;
 function current(storage: Storage, id: string, kind: Asset['kind'], projectId: string): Asset { const asset = storage.get(id); if (!asset || asset.projectId !== projectId || asset.kind !== kind || asset.staleAt) throw new HandoffError(409, 'asset source is no longer current'); return asset; }
 function runZip(args: string[]): Promise<void> { return new Promise((resolve, reject) => { const child = spawn('zip', args, { stdio: ['ignore', 'ignore', 'pipe'] }); let stderr = ''; child.stderr.on('data', (chunk: Buffer) => { if (stderr.length < 8192) stderr += chunk.toString().slice(0, 8192 - stderr.length); }); child.once('error', (error: NodeJS.ErrnoException) => reject(error.code === 'ENOENT' ? new HandoffError(503, 'zip is unavailable') : error)); child.once('close', (code) => code === 0 ? resolve() : reject(new Error(`zip failed: ${stderr}`))); }); }
-export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string) {
+type ResolvedCut = {
+  episode: Asset;
+  subtitle: Asset;
+  clips: Asset[];
+  keyframes: Asset[];
+  references: Asset[];
+  sourceClipAssetIds: string[];
+  poster: Asset;
+  script: ScriptInput;
+};
+
+function resolveCut(db: Database.Database, storage: Storage, projectId: string): ResolvedCut {
   const project = createProjectRepository(db).get(projectId); if (!project) throw new HandoffError(404, 'project not found');
   const assets = createAssetRepository(db).list(projectId); const meta = (asset: Asset) => object(asset.metadata);
-  const episode = assets.filter((asset) => asset.kind === 'episode' && !asset.staleAt).sort((a, b) => b.version - a.version)[0]; if (!episode) throw new HandoffError(404, 'episode not found');
+  const episode = assets.filter((asset) => asset.kind === 'episode').sort((a, b) => b.version - a.version)[0]; if (!episode) throw new HandoffError(404, 'episode not found');
+  if (episode.staleAt) throw new HandoffError(409, 'episode source is no longer current');
   const sourceClipAssetIds = ids(meta(episode).sourceClipAssetIds); if (!sourceClipAssetIds?.length) throw new HandoffError(409, 'episode source clips are malformed');
   const subtitle = assets.find((asset) => asset.kind === 'subtitle' && !asset.staleAt && meta(asset).pairAssetId === meta(episode).pairAssetId); if (!subtitle) throw new HandoffError(409, 'episode subtitles are no longer current');
-  const clips = sourceClipAssetIds.map((id) => current(storage, id, 'clip', projectId)); const keyframeId = meta(clips[0]).sourceAssetId; if (typeof keyframeId !== 'string') throw new HandoffError(409, 'episode poster is missing');
-  const poster = current(storage, keyframeId, 'keyframe', projectId); const script = createDocumentRepository(db).list(projectId, 'script').find((document) => document.status === 'approved'); if (!script) throw new HandoffError(409, 'an approved script is required');
-  const content = script.content as ScriptInput; const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg' } as Record<string, string>)[poster.mime]; if (!ext) throw new HandoffError(409, 'episode poster has an unsupported image type');
+  const clips = sourceClipAssetIds.map((id) => current(storage, id, 'clip', projectId));
+  const keyframes = clips.map((clip) => { const id = meta(clip).sourceAssetId; if (typeof id !== 'string') throw new HandoffError(409, 'episode poster is missing'); return current(storage, id, 'keyframe', projectId); });
+  const references = [...new Set(keyframes.flatMap((keyframe) => ids(meta(keyframe).referenceAssetIds) ?? []))].map((id) => {
+    const reference = storage.get(id); if (!reference || reference.projectId !== projectId || reference.staleAt) throw new HandoffError(409, 'asset source is no longer current'); return reference;
+  });
+  const script = createDocumentRepository(db).list(projectId, 'script').find((document) => document.status === 'approved'); if (!script) throw new HandoffError(409, 'an approved script is required');
+  return { episode, subtitle, clips, keyframes, references, sourceClipAssetIds, poster: keyframes[0], script: script.content as ScriptInput };
+}
+
+function validateCutCurrency(storage: Storage, cut: ResolvedCut) {
+  current(storage, cut.episode.id, 'episode', cut.episode.projectId);
+  cut.clips.forEach((asset) => current(storage, asset.id, 'clip', cut.episode.projectId));
+  cut.keyframes.forEach((asset) => current(storage, asset.id, 'keyframe', cut.episode.projectId));
+  cut.references.forEach((asset) => { const latest = storage.get(asset.id); if (!latest || latest.projectId !== cut.episode.projectId || latest.kind !== asset.kind || latest.staleAt) throw new HandoffError(409, 'asset source is no longer current'); });
+}
+
+export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string) {
+  const cut = resolveCut(db, storage, projectId); const project = createProjectRepository(db).get(projectId)!;
+  const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg' } as Record<string, string>)[cut.poster.mime]; if (!ext) throw new HandoffError(409, 'episode poster has an unsupported image type');
   const directory = await mkdtemp(join(tmpdir(), 'ggen-handoff-')); let cleaned = false; const cleanup = async () => { if (!cleaned) { cleaned = true; await rm(directory, { recursive: true, force: true }); } };
   try {
     const provenanceAssets = new Map<string, Asset>();
-    for (const asset of [...clips, poster]) provenanceAssets.set(asset.id, asset);
-    for (const id of ids(meta(poster).referenceAssetIds) ?? []) { const reference = storage.get(id); if (!reference || reference.projectId !== projectId || reference.staleAt) throw new HandoffError(409, 'asset source is no longer current'); provenanceAssets.set(reference.id, reference); }
+    for (const asset of [...cut.clips, ...cut.keyframes, ...cut.references]) provenanceAssets.set(asset.id, asset);
     const provenance = [...provenanceAssets.values()].map((asset) => ({ assetId: asset.id, kind: asset.kind, ...(asset.shotId ? { shotOrdinal: (db.prepare('SELECT ordinal FROM shots WHERE id = ?').get(asset.shotId) as { ordinal: number } | undefined)?.ordinal } : {}), provider: asset.provider, model: asset.model, version: asset.version, costUsdMicros: asset.costUsdMicros }));
-    const metadata = { schemaVersion: 1, projectId, episodeAssetId: episode.id, title: content.title, logline: project.logline, hook: content.hook.text, cliffhanger: content.cliffhanger.text, durationSeconds: episode.durationSeconds, aspect: '9:16', video: { width: episode.width, height: episode.height, mime: episode.mime, version: episode.version }, assembledAt: episode.createdAt, sourceClipAssetIds, provenance };
-    await copyFile(storage.pathForTrustedAsset(episode.id), join(directory, 'episode.mp4')); await copyFile(storage.pathForTrustedAsset(subtitle.id), join(directory, 'subtitles.srt')); await copyFile(storage.pathForTrustedAsset(poster.id), join(directory, `poster.${ext}`)); await writeFile(join(directory, 'metadata.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
-    const reread = storage.get(episode.id); if (!reread || reread.staleAt || reread.version !== episode.version) throw new HandoffError(409, 'episode source is no longer current');
+    const content = cut.script; const metadata = { schemaVersion: 1, projectId, episodeAssetId: cut.episode.id, title: content.title, logline: project.logline, hook: content.hook.text, cliffhanger: content.cliffhanger.text, durationSeconds: cut.episode.durationSeconds, aspect: '9:16', video: { width: cut.episode.width, height: cut.episode.height, mime: cut.episode.mime, version: cut.episode.version }, assembledAt: cut.episode.createdAt, sourceClipAssetIds: cut.sourceClipAssetIds, provenance };
+    await copyFile(storage.pathForTrustedAsset(cut.episode.id), join(directory, 'episode.mp4')); await copyFile(storage.pathForTrustedAsset(cut.subtitle.id), join(directory, 'subtitles.srt')); await copyFile(storage.pathForTrustedAsset(cut.poster.id), join(directory, `poster.${ext}`)); await writeFile(join(directory, 'metadata.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
     const zipPath = join(directory, 'handoff.zip'); await runZip(['-q', '-j', zipPath, join(directory, 'episode.mp4'), join(directory, 'subtitles.srt'), join(directory, `poster.${ext}`), join(directory, 'metadata.json')]);
-    const slug = project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project'; return { path: zipPath, filename: `${slug}-episode-1-v${episode.version}-handoff.zip`, size: (await stat(zipPath)).size, cleanup };
+    validateCutCurrency(storage, cut);
+    const slug = project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project'; return { path: zipPath, filename: `${slug}-episode-1-v${cut.episode.version}-handoff.zip`, size: (await stat(zipPath)).size, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }

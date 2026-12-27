@@ -40,6 +40,9 @@ describe('handoff export route', () => {
       const zip = join(f.dir, 'result.zip'); await writeFile(zip, Buffer.from(await response.arrayBuffer()));
       const listing = await (await import('node:child_process')).execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' });
       expect(listing.trim().split('\n').sort()).toEqual(['episode.mp4', 'metadata.json', 'poster.png', 'subtitles.srt']);
+      const metadata = JSON.parse((await (await import('node:child_process')).execFileSync('unzip', ['-p', zip, 'metadata.json'], { encoding: 'utf8' })) as string) as { provenance: Array<{ assetId: string; costUsdMicros: number }> };
+      expect(metadata.provenance.map((asset) => asset.assetId)).toEqual([f.clip.id, (f.storage.get(f.clip.id)!.metadata as { sourceAssetId: string }).sourceAssetId]);
+      expect(metadata.provenance.every((asset) => Number.isInteger(asset.costUsdMicros))).toBe(true);
     } finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
   });
   it('mounts export through createApp with the configured asset storage', async () => {
