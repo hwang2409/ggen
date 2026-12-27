@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
-import type { Asset, Character, Document, ProjectSummary, Shot } from '../../../shared/schema';
-import { projectProgress, stageFromCounts } from '../../../shared/progress';
+import type { Asset, Character, Document, DocumentKind, ProjectSummary, Shot } from '../../../shared/schema';
+import { approvedOf, castCards, latest, shotViews, stageFromCounts } from '../../../shared/progress';
 import { mapAsset, type AssetRow } from './assets';
 import { mapCharacter, type CharacterRow } from './characters';
 import { mapDocument, type DocumentRow } from './documents';
@@ -43,6 +43,41 @@ const groupByProject = <T extends { projectId: string }>(rows: T[]) => {
   return grouped;
 };
 
+const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
+
+function summarizeProject(documents: Document[], characters: Character[], shots: Shot[], assets: Asset[]): Omit<ProjectSummary, 'projectId'> {
+  const approved = Object.fromEntries(kinds.map((kind) => [kind, Boolean(approvedOf(documents, kind))])) as Record<DocumentKind, boolean>;
+  const cards = castCards({ characters, references: assets } as Parameters<typeof castCards>[0], {});
+  const views = shotViews({ shots, assets, jobs: [] } as unknown as Parameters<typeof shotViews>[0]);
+  const keyframesApproved = shots.filter((shot) => shot.approvedKeyframeAssetId !== null).length;
+  const clipsApproved = shots.filter((shot) => shot.approvedClipAssetId !== null).length;
+  const episodeReady = assets.some((asset) => asset.kind === 'episode');
+  return {
+    ...stageFromCounts({
+      episodeReady,
+      shots: shots.length,
+      clipsApproved,
+      keyframesApproved,
+      bibleApproved: approved.bible,
+      scriptApproved: approved.script,
+      shotListApproved: approved.shot_list,
+      characters: characters.length,
+      charactersApproved: characters.filter((character) => character.approvedAssetId !== null).length,
+      documents: documents.length,
+    }),
+    needsReview: kinds.filter((kind) => latest(documents, kind)?.status === 'draft').length
+      + cards.filter((card) => card.awaiting).length
+      + views.reduce((count, view) => count + Number(!view.keyframeApproved && view.keyframe !== null) + Number(view.pendingClip !== null), 0),
+    stale: kinds.filter((kind) => latest(documents, kind)?.status === 'stale').length
+      + characters.filter((character) => character.staleAt !== null).length
+      + shots.filter((shot) => shot.staleAt !== null).length,
+    shots: shots.length,
+    keyframesApproved,
+    clipsApproved,
+    episodeReady,
+  };
+}
+
 export function createProjectSummaryRepository(db: Database.Database) {
   return {
     list(): ProjectSummary[] {
@@ -54,12 +89,7 @@ export function createProjectSummaryRepository(db: Database.Database) {
 
       return projects.map(({ id }) => ({
         projectId: id,
-        ...projectProgress({
-          documents: documents.get(id) ?? [],
-          characters: characters.get(id) ?? [],
-          shots: shots.get(id) ?? [],
-          assets: assets.get(id) ?? [],
-        }),
+        ...summarizeProject(documents.get(id) ?? [], characters.get(id) ?? [], shots.get(id) ?? [], assets.get(id) ?? []),
       }));
     },
   };

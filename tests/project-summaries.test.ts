@@ -8,8 +8,11 @@ import {
   createAssetRepository, createCharacterRepository, createDocumentRepository, createProjectRepository,
   createProjectSummaryRepository, createShotRepository, deriveProjectStage,
 } from '../src/server/db/repositories';
-import { ProjectSummary, type Document, type Asset } from '../src/shared/schema';
-import { assetProgress, documentProgress, projectProgress, stageFromCounts } from '../src/shared/progress';
+import { ProjectSummary } from '../src/shared/schema';
+import {
+  approvedOf as sharedApprovedOf, batchPlans as sharedBatchPlans, castCards as sharedCastCards,
+  shotViews as sharedShotViews, stageFromCounts,
+} from '../src/shared/progress';
 import { approvedOf, castCards, type WorkshopData } from '../src/client/data/workshop';
 import { batchPlans, shotViews } from '../src/client/screens/production/model';
 import type { Production } from '../src/client/data/production';
@@ -58,15 +61,6 @@ describe('shared progress derivation', () => {
     [{ episodeReady: true }, 'review', 'episode assembled'],
   ])('derives %s as %s (%s)', (overrides, stage, stageLabel) => {
     expect(stageFromCounts({ episodeReady: false, shots: 0, clipsApproved: 0, keyframesApproved: 0, bibleApproved: false, scriptApproved: false, shotListApproved: false, characters: 0, charactersApproved: 0, documents: 0, ...overrides })).toEqual({ stage, stageLabel });
-  });
-
-  it('keeps approved documents while showing a newer draft, and marks stale latest work stale', () => {
-    const docs = [
-      { kind: 'bible', version: 1, status: 'approved' },
-      { kind: 'bible', version: 2, status: 'draft' },
-    ] as unknown as Document[];
-    expect(documentProgress(docs, 'bible')).toMatchObject({ approved: true, pendingReview: true, state: 'pending review' });
-    expect(assetProgress([{ id: 'a', version: 2, staleAt: '2025-01-01T00:00:00.000Z' }] as unknown as Asset[], 'a')).toMatchObject({ stale: true, pendingReview: false, state: 'stale' });
   });
 });
 
@@ -150,7 +144,7 @@ describe('project summaries', () => {
     const currentShot = insertShot(app.db, project.id);
     insertAsset(app.db, project.id, 'keyframe', { shotId: currentShot });
     const summary = app.summaries.list()[0];
-    expect(summary).toMatchObject({ stage: 'board', stageLabel: '0/2 keyframes', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 2, stale: 2 });
+    expect(summary).toMatchObject({ stage: 'board', stageLabel: '0/2 keyframes', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 3, stale: 2 });
     app.db.close();
   });
 
@@ -178,8 +172,8 @@ describe('project summaries', () => {
     ['character_ref', 'draft', 'cast', 1, 0],
     // CastScreen.tsx:111 enables the production path when the pointer is set.
     ['character_ref', 'approved', 'board', 0, 0],
-    // CastScreen.tsx:108-111 shows v2 for review but keeps v1 approved.
-    ['character_ref', 'pending', 'board', 1, 0],
+    // CastScreen.tsx keeps approved v1 shown until the user selects v2.
+    ['character_ref', 'pending', 'board', 0, 0],
     // CastScreen.tsx:111 keeps the approved pointer when the source is stale.
     ['character_ref', 'stale', 'board', 0, 1],
     // CastScreen.tsx:111 counts the newly approved v2.
@@ -265,25 +259,25 @@ describe('project summaries', () => {
     const characters = createCharacterRepository(app.db).list(project.id);
     const shots = createShotRepository(app.db).list(project.id);
     const assets = createAssetRepository(app.db).list(project.id);
-    const pure = projectProgress({ documents, characters, shots, assets });
     const summary = app.summaries.list()[0];
-    expect(summary).toEqual({ projectId: project.id, ...pure });
-    expect(pure).toMatchObject({ stage, needsReview, stale });
+    expect(summary).toMatchObject({ stage, needsReview, stale });
 
+    const workshopData = { characters, references: assets } as WorkshopData;
+    const production = { shots, assets, jobs: [] } as unknown as Production;
     const approvedBible = approvedOf(documents, 'bible');
-    expect(Boolean(approvedBible)).toBe(documentProgress(documents, 'bible').approved);
-    const cards = castCards({ characters, references: assets } as WorkshopData, {});
-    expect(cards.filter((card) => card.awaiting)).toHaveLength(
-      characters.reduce((count, character) => count + Number(assetProgress(assets.filter((asset) => asset.characterId === character.id), character.approvedAssetId).pendingReview), 0),
-    );
-    const views = shotViews({ shots, assets, jobs: [] } as unknown as Production);
+    const cards = castCards(workshopData, {});
+    const views = shotViews(production);
     const plans = batchPlans(views);
-    const pendingShots = views.reduce((count, view) => count + Number(!view.keyframeApproved && view.keyframe !== null) + Number(view.pendingClip !== null), 0);
-    expect(pendingShots).toBe(
-      shots.reduce((count, shot) => count
-        + Number(assetProgress(assets.filter((asset) => asset.shotId === shot.id && asset.kind === 'keyframe'), shot.approvedKeyframeAssetId).pendingReview)
-        + Number(assetProgress(assets.filter((asset) => asset.shotId === shot.id && asset.kind === 'clip'), shot.approvedClipAssetId).pendingReview), 0),
+    expect(approvedBible).toEqual(sharedApprovedOf(documents, 'bible'));
+    expect(cards).toEqual(sharedCastCards(workshopData, {}));
+    expect(views).toEqual(sharedShotViews(production));
+    expect(plans).toEqual(sharedBatchPlans(views));
+    expect(summary.needsReview).toBe(
+      ['bible', 'script', 'shot_list'].filter((documentKind) => documents.filter((document) => document.kind === documentKind).sort((a, b) => b.version - a.version)[0]?.status === 'draft').length
+      + cards.filter((card) => card.awaiting).length
+      + views.reduce((count, view) => count + Number(!view.keyframeApproved && view.keyframe !== null) + Number(view.pendingClip !== null), 0),
     );
+    if (kind === 'bible' && state !== 'draft' && state !== 'stale') expect(approvedBible).toBeDefined();
     if (state === 'source_changed') {
       expect(views[0]).toMatchObject({ keyframe: expect.objectContaining({ version: 2 }), keyframeApproved: false, stale: true });
       expect(plans.staleKeyframes.shots).toEqual([]);

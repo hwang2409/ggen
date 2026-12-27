@@ -6,19 +6,11 @@ import {
   setDocumentStatus, type Job,
 } from './api';
 import { generationJobKind } from './production';
-import { assetProgress, documentProgress } from '../../shared/progress';
+
+export { approvedOf, castCards, latest } from '../../shared/progress';
 
 export const upstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: null, script: 'bible', shot_list: 'script' };
 export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 'script', script: 'shot_list', shot_list: null };
-
-const newest = (documents: Document[]) => documents.reduce<Document | undefined>((top, d) => (!top || d.version > top.version ? d : top), undefined);
-/** Latest version of one kind: the one the screens edit and approve. */
-export const latest = (documents: Document[], kind: DocumentKind) => newest(documents.filter((d) => d.kind === kind));
-/** Newest approved version of one kind: what downstream work is built from, even when a newer draft exists. */
-export const approvedOf = <K extends DocumentKind>(documents: Document[], kind: K) => {
-  if (!documentProgress(documents, kind).approved) return undefined;
-  return newest(documents.filter((d) => d.kind === kind && d.status === 'approved')) as Extract<Document, { kind: K }> | undefined;
-};
 
 /** What the screens show for a job that has not ended: the server's own status, no invented percent. */
 export type JobState = 'queued' | 'generating';
@@ -36,14 +28,6 @@ export type WorkshopData = {
   estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse> };
   jobs: RunningJob[];
 };
-
-/** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */
-export const castCards = (data: WorkshopData, selected: Record<string, string>) => data.characters.map((character) => {
-  const versions = data.references.filter((asset) => asset.characterId === character.id).sort((a, b) => a.version - b.version);
-  const shown = versions.find((version) => version.id === selected[character.id]) ?? versions.find((version) => version.id === character.approvedAssetId) ?? versions.at(-1);
-  const progress = assetProgress(versions, character.approvedAssetId);
-  return { character, versions, shown, awaiting: (progress.pendingReview && !selected[character.id]) || Boolean(shown && shown.id !== character.approvedAssetId) };
-});
 
 export type ContentOf<K extends DocumentKind> = Extract<Document, { kind: K }>['content'];
 export type NewDocument = { [K in DocumentKind]: { kind: K; content: ContentOf<K>; sourceDocumentId: string | null } }[DocumentKind];
