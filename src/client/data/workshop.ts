@@ -40,7 +40,7 @@ export type FixtureOptions = { delayMs?: number; failLoad?: boolean; failGenerat
 /** `?workshop=error|fail|slow` picks the load-error, generation-error, and long-generation states until the API lands. */
 export function workshopOptionsFromUrl(search = window.location.search): FixtureOptions {
   const value = new URLSearchParams(search).get('workshop');
-  return { failLoad: value === 'error', failGenerate: value === 'fail', delayMs: value === 'slow' ? 60_000 : 700 };
+  return { failLoad: value === 'error', failGenerate: value === 'fail', delayMs: value === 'slow' ? 60_000 : 300 };
 }
 
 /** In-memory story and cast store. Generation follows the server mock adapter: templates from the logline, $0. */

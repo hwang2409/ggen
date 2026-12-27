@@ -192,6 +192,7 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .doc .dfield:focus-visible { background: #fbf9f4; border-color: var(--on-paper); box-shadow: none; }
 .dfield[aria-invalid="true"], .doc .dfield[aria-invalid="true"]:focus-visible { background: #f8ece8; border-color: var(--red-on-paper); }
 .dfield.line { font: 17px/25px var(--font-serif); margin-left: 38px; width: calc(100% - 28px); }
+.dfield.lede { font: 18px/26px var(--font-serif); }
 .dfield.title { font: 400 32px/36px var(--font-serif); letter-spacing: -0.01em; }
 .dfield.heading { font: 500 22px/28px var(--font-serif); }
 .dfield.mono { font: 12px/18px var(--font-mono); }

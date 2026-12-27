@@ -11,7 +11,7 @@ type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'onChange' | 'val
   value: string;
   onValue: (value: string) => void;
   error?: string;
-  look?: 'body' | 'line' | 'title' | 'heading' | 'mono' | 'small';
+  look?: 'body' | 'lede' | 'line' | 'title' | 'heading' | 'mono' | 'small';
   /** Right of the label, e.g. a character counter. */
   aside?: string;
 };

@@ -252,6 +252,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
         </div>
 
         {doc && !viewingOld && locked && <div className="w-[720px] max-w-full -mt-3">{lockReason}</div>}
+        {doc && !viewingOld && !locked && !upstreamReady && doc.status !== 'stale' && <p className="w-[720px] max-w-full -mt-3 text-12 text-fg-3">Regenerate needs an approved {names[upKind!].noun}; {upstream ? `v${upstream.version} is ${upstream.status}` : 'there is none yet'}.</p>}
 
         {confirmRegen && (
           <div className="banner w-[720px] max-w-full" role="alert">
@@ -283,7 +284,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
         {doc?.status === 'stale' && !viewingOld && upstream && (
           <div className="banner w-[720px] max-w-full" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
-            <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {names[upKind!].title} v{upstream.version} was {upstream.status === 'approved' ? 'approved' : 'edited'} after this version was written. v{doc.version} stays as it is; nothing regenerates on its own.</p>
+            <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {names[upKind!].title} v{upstream.version} was {upstream.status === 'approved' ? 'approved' : 'edited'} after this version was written. v{doc.version} stays as it is; nothing regenerates on its own.{!upstreamReady && ` Approve ${names[upKind!].noun} v${upstream.version} to rewrite from it.`}</p>
             <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || !upstreamReady || locked} estimate={estimateLabel(estimate)}
               title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite from v{upstream.version}</Button>
           </div>

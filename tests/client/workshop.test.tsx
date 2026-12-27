@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// Each test gets a fresh app module, so the in-memory story store starts from the fixture again.
+// `?workshop=` picks the fixture's load-error and generation-error states; `?fixture=` the spend level.
+const renderAt = async (path: string) => {
+  window.history.replaceState(null, '', path);
+  vi.resetModules();
+  const { default: App } = await import('../../src/client/App');
+  return render(<StrictMode><App /></StrictMode>);
+};
+const slow = { timeout: 4000 };
+/** Accessible name of a button with its estimate inside the label ("Regenerate" + "$0.01"). */
+const priced = (label: string, estimate: string) => new RegExp(`^${label.replace(/[&]/g, '\\$&')}\\s*${estimate.replace('$', '\\$').replace('.', '\\.')}$`);
+/** The toolbar line under the document title: "v3 · draft". */
+const toolbarState = (text: string) => screen.findByText(text, { selector: 'h1 + span' }, slow);
+const doc = () => screen.findByRole('article', {}, slow);
+const versions = (rail: string) => within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('heading', { name: `${rail} versions` }).parentElement!;
+
+afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
+
+describe('story workshop', () => {
+  it('shows a loading state, then opens the first document waiting for approval with hook and cliffhanger tagged', async () => {
+    await renderAt('/projects/ninety-days/story');
+    expect(await screen.findByText('Loading the story…')).toHaveAttribute('role', 'status');
+    const script = await doc();
+    expect(script).toHaveAccessibleName('Episode script v2');
+    expect(within(within(script).getByRole('region', { name: 'Hook' })).getByText('hook')).toHaveClass('tag');
+    expect(within(within(script).getByRole('region', { name: 'Cliffhanger' })).getByText('cliffhanger')).toHaveClass('tag', 'fill');
+    const outline = screen.getByRole('navigation', { name: 'Story outline' });
+    expect(within(outline).getByRole('button', { name: /Shots/ })).toHaveTextContent('v1 stale');
+    expect(within(outline).getByText(/source changed — episode v2 edited/)).toBeInTheDocument();
+  });
+
+  it('saves edits as a new version that survives leaving the screen, and keeps the old version', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 02 action' }), { target: { value: 'She signs without reading.' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+    expect(screen.getByText(/v2 · draft · unsaved edits/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save v3' }));
+    expect(await toolbarState('v3 · draft')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(screen.getByRole('link', { name: /story/ }));
+    expect(await screen.findByRole('textbox', { name: 'Beat 02 action' }, slow)).toHaveValue('She signs without reading.');
+    expect(within(versions('Episode')).getByRole('button', { name: /v2 · draft/ })).toBeInTheDocument();
+    expect(within(versions('Episode')).getByRole('button', { name: /v3 · draft/ })).toBeInTheDocument();
+  });
+
+  it('refuses to approve with an invalid field and focuses it with a fix', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    const line = screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' });
+    expect(line).toHaveAttribute('aria-invalid', 'true');
+    expect(line).toHaveFocus();
+    expect(line).toHaveAccessibleDescription(/Subtitle is 105 characters. Keep it under 84/);
+    expect(screen.getByText(/1 field needs fixing/)).toBeInTheDocument();
+
+    fireEvent.change(line, { target: { value: 'She won’t last a week.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+  });
+
+  it('shows the regenerate estimate before anything is queued, and asks before dropping unsaved edits', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    expect(await screen.findByRole('button', { name: priced('Regenerate', '$0.01') })).toBeEnabled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Premise' }), { target: { value: 'A pastry chef marries for money.' } });
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0.01') }));
+
+    const confirm = screen.getByRole('alert');
+    expect(confirm).toHaveTextContent('Regenerating replaces your unsaved edits.');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByRole('textbox', { name: 'Premise' })).toHaveValue('A pastry chef marries for money.');
+    expect(screen.queryByRole('button', { name: /v4 ·/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0.01') }));
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: priced('Discard and regenerate', '$0.01') }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/Writing bible v4.*\$0.01 reserved/);
+    expect(await toolbarState('v4 · draft')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Premise' })).not.toHaveValue('A pastry chef marries for money.');
+  });
+
+  it('keeps stale output visible and says why, with rewrite blocked until its source is approved', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    expect(await doc()).toHaveAccessibleName('Shot list v1');
+    expect(screen.getByRole('textbox', { name: 'Shot 01 action' })).toHaveValue('Mara pipes sugar roses, flour to the wrists.');
+    expect(screen.getByText(/Source changed\./).parentElement).toHaveTextContent('Episode script v2 was edited after this version was written. v1 stays as it is; nothing regenerates on its own. Approve episode script v2 to rewrite from it.');
+    expect(screen.getByRole('button', { name: priced('Rewrite from v2', '$0.01') })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Keep v1 and approve' })).toBeEnabled();
+  });
+
+  it('points a too-long clip at its duration field', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    await doc();
+    const duration = screen.getByRole('spinbutton', { name: 'Shot 01 duration in seconds' });
+    fireEvent.change(duration, { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(duration).toHaveFocus();
+    expect(duration).toHaveAccessibleDescription('Clips are 2–5 s in v0. Split the beat into two shots or shorten it.');
+  });
+
+  it('shows a load error with one recovery action', async () => {
+    await renderAt('/projects/ninety-days/story?workshop=error');
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('The story did not load.');
+    expect(alert).toHaveTextContent('Nothing was charged');
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(await doc()).toHaveAccessibleName('Episode script v2');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows a generation error with the possible charge and a priced retry, and keeps the current version', async () => {
+    await renderAt('/projects/ninety-days/story?workshop=fail');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0.01') }));
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('The bible was not written.');
+    expect(alert).toHaveTextContent('The provider timed out after 60 s. It may have been charged up to $0.01; the ledger settles it. v3 is unchanged.');
+    expect(await doc()).toHaveAccessibleName('Series bible v3');
+    fireEvent.click(within(alert).getByRole('button', { name: priced('Try again', '$0.01') }));
+    expect(await toolbarState('v4 · draft')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('locks paid writing at the planned stop and says why', async () => {
+    await renderAt('/projects/ninety-days/story?fixture=stop');
+    await doc();
+    expect(screen.getByRole('button', { name: priced('Regenerate', '$0.01') })).toBeDisabled();
+    expect(screen.getByText(/Planned spend reached. Paid writing is off/)).toBeInTheDocument();
+  });
+});
+
+describe('mock project from logline to approved cast', () => {
+  it('reaches an approved shot list and approved cast references at $0', async () => {
+    await renderAt('/?fixture=empty');
+    await screen.findByRole('heading', { name: 'No projects yet' });
+    fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create project/ }));
+
+    expect(await screen.findByRole('heading', { name: 'No bible yet' }, slow)).toBeInTheDocument();
+    // the cast stage is empty until the bible is approved
+    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    expect(await screen.findByRole('heading', { name: 'No cast yet' }, slow)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Open story workshop' }));
+    fireEvent.click(await screen.findByRole('button', { name: priced('Write bible', '$0') }, slow));
+
+    fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write episode script', '$0') }, slow));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Episode script v1'), slow);
+    fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write shot list', '$0') }, slow));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve shot list' }, slow));
+    fireEvent.click(await screen.findByRole('link', { name: /Cast references/ }, slow));
+
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    expect(screen.getByText('0 of 2 approved')).toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: priced('Generate v1', '$0') })) fireEvent.click(button);
+    expect(screen.getAllByText('generating v1')).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^Approve v1/ })).toHaveLength(2), slow);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Approve v1' })[0]);
+    await waitFor(() => expect(screen.getByText('1 of 2 approved')).toBeInTheDocument(), slow);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve v1' }));
+    await waitFor(() => expect(screen.getByText('2 of 2 approved')).toBeInTheDocument(), slow);
+    expect(screen.getByRole('link', { name: /Production board/ })).toHaveClass('primary');
+    expect(screen.getByRole('button', { name: /Spend \$0.00/ })).toBeInTheDocument();
+  }, 20_000);
+});

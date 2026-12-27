@@ -54,10 +54,10 @@ export function BibleDoc(props: Props<BibleInput>) {
         <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series bible</h2>
       </div>
       <Section id="premise" title="Premise">
-        {field('premise', 'Premise', bible.premise, (d, v) => { d.premise = v; }, { look: 'line', className: '[&_.dfield]:!m-0 [&_.dfield]:!w-full' })}
+        {field('premise', 'Premise', bible.premise, (d, v) => { d.premise = v; }, { look: 'lede' })}
         <div className="grid grid-cols-2 gap-6">
           {field('genre', 'Genre', bible.genre, (d, v) => { d.genre = v; }, { caption: 'genre', look: 'small' })}
-          {field('tropes', 'Tropes (comma separated)', bible.tropes.join(', '), (d, v) => { d.tropes = v.split(/,\s*/); }, { showLabel: true, look: 'small' })}
+          {field('tropes', 'Tropes, comma separated', bible.tropes.join(', '), (d, v) => { d.tropes = v.split(/,\s*/); }, { showLabel: true, look: 'small' })}
         </div>
       </Section>
       <Section id="characters" title={`Characters · ${bible.characters.length}`}>
@@ -66,8 +66,8 @@ export function BibleDoc(props: Props<BibleInput>) {
             <div className="flex items-center gap-3"><Chip label={initials(c.name)} index={i} />{field(`characters.${i}.name`, `Character ${i + 1} name`, c.name, (d, v) => { d.characters[i].name = v; }, { look: 'heading', className: 'flex-1' })}</div>
             <div className="pl-8 flex flex-col gap-1">
               {field(`characters.${i}.role`, `${c.name} role`, c.role, (d, v) => { d.characters[i].role = v; }, { look: 'small' })}
-              {field(`characters.${i}.wardrobe`, `${c.name} wardrobe`, c.wardrobe, (d, v) => { d.characters[i].wardrobe = v; }, { showLabel: true, look: 'small' })}
-              {field(`characters.${i}.identityRules`, `${c.name} identity rules, one per line`, lines(c.identityRules), (d, v) => { d.characters[i].identityRules = fromLines(v); }, { showLabel: true, look: 'small' })}
+              {field(`characters.${i}.wardrobe`, `${c.name} wardrobe`, c.wardrobe, (d, v) => { d.characters[i].wardrobe = v; }, { caption: 'wardrobe', look: 'small' })}
+              {field(`characters.${i}.identityRules`, `${c.name} identity rules, one per line`, lines(c.identityRules), (d, v) => { d.characters[i].identityRules = fromLines(v); }, { caption: 'identity rules, one per line', look: 'small' })}
             </div>
           </div>
         ))}
@@ -178,7 +178,7 @@ export function ShotListDoc(props: Props<ShotListInput> & { cast: { slug: string
                       onBlur={() => props.onTouch(`shots.${i}.durationSeconds`)}
                       onChange={(e) => { const next = structuredClone(content); next.shots[i].durationSeconds = e.target.valueAsNumber; props.onChange(next); }}
                       className="dfield small num !w-16 !m-0 !min-h-8 !py-1 text-center bg-paper-2" />
-                    s
+                    <span aria-hidden="true">s</span>
                   </label>
                   <span>{shot.framing}</span>
                   {location >= 0 && <span className="inline-flex items-center gap-1.5"><Chip label={`L${location + 1}`} />{locations[location].name}</span>}
