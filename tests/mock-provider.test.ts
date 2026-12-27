@@ -39,7 +39,7 @@ describe('mock provider', () => {
     const shotList = await generate(provider, { kind: 'shotList', input: { bible: firstBible, script: scriptContent } });
     if (shotList.kind !== 'shotList') throw new Error('expected shot list result');
     expect(scriptContent.cliffhanger.tag).toBe('cliffhanger');
-    expect(ShotList.parse(shotList.content).shots).toHaveLength(9);
+    expect(ShotList.parse(shotList.content).shots).toHaveLength(11);
   });
 
   it('renders deterministic 9:16 png references without network access', async () => {

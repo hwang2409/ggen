@@ -68,9 +68,10 @@ function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input
 
 function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script']) {
   const seed = hash(JSON.stringify({ bible, script }));
-  const count = 9;
-  const base = Math.floor(45 / count);
-  const durations = Array.from({ length: count }, (_, index) => base + (index < 45 % count ? 1 : 0));
+  const totalSeconds = script.targetSeconds;
+  const count = Math.min(12, Math.max(6, Math.round(totalSeconds / 4)));
+  const base = Math.floor(totalSeconds / count);
+  const durations = Array.from({ length: count }, (_, index) => base + (index < totalSeconds % count ? 1 : 0));
   return ShotList.parse({ shots: durations.map((durationSeconds, index) => ({
     ordinal: index + 1, durationSeconds, castSlugs: index % 3 === 0 ? ['lead'] : ['lead', 'rival'],
     locationSlug: index > 6 ? 'threshold' : 'primary', framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
