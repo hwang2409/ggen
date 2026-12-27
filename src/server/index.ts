@@ -7,6 +7,7 @@ import { createServer as createViteServer } from 'vite';
 import { openDatabase, migrate } from './db/index';
 import { apiRouter } from './routes/api';
 import { createAssetStorage } from './assets/storage';
+import { createProjectRepository } from './db/repositories/projects';
 
 dotenv.config();
 
@@ -24,6 +25,11 @@ export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe
 }
 
 type ByteRange = { start:number; end:number };
+export function downloadFilename(title:string|undefined, version:number, mime:string):string {
+  const slug = (title ?? 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  const extension = mime === 'video/mp4' ? 'mp4' : 'srt';
+  return `${slug}-v${version}.${extension}`;
+}
 function parseRange(value:string,size:number):ByteRange|undefined {
   const match=/^bytes=(\d*)-(\d*)$/.exec(value);
   if (!match || (!match[1] && !match[2])) return undefined;
@@ -43,6 +49,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   const db = options.db ?? openDatabase();
   migrate(db);
   const assets = createAssetStorage(db,options.assetsRoot);
+  const projects = createProjectRepository(db);
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
   app.use('/api', apiRouter(db));
@@ -58,7 +65,11 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
         response.set('Content-Range',`bytes */${size}`);
         return response.status(416).json({error:'range not satisfiable'});
       }
-      response.type(asset.mime).set('Accept-Ranges','bytes');
+      if (request.query.download === '1') {
+        const project = projects.get(asset.projectId);
+        response.set('Content-Disposition', `attachment; filename="${downloadFilename(project?.title, asset.version, asset.mime)}"`);
+      }
+      response.set('Content-Type', asset.mime).set('Accept-Ranges','bytes');
       if (range) {
         response.status(206).set({
           'Content-Range':`bytes ${range.start}-${range.end}/${size}`,
