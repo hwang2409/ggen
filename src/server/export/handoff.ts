@@ -51,7 +51,7 @@ function validateCutCurrency(storage: Storage, cut: ResolvedCut) {
   cut.references.forEach((asset) => { const latest = storage.get(asset.id); if (!latest || latest.projectId !== cut.episode.projectId || latest.kind !== asset.kind || latest.staleAt) throw new HandoffError(409, 'asset source is no longer current'); });
 }
 
-type ZipRunner = (args: string[]) => Promise<void>;
+export type ZipRunner = (args: string[]) => Promise<void>;
 
 export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string, zipRunner: ZipRunner = runZip) {
   const cut = resolveCut(db, storage, projectId); const project = createProjectRepository(db).get(projectId)!;

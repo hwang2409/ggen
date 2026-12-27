@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import type Database from 'better-sqlite3';
 import type { createAssetStorage } from '../assets/storage.js';
-import { createHandoffPackage, HandoffError } from '../export/handoff.js';
-export function exportRouter(db: Database.Database, storage: ReturnType<typeof createAssetStorage>): Router {
+import { createHandoffPackage, HandoffError, type ZipRunner } from '../export/handoff.js';
+export function exportRouter(db: Database.Database, storage: ReturnType<typeof createAssetStorage>, zipRunner?: ZipRunner): Router {
   const router = Router();
   router.get('/projects/:id/export/handoff', async (request, response) => {
     try {
-      const handoff = await createHandoffPackage(db, storage, request.params.id);
+      const handoff = await createHandoffPackage(db, storage, request.params.id, zipRunner);
       response.status(200).type('application/zip').set('Content-Disposition', `attachment; filename="${handoff.filename}"`).set('Content-Length', String(handoff.size));
       response.on('close', () => { void handoff.cleanup(); });
       response.on('finish', () => { void handoff.cleanup(); });

@@ -8,7 +8,7 @@ import { createDocumentRepository } from '../src/server/db/repositories/document
 import { createProjectRepository } from '../src/server/db/repositories/projects.js';
 import { assembleRouter } from '../src/server/routes/assemble.js';
 import { createApp } from '../src/server/index.js';
-import { createHandoffPackage } from '../src/server/export/handoff.js';
+import { exportRouter } from '../src/server/routes/export.js';
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
@@ -93,21 +93,37 @@ describe('handoff export route', () => {
     let release!: () => void;
     const zipStarted = new Promise<void>((resolve) => { started = resolve; });
     const zipRelease = new Promise<void>((resolve) => { release = resolve; });
+    const waitFor = async <T>(promise: Promise<T>, message: string) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(message)), 10_000); })]);
+      } finally { if (timer) clearTimeout(timer); }
+    };
     let zipArgs: string[] = [];
-    const packaging = createHandoffPackage(f.db, f.storage, f.project.id, async (args) => {
+    const server = express().use(express.json()).use('/api', exportRouter(f.db, f.storage, async (args) => {
       zipArgs = args;
       started();
-      await zipRelease;
+      await waitFor(zipRelease, 'zip release timed out');
       (await import('node:child_process')).execFileSync('zip', args, { stdio: 'ignore' });
-    });
+    })).listen(0);
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const responsePromise = fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
+    const packaging = responsePromise.then(async (response) => ({ response, body: await response.json() as { error: string } }));
     try {
-      await zipStarted;
+      await waitFor(zipStarted, 'zip runner did not start within 10 s');
       f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), f.clip.id);
       release();
-      await expect(packaging).rejects.toMatchObject({ status: 409, message: 'asset source is no longer current' });
+      const result = await packaging;
+      expect(result.response.status).toBe(409);
+      expect(result.body).toEqual({ error: 'asset source is no longer current' });
       await expect(import('node:fs/promises').then(({ access }) => access(zipArgs[2]))).rejects.toThrow();
-    } finally { f.db.close(); }
-  });
+    } finally {
+      release();
+      await packaging.catch(() => undefined);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      f.db.close();
+    }
+  }, 15_000);
 
   it('refuses an episode when its source clip was replaced and marked stale', async () => {
     const f = await fixture(); f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), f.clip.id);

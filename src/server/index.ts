@@ -73,7 +73,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.use('/api', apiRouter(db,generation));
   app.use('/api', jobsRouter(db));
   app.use('/api', spendRouter(db, generation));
-  app.use('/api', assembleRouter(db));
+  app.use('/api', assembleRouter(db, assets));
   app.use('/api', pipelineRouter(db, generation));
   app.use('/api', conceptsRouter(db));
   app.get('/api/assets/:id', (request, response) => {
