@@ -116,6 +116,8 @@ export class MockProvider implements GenerationProvider {
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
     if (!this.pending.has(submitted.requestId)) return { state: 'failed', error: 'unknown request' };
+    const delayMs = Number(process.env.MOCK_GENERATION_DELAY_MS ?? 0);
+    if (Number.isFinite(delayMs) && delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     return { state: 'completed', progress: 1, logs: ['mock generation completed locally'] };
   }
 

@@ -80,8 +80,11 @@ export type ProductionApi = {
   generate(request: ShotGenerateRequest): Promise<GenerateResponse>;
   /** `POST /api/projects/:id/assemble {}`: a $0 ffmpeg cut. Returns the running assembly when one exists; 409 when a shot has no approved clip. */
   assemble(): Promise<Job>;
-  /** `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId}`: one write; the server marks what goes stale. */
-  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string): Promise<void>;
+  /**
+   * `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId, expectedApprovedId?}`: one write; the server marks what goes stale.
+   * With `expectedApprovedId` it writes only while that is still the approved one (null: none), else 409 `approval changed`.
+   */
+  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string, expectedApprovedId?: string | null): Promise<void>;
   /** `POST /api/jobs/:id/cancel`. */
   cancelQueued(jobId: string): Promise<void>;
 };
@@ -223,8 +226,8 @@ export function createProductionApi(projectId: string): ProductionApi {
       const { job } = await call(`/projects/${p}/assemble`, AssembleResponse, { method: 'POST', body: {} });
       return jobView(job)!;
     },
-    async useVersion(shotId, kind, assetId) {
-      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId } });
+    async useVersion(shotId, kind, assetId, expectedApprovedId) {
+      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId } });
     },
     async cancelQueued(jobId) {
       await call(`/jobs/${id(jobId)}/cancel`, CancelJobResponse, { method: 'POST', body: {} });
