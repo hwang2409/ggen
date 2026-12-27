@@ -5,8 +5,8 @@ import { Bible, Script, ShotList } from '../src/shared/schema/index';
 import { MockProvider, generate } from '../src/server/providers/mock/index';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
-const shot = { id: 'shot-1', projectId: 'project-1', ordinal: 1, durationSeconds: 4, content: { action: 'turns' } };
-const character = { id: 'character-1', projectId: 'project-1', slug: 'lead', name: 'Mara', description: 'A guarded baker', createdAt: '', updatedAt: '' };
+const shot = { ordinal: 1, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', framing: 'close-up', action: 'turns', continuityNotes: 'keep the eyeline', imagePrompt: 'vertical frame', motionPrompt: 'subtle push-in' };
+const character = { slug: 'lead', name: 'Mara', role: 'lead', description: 'A guarded baker', wardrobe: 'blue coat', identityRules: ['short dark hair'] };
 const visualRules = { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft'] };
 
 function ffprobe(path: string, ...args: string[]) {

@@ -1,9 +1,4 @@
-import { Character as CharacterSchema, Shot as ShotSchema } from '../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
-import type { z } from 'zod';
-
-type Character = z.infer<typeof CharacterSchema>;
-type Shot = z.infer<typeof ShotSchema>;
 
 export type GenerationRequest =
   | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number } }
@@ -11,12 +6,12 @@ export type GenerationRequest =
   | { kind: 'shotList'; input: { bible: BibleInput; script: ScriptInput } }
   | {
       kind: 'characterReference';
-      input: { character: Character; visualRules: BibleInput['visualRules']; seed?: number };
+      input: { character: BibleInput['characters'][number]; visualRules: BibleInput['visualRules']; seed?: number };
     }
   | {
       kind: 'keyframe';
       input: {
-        shot: Shot;
+        shot: ShotListInput['shots'][number];
         referenceAssets: Array<{ assetId: string; localPath: string }>;
         visualRules: BibleInput['visualRules'];
         seed?: number;
@@ -24,7 +19,7 @@ export type GenerationRequest =
     }
   | {
       kind: 'clip';
-      input: { shot: Shot; keyframe: { assetId: string; localPath: string }; durationSeconds: number };
+      input: { shot: ShotListInput['shots'][number]; keyframe: { assetId: string; localPath: string }; durationSeconds: number };
     };
 
 export type GenerationKind = GenerationRequest['kind'];

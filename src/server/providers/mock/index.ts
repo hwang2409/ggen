@@ -131,9 +131,7 @@ export class MockProvider implements GenerationProvider {
     const title = request.kind === 'characterReference' ? request.input.character.name : `shot ${request.input.shot.ordinal}`;
     const scene = request.kind === 'characterReference'
       ? 'character reference'
-      : typeof request.input.shot.content === 'object' && request.input.shot.content !== null && 'action' in request.input.shot.content
-        ? String(request.input.shot.content.action)
-        : 'keyframe scene';
+      : request.input.shot.action;
     const svgPath = path.join(root, `${hash(seedText)}.svg`);
     const pngPath = path.join(root, `${hash(seedText)}.png`);
     const svg = svgCard(title, request.kind === 'characterReference' ? 'identity card' : 'keyframe', accent, String(scene));
