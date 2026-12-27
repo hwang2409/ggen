@@ -51,7 +51,9 @@ function validateCutCurrency(storage: Storage, cut: ResolvedCut) {
   cut.references.forEach((asset) => { const latest = storage.get(asset.id); if (!latest || latest.projectId !== cut.episode.projectId || latest.kind !== asset.kind || latest.staleAt) throw new HandoffError(409, 'asset source is no longer current'); });
 }
 
-export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string) {
+type ZipRunner = (args: string[]) => Promise<void>;
+
+export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string, zipRunner: ZipRunner = runZip) {
   const cut = resolveCut(db, storage, projectId); const project = createProjectRepository(db).get(projectId)!;
   const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg' } as Record<string, string>)[cut.poster.mime]; if (!ext) throw new HandoffError(409, 'episode poster has an unsupported image type');
   const directory = await mkdtemp(join(tmpdir(), 'ggen-handoff-')); let cleaned = false; const cleanup = async () => { if (!cleaned) { cleaned = true; await rm(directory, { recursive: true, force: true }); } };
@@ -61,7 +63,7 @@ export async function createHandoffPackage(db: Database.Database, storage: Stora
     const provenance = [...provenanceAssets.values()].map((asset) => ({ assetId: asset.id, kind: asset.kind, ...(asset.shotId ? { shotOrdinal: (db.prepare('SELECT ordinal FROM shots WHERE id = ?').get(asset.shotId) as { ordinal: number } | undefined)?.ordinal } : {}), provider: asset.provider, model: asset.model, version: asset.version, costUsdMicros: asset.costUsdMicros }));
     const content = cut.script; const metadata = { schemaVersion: 1, projectId, episodeAssetId: cut.episode.id, title: content.title, logline: project.logline, hook: content.hook.text, cliffhanger: content.cliffhanger.text, durationSeconds: cut.episode.durationSeconds, aspect: '9:16', video: { width: cut.episode.width, height: cut.episode.height, mime: cut.episode.mime, version: cut.episode.version }, assembledAt: cut.episode.createdAt, sourceClipAssetIds: cut.sourceClipAssetIds, provenance };
     await copyFile(storage.pathForTrustedAsset(cut.episode.id), join(directory, 'episode.mp4')); await copyFile(storage.pathForTrustedAsset(cut.subtitle.id), join(directory, 'subtitles.srt')); await copyFile(storage.pathForTrustedAsset(cut.poster.id), join(directory, `poster.${ext}`)); await writeFile(join(directory, 'metadata.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
-    const zipPath = join(directory, 'handoff.zip'); await runZip(['-q', '-j', zipPath, join(directory, 'episode.mp4'), join(directory, 'subtitles.srt'), join(directory, `poster.${ext}`), join(directory, 'metadata.json')]);
+    const zipPath = join(directory, 'handoff.zip'); await zipRunner(['-q', '-j', zipPath, join(directory, 'episode.mp4'), join(directory, 'subtitles.srt'), join(directory, `poster.${ext}`), join(directory, 'metadata.json')]);
     validateCutCurrency(storage, cut);
     const slug = project.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project'; return { path: zipPath, filename: `${slug}-episode-1-v${cut.episode.version}-handoff.zip`, size: (await stat(zipPath)).size, cleanup };
   } catch (error) { await cleanup(); throw error; }
