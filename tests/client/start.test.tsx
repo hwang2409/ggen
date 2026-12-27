@@ -28,7 +28,7 @@ describe('start screen', () => {
     expect(rows[0]).toHaveTextContent(/3 production · 9\/10 keyframes/);
     expect(within(rows[0]).getByText('3 to review')).toBeInTheDocument();
     expect(within(rows[0]).getByText('1 stale')).toBeInTheDocument();
-    expect(within(rows[0]).getByText('45 s target')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('45 s')).toBeInTheDocument();
     // the top-right meter owns spend; the list no longer repeats it
     expect(within(screen.getByRole('region', { name: 'Projects' })).queryByText(/hard stop/)).not.toBeInTheDocument();
   });

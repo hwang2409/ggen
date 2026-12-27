@@ -191,19 +191,17 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
               {summary && summary.needsReview > 0 && <StatusMarker tone="draft">{`${summary.needsReview} to review`}</StatusMarker>}
               {summary && summary.stale > 0 && <StatusMarker tone="stale">{`${summary.stale} stale`}</StatusMarker>}
               <span className="flex-1" />
-              <span className="text-12 text-fg-3 num">{project.targetSeconds} s target</span>
+              <span className="text-12 text-fg-3 num">{project.targetSeconds} s</span>
               <ModeBadge mode={project.providerMode} />
             </div>
           </div>
         </Link>
-        {mode === 'view' && (
-          <div className="flex flex-col justify-center gap-4 flex-none">
-            <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${project.title}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
-            {archived
-              ? <Button variant="text" size="sm" busy={busy} aria-label={`Restore ${project.title}`} onClick={() => void run({ status: 'active' }, () => undefined)}>Restore</Button>
-              : <Button variant="text" size="sm" aria-label={`Archive ${project.title}`} onClick={() => { setMode('archive'); setError(undefined); }}>Archive</Button>}
-          </div>
-        )}
+        <div className="flex flex-col justify-center gap-4 flex-none">
+          <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${project.title}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
+          {archived
+            ? <Button variant="text" size="sm" busy={busy} aria-label={`Restore ${project.title}`} onClick={() => void run({ status: 'active' }, () => undefined)}>Restore</Button>
+            : <Button variant="text" size="sm" aria-label={`Archive ${project.title}`} aria-expanded={mode === 'archive'} onClick={() => { setMode(mode === 'archive' ? 'view' : 'archive'); setError(undefined); }}>Archive</Button>}
+        </div>
       </div>
       {mode === 'archive' && (
         <div role="group" aria-label={`Archive ${project.title}?`} className="flex flex-wrap items-center gap-3 mx-4 mb-4 pt-3 border-t border-line">
