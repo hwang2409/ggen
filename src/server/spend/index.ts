@@ -94,6 +94,7 @@ function now(): string {
 }
 
 function beginImmediate<T>(db: Database.Database, work: () => T): T {
+  if (db.inTransaction) return work();
   db.pragma('busy_timeout = 5000');
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -203,7 +204,6 @@ export function markSubmitted(db: Database.Database, reservationId: string, prov
         (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
       VALUES (?, ?, 'submitted', ?, ?, 0, NULL, ?, ?, ?, ?, NULL)
     `).run(randomUUID(), reservation.jobId, reservation.model, reservation.operation, providerRequestId, timestamp, timestamp, reservationId);
-    db.prepare('UPDATE jobs SET provider_request_id = ?, heartbeat_at = ?, updated_at = ? WHERE id = ?').run(providerRequestId, timestamp, timestamp, reservation.jobId);
   });
 }
 
@@ -247,30 +247,6 @@ export function release(db: Database.Database, reservationId: string, reason: st
     `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.estimateUsdMicros, createdAt, createdAt, reservationId, reason);
     return mapLineItem(db.prepare('SELECT * FROM spend_entries WHERE id = ?').get(id) as EntryRow);
   });
-}
-
-export function isProviderRequestSettled(db: Database.Database, jobId: string, providerRequestId: string): boolean {
-  return Boolean(db.prepare(`
-    SELECT 1 FROM spend_entries settled
-    JOIN spend_entries reservation ON reservation.id = settled.reservation_id
-    WHERE reservation.job_id = ? AND settled.provider_request_id = ? AND settled.state = 'settled'
-  `).get(jobId, providerRequestId));
-}
-
-export function reservationForProviderRequest(db: Database.Database, jobId: string, providerRequestId: string): Reservation | undefined {
-  const row = db.prepare(`
-    SELECT r.* FROM spend_entries r
-    JOIN spend_entries submitted ON submitted.reservation_id = r.id AND submitted.state = 'submitted'
-    WHERE r.job_id = ? AND submitted.provider_request_id = ? AND r.state = 'reserved'
-  `).get(jobId, providerRequestId) as EntryRow | undefined;
-  if (!row || terminalEntry(db, row.id)) return undefined;
-  return {
-    reservationId: row.id,
-    jobId: row.job_id ?? '',
-    estimateUsdMicros: row.estimated_usd_micros,
-    model: row.model ?? '',
-    operation: row.operation,
-  };
 }
 
 export function activeReservationsForJob(db: Database.Database, jobId: string): Reservation[] {

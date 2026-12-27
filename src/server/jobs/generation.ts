@@ -1,56 +1,58 @@
 import type Database from 'better-sqlite3';
-import type { GenerationProvider, GenerationRequest, GenerationResult, SubmittedGeneration } from '../providers/types.js';
+import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../providers/types.js';
+import { assertActiveReservation } from '../spend/index.js';
 import {
-  activeReservationsForJob,
-  assertActiveReservation,
-  isProviderRequestSettled,
+  commitSettlement,
+  ensureAttempts,
+  getAttempt,
+  latestAttempt,
+  markAttemptError,
+  markCollected,
   markSubmitted,
-  release,
-  reservationForProviderRequest,
-  reserve,
-  settle,
-} from '../spend/index.js';
-import { getJob, heartbeat, updateJob } from './store.js';
+  markSubmitting,
+  needsReconcileError,
+  releaseReservedAttempts,
+  saveAttemptError,
+  type GenerationAttempt,
+} from './attempts.js';
+import { getJob } from './store.js';
+
+const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 
 export class ProviderTimeoutError extends Error {
-  readonly providerRequestId: string;
-
-  constructor(providerRequestId: string) {
-    super(`provider request ${providerRequestId} timed out and remains reserved`);
+  constructor(requestId: string) {
+    super(`provider request ${requestId} did not finish before the timeout`);
     this.name = 'ProviderTimeoutError';
-    this.providerRequestId = providerRequestId;
   }
 }
 
-type ResultMeta = GenerationResult & {
-  actualUsdMicros: number;
-  model: string;
-  providerRequestId: string;
-};
-
-const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-function reservedTotal(db: Database.Database, jobId: string): number {
-  return activeReservationsForJob(db, jobId).reduce((total, reservation) => total + reservation.estimateUsdMicros, 0);
+export class GenerationNeedsReconcileError extends Error {
+  constructor(itemKey: string) {
+    super(needsReconcileError(itemKey).message);
+    this.name = 'GenerationNeedsReconcileError';
+  }
 }
 
-function savedProviderResult(db: Database.Database, jobId: string): ResultMeta | undefined {
-  const row = db.prepare('SELECT provider_result_json FROM jobs WHERE id = ?').get(jobId) as { provider_result_json: string | null } | undefined;
-  return row?.provider_result_json ? JSON.parse(row.provider_result_json) as ResultMeta : undefined;
+export class GenerationCancelledError extends Error {
+  constructor() {
+    super('generation was cancelled before submission');
+    this.name = 'GenerationCancelledError';
+  }
 }
 
-function saveProviderResult(db: Database.Database, jobId: string, result: ResultMeta | null): void {
-  db.prepare('UPDATE jobs SET provider_result_json = ?, updated_at = ? WHERE id = ?').run(result ? JSON.stringify(result) : null, new Date().toISOString(), jobId);
-}
+export type GenerationBatchItem = { itemKey: string; request: GenerationRequest };
+export type RunGenerationOptions = { timeoutMs?: number; itemKey?: string };
+
+const delay = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 async function beforeDeadline<T>(promise: Promise<T>, deadline: number, providerRequestId: string): Promise<T> {
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new ProviderTimeoutError(providerRequestId);
-  let timer: NodeJS.Timeout | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
-      new Promise<never>((_resolve, reject) => {
+      new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new ProviderTimeoutError(providerRequestId)), remaining);
       }),
     ]);
@@ -59,82 +61,152 @@ async function beforeDeadline<T>(promise: Promise<T>, deadline: number, provider
   }
 }
 
-export async function runGeneration(
+function validateResult(result: GenerationResult, providerRequestId: string): void {
+  if (!Number.isSafeInteger(result.actualUsdMicros) || result.actualUsdMicros < 0) {
+    throw new TypeError('provider result actualUsdMicros must be a nonnegative safe integer');
+  }
+  if (result.providerRequestId !== providerRequestId) {
+    throw new Error(`provider result request id ${result.providerRequestId} does not match ${providerRequestId}`);
+  }
+}
+
+function cancelled(db: Database.Database, jobId: string): boolean {
+  const status = getJob(db, jobId)?.status;
+  return status === 'cancel_requested' || status === 'cancelled';
+}
+
+async function submitAttempt(
+  db: Database.Database,
+  attempt: GenerationAttempt,
+  provider: GenerationProvider,
+  request: GenerationRequest,
+): Promise<GenerationAttempt> {
+  markSubmitting(db, attempt.id);
+  let providerRequestId: string;
+  try {
+    assertActiveReservation(db, attempt.reservationId);
+    providerRequestId = (await provider.submit(request, { reservationId: attempt.reservationId })).requestId;
+  } catch (error) {
+    const current = getAttempt(db, attempt.id);
+    if (current.state === 'submitting') markAttemptError(db, attempt.id, 'ambiguous', error);
+    throw new GenerationNeedsReconcileError(attempt.itemKey);
+  }
+  try {
+    return markSubmitted(db, attempt.id, providerRequestId);
+  } catch (error) {
+    const current = getAttempt(db, attempt.id);
+    if (current.state === 'submitting') markAttemptError(db, attempt.id, 'ambiguous', error);
+    throw new GenerationNeedsReconcileError(attempt.itemKey);
+  }
+}
+
+async function collectAttempt(
+  db: Database.Database,
+  attempt: GenerationAttempt,
+  provider: GenerationProvider,
+  request: GenerationRequest,
+  timeoutMs: number,
+): Promise<GenerationAttempt> {
+  if (!attempt.providerRequestId) throw new Error(`submitted attempt ${attempt.id} has no provider request id`);
+  const deadline = Date.now() + timeoutMs;
+  const submitted: SubmittedGeneration = {
+    provider: provider.name,
+    requestId: attempt.providerRequestId,
+    kind: request.kind,
+    reservationId: attempt.reservationId,
+  };
+  try {
+    let status: GenerationStatus;
+    do {
+      status = await beforeDeadline(provider.poll(submitted), deadline, attempt.providerRequestId);
+      if (status.state === 'failed') {
+        markAttemptError(db, attempt.id, 'failed', new Error(status.error ?? 'provider request failed'));
+        throw new Error(status.error ?? 'provider request failed');
+      }
+      if (status.state !== 'completed') await delay(Math.min(250, Math.max(1, deadline - Date.now())));
+    } while (status.state !== 'completed');
+    const result = await beforeDeadline(provider.collect(submitted, status), deadline, attempt.providerRequestId);
+    validateResult(result, attempt.providerRequestId);
+    return markCollected(db, attempt.id, result);
+  } catch (error) {
+    const current = getAttempt(db, attempt.id);
+    if (current.state === 'submitted') saveAttemptError(db, attempt.id, error);
+    throw error;
+  }
+}
+
+async function runAttempt(
+  db: Database.Database,
+  attempt: GenerationAttempt,
+  provider: GenerationProvider,
+  request: GenerationRequest,
+  timeoutMs: number,
+): Promise<GenerationResult> {
+  if (attempt.state === 'settled' && attempt.result) return attempt.result;
+  if (attempt.state === 'submitting') {
+    markAttemptError(db, attempt.id, 'ambiguous', needsReconcileError(attempt.itemKey));
+    throw new GenerationNeedsReconcileError(attempt.itemKey);
+  }
+  if (attempt.state === 'ambiguous') throw new GenerationNeedsReconcileError(attempt.itemKey);
+  if (attempt.state === 'failed') throw new Error(`generation attempt for item ${attempt.itemKey} failed`);
+  if (attempt.state === 'released') throw new GenerationCancelledError();
+  if (attempt.state === 'reserved') {
+    if (cancelled(db, attempt.jobId)) {
+      releaseReservedAttempts(db, attempt.jobId, 'job cancelled before provider submission');
+      throw new GenerationCancelledError();
+    }
+    attempt = await submitAttempt(db, attempt, provider, request);
+  }
+  if (attempt.state === 'submitted') attempt = await collectAttempt(db, attempt, provider, request, timeoutMs);
+  if (attempt.state === 'collected') return commitSettlement(db, attempt.id);
+  throw new Error(`generation attempt ${attempt.id} stopped in unexpected state ${attempt.state}`);
+}
+
+export function runGeneration(
   db: Database.Database,
   jobId: string,
   provider: GenerationProvider,
   request: GenerationRequest,
-  options: { pollIntervalMs?: number; timeoutMs?: number; resumeProviderRequestId?: string; reservationId?: string } = {},
-): Promise<GenerationResult> {
+  options?: RunGenerationOptions,
+): Promise<GenerationResult>;
+export function runGeneration(
+  db: Database.Database,
+  jobId: string,
+  provider: GenerationProvider,
+  request: GenerationBatchItem[],
+  options?: Omit<RunGenerationOptions, 'itemKey'>,
+): Promise<Record<string, GenerationResult>>;
+export async function runGeneration(
+  db: Database.Database,
+  jobId: string,
+  provider: GenerationProvider,
+  request: GenerationRequest | GenerationBatchItem[],
+  options: RunGenerationOptions = {},
+): Promise<GenerationResult | Record<string, GenerationResult>> {
   const job = getJob(db, jobId);
   if (!job) throw new Error(`job ${jobId} not found`);
-  const estimate = provider.estimate(request);
-  let reservation = options.resumeProviderRequestId
-    ? reservationForProviderRequest(db, jobId, options.resumeProviderRequestId)
-    : options.reservationId
-      ? assertActiveReservation(db, options.reservationId)
-      : undefined;
-  let submitted: SubmittedGeneration;
-
-  const savedResult = options.resumeProviderRequestId ? savedProviderResult(db, jobId) : undefined;
-  if (options.resumeProviderRequestId && savedResult?.providerRequestId === options.resumeProviderRequestId) {
-    if (!isProviderRequestSettled(db, jobId, options.resumeProviderRequestId)) {
-      if (!reservation) throw new Error(`active reservation for provider request ${options.resumeProviderRequestId} not found`);
-      settle(db, reservation.reservationId, savedResult.actualUsdMicros, options.resumeProviderRequestId);
-    }
-    saveProviderResult(db, jobId, null);
-    updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
-    return savedResult;
+  const items: GenerationBatchItem[] = Array.isArray(request)
+    ? request
+    : [{ itemKey: options.itemKey ?? 'default', request }];
+  if (!items.length || new Set(items.map((item) => item.itemKey)).size !== items.length) {
+    throw new TypeError('generation item keys must be nonempty and unique');
   }
+  const estimates = await Promise.all(items.map(async (item) => ({
+    itemKey: item.itemKey,
+    estimate: await provider.estimate(item.request),
+  })));
+  ensureAttempts(db, jobId, provider.name, estimates);
 
-  if (options.resumeProviderRequestId) {
-    if (!reservation) throw new Error(`active reservation for provider request ${options.resumeProviderRequestId} not found`);
-    submitted = {
-      provider: provider.name,
-      requestId: options.resumeProviderRequestId,
-      kind: request.kind,
-      reservationId: reservation.reservationId,
-    };
-    markSubmitted(db, reservation.reservationId, submitted.requestId);
-  } else {
-    reservation ??= reserve(db, {
-      jobId,
-      estimateUsdMicros: estimate.usdMicros,
-      model: estimate.model,
-      operation: estimate.operation,
-    });
-    if (reservation.jobId !== jobId || reservation.estimateUsdMicros < estimate.usdMicros || reservation.operation !== estimate.operation || reservation.model !== estimate.model) {
-      throw new Error('reserved estimate does not authorize this generation request');
+  const results: Record<string, GenerationResult> = {};
+  for (const item of items) {
+    const attempt = latestAttempt(db, jobId, item.itemKey);
+    if (!attempt) throw new Error(`generation attempt for item ${item.itemKey} was not created`);
+    results[item.itemKey] = await runAttempt(db, attempt, provider, item.request, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    if (cancelled(db, jobId)) {
+      releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
+      break;
     }
-    updateJob(db, jobId, { phase: 'generating', reservedUsdMicros: reservedTotal(db, jobId) });
-    if (getJob(db, jobId)?.status === 'cancel_requested') {
-      release(db, reservation.reservationId, 'job cancelled before submission');
-      updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
-      throw new Error('job cancelled');
-    }
-    assertActiveReservation(db, reservation.reservationId);
-    submitted = await provider.submit(request, { reservationId: reservation.reservationId });
-    markSubmitted(db, reservation.reservationId, submitted.requestId);
-    updateJob(db, jobId, { providerRequestId: submitted.requestId });
   }
-
-  const timeoutMs = options.timeoutMs ?? 10 * 60_000;
-  const deadline = Date.now() + timeoutMs;
-  while (true) {
-    heartbeat(db, jobId, 'generating');
-    const status = await beforeDeadline(provider.poll(submitted), deadline, submitted.requestId);
-    if (status.state === 'failed') throw new Error(status.error ?? `provider request ${submitted.requestId} failed`);
-    if (status.state === 'completed') break;
-    await beforeDeadline(wait(options.pollIntervalMs ?? 1_000), deadline, submitted.requestId);
-  }
-
-  heartbeat(db, jobId, 'downloading');
-  const result = await beforeDeadline(provider.collect(submitted, { state: 'completed' }), deadline, submitted.requestId) as ResultMeta;
-  if (!Number.isSafeInteger(result.actualUsdMicros) || result.actualUsdMicros < 0) throw new Error('provider returned invalid actualUsdMicros');
-  if (result.providerRequestId !== submitted.requestId) throw new Error('provider result request id does not match the submitted request');
-  saveProviderResult(db, jobId, result);
-  settle(db, reservation.reservationId, result.actualUsdMicros, submitted.requestId);
-  saveProviderResult(db, jobId, null);
-  updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
-  return result;
+  if (Array.isArray(request)) return results;
+  return results[items[0].itemKey];
 }

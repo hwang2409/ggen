@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { activeReservationsForJob, release } from '../spend/index.js';
+import { jobAttempts, markSubmittingAmbiguous, releaseReservedAttempts } from './attempts.js';
 
 export type JobStatus = 'queued' | 'running' | 'recovering' | 'cancel_requested' | 'cancelled' | 'complete' | 'failed';
 export type JobPhase = 'queued' | 'generating' | 'downloading' | 'assembling' | 'recovering' | 'complete' | 'failed';
@@ -18,7 +18,6 @@ export type Job = {
   input: unknown;
   result: unknown;
   error: unknown;
-  providerRequestId: string | null;
   attempt: number;
   heartbeatAt: string | null;
   createdAt: string;
@@ -38,7 +37,6 @@ type JobRow = {
   input_json: string;
   result_json: string | null;
   error_json: string | null;
-  provider_request_id: string | null;
   attempt: number;
   heartbeat_at: string | null;
   created_at: string;
@@ -62,7 +60,6 @@ export function mapJob(row: JobRow): Job {
     input: parse(row.input_json),
     result: parse(row.result_json),
     error: parse(row.error_json),
-    providerRequestId: row.provider_request_id,
     attempt: row.attempt,
     heartbeatAt: row.heartbeat_at,
     createdAt: row.created_at,
@@ -124,7 +121,6 @@ export function updateJob(db: Database.Database, id: string, update: {
   reservedUsdMicros?: number;
   result?: unknown;
   error?: unknown;
-  providerRequestId?: string | null;
 }): Job {
   const current = getJob(db, id);
   if (!current) throw new Error(`job ${id} not found`);
@@ -132,41 +128,60 @@ export function updateJob(db: Database.Database, id: string, update: {
   const timestamp = now();
   db.prepare(`
     UPDATE jobs SET status = ?, phase = ?, progress_current = ?, progress_total = ?, reserved_usd_micros = ?,
-      result_json = ?, error_json = ?, provider_request_id = ?, updated_at = ?
+      result_json = ?, error_json = ?, updated_at = ?
     WHERE id = ?
   `).run(
     value(update.status, current.status), value(update.phase, current.phase), value(update.progressCurrent, current.progressCurrent),
     value(update.progressTotal, current.progressTotal), value(update.reservedUsdMicros, current.reservedUsdMicros),
-    JSON.stringify(value(update.result, current.result)), JSON.stringify(value(update.error, current.error)),
-    value(update.providerRequestId, current.providerRequestId), timestamp, id,
+    JSON.stringify(value(update.result, current.result)), JSON.stringify(value(update.error, current.error)), timestamp, id,
   );
   return getJob(db, id)!;
 }
 
-export function recoverStaleJobs(db: Database.Database, staleBefore: Date): { polling: number; requeued: number } {
-  const stale = db.prepare("SELECT * FROM jobs WHERE status = 'running' AND (heartbeat_at IS NULL OR heartbeat_at < ?)").all(staleBefore.toISOString()) as JobRow[];
+export function recoverStaleJobs(db: Database.Database, staleBefore: Date): { polling: number; requeued: number; needsReconcile: number } {
+  const stale = db.prepare("SELECT * FROM jobs WHERE status IN ('running', 'cancel_requested') AND (heartbeat_at IS NULL OR heartbeat_at < ?)").all(staleBefore.toISOString()) as JobRow[];
   let polling = 0;
   let requeued = 0;
+  let needsReconcile = 0;
   for (const row of stale) {
-    if (row.provider_request_id) {
+    if (markSubmittingAmbiguous(db, row.id)) {
+      db.prepare("UPDATE jobs SET status = 'failed', phase = 'failed', updated_at = ? WHERE id = ?").run(now(), row.id);
+      needsReconcile += 1;
+      continue;
+    }
+    const released = releaseReservedAttempts(db, row.id, 'requeued after stale heartbeat before submission');
+    const attempts = jobAttempts(db, row.id);
+    if (attempts.some((attempt) => attempt.state === 'ambiguous')) {
+      db.prepare("UPDATE jobs SET status = 'failed', phase = 'failed', updated_at = ? WHERE id = ?").run(now(), row.id);
+      needsReconcile += 1;
+      continue;
+    }
+    if (attempts.some((attempt) => attempt.state === 'submitted' || attempt.state === 'collected')) {
       db.prepare("UPDATE jobs SET status = 'recovering', phase = 'recovering', updated_at = ? WHERE id = ?").run(now(), row.id);
       polling += 1;
       continue;
     }
-    for (const reservation of activeReservationsForJob(db, row.id)) release(db, reservation.reservationId, 'requeued after stale heartbeat');
-    db.prepare("UPDATE jobs SET status = 'queued', phase = 'queued', reserved_usd_micros = 0, updated_at = ? WHERE id = ?").run(now(), row.id);
+    if (!released && attempts.length > 0 && attempts.every((attempt) => attempt.state === 'settled')) {
+      db.prepare("UPDATE jobs SET status = 'complete', phase = 'complete', updated_at = ? WHERE id = ?").run(now(), row.id);
+      continue;
+    }
+    db.prepare("UPDATE jobs SET status = 'queued', phase = 'queued', updated_at = ? WHERE id = ?").run(now(), row.id);
     requeued += 1;
   }
-  return { polling, requeued };
+  return { polling, requeued, needsReconcile };
 }
 
 export function requestCancellation(db: Database.Database, id: string): Job | undefined {
   const job = getJob(db, id);
   if (!job) return undefined;
-  if (job.status === 'queued' || (job.status === 'recovering' && !job.providerRequestId)) {
-    for (const reservation of activeReservationsForJob(db, id)) release(db, reservation.reservationId, 'job cancelled before submission');
-    return updateJob(db, id, { status: 'cancelled', phase: 'failed', reservedUsdMicros: 0, error: { code: 'cancelled', message: 'job cancelled' } });
+  if (job.status === 'complete' || job.status === 'failed' || job.status === 'cancelled') return job;
+  releaseReservedAttempts(db, id, 'job cancelled before provider submission');
+  if (markSubmittingAmbiguous(db, id)) {
+    return updateJob(db, id, { status: 'failed', phase: 'failed' });
   }
-  if (job.status === 'running' || job.status === 'recovering') return updateJob(db, id, { status: 'cancel_requested' });
-  return job;
+  const attempts = jobAttempts(db, id);
+  if (attempts.some((attempt) => attempt.state === 'submitted' || attempt.state === 'collected')) {
+    return updateJob(db, id, { status: 'cancel_requested' });
+  }
+  return updateJob(db, id, { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled' } });
 }

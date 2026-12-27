@@ -89,11 +89,16 @@ export class JobWorker {
         ? { status: 'cancelled', phase: 'failed', result, error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
         : { status: 'complete', phase: 'complete', result, error: null, progressCurrent: getJob(this.db, job.id)?.progressTotal ?? 1, reservedUsdMicros: 0 });
     } catch (error) {
-      updateJob(this.db, job.id, {
-        status: 'failed',
-        phase: 'failed',
-        error: { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error) },
-      });
+      const current = getJob(this.db, job.id);
+      if (current?.status !== 'cancelled') {
+        updateJob(this.db, job.id, {
+          status: 'failed',
+          phase: 'failed',
+          error: current?.error && typeof current.error === 'object' && 'code' in current.error
+            ? current.error
+            : { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error) },
+        });
+      }
     }
     return true;
   }
@@ -109,11 +114,8 @@ export class JobWorker {
   }
 }
 
-export function registerGenerationHandler(registry: JobRegistry, type: string, provider: GenerationProvider, options: { pollIntervalMs?: number; timeoutMs?: number } = {}): void {
+export function registerGenerationHandler(registry: JobRegistry, type: string, provider: GenerationProvider, options: { timeoutMs?: number } = {}): void {
   registry.register(type, async (job, context) => {
-    return runGeneration(context.db, job.id, provider, job.input as GenerationRequest, {
-      ...options,
-      resumeProviderRequestId: job.providerRequestId ?? undefined,
-    });
+    await runGeneration(context.db, job.id, provider, job.input as GenerationRequest, options);
   });
 }
