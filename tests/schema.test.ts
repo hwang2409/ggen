@@ -16,6 +16,15 @@ describe('shared schemas', () => {
     expect(ShotList.parse(sampleShotList)).toEqual(sampleShotList);
   });
 
+  it('requires project and script targets between 12 and 60 seconds', () => {
+    expect(NewProject.parse({ logline: 'x' }).targetSeconds).toBe(45);
+    for (const targetSeconds of [11, 61]) {
+      expect(() => NewProject.parse({ logline: 'x', targetSeconds })).toThrow();
+      expect(() => Script.parse({ ...sampleScript, targetSeconds })).toThrow();
+    }
+    expect(() => NewProject.parse({ logline: 'x', targetSeconds: 12.5 })).toThrow();
+  });
+
   it('rejects shot counts outside 6-12', () => {
     expect(() => ShotList.parse({shots:[]})).toThrow();
     expect(() => ShotList.parse({shots:Array.from({length:20},() => sampleShotList.shots[0])})).toThrow();

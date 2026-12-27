@@ -116,7 +116,7 @@ export class JobWorker {
     if (!job) return false;
     const handler = this.registry.get(job.type);
     if (!handler) {
-      updateJob(this.db, job.id, { status: 'failed', phase: 'failed', error: { message: `no handler registered for ${job.type}` } });
+      finalizeFailure(this.db, job.id, new Error(`no handler registered for ${job.type}`));
       return true;
     }
     await executeJob(this.db, job, handler);
