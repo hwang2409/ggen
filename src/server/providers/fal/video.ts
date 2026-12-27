@@ -8,7 +8,7 @@ import type {
   SubmittedGeneration,
 } from '../types.js';
 import type { createAssetStorage } from '../../assets/storage.js';
-import { getFalClient } from './client.js';
+import { falCall, getFalClient } from './client.js';
 import { downloadFalVideo, uploadTrustedAsset } from './media.js';
 
 export const WAN_ENDPOINT = 'fal-ai/wan/v2.7/image-to-video';
@@ -55,7 +55,7 @@ export class FalClipProvider implements GenerationProvider {
     if (!options.reservationId?.trim()) throw new Error('reservationId is required');
     const clip = clipRequest(request);
     const imageUrl = await uploadTrustedAsset(this.storage, clip.input.keyframe.assetId, clip.input.keyframe.localPath);
-    const submitted = await getFalClient().queue.submit(WAN_ENDPOINT, { input: {
+    const submitted = await falCall('submit', () => getFalClient().queue.submit(WAN_ENDPOINT, { input: {
       image_url: imageUrl,
       prompt: motionPrompt(clip.input.shot, clip.input.durationSeconds),
       negative_prompt: NEGATIVE_PROMPT,
@@ -63,7 +63,7 @@ export class FalClipProvider implements GenerationProvider {
       duration: clip.input.durationSeconds,
       enable_prompt_expansion: false,
       enable_safety_checker: true,
-    } as never });
+    } as never }));
     return {
       provider: 'fal',
       requestId: requestId(submitted),
@@ -75,7 +75,7 @@ export class FalClipProvider implements GenerationProvider {
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
     if (submitted.provider !== 'fal' || submitted.request.kind !== 'clip') throw new Error('fal clip provider requires a fal clip submission');
-    const status = await getFalClient().queue.status(WAN_ENDPOINT, { requestId: submitted.requestId, logs: true });
+    const status = await falCall('status', () => getFalClient().queue.status(WAN_ENDPOINT, { requestId: submitted.requestId, logs: true }));
     const value = status as { status?: string; error?: unknown; logs?: Array<{ message?: string }> };
     const state = String(value.status ?? '').toUpperCase();
     if (state === 'COMPLETED' && value.error) return { state: 'failed', error: typeof value.error === 'string' ? value.error : JSON.stringify(value.error) };
@@ -86,7 +86,7 @@ export class FalClipProvider implements GenerationProvider {
   async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
     if (submitted.provider !== 'fal' || submitted.request.kind !== 'clip') throw new Error('fal clip provider requires a fal clip submission');
     if (status.state !== 'completed') throw new Error(`cannot collect ${status.state} fal clip`);
-    const result = await getFalClient().queue.result(WAN_ENDPOINT, { requestId: submitted.requestId }) as QueueResult;
+    const result = await falCall('result', () => getFalClient().queue.result(WAN_ENDPOINT, { requestId: submitted.requestId })) as QueueResult;
     const data = result.data ?? result as QueueResult['data'];
     const sourceUrl = data?.video?.url;
     if (!sourceUrl) throw new Error('fal clip result has no video');
