@@ -266,16 +266,15 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   return (
     <div className="flex flex-1 min-h-0 items-stretch">
       <div className="flex-none bg-ink-1 border-r border-line">
-      <nav className="rail rail-sticky !border-0 !gap-6 max-[1279px]:!w-14 max-[1279px]:!px-1.5" aria-label="Story outline">
+      <nav className="rail rail-sticky !border-0 !gap-6 max-[1279px]:!w-32 max-[1279px]:!px-2" aria-label="Story outline">
         {kinds.map((k) => {
           const d = latest(data.documents, k);
           const c = d && (drafts[d.id] ?? d.content);
           const up = upstreamOf[k] && latest(data.documents, upstreamOf[k]!);
           return (
             <div key={k} className="flex flex-col gap-1">
-              <button type="button" className="rail-item max-[1279px]:!px-0 max-[1279px]:justify-center max-[1279px]:flex-col max-[1279px]:!gap-1" aria-current={k === kind} onClick={() => select(k)}>
-                <span className="max-[1279px]:sr-only">{names[k].rail}</span>
-                <span aria-hidden="true" className="min-[1280px]:hidden text-12">{names[k].rail.slice(0, 2)}</span>
+              <button type="button" className="rail-item" aria-current={k === kind} onClick={() => select(k)}>
+                <span>{names[k].rail}</span>
                 <span className="max-[1279px]:[&_.st]:text-[0px] max-[1279px]:[&_.st]:gap-0">{status(d)}</span>
               </button>
               {d?.status === 'stale' && up && <p className="text-12 text-amber px-2.5 max-[1279px]:hidden">source changed — {names[upstreamOf[k]!].rail.toLowerCase()} v{up.version} {up.status === 'approved' ? 'approved' : 'edited'}</p>}

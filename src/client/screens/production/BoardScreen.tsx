@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type ToggleEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type ToggleEvent } from 'react';
 import { flushSync } from 'react-dom';
 import type { Asset, EstimateResponse, Project, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
@@ -160,8 +160,9 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const index = views.findIndex((v) => v.shot.id === selected);
   const open = index >= 0 ? views[index] : null;
 
-  // Esc closes the inspector; ←/→ step shots while it is open, except while typing
-  useEffect(() => {
+  // Esc closes the inspector; ←/→ step shots while it is open, except while typing.
+  // a layout effect: the listener is live in the commit that shows the inspector, so a key pressed right away is not lost
+  useLayoutEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') { onClose(); return; }

@@ -66,6 +66,39 @@ test.describe('tablet 900 px', () => {
     await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
     await expect(page).toHaveScreenshot('shell-story-900.png', { fullPage: true });
   });
+  test('stage words and story rail names stay readable, nothing scrolls sideways', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/story`);
+    await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
+    const widths = (labels: Locator) => labels.evaluateAll((els) => els.map((el) => [el.textContent, el.getBoundingClientRect().width] as const));
+    for (const [word, width] of await widths(page.locator('nav[aria-label="Stages"] .label'))) expect(width, `stage "${word}" is not shown`).toBeGreaterThan(20);
+    const rail = await widths(page.locator('nav[aria-label="Story outline"] .rail-item > span:first-child'));
+    expect(rail.map(([word]) => word)).toEqual(['Bible', 'Episode', 'Shots']);
+    for (const [word, width] of rail) expect(width, `rail "${word}" is cut`).toBeGreaterThan(30);
+    await page.getByRole('button', { name: 'Continuity' }).click();
+    await expect(page.getByRole('dialog', { name: 'Continuity' })).toBeVisible();
+    for (const path of ['story', 'board', 'review']) {
+      await page.goto(`/projects/${ninetyDaysId}/${path}`);
+      await expect(page.locator('nav[aria-label="Stages"] [aria-current="page"]')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), `${path} scrolls sideways`).toBeLessThanOrEqual(900);
+    }
+  });
+  test('project crumb shows the title and gives the full title on hover and focus', async ({ page }) => {
+    const server = await open(page, '/');
+    const logline = 'A dismissed hotel maid discovers the billionaire guest she was fired for insulting is her secret husband.';
+    const title = 'The Maid Who Was Fired for Insulting the Billionaire Guest Turns Out to Be His Secret Wife, and Now He Needs Her Back Before the Board Meets';
+    const created = await server.handle('POST', '/api/projects', { logline, providerMode: 'mock', targetSeconds: 45 }).json() as { id: string };
+    expect(server.handle('PATCH', `/api/projects/${created.id}`, { title }).status).toBe(200);
+    await page.goto(`/projects/${created.id}/story`);
+    const crumb = page.locator('.crumb');
+    await expect(crumb).toHaveAttribute('title', title);
+    await expect(crumb).toHaveAccessibleDescription(title);
+    await page.keyboard.press('Tab'); // brand
+    await page.keyboard.press('Tab');
+    await expect(crumb).toBeFocused();
+    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify(title));
+    // the crumb takes the room the bar has instead of a fixed 220 px
+    expect((await crumb.boundingBox())!.width).toBeGreaterThan(240);
+  });
 });
 
 /** Each control's hit area (its box grown by any absolute ::after) is at least 44 px each way and shares no pixel with another. */
