@@ -36,7 +36,10 @@ const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(mic
 export function Inspector({ view, index, total, provider, spend, cast, locations, busy, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus(); }, [shot.id]);
+  const [subtitleLength, setSubtitleLength] = useState<number | null>(null);
+  const [shown, setShown] = useState(shot.id);
+  if (shown !== shot.id) { setShown(shot.id); setSubtitleLength(null); }
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [shot.id]);
 
   const location = locations.find((l) => l.slug === shot.content.locationSlug);
   const clipEstimate = estimateUsdMicros('clips', shot, provider);
@@ -93,8 +96,8 @@ export function Inspector({ view, index, total, provider, spend, cast, locations
           </dl>
         </div>
 
-        <Field label="Subtitle" aside={<span className="num">{(shot.content.subtitle ?? '').length} / 84</span>}>
-          {(control) => <EditOnBlur {...control} className="input serif text-16" maxLength={84} value={shot.content.subtitle ?? ''} onSave={(subtitle) => actions.update({ subtitle })} />}
+        <Field label="Subtitle" aside={<span className="num">{subtitleLength ?? (shot.content.subtitle ?? '').length} / 84</span>}>
+          {(control) => <EditOnBlur key={shot.id} {...control} className="input serif text-16" maxLength={84} value={shot.content.subtitle ?? ''} onDraft={(draft) => setSubtitleLength(draft.length)} onSave={(subtitle) => actions.update({ subtitle })} />}
         </Field>
         <Field label="Image prompt">
           {(control) => <EditOnBlur {...control} multiline className="input font-mono text-12" value={shot.content.imagePrompt} onSave={(imagePrompt) => actions.update({ imagePrompt })} />}
@@ -123,10 +126,10 @@ export function Inspector({ view, index, total, provider, spend, cast, locations
       <div className="inspector-f">
         {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
         <div className="flex items-center justify-between gap-3">
-          {error ? (
-            <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
-          ) : lock ? (
+          {lock ? (
             <Button variant="text" estimate="$0" onClick={actions.mockPreview} disabled={busy}>Mock preview</Button>
+          ) : error ? (
+            <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
           ) : (
             <Button variant="text" estimate={estimateLabel(keyframeEstimate, provider)} onClick={() => actions.generate('keyframes')} disabled={busy}>New keyframe</Button>
           )}
@@ -152,15 +155,16 @@ function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view
   );
 }
 
-type EditProps = { id: string; 'aria-invalid': boolean; 'aria-describedby'?: string; className: string; value: string; maxLength?: number; multiline?: boolean; onSave: (value: string) => void };
+type EditProps = { id: string; 'aria-invalid': boolean; 'aria-describedby'?: string; className: string; value: string; maxLength?: number; multiline?: boolean; onDraft?: (value: string) => void; onSave: (value: string) => void };
 
 /** Local draft; saves on blur when changed. The next generation reads the saved prompt. */
-function EditOnBlur({ value, onSave, multiline = false, ...rest }: EditProps) {
+function EditOnBlur({ value, onSave, onDraft, multiline = false, ...rest }: EditProps) {
   const [draft, setDraft] = useState(value);
   const [from, setFrom] = useState(value);
   if (from !== value) { setFrom(value); setDraft(value); } // another shot, or a save landed
   const common = { ...rest, value: draft, onBlur: () => { if (draft !== value) onSave(draft); } };
+  const change = (next: string) => { setDraft(next); onDraft?.(next); };
   return multiline
-    ? <textarea {...common} rows={4} onChange={(event) => setDraft(event.target.value)} />
-    : <input {...common} onChange={(event) => setDraft(event.target.value)} />;
+    ? <textarea {...common} rows={4} onChange={(event) => change(event.target.value)} />
+    : <input {...common} onChange={(event) => change(event.target.value)} />;
 }
