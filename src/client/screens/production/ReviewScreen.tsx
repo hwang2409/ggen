@@ -165,8 +165,9 @@ function Review({ project, data, views, episode, handoff, assembling, onRebuild,
     if (el.paused) void el.play(); else el.pause();
   }, []);
 
-  // Space play/pause, ←/→ previous/next shot, J/L ∓1 s
-  useEffect(() => {
+  // Space play/pause, ←/→ previous/next shot, J/L ∓1 s.
+  // a layout effect: the listener is live in the commit that shows the player, so a key pressed right away is not lost
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (target.matches('input, textarea, select') || event.metaKey || event.ctrlKey || event.altKey) return;
