@@ -77,7 +77,7 @@ describe('prompt schema contract', () => {
       expect(promptSchema).toEqual(z.toJSONSchema(schema));
       expect(Object.keys(promptSchema.properties ?? {})).toEqual(Object.keys(keyTree(schema)));
     }
-    expect(PROMPT_SCHEMAS.script.properties?.targetSeconds).toMatchObject({ type: 'integer', exclusiveMinimum: 0, maximum: 600 });
+    expect(PROMPT_SCHEMAS.script.properties?.targetSeconds).toMatchObject({ type: 'integer', minimum: 12, maximum: 60 });
     const shotProperties = PROMPT_SCHEMAS.shotList.properties?.shots as { items?: { properties?: Record<string, unknown> } };
     expect(shotProperties.items?.properties?.durationSeconds).toMatchObject({ type: 'integer', minimum: 2, maximum: 5 });
   });
