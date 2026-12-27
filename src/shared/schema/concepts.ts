@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Id } from './index';
+import { Id, Project } from './index';
 
 const text = (max = 2_000) => z.string().trim().min(1).max(max);
 
@@ -44,7 +44,7 @@ export const UpdateConceptRequest = z.object({
 }).strict().refine((value) => Object.keys(value).length > 0, 'at least one field is required');
 export type UpdateConceptRequest = z.input<typeof UpdateConceptRequest>;
 
-export const PromoteConceptResponse = z.object({ concept: Concept, project: z.unknown() }).strict();
+export const PromoteConceptResponse = z.object({ concept: Concept, project: Project }).strict();
 export type PromoteConceptResponse = z.infer<typeof PromoteConceptResponse>;
 export const ListConceptsResponse = z.array(Concept);
 export type ListConceptsResponse = z.infer<typeof ListConceptsResponse>;

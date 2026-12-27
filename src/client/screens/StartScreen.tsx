@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Project, ProjectSummary, ProviderMode, UpdateProjectRequest } from '../../shared';
-import { exampleLogline, falFirstPassUsdMicros, tropeOptions, type NewProjectInput } from '../data/fixtures';
-import { Link, stagePath, stages } from '../route';
+import { countWords, exampleLogline, falFirstPassUsdMicros, loglineError, tropeOptions, type NewProjectInput } from '../data/fixtures';
+import { Link, stagePath, stages, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';
+import { ConceptBench, type Draft } from './ConceptBench';
 import { EmptyState } from '../ui/EmptyState';
 import { Field } from '../ui/Field';
 import { Frame } from '../ui/Frame';
@@ -20,6 +21,8 @@ type Props = {
   onCreate: (input: NewProjectInput) => Promise<void>;
   /** Rename (`title`) or archive and restore (`status`); rejects with a readable message. */
   onUpdate: (projectId: string, input: UpdateProjectRequest) => Promise<void>;
+  /** Loads a project the concept bench just made and opens it. */
+  onOpened: (project: Project) => Promise<void>;
   /** Null until the ledger answers. */
   plannedCapUsdMicros: number | null;
 };
@@ -27,12 +30,16 @@ type Props = {
 type Filter = 'active' | 'archived';
 const isArchived = (project: Project) => project.status === 'archived';
 
-export function StartScreen({ load, onRetry, onCreate, onUpdate, plannedCapUsdMicros }: Props) {
+export function StartScreen({ load, onRetry, onCreate, onUpdate, onOpened, plannedCapUsdMicros }: Props) {
   const [logline, setLogline] = useState('');
+  const [bench, setBench] = useState(false);
+  const [benchDrafts, setBenchDrafts] = useState<Draft[]>([]);
+  useLeaveGuard(benchDrafts.length ? 'Leave without saving your new loglines? They are not stored anywhere yet.' : null);
   const [filter, setFilter] = useState<Filter>('active');
   const projects = load.status === 'ready' ? load.projects : [];
   const archivedCount = projects.filter(isArchived).length;
   const counts = { active: projects.length - archivedCount, archived: archivedCount };
+  if (bench) return <ConceptBench drafts={benchDrafts} setDrafts={setBenchDrafts} onBack={() => setBench(false)} onOpened={onOpened} />;
   return (
     <main className="flex-1 px-16 pt-14 pb-16 max-[1180px]:px-8 max-[1180px]:pt-12">
       <div className="mx-auto max-w-[1312px] grid grid-cols-[minmax(0,528px)_minmax(0,640px)] justify-between gap-x-16 gap-y-14 max-[1180px]:grid-cols-1 max-[1180px]:max-w-[640px]">
@@ -43,6 +50,10 @@ export function StartScreen({ load, onRetry, onCreate, onUpdate, plannedCapUsdMi
           </div>
           <NewProjectForm logline={logline} setLogline={setLogline} onCreate={onCreate} plannedCapUsdMicros={plannedCapUsdMicros}
             offerExample={!(load.status === 'ready' && load.projects.length === 0)} />
+          <div className="flex items-center gap-4 pt-6 border-t border-line">
+            <Button onClick={() => setBench(true)}>Compare up to 5 loglines</Button>
+            <span className="text-12 text-fg-3">{benchDrafts.length ? `${benchDrafts.length} unsaved on the bench` : 'Pick the strongest premise before you open it.'}</span>
+          </div>
         </div>
         <section aria-labelledby="projects-h" className="flex flex-col gap-2">
           <div className="flex justify-between items-center gap-4 min-h-11 pb-3 mb-2 border-b border-line">
@@ -248,17 +259,6 @@ export function relativeTime(iso: string, now = Date.now()): string {
   if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h ago`;
   if (minutes < 48 * 60) return 'yesterday';
   return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
-const MIN_WORDS = 12;
-const countWords = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
-
-/** Returns the field error for a logline, or undefined when it is usable. */
-export function loglineError(logline: string): string | undefined {
-  const words = countWords(logline);
-  if (words === 0) return 'Write a logline first: who wants what, and what stands in the way.';
-  if (words < MIN_WORDS) return `Too short to write a hook from. Say who wants what, and what stands in the way (${MIN_WORDS} words or more).`;
-  return undefined;
 }
 
 const durations = [30, 45, 60];
