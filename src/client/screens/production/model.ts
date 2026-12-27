@@ -75,14 +75,15 @@ export function estimateLabel(usdMicros: number | null, provider: ProviderMode, 
   return usdMicros === null ? undefined : `${batch ? 'up to ' : ''}${usd(usdMicros)}`;
 }
 
-export type BatchPlan = { type: 'keyframe' | 'clip'; shots: BoardShot[] };
+export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing'; shots: BoardShot[] };
 
-/** The bulk actions the board offers: stale keyframes to redo, and clips missing behind an approved keyframe. */
-export function batchPlans(views: ShotView[]): { staleKeyframes: BatchPlan; missingClips: BatchPlan } {
+/** The bulk actions the board offers: keyframes never drawn, stale keyframes to redo, and clips missing behind an approved keyframe. */
+export function batchPlans(views: ShotView[]): { missingKeyframes: BatchPlan; staleKeyframes: BatchPlan; missingClips: BatchPlan } {
   const idle = views.filter((v) => !v.active && !v.failure);
   return {
-    staleKeyframes: { type: 'keyframe', shots: idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot) },
-    missingClips: { type: 'clip', shots: idle.filter((v) => !v.stale && v.keyframeApproved && !v.clip && !v.pendingClip).map((v) => v.shot) },
+    missingKeyframes: { type: 'keyframe', why: 'missing', shots: idle.filter((v) => !v.keyframe).map((v) => v.shot) },
+    staleKeyframes: { type: 'keyframe', why: 'stale', shots: idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot) },
+    missingClips: { type: 'clip', why: 'missing', shots: idle.filter((v) => !v.stale && v.keyframeApproved && !v.clip && !v.pendingClip).map((v) => v.shot) },
   };
 }
 

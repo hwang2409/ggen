@@ -53,7 +53,7 @@ export function SpendMeter({ spend }: { spend: SpendSummary }) {
         </div>
         <dl className="flex flex-col m-0">
           <div className="kv"><dt>Settled</dt><dd>{usd(spend.settledUsdMicros)}</dd></div>
-          <div className="kv"><dt>Reserved{spend.runningJobs > 0 && <span className="text-fg-3"> ({spend.runningJobs} {spend.runningJobs === 1 ? 'job' : 'jobs'} running)</span>}</dt><dd>{usd(spend.reservedUsdMicros)}</dd></div>
+          <div className="kv"><dt>Reserved{spend.openReservations > 0 && <span className="text-fg-3"> ({spend.openReservations} open {spend.openReservations === 1 ? 'reservation' : 'reservations'})</span>}</dt><dd>{usd(spend.reservedUsdMicros)}</dd></div>
           <div className="kv"><dt>Remaining to planned {plannedLabel}</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
           <div className="kv"><dt>Hard stop</dt><dd>{usd(spend.hardCapUsdMicros)}</dd></div>
         </dl>
