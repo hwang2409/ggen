@@ -5,8 +5,11 @@ import { Bible, ListAssetsResponse, ListDocumentsResponse, ListShotsResponse, Sh
 import type { Job as ServerJob } from '../../server/jobs/store';
 import type { SpendSummary as ServerSpend } from '../../server/spend/index';
 import type { SpendSummary } from './fixtures';
+import { z } from 'zod';
+import { call, id } from './api';
 import { createProductionStandIn, standInUrl, type ProductionStandIn } from './productionStandIn';
-import type { ZodType } from 'zod';
+
+export { ApiError } from './api';
 
 export type ShotContent = ShotListInput['shots'][number];
 export type BoardShot = Shot & { content: ShotContent };
@@ -82,11 +85,6 @@ export type Estimate = {
   blockedReason?: string;
 };
 
-/** A refused request: the route's status and its `{ error }` text. 409 on assemble lists the shots without a clip. */
-export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly missingShotOrdinals: number[] = []) { super(message); }
-}
-
 export type ProductionApi = {
   load(): Promise<Production>;
   estimate(request: GenerateRequest): Promise<Estimate>;
@@ -104,38 +102,13 @@ export const isActive = (job: Job) => job.status === 'queued' || job.status === 
 
 // ---------- /api ----------
 
-async function call<T>(path: string, parse: (body: unknown) => T, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`/api${path}`, init && { method: init.method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(init.body) });
-  } catch {
-    throw new Error('The local server did not answer');
-  }
-  const body: unknown = await response.json().catch(() => undefined);
-  if (!response.ok) {
-    const error = body as { error?: string; missingShotOrdinals?: number[] } | undefined;
-    throw new ApiError(response.status, error?.error ?? `The server answered ${response.status}`, error?.missingShotOrdinals ?? []);
-  }
-  return parse(body);
-}
-const schema = <T,>(path: string, type: ZodType<T>) => (body: unknown) => {
-  const parsed = type.safeParse(body);
-  if (!parsed.success) throw new Error(`The server sent an unexpected ${path} response`);
-  return parsed.data;
-};
-// shortcut: jobs and spend have no shared schema on dev (types live in src/server); checked for shape here, not field by field
-const shaped = <T,>(path: string, check: (body: Record<string, unknown>) => boolean) => (body: unknown) => {
-  if (!body || typeof body !== 'object' || !check(body as Record<string, unknown>)) throw new Error(`The server sent an unexpected ${path} response`);
-  return body as T;
-};
-const id = (value: string) => encodeURIComponent(value);
+// shortcut: jobs and spend have no shared schema on dev (their types live in src/server); checked for shape, not field by field
+const spendShape = z.custom<ServerSpend>((b) => typeof b === 'object' && b !== null && typeof (b as ServerSpend).settledUsdMicros === 'number' && Array.isArray((b as ServerSpend).lineItems));
+const jobShape = z.custom<ServerJob>((b) => typeof b === 'object' && b !== null && typeof (b as ServerJob).id === 'string' && typeof (b as ServerJob).status === 'string');
 
-export const loadSpend = () => call('/spend', shaped<ServerSpend>('/spend', (b) => typeof b.settledUsdMicros === 'number' && Array.isArray(b.lineItems))).then(spendView);
+export const loadSpend = () => call('/spend', spendShape).then(spendView);
 
-const listJobs = (projectId: string) => call(`/projects/${id(projectId)}/jobs`, (body) => {
-  if (!Array.isArray(body)) throw new Error('The server sent an unexpected jobs response');
-  return body as ServerJob[];
-});
+
 
 // ---------- server shapes to board shapes ----------
 
@@ -191,11 +164,11 @@ export function createProductionApi(projectId: string, standIn: ProductionStandI
   return {
     async load() {
       const [rawShots, assets, documents, jobs, spend] = await Promise.all([
-        call(`/projects/${p}/shots`, schema('shots', ListShotsResponse)),
-        call(`/projects/${p}/assets`, schema('assets', ListAssetsResponse)),
-        call(`/projects/${p}/documents`, schema('documents', ListDocumentsResponse)),
-        listJobs(projectId),
-        call('/spend', shaped<ServerSpend>('/spend', (b) => typeof b.settledUsdMicros === 'number' && Array.isArray(b.lineItems))),
+        call(`/projects/${p}/shots`, ListShotsResponse),
+        call(`/projects/${p}/assets`, ListAssetsResponse),
+        call(`/projects/${p}/documents`, ListDocumentsResponse),
+        call(`/projects/${p}/jobs`, z.array(jobShape)),
+        call('/spend', spendShape),
       ]);
       const shotList = (newest(documents, 'shot_list') ?? null) as ShotListDocument | null;
       // the approved bible is what the shots were built from; a newer draft does not change the board
@@ -221,19 +194,19 @@ export function createProductionApi(projectId: string, standIn: ProductionStandI
     estimate: async (request) => standIn.estimate(shots, request),
     generate: async (request) => standIn.generate(shots, request),
     async assemble() {
-      const { job } = await call(`/projects/${p}/assemble`, shaped<{ job: ServerJob }>('assemble', (b) => typeof b.job === 'object'), { method: 'POST', body: {} });
+      const { job } = await call(`/projects/${p}/assemble`, z.object({ job: jobShape }), { method: 'POST', body: {} });
       return jobView(job)!;
     },
     async useVersion(shotId, kind, assetId) {
       // shortcut: stand-in versions are not stored, so only the stand-in can point a shot at them; drop with the generate route
       if (standIn.owns(assetId)) return standIn.approve(shotId, kind, assetId);
-      await call(`/shots/${id(shotId)}/approved-${kind}`, schema('shot', Shot), { method: 'PATCH', body: { assetId } });
+      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId } });
       standIn.forget(shotId, kind);
     },
     updateShot: async (shotId, edit) => standIn.updateShot(shotId, edit),
     async cancelQueued(jobId) {
       if (standIn.cancel(jobId)) return;
-      await call(`/jobs/${id(jobId)}/cancel`, (body) => body, { method: 'POST', body: {} });
+      await call(`/jobs/${id(jobId)}/cancel`, jobShape, { method: 'POST', body: {} });
     },
   };
 }

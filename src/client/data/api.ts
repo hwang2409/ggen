@@ -7,7 +7,12 @@ import {
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus,
 } from '../../shared';
 
-async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<T> {
+/** A refused request: the route's status and its readable text. */
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+export async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api${path}`, init && { method: init.method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(init.body) });
@@ -18,14 +23,14 @@ async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST'
   if (!response.ok) {
     const error = (body as { error?: string; issues?: { path?: (string | number)[]; message?: string }[] } | undefined);
     const issue = error?.issues?.[0];
-    throw new Error(issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`);
+    throw new ApiError(response.status, issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`);
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new Error(`The server sent an unexpected ${path} response`);
   return parsed.data;
 }
 
-const id = (value: string) => encodeURIComponent(value);
+export const id = (value: string) => encodeURIComponent(value);
 
 export const listProjects = () => call('/projects', ListProjectsResponse);
 export const createProject = (input: CreateProjectRequest) => call('/projects', CreateProjectResponse, { method: 'POST', body: input });
