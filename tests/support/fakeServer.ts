@@ -2,8 +2,8 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  CreateDocument, GenerateRequest, NewProject, UpdateDocumentStatus,
-  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ScriptInput, type Shot,
+  CreateDocument, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
 import { mockBible, mockScript, mockShotList } from './mockContent';
@@ -223,6 +223,29 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
     settleJob(job);
   };
 
+  // shortcut: a rough stand-in for src/server's summary rules (furthest stage, review and stale counts), enough for the start list
+  const summary = (projectId: string): ProjectSummary => {
+    const shots = api.shots.filter((s) => s.projectId === projectId);
+    const assets = api.assets.filter((a) => a.projectId === projectId);
+    const characters = api.characters.filter((c) => c.projectId === projectId);
+    const documents = api.documents.filter((d) => d.projectId === projectId);
+    const latest = (['bible', 'script', 'shot_list'] as const).map((kind) => documents.filter((d) => d.kind === kind).sort((a, b) => b.version - a.version)[0]).filter(Boolean);
+    const keyframesApproved = shots.filter((s) => s.approvedKeyframeAssetId).length;
+    const clipsApproved = shots.filter((s) => s.approvedClipAssetId).length;
+    const episodeReady = assets.some((a) => a.kind === 'episode');
+    const waiting = (shotId: string, kind: 'keyframe' | 'clip', approved: string | null) => !approved && assets.some((a) => a.shotId === shotId && a.kind === kind);
+    const stage = episodeReady ? 'review' : shots.length > 0 ? 'board' : characters.length > 0 ? 'cast' : 'story';
+    return {
+      projectId, stage, shots: shots.length, keyframesApproved, clipsApproved, episodeReady,
+      stageLabel: episodeReady ? 'episode assembled' : shots.length === 0 ? (characters.length > 0 ? 'casting' : documents.length > 0 ? 'episode draft' : 'no draft yet')
+        : keyframesApproved < shots.length ? `${keyframesApproved}/${shots.length} keyframes` : `${clipsApproved}/${shots.length} clips`,
+      needsReview: latest.filter((d) => d.status === 'draft').length
+        + characters.filter((c) => !c.approvedAssetId && assets.some((a) => a.characterId === c.id)).length
+        + shots.filter((s) => waiting(s.id, 'keyframe', s.approvedKeyframeAssetId) || waiting(s.id, 'clip', s.approvedClipAssetId)).length,
+      stale: documents.filter((d) => d.status === 'stale').length + characters.filter((c) => c.staleAt).length + shots.filter((s) => s.staleAt).length,
+    };
+  };
+
   const handle = (method: string, path: string, body: unknown): Response => {
     let m: RegExpExecArray | null;
     if (path === '/api/projects' && method === 'GET') return json(200, [...api.projects].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
@@ -233,6 +256,16 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
       const project: Project = { id: id(), title: input.data.logline, status: 'active', createdAt: at, updatedAt: at, ...input.data, tropes: input.data.tropes ?? [] };
       api.projects.push(project);
       return json(201, project);
+    }
+    if (path === '/api/projects/summaries' && method === 'GET') return json(200, api.projects.map((p) => summary(p.id)));
+    if ((m = /^\/api\/projects\/([^/]+)$/.exec(path)) && method === 'PATCH') {
+      const index = api.projects.findIndex((p) => p.id === m![1]);
+      if (index < 0) return json(404, { error: 'not found' });
+      const input = UpdateProject.safeParse(body);
+      if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+      // a new object: the seeded sample project is shared by every fake server
+      api.projects[index] = { ...api.projects[index], ...input.data, updatedAt: now() };
+      return json(200, api.projects[index]);
     }
     if (path === '/api/spend' && method === 'GET') return json(200, api.spend);
     if ((m = /^\/api\/projects\/([^/]+)\/(shots|jobs)$/.exec(path)) && method === 'GET') {
