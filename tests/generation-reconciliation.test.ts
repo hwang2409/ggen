@@ -160,13 +160,13 @@ describe('provider-confirmed no-charge failures', () => {
 
     expect(getSpendSummary(db)).toMatchObject({ reservedUsdMicros: 0, settledUsdMicros: 0 });
     expect(getSpendSummary(db).lineItems.find((entry) => entry.state === 'released')).toMatchObject({
-      reason: 'provider confirmed no charge after terminal validation error',
+      reason: 'provider confirmed no charge after terminal error',
     });
     expect(getJob(db, job.id)).toMatchObject({ status: 'failed', items: [{ state: 'failed' }] });
   });
 
   it.each([
-    ['true', true, 'released', 0, 'provider confirmed no charge after terminal validation error'],
+    ['true', true, 'released', 0, 'provider confirmed no charge after terminal error'],
     ['false', false, 'settled', 10, 'provider charge unknown after terminal error; settled at reserved amount'],
     ['absent', undefined, 'settled', 10, 'provider charge unknown after terminal error; settled at reserved amount'],
   ] as const)('handles confirmedNoCharge %s safely', async (_label, confirmedNoCharge, terminalState, settledUsdMicros, reason) => {

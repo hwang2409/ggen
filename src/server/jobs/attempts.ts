@@ -328,7 +328,7 @@ export function markProviderTerminalFailure(
     if (!reservation) throw new Error(`attempt ${attempt.id} has no active reservation`);
     transition(db, attemptId, ['submitting', 'submitted'], 'failed', { error: normalizeError(error) });
     return reconcileAttempt(db, attemptId, confirmedNoCharge
-      ? { action: 'release', reason: 'provider confirmed no charge after terminal validation error' }
+      ? { action: 'release', reason: 'provider confirmed no charge after terminal error' }
       : { action: 'settle', actualUsdMicros: reservation.estimateUsdMicros, reason: 'provider charge unknown after terminal error; settled at reserved amount' });
   });
 }

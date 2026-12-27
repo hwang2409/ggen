@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const nativeFetch = globalThis.fetch;
 const fal = vi.hoisted(() => ({
   config: vi.fn(),
   storage: { upload: vi.fn(async () => 'https://upload.invalid/keyframe.png') },
@@ -17,6 +18,9 @@ const fal = vi.hoisted(() => ({
 vi.mock('@fal-ai/client', () => ({ fal }));
 
 import { createAssetStorage } from '../src/server/assets/storage';
+import { createApp } from '../src/server/index';
+import { createJob } from '../src/server/jobs/store';
+import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker';
 import { migrate, openDatabase } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
@@ -110,6 +114,62 @@ describe('fal clip provider', () => {
     expect(fal.queue.status).toHaveBeenCalledWith(WAN_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
     expect(fal.queue.result).toHaveBeenCalledWith(WAN_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
     expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles a terminal video result failure at the reserve through the job and spend api', async () => {
+    const { storage, request } = await setup();
+    const project = db!.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string };
+    const job = createJob(db!, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const registry = new JobRegistry();
+    registerGenerationHandler(registry, 'generate', new FalClipProvider(storage));
+    fal.queue.result.mockRejectedValueOnce(Object.assign(new Error('Unprocessable Entity'), { status: 422 }));
+    const server = createApp({ db, assetsRoot: path.join(directory, 'api-assets') }).listen(0);
+
+    try {
+      await new JobWorker(db!, registry).runOnce();
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      expect(await nativeFetch(`${url}/api/jobs/${job.id}`).then((response) => response.json())).toMatchObject({
+        status: 'failed', reservedUsdMicros: 0, items: [{ state: 'failed' }],
+      });
+      expect(await nativeFetch(`${url}/api/spend`).then((response) => response.json())).toMatchObject({
+        settledUsdMicros: 200_000,
+        reservedUsdMicros: 0,
+        lineItems: expect.arrayContaining([
+          expect.objectContaining({ state: 'settled', actualUsdMicros: 200_000, reason: 'provider charge unknown after terminal error; settled at reserved amount' }),
+        ]),
+      });
+      expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.each([
+    ['429', Object.assign(new Error('Too Many Requests'), { status: 429 })],
+    ['500', Object.assign(new Error('Internal Server Error'), { status: 500 })],
+    ['network', new Error('socket closed')],
+  ])('keeps a %s result failure recoverable without settling or resubmitting', async (_label, failure) => {
+    const { storage, request } = await setup();
+    const project = db!.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string };
+    const job = createJob(db!, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const registry = new JobRegistry();
+    registerGenerationHandler(registry, 'generate', new FalClipProvider(storage));
+    fal.queue.result.mockRejectedValueOnce(failure);
+    const server = createApp({ db, assetsRoot: path.join(directory, 'api-assets') }).listen(0);
+
+    try {
+      await new JobWorker(db!, registry).runOnce();
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      expect(await nativeFetch(`${url}/api/jobs/${job.id}`).then((response) => response.json())).toMatchObject({
+        status: 'recovering', reservedUsdMicros: 200_000, items: [{ state: 'submitted', providerRequestId: 'req_clip_01' }],
+      });
+      expect(await nativeFetch(`${url}/api/spend`).then((response) => response.json())).toMatchObject({
+        settledUsdMicros: 0, reservedUsdMicros: 200_000,
+      });
+      expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('maps a completed fal error to failed without claiming no charge', async () => {

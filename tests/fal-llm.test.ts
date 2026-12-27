@@ -69,6 +69,36 @@ describe('fal llm provider', () => {
     });
   });
 
+  it.each([400, 403])('releases a terminal %i submit failure through the job and spend api', async (httpStatus) => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    databases.push(db);
+    db.prepare("INSERT INTO projects (id, title, logline, provider_mode, target_seconds, created_at, updated_at) VALUES ('p1', 'Project', 'Logline', 'fal', 45, 'now', 'now')").run();
+    const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'fal', input: request, progressTotal: 1 });
+    const registry = new JobRegistry();
+    registerGenerationHandler(registry, 'generate', new FalLlmProvider());
+    submit.mockRejectedValue(Object.assign(new Error('terminal submit failure'), { status: httpStatus }));
+    const server = createApp({ db }).listen(0);
+    servers.push(server);
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+    await new JobWorker(db, registry).runOnce();
+
+    expect(await fetch(`${url}/api/jobs/${job.id}`).then((response) => response.json())).toMatchObject({
+      status: 'failed',
+      reservedUsdMicros: 0,
+      items: [{ state: 'failed' }],
+    });
+    expect(await fetch(`${url}/api/spend`).then((response) => response.json())).toMatchObject({
+      settledUsdMicros: 0,
+      reservedUsdMicros: 0,
+      lineItems: expect.arrayContaining([
+        expect.objectContaining({ state: 'released', reason: 'provider confirmed no charge after terminal error' }),
+      ]),
+    });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it('reconciles the paid-run stuck state through the job and spend api', async () => {
     const db = openDatabase(':memory:');
     migrate(db);
