@@ -90,11 +90,12 @@ describe('project summaries', () => {
     insertDocument(app.db, project.id, 'bible', 'stale');
     insertDocument(app.db, project.id, 'script', 'draft');
     const staleShot = insertShot(app.db, project.id, null, null, true);
-    insertAsset(app.db, project.id, 'keyframe', { shotId: staleShot });
+    const staleKeyframe = insertAsset(app.db, project.id, 'keyframe', { shotId: staleShot });
+    app.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), staleKeyframe);
     const currentShot = insertShot(app.db, project.id);
     insertAsset(app.db, project.id, 'keyframe', { shotId: currentShot });
     const summary = app.summaries.list()[0];
-    expect(summary).toMatchObject({ stage: 'board', stageLabel: '0/2 keyframes', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 3, stale: 2 });
+    expect(summary).toMatchObject({ stage: 'board', stageLabel: '0/2 keyframes', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 2, stale: 2 });
     app.db.close();
   });
 
@@ -128,6 +129,8 @@ describe('project summaries', () => {
     ['character_ref', 'stale', 'board', 0, 1],
     // CastScreen.tsx:111 counts the newly approved v2.
     ['character_ref', 'reapproved', 'board', 0, 0],
+    // CastScreen.tsx:105-114 keeps approved v1 while stale v2 is not awaiting review; the character source is stale.
+    ['character_ref', 'upstream_stale', 'board', 0, 1],
     // production/model.ts:42-54 has no approved keyframe before the pointer is set.
     ['keyframe', 'draft', 'board', 1, 0],
     // production/model.ts:42-54 uses the approved keyframe pointer.
@@ -138,6 +141,8 @@ describe('project summaries', () => {
     ['keyframe', 'stale', 'board', 0, 1],
     // production/model.ts:42-54 uses the newly approved v2.
     ['keyframe', 'reapproved', 'board', 0, 0],
+    // production/model.ts:28-32,80-86 keep approved v1 for a stale shot; stale v2 is not pending and the source is stale.
+    ['keyframe', 'upstream_stale', 'board', 0, 1],
     // production/model.ts:42-54 has no approved clip before the pointer is set.
     ['clip', 'draft', 'board', 1, 0],
     // production/model.ts:42-54 and assemble.ts use the approved clip pointer.
@@ -148,6 +153,8 @@ describe('project summaries', () => {
     ['clip', 'stale', 'review', 0, 1],
     // production/model.ts:54 uses the newly approved v2.
     ['clip', 'reapproved', 'review', 0, 0],
+    // production/model.ts:28-32,80-86 and assemble.ts keep approved v1 for a stale shot; stale v2 is not pending.
+    ['clip', 'upstream_stale', 'review', 0, 1],
     // StartScreen.tsx:100 includes archived projects in the summary list.
     ['bible', 'archived', 'cast', 0, 0],
   ] as const)('matches client gates for %s/%s', (kind, state, stage, needsReview, stale) => {
@@ -169,19 +176,20 @@ describe('project summaries', () => {
         const v1 = insertAsset(app.db, project.id, 'character_ref', { characterId });
         const approved = state !== 'draft';
         if (approved) app.db.prepare('UPDATE characters SET approved_asset_id = ? WHERE id = ?').run(v1, characterId);
-        if (state === 'pending') insertAsset(app.db, project.id, 'character_ref', { characterId }, 2);
+        if (state === 'pending' || state === 'upstream_stale') insertAsset(app.db, project.id, 'character_ref', { characterId }, 2);
         if (state === 'reapproved') {
           const v2 = insertAsset(app.db, project.id, 'character_ref', { characterId }, 2);
           app.db.prepare('UPDATE characters SET approved_asset_id = ? WHERE id = ?').run(v2, characterId);
         }
-        if (state === 'stale') app.db.prepare('UPDATE characters SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), characterId);
+        if (state === 'stale' || state === 'upstream_stale') app.db.prepare('UPDATE characters SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), characterId);
+        if (state === 'upstream_stale') app.db.prepare('UPDATE assets SET stale_at = ? WHERE id != ? AND character_id = ?').run(new Date().toISOString(), v1, characterId);
       } else {
         const shot = insertShot(app.db, project.id, null, null, state === 'stale');
         const first = insertAsset(app.db, project.id, kind, { shotId: shot });
         const approved = state !== 'draft';
         app.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ?, approved_clip_asset_id = ? WHERE id = ?')
           .run(kind === 'keyframe' && approved ? first : null, kind === 'clip' && approved ? first : null, shot);
-        if (state === 'pending') {
+        if (state === 'pending' || state === 'upstream_stale') {
           insertAsset(app.db, project.id, kind, { shotId: shot }, 2);
         }
         if (state === 'reapproved') {
@@ -189,6 +197,10 @@ describe('project summaries', () => {
           app.db.prepare(`UPDATE shots SET approved_${kind === 'keyframe' ? 'keyframe' : 'clip'}_asset_id = ? WHERE id = ?`).run(v2, shot);
         }
         if (state === 'stale') app.db.prepare("UPDATE assets SET stale_at = ? WHERE shot_id = ?").run(new Date().toISOString(), shot);
+        if (state === 'upstream_stale') {
+          app.db.prepare("UPDATE shots SET stale_at = ? WHERE id = ?").run(new Date().toISOString(), shot);
+          app.db.prepare("UPDATE assets SET stale_at = ? WHERE id != ? AND shot_id = ?").run(new Date().toISOString(), first, shot);
+        }
       }
     }
     const summary = app.summaries.list()[0];

@@ -74,7 +74,7 @@ export function createProjectSummaryRepository(db: Database.Database) {
         ),
         character_stats AS (
           SELECT c.project_id, count(c.id) AS characters,
-            sum(CASE WHEN r.id IS NOT NULL AND c.approved_asset_id IS NOT r.id THEN 1 ELSE 0 END) AS needs_review,
+            sum(CASE WHEN r.id IS NOT NULL AND r.stale_at IS NULL AND c.approved_asset_id IS NOT r.id THEN 1 ELSE 0 END) AS needs_review,
             sum(CASE WHEN c.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
           FROM characters c LEFT JOIN latest_assets r ON r.character_id = c.id AND r.kind = 'character_ref'
           GROUP BY c.project_id
@@ -85,8 +85,8 @@ export function createProjectSummaryRepository(db: Database.Database) {
         ),
         shot_stats AS (
           SELECT s.project_id, count(s.id) AS shots,
-            sum(CASE WHEN k.id IS NOT NULL AND s.approved_keyframe_asset_id IS NOT k.id THEN 1 ELSE 0 END)
-              + sum(CASE WHEN c.id IS NOT NULL AND s.approved_clip_asset_id IS NOT c.id THEN 1 ELSE 0 END) AS needs_review,
+            sum(CASE WHEN k.id IS NOT NULL AND k.stale_at IS NULL AND s.approved_keyframe_asset_id IS NOT k.id THEN 1 ELSE 0 END)
+              + sum(CASE WHEN c.id IS NOT NULL AND c.stale_at IS NULL AND s.approved_clip_asset_id IS NOT c.id THEN 1 ELSE 0 END) AS needs_review,
             sum(CASE WHEN s.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
           FROM shots s
           LEFT JOIN latest_assets k ON k.shot_id = s.id AND k.kind = 'keyframe'
