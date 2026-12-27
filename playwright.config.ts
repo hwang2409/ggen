@@ -19,6 +19,7 @@ export default defineConfig({
   },
   projects: [
     { name: 'shell', testMatch: '**/shell.spec.ts' },
+    { name: 'screens', testMatch: /(production|targets|shot-edit)\.spec\.ts$/ },
     { name: 'journey', testMatch: '**/journey.spec.ts', use: { baseURL: 'http://127.0.0.1:5174' } },
   ],
   webServer: [
