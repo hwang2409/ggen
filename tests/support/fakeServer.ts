@@ -341,6 +341,8 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
       if (asset.shotId !== shot.id || asset.kind !== kind) return json(400, { error: 'asset does not belong to shot' });
       const at = now();
       const previous = kind === 'keyframe' ? shot.approvedKeyframeAssetId : shot.approvedClipAssetId;
+      const expected = (body as { expectedApprovedId?: string | null }).expectedApprovedId;
+      if (expected !== undefined && previous !== expected) return json(409, { error: 'approval changed', currentApprovedId: previous });
       Object.assign(shot, kind === 'keyframe' ? { approvedKeyframeAssetId: asset.id } : { approvedClipAssetId: asset.id }, { staleAt: null, updatedAt: at });
       asset.staleAt = null;
       if (previous !== asset.id) {
@@ -394,6 +396,8 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
       const asset = api.assets.find((a) => a.id === (body as { assetId?: string }).assetId);
       if (!character || !asset) return json(404, { error: 'not found' });
       if (asset.characterId !== character.id || asset.kind !== 'character_ref') return json(400, { error: 'asset does not belong to character' });
+      const expected = (body as { expectedApprovedId?: string | null }).expectedApprovedId;
+      if (expected !== undefined && character.approvedAssetId !== expected) return json(409, { error: 'approval changed', currentApprovedId: character.approvedAssetId });
       Object.assign(character, { approvedAssetId: asset.id, staleAt: null, updatedAt: now() });
       return json(200, character);
     }
