@@ -2,9 +2,12 @@ import { Router } from 'express';
 import type Database from 'better-sqlite3';
 import { enqueueAssemblyJob, missingApprovedClipOrdinals } from '../jobs/assemble.js';
 import { EpisodeAssemblyError } from '../media/episode.js';
+import { exportRouter } from './export.js';
+import type { createAssetStorage } from '../assets/storage.js';
 
-export function assembleRouter(db: Database.Database): Router {
+export function assembleRouter(db: Database.Database, storage: ReturnType<typeof createAssetStorage>): Router {
   const router = Router();
+  router.use(exportRouter(db, storage));
 
   router.post('/projects/:id/assemble', (request, response) => {
     if (!request.body || Array.isArray(request.body) || typeof request.body !== 'object' || Object.keys(request.body).length !== 0) {
