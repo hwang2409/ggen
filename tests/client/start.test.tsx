@@ -33,6 +33,15 @@ describe('start screen', () => {
     expect(within(screen.getByRole('region', { name: 'Projects' })).queryByText(/hard stop/)).not.toBeInTheDocument();
   });
 
+  it('says a new project’s logline once when its title is still the logline', async () => {
+    const api = installFakeApi();
+    const logline = 'A night-shift florist discovers every bouquet predicts a customer’s death.';
+    api.projects[0] = { ...api.projects[0], title: logline, logline };
+    renderAt('/', api);
+    const row = within(await screen.findByRole('list')).getByRole('link');
+    expect(within(row).getAllByText(logline)).toHaveLength(1);
+  });
+
   it('still lists and opens projects when the progress read fails', async () => {
     const api = installFakeApi();
     api.failNext(/\/api\/projects\/summaries$/);
