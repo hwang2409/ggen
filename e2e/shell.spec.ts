@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
 import { mockApi } from './api';
 
@@ -60,14 +60,38 @@ test.describe('tablet 900 px', () => {
   });
 });
 
+/** Each control's hit area (its box grown by any absolute ::after) is at least 44 px each way and shares no pixel with another. */
+const expectSeparateTargets = async (controls: Locator, min = 2) => {
+  const areas = await controls.evaluateAll((els) => els.map((el) => {
+    const r = el.getBoundingClientRect();
+    const after = getComputedStyle(el, '::after');
+    const grow = (side: 'top' | 'right' | 'bottom' | 'left') => after.position === 'absolute' ? Math.max(0, -parseFloat(after[side]) || 0) : 0;
+    return { top: r.top - grow('top'), right: r.right + grow('right'), bottom: r.bottom + grow('bottom'), left: r.left - grow('left'), shown: r.height > 0 };
+  }).filter((a) => a.shown));
+  expect(areas.length).toBeGreaterThanOrEqual(min);
+  for (const a of areas) expect(Math.min(a.right - a.left, a.bottom - a.top)).toBeGreaterThanOrEqual(44);
+  areas.forEach((a, i) => areas.slice(i + 1).forEach((b) => {
+    const overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+    expect(overlap, `hit areas overlap: ${JSON.stringify(a)} and ${JSON.stringify(b)}`).toBe(false);
+  }));
+};
+
 test('story rail buttons are separate 44 px targets', async ({ page }) => {
   await open(page, `/projects/${ninetyDaysId}/story`);
   await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
-  const boxes = await page.locator('nav[aria-label="Story outline"] button').evaluateAll((buttons) =>
-    buttons.map((b) => b.getBoundingClientRect()).filter((r) => r.height > 0).map((r) => ({ top: r.top, bottom: r.bottom, width: r.width, height: r.height })));
-  expect(boxes.length).toBeGreaterThan(5);
-  for (const box of boxes) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
-  // one column: each button's box ends before the next begins, so no two hit areas share a pixel
-  const sorted = [...boxes].sort((a, b) => a.top - b.top);
-  sorted.slice(1).forEach((box, i) => expect(box.top).toBeGreaterThanOrEqual(sorted[i].bottom));
+  await expectSeparateTargets(page.locator('nav[aria-label="Story outline"] button'), 6);
+});
+
+test('cast version buttons are separate 44 px targets', async ({ page }) => {
+  await open(page, `/projects/${ninetyDaysId}/cast`);
+  await expect(page.getByRole('button', { name: 'v3, approved' })).toBeVisible();
+  await expectSeparateTargets(page.locator('button.thumb'), 5);
+});
+
+test.describe('trope toggles at 900 px', () => {
+  test.use({ viewport: { width: 900, height: 1100 } });
+  test('wrapped trope toggles are separate 44 px targets', async ({ page }) => {
+    await open(page, '/', { seed: false });
+    await expectSeparateTargets(page.locator('button.toggle'), 6);
+  });
 });

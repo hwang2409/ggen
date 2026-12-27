@@ -206,7 +206,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
           {versions.length > 0 && (
             <div className="flex flex-col gap-2 mt-1">
               <span className="text-12 text-fg-3">Versions</span>
-              <div className="flex gap-2.5 flex-wrap">
+              <div className="flex gap-y-2.5 flex-wrap">
                 {versions.map((v) => (
                   <button key={v.id} type="button" className="thumb" aria-pressed={v.id === shown?.id} data-approved={v.id === character.approvedAssetId}
                     aria-label={`v${v.version}${v.id === character.approvedAssetId ? ', approved' : ''}`} onClick={() => onSelect(v)}>

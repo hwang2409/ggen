@@ -176,7 +176,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
       </Field>
       <Field label="Tropes" aside="optional" group>
         {() => (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-x-2 gap-y-3">
             {tropeOptions.map((trope) => (
               <button key={trope} type="button" className="toggle" aria-pressed={tropes.includes(trope)} onClick={() => toggleTrope(trope)}>
                 {tropes.includes(trope) && <CheckIcon />}{trope}
