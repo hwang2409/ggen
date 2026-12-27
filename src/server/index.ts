@@ -9,7 +9,8 @@ import { apiRouter } from './routes/api';
 import { createAssetStorage } from './assets/storage';
 import { jobsRouter } from './routes/jobs';
 import { spendRouter } from './routes/spend';
-import { JobRegistry, JobWorker, registerGenerationHandler } from './jobs/index';
+import { assembleRouter } from './routes/assemble';
+import { JobRegistry, JobWorker, registerAssemblyHandler, registerGenerationHandler } from './jobs/index';
 import { MockProvider } from './providers/mock/index';
 import { createProjectRepository } from './db/repositories/projects';
 
@@ -59,6 +60,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.use('/api', apiRouter(db));
   app.use('/api', jobsRouter(db));
   app.use('/api', spendRouter(db));
+  app.use('/api', assembleRouter(db));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);
@@ -95,9 +97,10 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   return app;
 }
 
-export function createDefaultWorker(db: ReturnType<typeof openDatabase>): JobWorker {
+export function createDefaultWorker(db: ReturnType<typeof openDatabase>, assetsRoot?: string): JobWorker {
   const registry = new JobRegistry();
   registerGenerationHandler(registry, 'mock-generate', new MockProvider());
+  registerAssemblyHandler(registry, assetsRoot);
   return new JobWorker(db, registry);
 }
 
