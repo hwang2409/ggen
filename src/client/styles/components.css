@@ -118,6 +118,7 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
 .st.queued .d { border: 1.5px dashed var(--fg-3); border-radius: 50%; }
 .st.generating { color: var(--fg); } .st.generating .d { background: var(--lime); border-radius: 50%; }
 .st.complete { color: var(--fg); }
+.st.downloading { color: var(--fg); } .st.downloading .d { border: 1.5px solid var(--lime); border-radius: 50%; }
 .st.failed { color: var(--red-text); }
 .st svg { width: 10px; height: 10px; stroke-width: 2; }
 .st.complete svg { color: var(--lime); }

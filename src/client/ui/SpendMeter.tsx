@@ -1,4 +1,3 @@
-import { useId } from 'react';
 import type { SpendSummary } from '../data/fixtures';
 import { ChevronDownIcon } from './icons';
 
@@ -24,9 +23,12 @@ const pct = (micros: number, cap: number) => `${Math.min(100, (micros / cap) * 1
 
 const levelWords: Record<SpendLevel, string> = { ok: '', warn: ', near the planned stop', stop: ', planned stop reached, paid actions are off' };
 
+/** Other screens open the ledger with `popoverTarget={ledgerPopoverId}`: there is one meter per page. */
+export const ledgerPopoverId = 'spend-ledger';
+const popoverId = ledgerPopoverId;
+
 /** Persistent top-right meter. The button opens a native popover with the ledger breakdown; there is never a bypass. */
 export function SpendMeter({ spend }: { spend: SpendSummary }) {
-  const popoverId = useId();
   const level = spendLevel(spend);
   const used = spend.settledUsdMicros + spend.reservedUsdMicros;
   const planned = spend.plannedCapUsdMicros;

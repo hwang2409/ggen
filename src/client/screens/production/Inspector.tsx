@@ -1,0 +1,166 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ProviderMode, SpendSummary } from '../../data/fixtures';
+import { estimateUsdMicros, type Asset, type CastMember, type Location, type ShotEdit } from '../../data/production';
+import { Button } from '../../ui/Button';
+import { Field } from '../../ui/Field';
+import { AlertIcon, CrossIcon, LockIcon, RefreshIcon } from '../../ui/icons';
+import { StatusMarker } from '../../ui/StatusMarker';
+import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
+import { estimateLabel, modelLabel, pad2, paidLock, seconds, type ShotView } from './model';
+import { ShotFrame } from './ShotCard';
+
+export type InspectorActions = {
+  generate: (type: 'keyframes' | 'clips') => void;
+  mockPreview: () => void;
+  useVersion: (asset: Asset) => void;
+  update: (edit: ShotEdit) => void;
+};
+
+type Props = {
+  view: ShotView;
+  index: number;
+  total: number;
+  provider: ProviderMode;
+  spend: SpendSummary;
+  cast: CastMember[];
+  locations: Location[];
+  busy: boolean;
+  onClose: () => void;
+  actions: InspectorActions;
+};
+
+/** micro-dollar costs under a cent keep three places: a keyframe is $0.009, not $0.01 */
+const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
+
+/** Shot inspector: the one place to read a shot's state, edit its prompts, and run its next paid call. */
+export function Inspector({ view, index, total, provider, spend, cast, locations, busy, onClose, actions }: Props) {
+  const { shot, keyframe, clip, failure, active } = view;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, [shot.id]);
+
+  const location = locations.find((l) => l.slug === shot.content.locationSlug);
+  const clipEstimate = estimateUsdMicros('clips', shot, provider);
+  const keyframeEstimate = estimateUsdMicros('keyframes', shot, provider);
+  const lock = paidLock(spend, provider, clipEstimate);
+  const error = failure?.item.error ?? null;
+  const castRefs = shot.content.castSlugs.map((slug) => cast.find((c) => c.slug === slug)).filter((c) => c !== undefined);
+
+  return (
+    <aside className="inspector" aria-labelledby={`${shot.id}-h`}>
+      <div className="inspector-h">
+        <div className="flex flex-col gap-1 min-w-0">
+          <h2 id={`${shot.id}-h`} ref={heading} tabIndex={-1} className="serif text-22 font-normal focus-visible:shadow-none">Shot {pad2(shot.ordinal)}</h2>
+          <span className="text-12 text-fg-3 num">{seconds(shot.durationSeconds)} · {shot.content.framing}{location && ` · ${location.code} ${location.name}`}</span>
+        </div>
+        <span className="text-12 text-fg-3 num ml-auto">{index + 1} of {total}</span>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close inspector (Esc)"><CrossIcon /></button>
+      </div>
+
+      <div className="inspector-b">
+        {error && (
+          <div className="err-block" role="alert">
+            <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{error.title}</p>
+            <p className="text-13 text-fg-2">
+              {error.cause}{error.requestId && <> Request <span className="font-mono text-12">{error.requestId}</span>.</>}{' '}
+              {error.mayHaveBeenCharged
+                ? <><strong className="text-fg">It may have been charged.</strong> {usd(error.heldUsdMicros)} stays reserved until fal confirms, then it settles or is released.</>
+                : <>It was not charged: {usd(error.heldUsdMicros)} was released.</>}
+            </p>
+            <p className="text-12 text-fg-3">{keyframe ? `Keyframe v${keyframe.version} and your prompts are unchanged.` : 'Your prompts are unchanged.'}</p>
+          </div>
+        )}
+
+        <div className="flex gap-4 items-start">
+          <ShotFrame view={view} total={total} width={160} mark={keyframe ? `keyframe v${keyframe.version}` : undefined} />
+          <dl className="inspector-facts">
+            <div><dt>Keyframe</dt><dd>{keyframe
+              ? <StatusMarker tone={view.keyframeApproved ? 'approved' : 'draft'}>{`v${keyframe.version} ${view.keyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
+              : <StatusMarker tone="draft">none yet</StatusMarker>}</dd></div>
+            <div><dt>Clip</dt><dd>{active ? <StatusMarker tone={active.item.status === 'queued' ? 'queued' : active.item.status === 'downloading' ? 'downloading' : 'generating'}>{active.item.status}</StatusMarker>
+              : error ? <StatusMarker tone="failed">{`${error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
+              : clip ? <StatusMarker tone="complete">{`v${clip.version} in use`}</StatusMarker>
+              : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
+            <div><dt>References used</dt><dd className="flex flex-col gap-1">
+              {castRefs.length === 0 && location === undefined ? <span className="text-12 text-fg-3">none</span> : null}
+              {castRefs.map((c) => <span key={c.slug} className="ref"><span className="swatch" style={{ background: c.wardrobe }} aria-hidden="true" />{c.name}</span>)}
+              {location && <span className="ref"><span className="swatch bg-ink-3" aria-hidden="true" />{location.code} {location.name}</span>}
+            </dd></div>
+            {view.keyframes.length > 1 && <div><dt>Versions</dt><dd className="flex gap-2">
+              {[...view.keyframes].reverse().map((asset) => (
+                <img key={asset.id} src={asset.url} alt={`keyframe v${asset.version}`} className="version" data-current={asset.id === keyframe?.id || undefined} />
+              ))}
+            </dd></div>}
+          </dl>
+        </div>
+
+        <Field label="Subtitle" aside={<span className="num">{(shot.content.subtitle ?? '').length} / 84</span>}>
+          {(control) => <EditOnBlur {...control} className="input serif text-16" maxLength={84} value={shot.content.subtitle ?? ''} onSave={(subtitle) => actions.update({ subtitle })} />}
+        </Field>
+        <Field label="Image prompt">
+          {(control) => <EditOnBlur {...control} multiline className="input font-mono text-12" value={shot.content.imagePrompt} onSave={(imagePrompt) => actions.update({ imagePrompt })} />}
+        </Field>
+        <Field label="Motion prompt">
+          {(control) => <EditOnBlur {...control} multiline className="input font-mono text-12" value={shot.content.motionPrompt} onSave={(motionPrompt) => actions.update({ motionPrompt })} />}
+        </Field>
+
+        <section aria-label="History" className="flex flex-col">
+          <h3 className="text-12 text-fg-3 font-normal pb-2 border-b border-line">History</h3>
+          {[...view.clips, ...view.keyframes].map((asset) => {
+            const inUse = asset.id === shot.approvedClipAssetId || asset.id === shot.approvedKeyframeAssetId;
+            return (
+              <div key={asset.id} className="history-row num">
+                <span className="text-fg">{asset.kind} v{asset.version}</span>
+                <span className="text-fg-3 ellip">{modelLabel(asset.model)}{asset.seed !== null && ` · seed ${asset.seed}`}</span>
+                <span className="text-fg-3">{cost(asset.costUsdMicros)}</span>
+                {inUse ? <StatusMarker tone="approved">in use</StatusMarker>
+                  : <Button variant="text" size="sm" className="-mr-2" onClick={() => actions.useVersion(asset)} aria-label={`Use ${asset.kind} v${asset.version}`}>Use this version</Button>}
+              </div>
+            );
+          })}
+        </section>
+      </div>
+
+      <div className="inspector-f">
+        {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
+        <div className="flex items-center justify-between gap-3">
+          {error ? (
+            <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
+          ) : lock ? (
+            <Button variant="text" estimate="$0" onClick={actions.mockPreview} disabled={busy}>Mock preview</Button>
+          ) : (
+            <Button variant="text" estimate={estimateLabel(keyframeEstimate, provider)} onClick={() => actions.generate('keyframes')} disabled={busy}>New keyframe</Button>
+          )}
+          <PrimaryAction view={view} provider={provider} estimate={clipEstimate} lock={lock} busy={busy} actions={actions} />
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view: ShotView; provider: ProviderMode; estimate: number; lock: string | null; busy: boolean; actions: InspectorActions }) {
+  const { keyframe, clip, failure, active, shot } = view;
+  if (active) return <Button variant="primary" busy>{active.item.status === 'queued' ? 'In queue' : active.job.type === 'clips' ? 'Animating' : 'Drawing'}</Button>;
+  if (keyframe && !view.keyframeApproved) {
+    return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(keyframe)}>Approve keyframe v{keyframe.version}</Button>;
+  }
+  if (!keyframe) return <Button variant="primary" estimate={estimateLabel(estimate, provider)} disabled={busy || Boolean(lock)} onClick={() => actions.generate('keyframes')}>{lock && <LockIcon />}Draw keyframe</Button>;
+  const label = failure ? 'Retry clip' : clip ? `New clip ${seconds(shot.durationSeconds)}` : `Animate ${seconds(shot.durationSeconds)}`;
+  return (
+    <Button variant="primary" estimate={estimateLabel(estimate, provider)} disabled={busy || Boolean(lock)} onClick={() => actions.generate('clips')}>
+      {lock ? <LockIcon /> : failure && <RefreshIcon />}{label}
+    </Button>
+  );
+}
+
+type EditProps = { id: string; 'aria-invalid': boolean; 'aria-describedby'?: string; className: string; value: string; maxLength?: number; multiline?: boolean; onSave: (value: string) => void };
+
+/** Local draft; saves on blur when changed. The next generation reads the saved prompt. */
+function EditOnBlur({ value, onSave, multiline = false, ...rest }: EditProps) {
+  const [draft, setDraft] = useState(value);
+  const [from, setFrom] = useState(value);
+  if (from !== value) { setFrom(value); setDraft(value); } // another shot, or a save landed
+  const common = { ...rest, value: draft, onBlur: () => { if (draft !== value) onSave(draft); } };
+  return multiline
+    ? <textarea {...common} rows={4} onChange={(event) => setDraft(event.target.value)} />
+    : <input {...common} onChange={(event) => setDraft(event.target.value)} />;
+}

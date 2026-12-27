@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createFixtureStudio, fixtureVariantFromUrl, type NewProjectInput } from './data/fixtures';
+import { createFixtureStudio, fixtureVariantFromUrl, type NewProjectInput, type Project } from './data/fixtures';
+import { createProductionFixture, productionVariantFromUrl, type ProductionApi } from './data/production';
 import { Link, navigate, stagePath, useRoute } from './route';
+import { BoardScreen } from './screens/production/BoardScreen';
+import { ReviewScreen } from './screens/production/ReviewScreen';
 import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
@@ -8,6 +11,12 @@ import { Shell } from './shell/Shell';
 export default function App() {
   // slices 6/7 swap this fixture studio for API hooks with the same shape
   const [studio] = useState(() => createFixtureStudio(fixtureVariantFromUrl()));
+  // the board and review poll production; the meter shows what they last read
+  const [spend, setSpend] = useState(studio.spend);
+  const [productions] = useState(() => new Map<string, ProductionApi>());
+  // shortcut: only the sample project has shots in the fixture; phase 2 scopes the API by project id instead
+  const productionFor = (project: Project) => productions.get(project.id) ?? productions.set(project.id,
+    createProductionFixture(project.id === 'ninety-days' ? productionVariantFromUrl() : 'empty', studio.spend, project.providerMode)).get(project.id)!;
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 
@@ -32,7 +41,6 @@ export default function App() {
     navigate(stagePath(project.id, 'story'));
   };
 
-  const { spend } = studio;
   if (route.screen === 'start') {
     return (
       <Shell spend={spend}>
@@ -43,7 +51,10 @@ export default function App() {
   }
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
-    return <Shell spend={spend} project={{ project, stage: route.screen }}><StageScreen project={project} stage={route.screen} /></Shell>;
+    const screen = route.screen === 'board' ? <BoardScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+      : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+      : <StageScreen project={project} stage={route.screen} />;
+    return <Shell spend={spend} project={{ project, stage: route.screen }}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend}>
