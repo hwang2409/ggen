@@ -140,6 +140,28 @@ describe('generic generation routes',() => {
     } finally { await app.close(); }
   },30_000);
 
+  it('maps the production board missing-clips request to one clips pipeline job',async() => {
+    const app=await setup();
+    try {
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      for (const kind of ['bible','script','shot_list'] as const) {
+        await generate(app,project.id,{kind,target:{scope:'project'}});
+        await approveLatestDocument(app,project.id,kind);
+      }
+      await generate(app,project.id,{kind:'character_ref',target:{scope:'missing'}});
+      const refs=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
+      for (const ref of refs) await patch(app.request,`/characters/${ref.characterId}/approved-asset`,{assetId:ref.id});
+      await generate(app,project.id,{kind:'keyframe',target:{scope:'missing'}});
+      const keyframes=await (await app.request(`/projects/${project.id}/assets?kind=keyframe`)).json() as Array<{id:string;shotId:string}>;
+      for (const keyframe of keyframes) await patch(app.request,`/shots/${keyframe.shotId}/approved-keyframe`,{assetId:keyframe.id});
+
+      const response=await post(app.request,`/projects/${project.id}/generate`,{kind:'clip',target:{scope:'missing'}});
+      expect(response.status).toBe(202);
+      const generated=GenerateResponse.parse(await response.json());
+      expect(getJob(app.db,generated.jobId)).toMatchObject({type:'pipeline',input:{action:'clips'}});
+    } finally { await app.close(); }
+  },30_000);
+
   it('routes fal generation through the pipeline dispatcher supplied by the app',async() => {
     const fal=new CountingMockProvider();
     const app=await setup(new MockProvider(),fal);
