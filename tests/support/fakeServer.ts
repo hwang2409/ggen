@@ -2,15 +2,16 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  CreateDocument, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  CreateConceptsRequest, CreateDocument, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
+import { deriveProjectTitle } from '../../src/server/db/repositories/projectTitle';
 import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 import { assembleJob, ninetyDaysProduction, ninetyDaysSpend, type ProductionVariant, type SpendVariant } from './ninetyDaysProduction';
 
-type Store = { projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse };
+type Store = { concepts: Concept[]; projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse };
 export type FakeApi = Store & {
   /** Fail the next request whose "METHOD /path" matches, as an unreachable server would. */
   failNext(request: RegExp): void;
@@ -38,13 +39,14 @@ export type FakeApi = Store & {
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 /** `now`: the server's clock, for jobs and assets it creates (the e2e pins it to the page's clock). */
-export type Options = { seed?: boolean; production?: ProductionVariant; spend?: SpendVariant; now?: () => Date };
+export type Options = { seed?: boolean; /** Put three sample loglines on the concept bench. */ concepts?: boolean; production?: ProductionVariant; spend?: SpendVariant; now?: () => Date };
 
 /** The fake server's store and its request handler, without any test runner: the e2e route mocks use it too. */
-export function createFakeServer({ seed = true, production, spend = 'normal', now: clock = () => new Date() }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
+export function createFakeServer({ seed = true, concepts = false, production, spend = 'normal', now: clock = () => new Date() }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
   const sample = ninetyDays();
   const made = production && ninetyDaysProduction(production);
   const api: FakeApi = {
+    concepts: concepts ? sampleConcepts() : [],
     projects: seed ? [sample.project] : [],
     documents: !seed ? [] : made ? made.documents : sample.documents,
     characters: seed ? sample.characters : [],
@@ -237,6 +239,48 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
 
   const handle = (method: string, path: string, body: unknown): Response => {
     let m: RegExpExecArray | null;
+    if ((m = /^\/api\/concepts(?:\?status=(\w+))?$/.exec(path)) && method === 'GET') {
+      return json(200, api.concepts.filter((c) => c.status === (m![1] ?? 'active')).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+    }
+    const activeConcepts = () => api.concepts.filter((c) => c.status === 'active').length;
+    if (path === '/api/concepts' && method === 'POST') {
+      const input = CreateConceptsRequest.safeParse(body);
+      if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+      if (activeConcepts() + input.data.concepts.length > 5) return json(409, { error: 'at most 5 active concepts are allowed' });
+      const at = now();
+      const made = input.data.concepts.map((draft): Concept => withEstimate({
+        id: id(), logline: draft.logline, tropes: draft.tropes, hookSentence: draft.hookSentence ?? null, castCount: draft.castCount ?? null,
+        locationCount: draft.locationCount ?? null, targetSeconds: draft.targetSeconds, status: 'active', promotedProjectId: null, createdAt: at, updatedAt: at,
+        estimatedFirstEpisodeUsdMicros: null, estimateBasis: null,
+      }));
+      api.concepts.push(...made);
+      return json(201, made);
+    }
+    if ((m = /^\/api\/concepts\/([^/]+)$/.exec(path)) && method === 'PATCH') {
+      const index = api.concepts.findIndex((c) => c.id === m![1]);
+      if (index < 0) return json(404, { error: 'concept not found' });
+      const input = UpdateConceptRequest.safeParse(body);
+      if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+      const current = api.concepts[index];
+      if (current.status === 'promoted') return json(409, { error: 'promoted concepts cannot be edited' });
+      if (input.data.status === 'active' && current.status !== 'active' && activeConcepts() >= 5) return json(409, { error: 'at most 5 active concepts are allowed' });
+      api.concepts[index] = withEstimate({ ...current, ...input.data, updatedAt: now() });
+      return json(200, api.concepts[index]);
+    }
+    if ((m = /^\/api\/concepts\/([^/]+)\/promote$/.exec(path)) && method === 'POST') {
+      const concept = api.concepts.find((c) => c.id === m![1]);
+      if (!concept) return json(404, { error: 'concept not found' });
+      if (concept.promotedProjectId) return json(200, { concept, project: api.projects.find((p) => p.id === concept.promotedProjectId) });
+      if (concept.status !== 'active') return json(409, { error: 'only active concepts can be promoted' });
+      const at = now();
+      const project: Project = {
+        id: id(), title: deriveProjectTitle(concept.logline), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock',
+        targetSeconds: concept.targetSeconds, status: 'active', createdAt: at, updatedAt: at,
+      };
+      api.projects.push(project);
+      Object.assign(concept, { status: 'promoted', promotedProjectId: project.id, updatedAt: at });
+      return json(201, { concept, project });
+    }
     if (path === '/api/projects' && method === 'GET') return json(200, [...api.projects].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
     if (path === '/api/projects' && method === 'POST') {
       const input = NewProject.safeParse(body);
@@ -405,4 +449,28 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
   };
 
   return Object.assign(api, { handle });
+}
+
+/** The server derives the estimate from fal prices; this fake only needs a number that moves with cast and length. */
+function withEstimate(concept: Concept): Concept {
+  if (concept.castCount === null) return { ...concept, estimatedFirstEpisodeUsdMicros: null, estimateBasis: null };
+  const maxShots = Math.min(12, Math.floor(concept.targetSeconds / 2));
+  return {
+    ...concept,
+    estimatedFirstEpisodeUsdMicros: 300_000 + concept.castCount * 40_000 + maxShots * 30_000 + concept.targetSeconds * 70_000,
+    estimateBasis: { targetSeconds: concept.targetSeconds, castCount: concept.castCount, maxShots },
+  };
+}
+
+function sampleConcepts(): Concept[] {
+  const at = (hhmm: string) => `2026-12-28T${hhmm}:00.000Z`;
+  const base = { status: 'active' as const, promotedProjectId: null, estimatedFirstEpisodeUsdMicros: null, estimateBasis: null };
+  return [
+    { ...base, id: '00000000-0000-4000-8000-000000000c01', logline: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring — and he is awake.',
+      tropes: ['revenge', 'hidden identity'], hookSentence: 'The monitor flatlines, and her dead husband opens his eyes.', castCount: 3, locationCount: 2, targetSeconds: 45, createdAt: at('08:40'), updatedAt: at('08:40') },
+    { ...base, id: '00000000-0000-4000-8000-000000000c02', logline: 'A billionaire’s heir poses as the new driver for the family who sent her mother to prison, and falls for the son she came to ruin.',
+      tropes: ['heir', 'hidden identity', 'enemies to lovers'], hookSentence: null, castCount: 4, locationCount: 3, targetSeconds: 60, createdAt: at('08:30'), updatedAt: at('08:30') },
+    { ...base, id: '00000000-0000-4000-8000-000000000c03', logline: 'Divorced on live television, a cooking-show host signs on as a rival network’s judge to sit across from her ex-husband every night.',
+      tropes: ['second chance', 'revenge'], hookSentence: 'He kisses the new co-host before the cameras cut.', castCount: null, locationCount: 1, targetSeconds: 30, createdAt: at('08:20'), updatedAt: at('08:20') },
+  ].map(withEstimate);
 }

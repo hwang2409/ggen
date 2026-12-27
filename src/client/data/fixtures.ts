@@ -1,5 +1,5 @@
 // The spend view the meter shows (built from GET /api/spend in production.ts), plus what the client still fixes in
-// place: the new-project form's example, trope list, and fal first-pass figure. Everything else comes from /api.
+// place: the example logline, trope list, logline rule, and fal first-pass figure. Everything else comes from /api.
 import type { CreateProjectRequest } from '../../shared';
 
 export type NewProjectInput = Required<Pick<CreateProjectRequest, 'logline' | 'tropes' | 'targetSeconds' | 'providerMode'>>;
@@ -22,3 +22,14 @@ export const exampleLogline =
   'A broke pastry chef signs a 90-day marriage contract with the heir whose family ruined her father — and on the wedding night she finds her father’s ledger in his safe.';
 
 export const tropeOptions = ['contract marriage', 'revenge', 'heir', 'hidden identity', 'second chance', 'enemies to lovers'];
+
+const MIN_WORDS = 12;
+export const countWords = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
+
+/** Returns the field error for a logline, or undefined when it is usable. */
+export function loglineError(logline: string): string | undefined {
+  const words = countWords(logline);
+  if (words === 0) return 'Write a logline first: who wants what, and what stands in the way.';
+  if (words < MIN_WORDS) return `Too short to write a hook from. Say who wants what, and what stands in the way (${MIN_WORDS} words or more).`;
+  return undefined;
+}
