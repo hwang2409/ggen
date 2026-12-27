@@ -7,9 +7,11 @@ export type Reservation = {
   estimateUsdMicros: number;
   model: string;
   operation: string;
+  kind: string;
+  repair: boolean;
 };
 
-export type ReserveInput = Omit<Reservation, 'reservationId'>;
+export type ReserveInput = Omit<Reservation, 'reservationId' | 'kind' | 'repair'> & Partial<Pick<Reservation, 'kind' | 'repair'>>;
 
 export type SpendLineItem = {
   id: string;
@@ -18,6 +20,8 @@ export type SpendLineItem = {
   state: string;
   model: string | null;
   operation: string;
+  kind: string | null;
+  repair: boolean;
   estimatedUsdMicros: number;
   actualUsdMicros: number | null;
   providerRequestId: string | null;
@@ -47,6 +51,8 @@ type EntryRow = {
   state: string;
   model: string | null;
   operation: string;
+  kind: string | null;
+  repair: number;
   estimated_usd_micros: number;
   actual_usd_micros: number | null;
   provider_request_id: string | null;
@@ -132,10 +138,10 @@ function insertReservation(db: Database.Database, input: ReserveInput): Reservat
   const timestamp = now();
   db.prepare(`
     INSERT INTO spend_entries
-      (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
-    VALUES (?, ?, 'reserved', ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL)
-  `).run(reservationId, input.jobId, input.model, input.operation, input.estimateUsdMicros, timestamp, timestamp);
-  return { reservationId, ...input };
+      (id, job_id, state, model, operation, kind, repair, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
+    VALUES (?, ?, 'reserved', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL)
+  `).run(reservationId, input.jobId, input.model, input.operation, input.kind ?? input.operation, Number(input.repair ?? false), input.estimateUsdMicros, timestamp, timestamp);
+  return { reservationId, ...input, kind: input.kind ?? input.operation, repair: input.repair ?? false };
 }
 
 function ensureCapacity(db: Database.Database, estimateUsdMicros: number): void {
@@ -183,6 +189,8 @@ function activeReservation(db: Database.Database, reservationId: string, allowSu
     estimateUsdMicros: entry.estimated_usd_micros,
     model: entry.model ?? '',
     operation: entry.operation,
+    kind: entry.kind ?? entry.operation,
+    repair: Boolean(entry.repair),
   };
 }
 
@@ -201,18 +209,26 @@ export function markSubmitted(db: Database.Database, reservationId: string, prov
     const timestamp = now();
     db.prepare(`
       INSERT INTO spend_entries
-        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
-      VALUES (?, ?, 'submitted', ?, ?, 0, NULL, ?, ?, ?, ?, NULL)
-    `).run(randomUUID(), reservation.jobId, reservation.model, reservation.operation, providerRequestId, timestamp, timestamp, reservationId);
+        (id, job_id, state, model, operation, kind, repair, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
+      VALUES (?, ?, 'submitted', ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, NULL)
+    `).run(randomUUID(), reservation.jobId, reservation.model, reservation.operation, reservation.kind, Number(reservation.repair), providerRequestId, timestamp, timestamp, reservationId);
   });
 }
 
-export function settle(db: Database.Database, reservationId: string, actualUsdMicros: number, providerRequestId: string): SpendLineItem {
+function settleReservation(
+  db: Database.Database,
+  reservationId: string,
+  actualUsdMicros: number,
+  providerRequestId: string | null,
+  reason: string | null,
+): SpendLineItem {
   assertMicros(actualUsdMicros, 'actualUsdMicros');
   return beginImmediate(db, () => {
     const existing = db.prepare("SELECT * FROM spend_entries WHERE reservation_id = ? AND state = 'settled'").get(reservationId) as EntryRow | undefined;
     if (existing) {
-      if (existing.actual_usd_micros !== actualUsdMicros || existing.provider_request_id !== providerRequestId) throw new ConflictingSettlementError(reservationId);
+      if (existing.actual_usd_micros !== actualUsdMicros || existing.provider_request_id !== providerRequestId || existing.reason !== reason) {
+        throw new ConflictingSettlementError(reservationId);
+      }
       return mapLineItem(existing);
     }
     const reservation = activeReservation(db, reservationId, true);
@@ -222,12 +238,27 @@ export function settle(db: Database.Database, reservationId: string, actualUsdMi
     const createdAt = now();
     db.prepare(`
       INSERT INTO spend_entries
-        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
-      VALUES (?, ?, 'settled', ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-    `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.estimateUsdMicros, actualUsdMicros, providerRequestId, createdAt, createdAt, reservationId);
+        (id, job_id, state, model, operation, kind, repair, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
+      VALUES (?, ?, 'settled', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.kind, Number(reservation.repair), reservation.estimateUsdMicros, actualUsdMicros, providerRequestId, createdAt, createdAt, reservationId, reason);
     if (actualUsdMicros > reservation.estimateUsdMicros) db.prepare('UPDATE settings SET paid_disabled = 1 WHERE id = 1').run();
     return mapLineItem(db.prepare('SELECT * FROM spend_entries WHERE id = ?').get(id) as EntryRow);
   });
+}
+
+export function settle(db: Database.Database, reservationId: string, actualUsdMicros: number, providerRequestId: string): SpendLineItem {
+  return settleReservation(db, reservationId, actualUsdMicros, providerRequestId, null);
+}
+
+export function settleManually(
+  db: Database.Database,
+  reservationId: string,
+  actualUsdMicros: number,
+  providerRequestId: string | null,
+  reason: string,
+): SpendLineItem {
+  if (!reason.trim()) throw new TypeError('settlement reason is required');
+  return settleReservation(db, reservationId, actualUsdMicros, providerRequestId, reason.trim());
 }
 
 export function release(db: Database.Database, reservationId: string, reason: string, options: { confirmedNoCharge?: boolean } = {}): SpendLineItem {
@@ -242,9 +273,9 @@ export function release(db: Database.Database, reservationId: string, reason: st
     const createdAt = now();
     db.prepare(`
       INSERT INTO spend_entries
-        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
-      VALUES (?, ?, 'released', ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
-    `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.estimateUsdMicros, createdAt, createdAt, reservationId, reason);
+        (id, job_id, state, model, operation, kind, repair, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
+      VALUES (?, ?, 'released', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+    `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.kind, Number(reservation.repair), reservation.estimateUsdMicros, createdAt, createdAt, reservationId, reason);
     return mapLineItem(db.prepare('SELECT * FROM spend_entries WHERE id = ?').get(id) as EntryRow);
   });
 }
@@ -264,6 +295,8 @@ export function activeReservationsForJob(db: Database.Database, jobId: string): 
     estimateUsdMicros: row.estimated_usd_micros,
     model: row.model ?? '',
     operation: row.operation,
+    kind: row.kind ?? row.operation,
+    repair: Boolean(row.repair),
   }));
 }
 
@@ -275,6 +308,8 @@ function mapLineItem(row: EntryRow): SpendLineItem {
     state: row.state,
     model: row.model,
     operation: row.operation,
+    kind: row.kind,
+    repair: Boolean(row.repair),
     estimatedUsdMicros: row.estimated_usd_micros,
     actualUsdMicros: row.actual_usd_micros,
     providerRequestId: row.provider_request_id,

@@ -1,12 +1,13 @@
 import { afterEach, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
+import { GenerationOutputError } from '../src/server/providers/types';
 import type { GenerationProvider, GenerationRequest, GenerationResult, SubmittedGeneration } from '../src/server/providers/types';
 import { openDatabase, migrate } from '../src/server/db';
-import { createJob, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs/store';
+import { createJob, getJob, recoverStaleJobs, requestCancellation, updateJob } from '../src/server/jobs/store';
 import { runGeneration } from '../src/server/jobs/generation';
 import { getSpendSummary } from '../src/server/spend';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker';
-import { jobAttempts } from '../src/server/jobs/attempts';
+import { jobAttempts, reconcileAttempt } from '../src/server/jobs/attempts';
 
 let db: Database.Database | undefined;
 afterEach(() => db?.close());
@@ -188,7 +189,91 @@ function assertGenerationInvariants(
   expect(duplicateSettlement, `${label}: a reservation settled more than once`).toBeUndefined();
 }
 
+async function assertCrashRecoveryAtTransition(state: 'reserved' | 'submitting' | 'submitted' | 'collected' | 'settled' | 'failed', seed: number): Promise<void> {
+  const database = openDatabase(':memory:');
+  try {
+    migrate(database);
+    database.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
+    const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
+    const items = state === 'failed'
+      ? [{ itemKey: 'failed', request }, { itemKey: 'untouched', request }]
+      : [{ itemKey: 'default', request }];
+    const job = createJob(database, { projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: items.length });
+    updateJob(database, job.id, { status: 'running' });
+    const submits = new Map<string, number>();
+    const provider: GenerationProvider = {
+      name: 'mock',
+      estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
+      submit: async (submittedRequest, options) => {
+        submits.set(options.reservationId, (submits.get(options.reservationId) ?? 0) + 1);
+        return { provider: 'mock', requestId: `request-${submits.size}`, kind: 'bible', reservationId: options.reservationId, request: submittedRequest };
+      },
+      poll: async () => state === 'failed'
+        ? { state: 'failed', error: 'provider terminal failure' }
+        : { state: 'completed' },
+      collect: async (submitted) => ({
+        kind: 'bible', content: {}, actualUsdMicros: 8, model: 'fake', providerRequestId: submitted.requestId,
+      } as GenerationResult),
+    };
+    let crashed = false;
+    await expect(runGeneration(database, job.id, provider, items, {
+      onDurableTransitionForTest: (transition) => {
+        if (!crashed && transition === state) {
+          crashed = true;
+          throw new Error(`simulated crash after ${transition}`);
+        }
+      },
+    })).rejects.toThrow(`simulated crash after ${state}`);
+    expect(crashed, `seed ${seed}: transition ${state} was not reached`).toBe(true);
+
+    recoverStaleJobs(database, new Date(Date.now() + 1_000));
+    const registry = new JobRegistry();
+    registry.register('generation', async () => runGeneration(database, job.id, provider, items));
+    await new JobWorker(database, registry).runOnce();
+
+    assertGenerationInvariants(database, job.id, submits, seed);
+    expect([...submits.values()].every((count) => count === 1), `seed ${seed}: crash duplicated a submit`).toBe(true);
+    if (state === 'failed') {
+      expect(jobAttempts(database, job.id).find((attempt) => attempt.itemKey === 'untouched')?.state,
+        `seed ${seed}: terminal cleanup did not release untouched work`).toBe('released');
+    }
+  } finally {
+    database.close();
+  }
+}
+
+function assertCancellationFinalizes(seed: number): void {
+  const database = openDatabase(':memory:');
+  try {
+    migrate(database);
+    database.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
+    const job = createJob(database, { projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 2 });
+    database.prepare(`
+      INSERT INTO spend_entries (id, job_id, state, model, operation, kind, repair, estimated_usd_micros, created_at, updated_at)
+      VALUES ('r1', ?, 'reserved', 'fake', 'bible', 'bible', 0, 10, 'now', 'now'),
+             ('r2', ?, 'reserved', 'fake', 'bible', 'bible', 0, 10, 'now', 'now')
+    `).run(job.id, job.id);
+    database.prepare(`
+      INSERT INTO generation_attempts (id, job_id, item_key, attempt, reservation_id, state, provider, created_at, updated_at)
+      VALUES ('a1', ?, 'one', 1, 'r1', 'reserved', 'mock', 'now', 'now'),
+             ('a2', ?, 'two', 1, 'r2', 'reserved', 'mock', 'now', 'now')
+    `).run(job.id, job.id);
+
+    expect(requestCancellation(database, job.id), `seed ${seed}: cancellation must finalize immediately`).toMatchObject({
+      status: 'cancelled', reservedUsdMicros: 0,
+    });
+    expect(jobAttempts(database, job.id).map((attempt) => attempt.state)).toEqual(['released', 'released']);
+  } finally {
+    database.close();
+  }
+}
+
 it('preserves job and ledger invariants across 300 seeded failure sequences', async () => {
+  const crashTransitions = ['reserved', 'submitting', 'submitted', 'collected', 'settled', 'failed'] as const;
+  for (const [seed, transition] of crashTransitions.entries()) await assertCrashRecoveryAtTransition(transition, seed + 1);
+  assertCancellationFinalizes(7);
+  let outputFailureCount = 0;
+  let reconciliationCount = 0;
   for (let seed = 1; seed <= 300; seed += 1) {
     const random = seededRandom(seed);
     const database = openDatabase(':memory:');
@@ -203,7 +288,7 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
       const pollCalls = new Map<string, number>();
       const collectCalls = new Map<string, number>();
       const firstPollOutcome = new Map<string, number>();
-      const firstCollectFails = new Map<string, boolean>();
+      const firstCollectOutcome = new Map<string, number>();
       let requestNumber = 0;
       const provider: GenerationProvider = {
         name: 'mock',
@@ -213,8 +298,8 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
           requestNumber += 1;
           if (random() < 0.08) throw new Error('submit outcome unknown');
           const requestId = `request-${requestNumber}`;
-          firstPollOutcome.set(requestId, Math.floor(random() * 5));
-          firstCollectFails.set(requestId, random() < 0.2);
+          firstPollOutcome.set(requestId, Math.floor(random() * 6));
+          firstCollectOutcome.set(requestId, Math.floor(random() * 5));
           return { provider: 'mock', requestId, kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
         },
         poll: async (submitted) => {
@@ -225,12 +310,20 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
           if (outcome === 0) throw new Error('transient poll failure');
           if (outcome === 1) return new Promise(() => undefined);
           if (outcome === 2) return { state: 'failed', error: 'provider terminal failure' };
+          if (outcome === 3) return { state: 'failed', error: 'provider terminal failure', confirmedNoCharge: true };
           return { state: 'completed' };
         },
         collect: async (submitted) => {
           const calls = (collectCalls.get(submitted.requestId) ?? 0) + 1;
           collectCalls.set(submitted.requestId, calls);
-          if (calls === 1 && firstCollectFails.get(submitted.requestId)) throw new Error('transient collect failure');
+          const outcome = firstCollectOutcome.get(submitted.requestId);
+          if (calls === 1 && outcome === 0) throw new Error('transient collect failure');
+          if (calls === 1 && outcome === 1) {
+            outputFailureCount += 1;
+            throw new GenerationOutputError(4_000_000, submitted.requestId, 'fake', {
+              invalidOutput: '{}', issues: ['invalid output'], repairAllowed: true,
+            });
+          }
           return {
             kind: 'bible', content: {}, actualUsdMicros: 4_000_000, model: 'fake', providerRequestId: submitted.requestId,
           } as GenerationResult;
@@ -246,6 +339,17 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
         if (random() < 0.25) recoverStaleJobs(database, new Date(Date.now() + 1_000));
         database.prepare("UPDATE jobs SET next_attempt_at = '1970-01-01T00:00:00.000Z' WHERE id = ? AND status IN ('recovering', 'cancel_requested')").run(job.id);
         await new JobWorker(database, registry).runOnce();
+        const reconcilable = jobAttempts(database, job.id).find((attempt) =>
+          (attempt.state === 'failed' || attempt.state === 'ambiguous')
+          && !database.prepare("SELECT 1 FROM spend_entries WHERE reservation_id = ? AND state IN ('released', 'settled')").get(attempt.reservationId));
+        if (getJob(database, job.id)!.status === 'failed' && reconcilable && random() < 0.75) {
+          const input = random() < 0.5
+            ? { action: 'release' as const, reason: `seed ${seed} manual release` }
+            : { action: 'settle' as const, actualUsdMicros: 4_000_000, reason: `seed ${seed} manual settlement` };
+          reconcileAttempt(database, reconcilable.id, input);
+          reconcileAttempt(database, reconcilable.id, input);
+          reconciliationCount += 1;
+        }
         assertGenerationInvariants(database, job.id, submitsByReservation, seed);
         if (['complete', 'failed', 'cancelled'].includes(getJob(database, job.id)!.status)) break;
       }
@@ -257,6 +361,8 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
       database.close();
     }
   }
+  expect(outputFailureCount, 'seeded sequences must exercise charged invalid output').toBeGreaterThan(0);
+  expect(reconciliationCount, 'seeded sequences must exercise manual reconciliation').toBeGreaterThan(0);
 });
 
 it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
