@@ -1,25 +1,12 @@
 // The one fixture module. Slices 6/7 replace `createFixtureStudio` with API hooks behind the same `Studio` shape.
-// shortcut: `Project` mirrors the slice 1 schema (PR #2, src/shared/schema) until it lands on dev; then import it from src/shared and delete this copy.
 
+import type { Project, ProviderMode } from '../../shared';
 import firedMondayPoster from './posters/fired-monday.svg';
 import nightNursePoster from './posters/night-nurse.svg';
 import ninetyDaysPoster from './posters/ninety-days.svg';
 import swappedPoster from './posters/swapped.svg';
 
-export type ProviderMode = 'mock' | 'fal';
-
-export type Project = {
-  id: string;
-  title: string;
-  logline: string;
-  genre?: string;
-  tropes: string[];
-  providerMode: ProviderMode;
-  targetSeconds: number;
-  status: string;
-  createdAt: string;
-  updatedAt: string;
-};
+export type { Project, ProviderMode };
 
 export type NewProjectInput = Pick<Project, 'logline' | 'tropes' | 'targetSeconds' | 'providerMode'>;
 

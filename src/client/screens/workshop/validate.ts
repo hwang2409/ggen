@@ -1,5 +1,5 @@
 import type { ContentOf } from '../../data/workshop';
-import type { BibleInput, DocumentKind, ScriptInput, ShotListInput } from '../../data/schema';
+import type { BibleInput, DocumentKind, ScriptInput, ShotListInput } from '../../../shared';
 
 /** Field path (also the control's DOM id) -> message naming the problem and the fix. */
 export type Issues = Record<string, string>;

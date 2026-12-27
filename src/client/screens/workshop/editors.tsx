@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { BibleInput, ScriptInput, ShotListInput } from '../../data/schema';
+import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared';
 import { DocField } from '../../ui/DocField';
 import { CrossIcon } from '../../ui/icons';
 import { Chip, initials, Tag } from '../../ui/Tag';

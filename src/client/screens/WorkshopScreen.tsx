@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Project, SpendSummary } from '../data/fixtures';
-import type { BibleInput, Document, DocumentKind } from '../data/schema';
+import type { BibleInput, Document, DocumentKind } from '../../shared';
 import { downstreamOf, latest, upstreamOf, type ContentOf, type WorkshopApi, type WorkshopData } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';

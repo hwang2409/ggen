@@ -1,7 +1,7 @@
 // Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam; phase 2 backs it with the
 // /api routes from slice 1 and the generation jobs, and deletes the fixture below.
 import type { Project, ProviderMode } from './fixtures';
-import type { Asset, BibleInput, Character, Document, DocumentKind, DocumentStatus, ScriptInput, ShotListInput } from './schema';
+import type { Asset, BibleInput, Character, Document, DocumentKind, DocumentStatus, ScriptInput, ShotListInput } from '../../shared';
 
 export type WorkshopData = { documents: Document[]; characters: Character[]; references: Asset[] };
 
@@ -131,7 +131,7 @@ export function createFixtureWorkshop({ delayMs = 0, failLoad = false, failGener
       const { data, character } = findCharacter(characterId);
       const version = data.references.filter((a) => a.characterId === characterId).length + 1;
       const asset: Asset = { id: id('ref'), projectId: project.id, characterId, shotId: null, kind: 'character_ref', version, provider: project.providerMode,
-        model: project.providerMode === 'mock' ? 'mock' : 'flux-3/klein/text-to-image', costUsdMicros: 0, createdAt: now() };
+        model: project.providerMode === 'mock' ? 'mock' : 'flux-3/klein/text-to-image', costUsdMicros: 0, createdAt: now(), ...referenceFile };
       data.references.push(asset);
       art.set(asset.id, mannequin(character.slug, version));
     },
@@ -214,6 +214,9 @@ function mockShotList(bible: BibleInput, script: ScriptInput): ShotListInput {
   };
 }
 
+// what the asset row says about a 9:16 reference image file
+const referenceFile = { sourceUrl: null, mime: 'image/png', width: 720, height: 1280, durationSeconds: null, prompt: null, seed: null, metadata: null };
+
 const wardrobe: Record<string, string> = { mara: '#7a2b26', julian: '#33363b', celeste: '#c7b48a', lead: '#2b3a5c', rival: '#d8d1c5' };
 const swatches = ['#7a2b26', '#33363b', '#c7b48a', '#2b3a5c', '#4f6b5a'];
 const hashOf = (value: string) => [...value].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
@@ -293,7 +296,7 @@ function ninetyDays(): WorkshopData {
   const char = (id: string, slug: string, name: string, approvedAssetId: string | null): Character =>
     ({ id, projectId, slug, name, description: null, approvedAssetId, createdAt: at('21:00'), updatedAt: at('21:00') });
   const ref = (id: string, characterId: string, version: number, time: string): Asset =>
-    ({ id, projectId, characterId, shotId: null, kind: 'character_ref', version, provider: 'fal', model: 'flux-3/klein/text-to-image', costUsdMicros: 9_000, createdAt: at(time) });
+    ({ id, projectId, characterId, shotId: null, kind: 'character_ref', version, provider: 'fal', model: 'flux-3/klein/text-to-image', costUsdMicros: 9_000, createdAt: at(time), ...referenceFile });
   return {
     documents: [
       doc('nd-bible-1', 'bible', 1, 'draft', { ...bible, tropes: ['contract marriage'] }, null, '21:02'),
