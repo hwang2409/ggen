@@ -158,6 +158,10 @@ describe('handoff status route', () => {
     expect(await status((f) => { f.db.prepare("DELETE FROM assets WHERE kind IN ('episode', 'subtitle')").run(); }))
       .toEqual({ status: 200, body: { available: false, reason: 'episode not found' } });
   });
+  it('says unavailable when the episode\'s paired subtitle is missing', async () => {
+    expect(await status((f) => { f.db.prepare('DELETE FROM assets WHERE id = ?').run(f.pair[1].id); }))
+      .toEqual({ status: 200, body: { available: false, reason: 'episode subtitles are no longer current' } });
+  });
   it('answers 404 for an unknown project', async () => {
     expect(await status(() => {}, crypto.randomUUID())).toEqual({ status: 404, body: { error: 'project not found' } });
   });
