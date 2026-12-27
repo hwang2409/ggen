@@ -127,7 +127,7 @@ function BoardHeader({ summary, children }: { summary: string; children?: ReactN
         <h1 className="text-20 font-semibold">Production</h1>
         <p className="text-13 text-fg-3 num">{summary}</p>
       </div>
-      {children && <div className="flex items-center gap-3 ml-auto">{children}</div>}
+      {children && <div className="flex items-center gap-3 ml-auto max-[699px]:flex-wrap max-[699px]:ml-0">{children}</div>}
     </div>
   );
 }
@@ -148,6 +148,8 @@ const isOverlaid = () => window.matchMedia?.(overlayQuery).matches ?? false;
 
 function Board({ project, data, api, selected, onSelect, onClose, writes }: BoardProps) {
   const overlaid = useSyncExternalStore(subscribeOverlay, isOverlaid);
+  // why the server refuses the missing-keyframes batch (no approved cast reference): the board says it and points at cast
+  const [keyframesBlocked, setKeyframesBlocked] = useState<string | null>(null);
   const { busy, failure } = writes;
   const provider = project.providerMode;
   const review = useFastReview((noun: 'keyframe' | 'clip', items) => writes.approveAll(noun, items, (d) => readyApprovals(shotViews(d), provider, api)[noun]), writes.batching);
@@ -215,6 +217,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   // one filled primary per view: the inspector's when open, else the board's next step
   const primary = open ? null
     : partialBatch && !retryLock ? 'retry'
+    : keyframesBlocked ? 'cast'
     : missingKeyframes.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'keyframes'
     : missingClips.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'clips'
     : missing === 0 ? 'assemble' : 'approve';
@@ -248,7 +251,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             <Button busy>{making('clip') > 0 ? `Generating ${making('clip')} ${making('clip') === 1 ? 'clip' : 'clips'}` : `Drawing ${making('keyframe')} ${making('keyframe') === 1 ? 'keyframe' : 'keyframes'}`}</Button>
           ) : (
             <>
-              {missingKeyframes.shots.length > 0 && <BulkAction plan={missingKeyframes} provider={provider} spend={data.spend} variant={primary === 'keyframes' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingKeyframes, (v) => v.keyframeApproved)} onStart={start} />}
+              {missingKeyframes.shots.length > 0 && <BulkAction plan={missingKeyframes} provider={provider} spend={data.spend} variant={primary === 'keyframes' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingKeyframes, (v) => v.keyframeApproved)} onStart={start} onBlocked={setKeyframesBlocked} />}
               {staleKeyframes.shots.length > 0 && <BulkAction plan={staleKeyframes} provider={provider} spend={data.spend} variant="text" busy={busy} api={api} requests={perShot(staleKeyframes)} onStart={start} />}
               {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingClips, (v) => Boolean(v.clip))} onStart={start} />}
             </>
@@ -261,6 +264,16 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
 
         <div className="board-body">
           {writes.refreshAlert}
+          {keyframesBlocked && (
+            <div className="banner" role="status">
+              <LockIcon className="i size-[18px] text-fg-3" />
+              <div className="flex-1 flex flex-col gap-0.5">
+                <span className="what">Keyframes wait on the cast.</span>
+                <span className="text-13 text-fg-2">Every keyframe is drawn from approved character references: {keyframesBlocked}. Nothing was started.</span>
+              </div>
+              <Link href={stagePath(project.id, 'cast')} className={`btn ${primary === 'cast' ? 'primary' : 'secondary'} no-underline`}>Open cast & look<ArrowRightIcon /></Link>
+            </div>
+          )}
           {review.banner(ready, busy)}
           {failure?.status === 409 && noClip.length > 0 ? (
             <div className="banner err" role="alert">
@@ -334,10 +347,15 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   );
 }
 
-type BulkProps = { plan: BatchPlan; provider: ProviderMode; spend: SpendSummary; variant: 'primary' | 'secondary' | 'text'; busy: boolean; api: ProductionApi; requests: ShotGenerateRequest[]; onStart: (requests: ShotGenerateRequest[]) => void };
+type BulkProps = {
+  plan: BatchPlan; provider: ProviderMode; spend: SpendSummary; variant: 'primary' | 'secondary' | 'text'; busy: boolean; api: ProductionApi; requests: ShotGenerateRequest[];
+  onStart: (requests: ShotGenerateRequest[]) => void;
+  /** Hears the server's blocked reason (null once it is gone or this action leaves the board). */
+  onBlocked?: (reason: string | null) => void;
+};
 
 /** A bulk action never starts on one click: its popover lists the spend module's estimate (calls, per-call prices, the most it can reserve). */
-function BulkAction({ plan, provider, spend, variant, busy, api, requests, onStart }: BulkProps) {
+function BulkAction({ plan, provider, spend, variant, busy, api, requests, onStart, onBlocked }: BulkProps) {
   const n = plan.shots.length;
   const key = JSON.stringify(requests);
   // one estimate per request, summed; per-call prices follow shot order
@@ -351,6 +369,10 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
   const perCall = estimates?.flatMap((e) => e.perCallUsdMicros) ?? null;
   const maxReservation = estimates?.reduce((sum, e) => sum + e.maxReservationUsdMicros, 0) ?? null;
   const blocked = estimates?.find((e) => e.blockedReason)?.blockedReason ?? null;
+  useEffect(() => {
+    onBlocked?.(blocked);
+    return () => onBlocked?.(null);
+  }, [blocked, onBlocked]);
   const id = `confirm-${plan.why}-${plan.type}`;
   const noun = n === 1 ? plan.type : `${plan.type}s`;
   const label = plan.why === 'missing' ? `Generate ${n} missing ${noun}` : `Redo ${n} stale ${noun}`;
@@ -382,6 +404,7 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
             <tr key={shot.id}><td className="m num">{pad2(shot.ordinal)}</td><td className="num">{seconds(shot.durationSeconds)}</td><td className="r">{perCall?.[index] !== undefined ? usd(perCall[index]) : '…'}</td></tr>
           ))}</tbody>
         </table>
+        {lock && <p className="lock-reason" role="alert"><LockIcon className="i size-3.5" />{lock}</p>}
         <p className="text-12 text-fg-3">
           {provider === 'mock' ? 'Mock work costs nothing and makes no network calls.'
             : `Each call reserves its price before it is sent; whatever a call does not use is released. ${modelLabel(plan.type === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image')} runs one call at a time.`}

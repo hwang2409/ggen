@@ -4,8 +4,18 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/server';
 import { migrate, openDatabase } from '../src/server/db';
-import { createProjectRepository, createProjectSummaryRepository, deriveProjectStage } from '../src/server/db/repositories';
+import {
+  createAssetRepository, createCharacterRepository, createDocumentRepository, createProjectRepository,
+  createProjectSummaryRepository, createShotRepository, deriveProjectStage,
+} from '../src/server/db/repositories';
 import { ProjectSummary } from '../src/shared/schema';
+import {
+  approvedOf as sharedApprovedOf, batchPlans as sharedBatchPlans, castCards as sharedCastCards,
+  shotViews as sharedShotViews, stageFromCounts,
+} from '../src/shared/progress';
+import { approvedOf, castCards, type WorkshopData } from '../src/client/data/workshop';
+import { batchPlans, shotViews } from '../src/client/screens/production/model';
+import type { Production } from '../src/client/data/production';
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true }); });
@@ -25,17 +35,34 @@ function insertDocument(db: ReturnType<typeof openDatabase>, projectId: string, 
 function insertAsset(db: ReturnType<typeof openDatabase>, projectId: string, kind: string, owner: { characterId?: string; shotId?: string }, version = 1) {
   const id = crypto.randomUUID();
   db.prepare(`INSERT INTO assets (id, project_id, character_id, shot_id, kind, version, provider, local_path, mime_type, cost_usd_micros, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'mock', '/tmp/asset', 'image/png', 0, ?)`).run(id, projectId, owner.characterId ?? null, owner.shotId ?? null, kind, version, new Date().toISOString());
+    VALUES (?, ?, ?, ?, ?, ?, 'mock', '/tmp/asset', 'image/png', 0, ?)`).run(id, projectId, owner.characterId ?? null, owner.shotId ?? null, kind, version, '2026-01-02T00:00:00.000Z');
   return id;
 }
 function insertShot(db: ReturnType<typeof openDatabase>, projectId: string, approvedKeyframeAssetId: string | null = null, approvedClipAssetId: string | null = null, stale = false) {
   const id = crypto.randomUUID();
   db.prepare(`INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
     VALUES (?, ?, (SELECT count(*) + 1 FROM shots WHERE project_id = ?), 3, '{}', ?, ?, ?, ?, ?)`).run(
-    id, projectId, projectId, approvedKeyframeAssetId, approvedClipAssetId, stale ? new Date().toISOString() : null, new Date().toISOString(), new Date().toISOString(),
+    id, projectId, projectId, approvedKeyframeAssetId, approvedClipAssetId, stale ? '2026-01-03T00:00:00.000Z' : null, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
   );
   return id;
 }
+
+describe('shared progress derivation', () => {
+  it.each([
+    [{}, 'story', 'no draft yet'],
+    [{ documents: 1 }, 'story', 'bible draft'],
+    [{ bibleApproved: true }, 'cast', 'bible approved'],
+    [{ scriptApproved: true, bibleApproved: true }, 'cast', 'script approved'],
+    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true }, 'board', 'shot list approved'],
+    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true, characters: 1, charactersApproved: 1 }, 'board', 'shot list approved'],
+    [{ shots: 2, keyframesApproved: 1 }, 'board', '1/2 keyframes'],
+    [{ shots: 2, clipsApproved: 1 }, 'board', '1/2 clips'],
+    [{ shots: 2, clipsApproved: 2 }, 'review', '2/2 clips'],
+    [{ episodeReady: true }, 'review', 'episode assembled'],
+  ])('derives %s as %s (%s)', (overrides, stage, stageLabel) => {
+    expect(stageFromCounts({ episodeReady: false, shots: 0, clipsApproved: 0, keyframesApproved: 0, bibleApproved: false, scriptApproved: false, shotListApproved: false, characters: 0, charactersApproved: 0, documents: 0, ...overrides })).toEqual({ stage, stageLabel });
+  });
+});
 
 describe('project summaries', () => {
   it('lists an empty database and every progress state without per-project reads', () => {
@@ -72,6 +99,28 @@ describe('project summaries', () => {
     app.db.close();
   });
 
+  it('uses five plain reads regardless of project count', () => {
+    const app = setup();
+    app.projects.create({ logline: 'one', providerMode: 'mock', targetSeconds: 45 });
+    app.projects.create({ logline: 'two', providerMode: 'mock', targetSeconds: 45 });
+    const statements: string[] = [];
+    const db = {
+      prepare(sql: string) {
+        statements.push(sql);
+        return app.db.prepare(sql);
+      },
+    } as ReturnType<typeof openDatabase>;
+    expect(createProjectSummaryRepository(db).list()).toHaveLength(2);
+    expect(statements).toEqual([
+      'SELECT id FROM projects ORDER BY created_at DESC',
+      'SELECT * FROM documents',
+      'SELECT * FROM characters',
+      'SELECT * FROM shots',
+      'SELECT * FROM assets',
+    ]);
+    app.db.close();
+  });
+
   it('serves summaries from the approved route', async () => {
     const app = setup();
     const server = createApp({ db: app.db, assetsRoot: path.join(os.tmpdir(), `ggen-summary-assets-${crypto.randomUUID()}`) }).listen(0);
@@ -95,7 +144,7 @@ describe('project summaries', () => {
     const currentShot = insertShot(app.db, project.id);
     insertAsset(app.db, project.id, 'keyframe', { shotId: currentShot });
     const summary = app.summaries.list()[0];
-    expect(summary).toMatchObject({ stage: 'board', stageLabel: '0/2 keyframes', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 2, stale: 2 });
+    expect(summary).toMatchObject({ stage: 'board', stageLabel: '0/2 keyframes', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 3, stale: 2 });
     app.db.close();
   });
 
@@ -123,8 +172,8 @@ describe('project summaries', () => {
     ['character_ref', 'draft', 'cast', 1, 0],
     // CastScreen.tsx:111 enables the production path when the pointer is set.
     ['character_ref', 'approved', 'board', 0, 0],
-    // CastScreen.tsx:108-111 shows v2 for review but keeps v1 approved.
-    ['character_ref', 'pending', 'board', 1, 0],
+    // CastScreen.tsx keeps approved v1 shown until the user selects v2.
+    ['character_ref', 'pending', 'board', 0, 0],
     // CastScreen.tsx:111 keeps the approved pointer when the source is stale.
     ['character_ref', 'stale', 'board', 0, 1],
     // CastScreen.tsx:111 counts the newly approved v2.
@@ -141,8 +190,10 @@ describe('project summaries', () => {
     ['keyframe', 'stale', 'board', 0, 1],
     // production/model.ts:42-54 uses the newly approved v2.
     ['keyframe', 'reapproved', 'board', 0, 0],
-    // production/model.ts:28-32,80-86 keep approved v1 for a stale shot; stale v2 is not pending and the source is stale.
+    // production/model.ts keeps approved v1 for a stale shot when v2 is stale too.
     ['keyframe', 'upstream_stale', 'board', 0, 1],
+    // A current v2 stays visible for review when only its source shot is stale, so another paid regeneration is not offered.
+    ['keyframe', 'source_changed', 'board', 1, 1],
     // production/model.ts:42-54 has no approved clip before the pointer is set.
     ['clip', 'draft', 'board', 1, 0],
     // production/model.ts:42-54 and assemble.ts use the approved clip pointer.
@@ -189,7 +240,7 @@ describe('project summaries', () => {
         const approved = state !== 'draft';
         app.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ?, approved_clip_asset_id = ? WHERE id = ?')
           .run(kind === 'keyframe' && approved ? first : null, kind === 'clip' && approved ? first : null, shot);
-        if (state === 'pending' || state === 'upstream_stale') {
+        if (state === 'pending' || state === 'upstream_stale' || state === 'source_changed') {
           insertAsset(app.db, project.id, kind, { shotId: shot }, 2);
         }
         if (state === 'reapproved') {
@@ -197,14 +248,40 @@ describe('project summaries', () => {
           app.db.prepare(`UPDATE shots SET approved_${kind === 'keyframe' ? 'keyframe' : 'clip'}_asset_id = ? WHERE id = ?`).run(v2, shot);
         }
         if (state === 'stale') app.db.prepare("UPDATE assets SET stale_at = ? WHERE shot_id = ?").run(new Date().toISOString(), shot);
-        if (state === 'upstream_stale') {
-          app.db.prepare("UPDATE shots SET stale_at = ? WHERE id = ?").run(new Date().toISOString(), shot);
-          app.db.prepare("UPDATE assets SET stale_at = ? WHERE id != ? AND shot_id = ?").run(new Date().toISOString(), first, shot);
+        if (state === 'upstream_stale' || state === 'source_changed') {
+          const changedAt = state === 'source_changed' ? '2026-01-01T12:00:00.000Z' : '2026-01-03T00:00:00.000Z';
+          app.db.prepare("UPDATE shots SET stale_at = ?, updated_at = ? WHERE id = ?").run(changedAt, changedAt, shot);
+          if (state === 'upstream_stale') app.db.prepare("UPDATE assets SET stale_at = ? WHERE id != ? AND shot_id = ?").run(changedAt, first, shot);
         }
       }
     }
+    const documents = createDocumentRepository(app.db).list(project.id);
+    const characters = createCharacterRepository(app.db).list(project.id);
+    const shots = createShotRepository(app.db).list(project.id);
+    const assets = createAssetRepository(app.db).list(project.id);
     const summary = app.summaries.list()[0];
     expect(summary).toMatchObject({ stage, needsReview, stale });
+
+    const workshopData = { characters, references: assets } as WorkshopData;
+    const production = { shots, assets, jobs: [] } as unknown as Production;
+    const approvedBible = approvedOf(documents, 'bible');
+    const cards = castCards(workshopData, {});
+    const views = shotViews(production);
+    const plans = batchPlans(views);
+    expect(approvedBible).toEqual(sharedApprovedOf(documents, 'bible'));
+    expect(cards).toEqual(sharedCastCards(workshopData, {}));
+    expect(views).toEqual(sharedShotViews(production));
+    expect(plans).toEqual(sharedBatchPlans(views));
+    expect(summary.needsReview).toBe(
+      ['bible', 'script', 'shot_list'].filter((documentKind) => documents.filter((document) => document.kind === documentKind).sort((a, b) => b.version - a.version)[0]?.status === 'draft').length
+      + cards.filter((card) => card.awaiting).length
+      + views.reduce((count, view) => count + Number(!view.keyframeApproved && view.keyframe !== null) + Number(view.pendingClip !== null), 0),
+    );
+    if (kind === 'bible' && state !== 'draft' && state !== 'stale') expect(approvedBible).toBeDefined();
+    if (state === 'source_changed') {
+      expect(views[0]).toMatchObject({ keyframe: expect.objectContaining({ version: 2 }), keyframeApproved: false, stale: true });
+      expect(plans.staleKeyframes.shots).toEqual([]);
+    }
     if (kind === 'character_ref') expect(summary).toMatchObject({ shots: 0 });
     if (kind === 'keyframe') expect(summary).toMatchObject({ keyframesApproved: state === 'draft' ? 0 : 1, clipsApproved: 0 });
     if (kind === 'clip') expect(summary).toMatchObject({ keyframesApproved: 0, clipsApproved: state === 'draft' ? 0 : 1 });

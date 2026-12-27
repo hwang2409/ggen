@@ -192,7 +192,8 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
               <span className="serif text-20 ellip">{project.title}</span>
               <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
             </div>
-            <span className="ellip text-13 text-fg-3">{project.logline}</span>
+            {/* a new project's title is its logline: say it once */}
+            {project.title !== project.logline && <span className="ellip text-13 text-fg-3">{project.logline}</span>}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
               {summary && (
                 <span className="text-12 text-fg-2 num">
