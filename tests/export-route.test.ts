@@ -58,6 +58,18 @@ describe('handoff export route', () => {
       f.db.close();
     }
   });
+  it('refuses a stale newest episode instead of exporting an older version', async () => {
+    const f = await fixture();
+    const newer = await f.storage.putGroup([
+      { input: Buffer.from('new episode'), meta: { projectId: f.project.id, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4', width: 720, height: 1280, durationSeconds: 2, metadata: { sourceClipAssetIds: [f.clip.id] } } },
+      { input: Buffer.from('new subtitles'), meta: { projectId: f.project.id, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip', durationSeconds: 2, metadata: {} } },
+    ]);
+    f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), newer[0].id);
+    const server = appFor(f.db, f.storage).listen(0); const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try { expect((await fetch(`${base}/api/projects/${f.project.id}/export/handoff`)).status).toBe(409); }
+    finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+  });
+
   it('refuses an episode when its source clip was replaced and marked stale', async () => {
     const f = await fixture(); f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), f.clip.id);
     const server = appFor(f.db, f.storage).listen(0); const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
