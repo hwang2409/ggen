@@ -24,7 +24,8 @@ export function Shell({ spend, project, children }: Props) {
         </Link>
         {project && (
           <>
-            <div className="crumb">
+            {/* the title may be a cut logline; `title` gives the full logline on hover, as the accessible description, and as the focus tip */}
+            <div className="crumb" tabIndex={0} title={project.project.logline}>
               <span className="t ellip">{project.project.title}</span>
               <span className="s num">{project.project.targetSeconds} s target</span>
             </div>
