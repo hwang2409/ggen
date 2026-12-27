@@ -212,9 +212,10 @@ describe('production board', () => {
   it('points a shot at another stored version with one server write, and keeps every version', async () => {
     const api = await open(`${board}?shot=${shotId(2)}`);
     const panel = await screen.findByRole('complementary');
-    expect(within(panel).getByText('clip v2').parentElement).toHaveTextContent('in use');
+    const history = () => within(inspector()).getByRole('region', { name: 'History' });
+    expect(within(history()).getByText('clip v2').parentElement).toHaveTextContent('in use');
     fireEvent.click(within(panel).getByRole('button', { name: 'Use clip v1' }));
-    await waitFor(() => expect(within(inspector()).getByText('clip v1').parentElement).toHaveTextContent('in use'));
+    await waitFor(() => expect(within(history()).getByText('clip v1').parentElement).toHaveTextContent('in use'));
     expect(writes(api, /^PATCH /)).toEqual([`PATCH /api/shots/${shotId(2)}/approved-clip`]);
     expect(within(inspector()).getByRole('button', { name: 'Use clip v2' })).toBeInTheDocument();
   });
@@ -261,6 +262,50 @@ describe('production board', () => {
     expect(await screen.findByRole('heading', { name: 'Shot 08' })).toBeInTheDocument();
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+  });
+
+  it('switches the inspector between keyframe and clip, and plays the version picked in the history, paused', async () => {
+    const api = await open(`${board}?shot=${shotId(2)}`);
+    const panel = await screen.findByRole('complementary');
+    const clipUrl = (version: number) => `/api/assets/${api.assets.find((a) => a.shotId === shotId(2) && a.kind === 'clip' && a.version === version)!.id}`;
+    const clipRadio = within(panel).queryByRole('radio', { name: 'Clip' });
+    expect(clipRadio, 'a shot with a clip offers a Keyframe / Clip switch').toBeInTheDocument();
+    // the keyframe is settled, so the shot opens on its clip: paused, with controls, on a 9:16 poster
+    const player = () => within(inspector()).getByLabelText(/^Shot 02 clip v\d$/) as HTMLVideoElement;
+    expect(clipRadio).toBeChecked();
+    expect(player().getAttribute('src')).toBe(clipUrl(2));
+    expect(player()).toHaveAttribute('controls');
+    expect(player()).not.toHaveAttribute('autoplay');
+    expect(player().getAttribute('poster')).toMatch(/^\/api\/assets\//);
+    fireEvent.click(within(panel).getByRole('button', { name: 'Use clip v1' }));
+    await waitFor(() => expect(player().getAttribute('src')).toBe(clipUrl(1)));
+    // ←/→ seek in the player; they do not step to shot 03
+    fireEvent.keyDown(player(), { key: 'ArrowRight' });
+    expect(screen.getByRole('heading', { name: 'Shot 02' })).toBeInTheDocument();
+    fireEvent.click(within(inspector()).getByRole('radio', { name: 'Keyframe' }));
+    expect(within(inspector()).queryByLabelText(/^Shot 02 clip v\d$/)).not.toBeInTheDocument();
+    expect(within(inspector()).getByRole('img', { name: /^Shot 02 keyframe v1/ })).toBeInTheDocument();
+  });
+
+  it('keeps the still and says why when a shot has no clip to play', async () => {
+    await open(`${board}?shot=${shotId(7)}`);
+    const panel = await screen.findByRole('complementary');
+    expect(within(panel).queryByRole('radio', { name: 'Clip' })).not.toBeInTheDocument();
+    expect(within(panel).getByText('No clip yet. Animate the approved keyframe to make one.')).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    await screen.findByRole('heading', { name: 'Shot 08' });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    await screen.findByRole('heading', { name: 'Shot 09' });
+    expect(within(inspector()).getByText('No clip yet. Approve the keyframe, then animate it.')).toBeInTheDocument();
+  });
+
+  it('falls back to the keyframe and names the clip when its file does not load', async () => {
+    await open(`${board}?shot=${shotId(3)}`);
+    const panel = await screen.findByRole('complementary');
+    const player = await within(panel).findByLabelText('Shot 03 clip v1');
+    fireEvent.error(player);
+    expect(within(inspector()).getByText('Clip v1 did not load, so the keyframe shows.')).toBeInTheDocument();
+    expect(within(inspector()).getByRole('img', { name: /^Shot 03 keyframe/ })).toBeInTheDocument();
   });
 
   it('explains an empty board and points at the shot list', async () => {

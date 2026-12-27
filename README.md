@@ -3,29 +3,43 @@
 ## run
 
 ```sh
-pnpm install && pnpm dev
+pnpm install
+pnpm dev
 ```
 
-`pnpm dev` starts the Express server and Vite client at `http://localhost:5173`.
+`pnpm dev` starts the express server and vite client at `http://localhost:5173`.
+The default project provider is `mock`. choose `mock` or `fal` in the provider mode control when creating a project; `providerMode` on that project selects the adapter. mock mode never calls fal.ai and needs no key.
+
+`GENERATION_PROVIDER=fal` only enables the startup check for a fal key. it does not select the provider for existing or new projects. set `FAL_AI_KEY` in `.env` for that check, then select `fal` in the ui. never commit `.env`.
+Every paid call goes through the spend ledger. the planned cap is `$22`; the hard cap is `$25`.
 
 ## scripts
 
-- `pnpm dev` — development server with Vite hot reload
+- `pnpm dev` — development server with vite hot reload
 - `pnpm build` — typecheck and production client build
-- `pnpm lint` — ESLint
-- `pnpm typecheck` — TypeScript check
-- `pnpm test` — Vitest unit tests
-- `pnpm test:e2e` — Playwright tests (added with the user journey)
+- `pnpm lint` — eslint
+- `pnpm typecheck` — typescript check
+- `pnpm test` — vitest unit tests
+- `pnpm test:e2e` — playwright shell and journey tests
+- `pnpm exec playwright test e2e/journey.spec.ts --project=journey` — mock acceptance journey
+
+The journey test starts a real express server with fresh temporary database and asset directories.
+It runs without `.env`, blocks every non-localhost request, and covers project creation through video download.
 
 ## layout
 
 - `src/shared/` — shared schemas and transport types
-- `src/client/` — React screens and styles
-- `src/server/` — Express server and later routes, jobs, providers, media, and spend modules
-- `tests/` — Vitest tests
+- `src/client/` — react screens and styles
+- `src/server/` — express routes, jobs, providers, media, and spend modules
+- `tests/` — vitest tests
+- `e2e/` — playwright shell and acceptance journeys
 - `assets/` — generated media (ignored)
-- `var/` — SQLite and temporary files (ignored)
+- `var/` — sqlite and temporary files (ignored)
 
-The app starts in mock mode in later slices, with fal as an explicit paid provider. This bootstrap only checks whether a fal key is present; it never calls fal. Never commit `.env`.
+If a development database has stale jobs, delete `var/` and restart the server. use `GGEN_DB_PATH=/path/to/microdrama.sqlite` and `GGEN_ASSETS_ROOT=/path/to/assets` to select other storage locations.
 
-A development database with old `generate:*` jobs is reset by deleting `var/`.
+## troubleshooting
+
+- missing `ffmpeg` or `ffprobe`: install both with `brew install ffmpeg` on macos or `apt-get install ffmpeg` on linux.
+- port busy: start on another port with `PORT=5174 pnpm dev`.
+- stale jobs: remove the development `var/` directory and restart the server.
