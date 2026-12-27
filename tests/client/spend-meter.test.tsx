@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../../src/client/App';
+import type { SpendSummary } from '../../src/client/data/fixtures';
+import { ledgerPopoverId, SpendMeter, usd } from '../../src/client/ui/SpendMeter';
+import { ProjectSpendStage, type Project } from '../../src/shared';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import type { SpendLineItem } from '../../src/shared/schema/spend';
-import { ninetyDaysProjectSpend, type SpendVariant } from '../support/ninetyDaysProduction';
+import { ninetyDaysProjectSpend, noProjectSpend, type ProjectSpendReads, type SpendVariant } from '../support/ninetyDaysProduction';
 import { ninetyDaysId } from '../support/ninetyDays';
 
 // the meter reads GET /api/spend; the fake server holds the ledger at each level
@@ -144,6 +148,26 @@ describe('spend meter', () => {
       expect(popover).toHaveTextContent('Spend tonight');
     });
 
+    it.each([
+      ['the ninety days ledger', () => ninetyDaysProjectSpend()],
+      ['a project with nothing spent', () => noProjectSpend(ninetyDaysId)],
+    ] as const)('adds up %s by stage in micros to the server totals, and rounds only after summing', async (_, fixture: () => ProjectSpendReads) => {
+      const reads = fixture();
+      const byStage = ProjectSpendStage.options.map((stage) => {
+        const buckets = reads.spent.buckets.filter((b) => b.stage === stage);
+        return { stage, settled: buckets.reduce((n, b) => n + b.settledUsdMicros, 0), reserved: buckets.reduce((n, b) => n + b.reservedUsdMicros, 0) };
+      });
+      // integer micros, before any formatting
+      expect(byStage.reduce((n, s) => n + s.settled, 0)).toBe(reads.spent.settledUsdMicros);
+      expect(byStage.reduce((n, s) => n + s.reserved, 0)).toBe(reads.spent.reservedUsdMicros);
+      const { popover } = await projectPopover((api) => { api.projectSpend[ninetyDaysId] = reads; });
+      const title = (stage: string) => stage[0].toUpperCase() + stage.slice(1);
+      expect(stageRows(popover)).toEqual([
+        ...byStage.map((s) => `${title(s.stage)}${usd(s.settled)}${usd(s.reserved)}`),
+        `Total${usd(reads.spent.settledUsdMicros)}${usd(reads.spent.reservedUsdMicros)}`,
+      ]);
+    });
+
     it('renders the server amounts as they are, even when the buckets do not add up to them', async () => {
       // React only groups buckets by stage; the total row is the server's own total, never a sum done here
       const { popover } = await projectPopover((api) => {
@@ -200,6 +224,80 @@ describe('spend meter', () => {
       expect(await within(popover).findByRole('alert', { hidden: true })).toHaveTextContent('Project spend did not load. The local server did not answer.');
       fireEvent.click(within(popover).getByRole('button', { name: 'Try again', hidden: true }));
       expect(await within(popover).findByRole('table', { hidden: true })).toBeInTheDocument();
+    });
+
+    describe('after a project switch', () => {
+      const tonight: SpendSummary = { settledUsdMicros: 0, reservedUsdMicros: 0, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [], unattributedUsdMicros: 0 };
+      // the popover text at every commit of the meter's props, read before effects run: a frame the user could see
+      const frames: string[] = [];
+      const Frames = () => { useLayoutEffect(() => { frames.push(document.getElementById(ledgerPopoverId)?.textContent ?? ''); }); return null; };
+      const meterFor = (project: Project) => <><SpendMeter spend={tonight} project={project} /><Frames /></>;
+      const ninetyDaysMoney = '$3.42';
+
+      /** A second project whose own server total is $7.77 settled. */
+      const twoProjects = () => {
+        const api = installFakeApi();
+        const first = api.projects[0];
+        const second: Project = { ...first, id: 'project-two', title: 'Second project' };
+        api.projects.push(second);
+        const reads = noProjectSpend(second.id);
+        reads.spent.settledUsdMicros = 7_770_000;
+        api.projectSpend[second.id] = reads;
+        return { first, second };
+      };
+
+      /** Holds each fetch whose URL contains `part` until `release`; a held response fails after 10 s instead of hanging the test. */
+      const hold = (part: string) => {
+        const serve = globalThis.fetch;
+        const gates: { release: () => void }[] = [];
+        let open = false;
+        vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+          if (open || !input.includes(part)) return serve(input, init);
+          return new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`the held response for ${input} was not released within 10 s`)), 10_000);
+            gates.push({ release: () => { clearTimeout(timer); resolve(serve(input, init)); } });
+          });
+        });
+        return { held: () => gates.length, release: () => { open = true; gates.splice(0).forEach((g) => g.release()); } };
+      };
+      const showProject = (popover: HTMLElement) => fireEvent.click(within(popover).getByRole('radio', { name: 'This project', hidden: true }));
+      const totalRow = (popover: HTMLElement) => stageRows(popover).at(-1);
+
+      it('never shows the first project\'s ready amounts, not even for one frame, while the second loads', async () => {
+        const { first, second } = twoProjects();
+        const { rerender } = render(meterFor(first));
+        const popover = document.getElementById(ledgerPopoverId)!;
+        showProject(popover);
+        await waitFor(() => expect(totalRow(popover)).toBe('Total$3.42$0.50'));
+        const held = hold(second.id);
+        try {
+          frames.length = 0;
+          rerender(meterFor(second));
+          expect(frames.length, 'the switch committed at least once').toBeGreaterThan(0);
+          for (const frame of frames) expect(frame, 'a frame after the switch').not.toContain(ninetyDaysMoney);
+          expect(popover).toHaveTextContent('Loading project spend');
+          expect(held.held()).toBe(2);
+        } finally { held.release(); }
+        await waitFor(() => expect(totalRow(popover)).toBe('Total$7.77$0.00'));
+      });
+
+      it('ignores the first project\'s response when it arrives after the switch', async () => {
+        const { first, second } = twoProjects();
+        const held = hold(first.id);
+        try {
+          const { rerender } = render(meterFor(first));
+          const popover = document.getElementById(ledgerPopoverId)!;
+          showProject(popover);
+          await waitFor(() => expect(held.held()).toBe(2));
+          rerender(meterFor(second));
+          await waitFor(() => expect(totalRow(popover)).toBe('Total$7.77$0.00'));
+          held.release();
+          // let the late responses resolve and any state they set render
+          await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+          expect(totalRow(popover)).toBe('Total$7.77$0.00');
+          expect(popover).not.toHaveTextContent(ninetyDaysMoney);
+        } finally { held.release(); }
+      });
     });
 
     it('has no project view outside a project', async () => {

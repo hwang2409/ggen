@@ -71,35 +71,46 @@ export function SpendMeter({ spend, project }: { spend: SpendSummary; project?: 
             ))}
           </div>
         )}
-        {view === 'project' && project ? <ProjectPanel project={project} reload={opened} /> : <>
-        <div className="flex justify-between items-baseline">
-          <h2 id={`${popoverId}-h`} className="text-14 font-semibold">Spend tonight</h2>
-          <span className="text-12 text-fg-3">settled + reserved</span>
-        </div>
-        <dl className="flex flex-col m-0">
-          <div className="kv"><dt>Settled</dt><dd>{usd(spend.settledUsdMicros)}</dd></div>
-          <div className="kv"><dt>Reserved{spend.openReservations > 0 && <span className="text-fg-3"> ({spend.openReservations} open {spend.openReservations === 1 ? 'reservation' : 'reservations'})</span>}</dt><dd>{usd(spend.reservedUsdMicros)}</dd></div>
-          <div className="kv"><dt>Remaining to planned {plannedLabel}</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
-          <div className="kv"><dt>Hard stop</dt><dd>{usd(spend.hardCapUsdMicros)}</dd></div>
-        </dl>
-        <hr className="rule" />
-        {spend.callsByModel.length === 0 ? <p className="text-12 text-fg-3">No paid calls yet. Mock work costs $0.</p> : (
-          <table className="ptable">
-            <caption className="sr-only">Calls by model</caption>
-            <thead><tr><th>Model</th><th className="r">Calls</th><th className="r">Spent</th></tr></thead>
-            <tbody>{spend.callsByModel.map((row) => (
-              <tr key={row.model}><td className="m" title={row.model}>{shortModel(row.model)}</td><td className="r">{row.calls}</td><td className="r">{usd(row.usdMicros)}</td></tr>
-            ))}</tbody>
-          </table>
-        )}
-        {spend.unattributedUsdMicros > 0 && <p className="text-12 text-fg-3">{usd(spend.unattributedUsdMicros)} of this is not tied to any project.</p>}
-        <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
-          {level === 'stop' ? `Planned stop reached. Paid actions are off; mock actions and assembly still work.`
-            : level === 'warn' ? `Near the planned stop. Paid controls turn off at ${plannedLabel}.`
-            : `Paid controls turn off at ${plannedLabel}. The last ${usd(spend.hardCapUsdMicros - planned, { whole: true })} is never used for retries.`}
-        </p>
-        </>}
+        {view === 'project' && project ? <ProjectPanel key={project.id} project={project} reload={opened} /> : <TonightPanel spend={spend} />}
       </div>
+    </>
+  );
+}
+
+/** Tonight's ledger: settled, reserved, what is left to the planned stop, and calls by model. */
+function TonightPanel({ spend }: { spend: SpendSummary }) {
+  const level = spendLevel(spend);
+  const planned = spend.plannedCapUsdMicros;
+  const plannedLabel = usd(planned, { whole: true });
+  const used = spend.settledUsdMicros + spend.reservedUsdMicros;
+  return (
+    <>
+      <div className="flex justify-between items-baseline">
+        <h2 id={`${popoverId}-h`} className="text-14 font-semibold">Spend tonight</h2>
+        <span className="text-12 text-fg-3">settled + reserved</span>
+      </div>
+      <dl className="flex flex-col m-0">
+        <div className="kv"><dt>Settled</dt><dd>{usd(spend.settledUsdMicros)}</dd></div>
+        <div className="kv"><dt>Reserved{spend.openReservations > 0 && <span className="text-fg-3"> ({spend.openReservations} open {spend.openReservations === 1 ? 'reservation' : 'reservations'})</span>}</dt><dd>{usd(spend.reservedUsdMicros)}</dd></div>
+        <div className="kv"><dt>Remaining to planned {plannedLabel}</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
+        <div className="kv"><dt>Hard stop</dt><dd>{usd(spend.hardCapUsdMicros)}</dd></div>
+      </dl>
+      <hr className="rule" />
+      {spend.callsByModel.length === 0 ? <p className="text-12 text-fg-3">No paid calls yet. Mock work costs $0.</p> : (
+        <table className="ptable">
+          <caption className="sr-only">Calls by model</caption>
+          <thead><tr><th>Model</th><th className="r">Calls</th><th className="r">Spent</th></tr></thead>
+          <tbody>{spend.callsByModel.map((row) => (
+            <tr key={row.model}><td className="m" title={row.model}>{shortModel(row.model)}</td><td className="r">{row.calls}</td><td className="r">{usd(row.usdMicros)}</td></tr>
+          ))}</tbody>
+        </table>
+      )}
+      {spend.unattributedUsdMicros > 0 && <p className="text-12 text-fg-3">{usd(spend.unattributedUsdMicros)} of this is not tied to any project.</p>}
+      <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
+        {level === 'stop' ? `Planned stop reached. Paid actions are off; mock actions and assembly still work.`
+          : level === 'warn' ? `Near the planned stop. Paid controls turn off at ${plannedLabel}.`
+          : `Paid controls turn off at ${plannedLabel}. The last ${usd(spend.hardCapUsdMicros - planned, { whole: true })} is never used for retries.`}
+      </p>
     </>
   );
 }
@@ -110,21 +121,26 @@ const stageNames: Record<ProjectSpendStage, [one: string, many: string]> = {
 const items = (count: number, stage: ProjectSpendStage) => `${count} ${stageNames[stage][count === 1 ? 0 : 1]}`;
 const title = (stage: ProjectSpendStage) => stage[0].toUpperCase() + stage.slice(1);
 
-type Load = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: ProjectSpend };
+/** Each state names the project it was read for; the panel treats another project's state as still loading. */
+type Load = { projectId: string } & ({ status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: ProjectSpend });
 
 /** One project's spend by stage and the most its missing work could reserve. Every amount is the server's; nothing is priced here. */
 function ProjectPanel({ project, reload }: { project: Project; reload: number }) {
-  const [load, setLoad] = useState<Load>({ status: 'loading' });
+  const [stored, setLoad] = useState<Load>({ projectId: project.id, status: 'loading' });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let current = true;
-    setLoad((was) => (was.status === 'ready' && was.data.spent.projectId === project.id ? was : { status: 'loading' }));
-    loadProjectSpend(project.id).then(
-      (data) => { if (current) setLoad({ status: 'ready', data }); },
-      (error: unknown) => { if (current) setLoad({ status: 'error', message: error instanceof Error ? error.message : String(error) }); },
+    const projectId = project.id;
+    // a reopen keeps this project's table while it reads again; anything else shows loading
+    setLoad((was) => (was.status === 'ready' && was.projectId === projectId ? was : { projectId, status: 'loading' }));
+    loadProjectSpend(projectId).then(
+      (data) => { if (current) setLoad({ projectId, status: 'ready', data }); },
+      (error: unknown) => { if (current) setLoad({ projectId, status: 'error', message: error instanceof Error ? error.message : String(error) }); },
     );
     return () => { current = false; };
   }, [project.id, reload, retry]);
+  // the render before the effect above still holds the last project's state: never show its amounts
+  const load: Load = stored.projectId === project.id ? stored : { projectId: project.id, status: 'loading' };
 
   const heading = (
     <div className="flex justify-between items-baseline">
