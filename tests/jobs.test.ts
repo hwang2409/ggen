@@ -44,7 +44,7 @@ class FakeProvider implements GenerationProvider {
   pollGate: Promise<void> | undefined;
 
   estimate(input: GenerationRequest) {
-    return { usdMicros: 10, model: 'fake', operation: input.kind, repair: false } as const;
+    return { usdMicros: 10, model: 'fake', operation: input.kind, repair: 'repair' in input.input && Boolean(input.input.repair) } as const;
   }
 
   async submit(input: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
