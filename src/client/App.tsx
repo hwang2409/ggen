@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createFixtureStudio, fixtureVariantFromUrl, type NewProjectInput } from './data/fixtures';
 import { Link, navigate, stagePath, useRoute } from './route';
 import { StageScreen } from './screens/StageScreen';
@@ -18,7 +18,13 @@ export default function App() {
       (error: unknown) => setLoad({ status: 'error', message: error instanceof Error ? error.message : String(error) }),
     );
   }, [studio]);
-  useEffect(reload, [reload]);
+  // load once per mount; StrictMode's second effect run would otherwise send a second request that hides the first one's error
+  const loaded = useRef(false);
+  useEffect(() => {
+    if (loaded.current) return;
+    loaded.current = true;
+    reload();
+  }, [reload]);
 
   const create = async (input: NewProjectInput) => {
     const project = await studio.createProject(input);

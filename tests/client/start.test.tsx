@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import App from '../../src/client/App';
 
 // The app reads `?fixture=` to pick the fixture studio until the API lands.
+// StrictMode as in main.tsx: its double effect run must not hide a load error behind a second request
 const renderAt = (path: string) => {
   window.history.replaceState(null, '', path);
-  return render(<App />);
+  return render(<StrictMode><App /></StrictMode>);
 };
 
 afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
