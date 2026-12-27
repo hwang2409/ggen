@@ -95,7 +95,7 @@ function secondThree(list: ShotListInput | undefined): CheckLine {
   let start = 0;
   for (const [i, shot] of list.shots.entries()) {
     const jump: Jump = { kind: 'shot_list', path: `shots.${i}.durationSeconds` };
-    if (!(shot.durationSeconds > 0)) return { label, text: `Shot ${two(shot.ordinal)} has no duration.`, warning: true, jump };
+    if (!(Number.isFinite(shot.durationSeconds) && shot.durationSeconds > 0)) return { label, text: `Shot ${two(shot.ordinal)} has no duration.`, warning: true, jump };
     const end = start + shot.durationSeconds;
     if (end >= hookSeconds) {
       const span = `Shot ${two(shot.ordinal)} · ${start}–${end} s`;
@@ -128,14 +128,25 @@ function shotListOpening(shotList: ShotListInput): CheckLine[] {
   const opening: CheckLine = has(first?.action)
     ? { label: 'Opening', text: first.action, jump: { kind: 'shot_list', path: 'shots.0.action' } }
     : { label: 'Opening', text: 'Shot 01 has no action.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.action' } };
-  // every shot that starts before second 3 is on screen in the hook window
+  // every shot proven to start before second 3 is on screen in the hook window; an unknown duration hides the rest
+  const onScreen: ShotListInput['shots'] = [];
   let start = 0;
-  const onScreen = shotList.shots.filter((shot) => { const before = start < hookSeconds; start += Number(shot.durationSeconds) || 0; return before; });
+  let unknown: number | undefined;
+  for (const [i, shot] of shotList.shots.entries()) {
+    if (start >= hookSeconds) break;
+    onScreen.push(shot);
+    const seconds = Number(shot.durationSeconds);
+    if (!(Number.isFinite(seconds) && seconds > 0)) { unknown = i; break; }
+    start += seconds;
+  }
   const at = onScreen.findIndex((shot) => has(shot.subtitle ?? shot.dialogue));
   const spoken = onScreen[at];
-  return [opening, spoken
-    ? { label: 'Line', text: `${two(spoken.ordinal)} · ${spoken.subtitle ?? spoken.dialogue}`, jump: { kind: 'shot_list', path: `shots.${at}.subtitle` } }
-    : { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } }];
+  if (spoken) return [opening, { label: 'Line', text: `${two(spoken.ordinal)} · ${spoken.subtitle ?? spoken.dialogue}`, jump: { kind: 'shot_list', path: `shots.${at}.subtitle` } }];
+  if (unknown !== undefined) {
+    const ordinal = two(shotList.shots[unknown].ordinal);
+    return [opening, { label: 'Line', text: `Shot ${ordinal} has no duration, so timing after shot ${ordinal} is unknown.`, warning: true, jump: { kind: 'shot_list', path: `shots.${unknown}.durationSeconds` } }];
+  }
+  return [opening, { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } }];
 }
 
 /** The hook's conflict, from the script. */

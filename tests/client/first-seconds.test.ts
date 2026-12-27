@@ -76,6 +76,39 @@ describe('first 3 seconds checkpoint', () => {
       expected: { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } },
     },
     {
+      name: 'unknown duration at shot 1: a later subtitle is not claimed', view: 'shot_list',
+      docs: { script, shotList: { shots: [shot(1, Number.NaN), shot(2, 4, 'Later.'), shot(3, 4), shot(4, 4), shot(5, 4), shot(6, 4)] } }, label: 'Line',
+      expected: { label: 'Line', text: 'Shot 01 has no duration, so timing after shot 01 is unknown.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.durationSeconds' } },
+    },
+    {
+      name: 'unknown duration at shot 1: its own subtitle still plays at second 0', view: 'shot_list',
+      docs: { script, shotList: { shots: [shot(1, 0, 'Sign.'), shot(2, 4, 'Later.'), shot(3, 4), shot(4, 4), shot(5, 4), shot(6, 4)] } }, label: 'Line',
+      expected: { label: 'Line', text: '01 · Sign.', jump: { kind: 'shot_list', path: 'shots.0.subtitle' } },
+    },
+    {
+      name: 'unknown duration in the middle: the shot after it is not claimed', view: 'shot_list',
+      docs: { script, shotList: { shots: [shot(1, 1), shot(2, Number.NaN), shot(3, 4, 'Later.'), shot(4, 4), shot(5, 4), shot(6, 4)] } }, label: 'Line',
+      expected: { label: 'Line', text: 'Shot 02 has no duration, so timing after shot 02 is unknown.', warning: true, jump: { kind: 'shot_list', path: 'shots.1.durationSeconds' } },
+    },
+    {
+      name: 'unknown duration in the middle: a subtitle proven before it stays', view: 'shot_list',
+      docs: { script, shotList: { shots: [shot(1, 1, 'Ninety days.'), shot(2, Number.NaN), shot(3, 4, 'Later.'), shot(4, 4), shot(5, 4), shot(6, 4)] } }, label: 'Line',
+      expected: { label: 'Line', text: '01 · Ninety days.', jump: { kind: 'shot_list', path: 'shots.0.subtitle' } },
+    },
+    {
+      name: 'unknown duration after the 3 s mark does not matter', view: 'shot_list',
+      docs: { script, shotList: { shots: [shot(1, 4), shot(2, Number.NaN, 'Too late.'), shot(3, 4), shot(4, 4), shot(5, 4), shot(6, 4)] } }, label: 'Line',
+      expected: { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } },
+    },
+    {
+      name: 'second 3: an infinite duration is no duration', view: 'shot_list', docs: { script, shotList: list(Number.POSITIVE_INFINITY, 4, 4, 4, 4, 4) }, label: 'Second 3',
+      expected: { label: 'Second 3', text: 'Shot 01 has no duration.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.durationSeconds' } },
+    },
+    {
+      name: 'second 3: an unknown duration after the 3 s mark does not matter', view: 'shot_list', docs: { script, shotList: list(2, 2, Number.NaN, 4, 4, 4) }, label: 'Second 3',
+      expected: { label: 'Second 3', text: 'Shot 02 · 2–4 s', jump: { kind: 'shot_list', path: 'shots.1.durationSeconds' } },
+    },
+    {
       name: 'bible promises: the first, and how many more', view: 'script', docs: { bible, script }, label: 'Promise',
       expected: { label: 'Promise', text: 'The father’s debt · +1 more', jump: { kind: 'bible', path: 'promises' } },
     },
