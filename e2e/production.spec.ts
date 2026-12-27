@@ -33,14 +33,77 @@ test('board at the planned stop', async ({ page }) => {
   await expect(page).toHaveScreenshot('board-budget-stop.png', { fullPage: true });
 });
 
+const review = `/projects/${ninetyDaysId}/review`;
+const logline = /^A broke pastry chef signs a 90-day marriage contract/;
+/** Top-to-bottom document order of the review's parts: the title, the player, delivery, and provenance. */
+const reviewOrder = (page: Page) => page.evaluate(() => {
+  const parts = { title: 'h1', player: 'section[aria-label="Player"]', delivery: 'section[aria-label="Episode"]', provenance: 'section[aria-labelledby="provenance-h"]' };
+  const all = [...document.querySelectorAll('main *')];
+  return Object.entries(parts).sort(([, a], [, b]) => all.indexOf(document.querySelector(a)!) - all.indexOf(document.querySelector(b)!)).map(([name]) => name);
+});
+const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
 test('episode review', async ({ page }) => {
-  await open(page, `/projects/${ninetyDaysId}/review`, 'episode');
+  await open(page, review, 'episode');
+  // the episode's own title leads; the project logline is said once, under it
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Signature');
+  await expect(page.getByText(logline)).toHaveCount(1);
+  expect(await reviewOrder(page)).toEqual(['title', 'player', 'delivery', 'provenance']);
+  // wide, provenance stays open beside the player
   await expect(page.getByRole('table')).toContainText('Total');
+  expect(await overflow(page)).toBe(0);
   await expect(page).toHaveScreenshot('review.png');
+});
+
+test('provenance follows a live resize until the user folds or opens it', async ({ page }) => {
+  await open(page, review, 'episode');
+  const table = page.getByRole('table');
+  await expect(table).toBeVisible();
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expect(table).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(table).toBeVisible();
+  // once the user folds it, a resize no longer reopens it
+  await page.locator('summary', { hasText: 'Provenance' }).click();
+  await expect(table).toBeHidden();
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('.review-center')).toBeVisible();
+  await expect(table).toBeHidden();
 });
 
 test.describe('tablet 900 px', () => {
   test.use({ viewport: { width: 900, height: 1100 } });
+  test('episode review puts the player before delivery and provenance', async ({ page }) => {
+    await open(page, review, 'episode');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Signature');
+    expect(await reviewOrder(page)).toEqual(['title', 'player', 'delivery', 'provenance']);
+    // the whole player, its controls included, ends above where delivery and provenance begin
+    const box = async (name: string) => (await page.getByRole('region', { name }).boundingBox())!;
+    const controls = (await page.locator('.player-controls').boundingBox())!;
+    const play = (await page.getByRole('button', { name: 'Play (Space)' }).boundingBox())!;
+    const [delivery, provenance] = [await box('Episode'), await box('Provenance')];
+    for (const meta of [delivery, provenance]) {
+      expect(controls.y + controls.height, 'player controls end above the metadata').toBeLessThanOrEqual(meta.y);
+      expect(play.y + play.height, 'play button ends above the metadata').toBeLessThanOrEqual(meta.y);
+    }
+    await expect(page.getByRole('button', { name: 'Play (Space)' })).toBeInViewport({ ratio: 1 });
+    // provenance waits behind its summary and opens on demand
+    await expect(page.getByRole('table')).toBeHidden();
+    const summary = page.locator('summary', { hasText: 'Provenance' });
+    await summary.click();
+    await expect(page.getByRole('table')).toContainText('Total');
+    // Space on the focused summary folds it again and does not start playback
+    await summary.press(' ');
+    await expect(page.getByRole('table')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Play (Space)' })).toBeVisible();
+    expect(await overflow(page)).toBe(0);
+    await summary.blur();
+    // opening the summary scrolled the page; a full-page capture from there would paint the sticky topbar mid-page
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page).toHaveScreenshot('review-900.png', { fullPage: true });
+  });
+
   test('board with the inspector as an overlay sheet', async ({ page }) => {
     await open(page, `${board}?shot=${shotId(7)}`);
     await expect(page.getByRole('heading', { name: 'Shot 07' })).toBeVisible();
@@ -52,8 +115,8 @@ test.describe('tablet 900 px', () => {
 test.describe('phone 390 px', () => {
   test.use({ viewport: { width: 390, height: 844 } });
   test('episode review fits the phone', async ({ page }) => {
-    await open(page, `/projects/${ninetyDaysId}/review`, 'episode');
-    await expect(page.getByRole('table')).toContainText('Total');
+    await open(page, review, 'episode');
+    await expect(page.getByRole('region', { name: 'Player' }).locator('video')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
     const topbar = (await page.locator('.topbar').boundingBox())!;
@@ -80,5 +143,10 @@ test.describe('phone 390 px', () => {
     expect(scrolled.left).toBeGreaterThan(0);
     expect(scrolled.page).toBeLessThanOrEqual(390);
     await expect(page.getByRole('button', { name: /^Shot 10,/ })).toBeInViewport();
+
+    // provenance is still one tap away and fits the phone
+    await page.locator('summary', { hasText: 'Provenance' }).click();
+    await expect(page.getByRole('table')).toContainText('Total');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 });

@@ -2,13 +2,15 @@ import { useRef, useState } from 'react';
 import type { WorkshopData } from '../../data/workshop';
 import { Button } from '../../ui/Button';
 import { AlertIcon } from '../../ui/icons';
+import { refused, useLifetime } from '../production/useWrites';
 import { messageOf } from './useWorkshop';
 
 /** `failed`: the write did not commit, so nothing changed. `written`: it committed; `data` is null when the reload after it failed. */
 export type Outcome<T> = { status: 'busy' } | { status: 'failed'; error: string } | { status: 'written'; result: T; data: WorkshopData | null };
 
 export type Mutation<T> = {
-  write: () => Promise<T>;
+  /** `signal` aborts when the screen unmounts. */
+  write: (signal: AbortSignal) => Promise<T>;
   /** Runs once the write has committed, before the reload: clear drafts here, never earlier. */
   committed?: (result: T) => void;
   /** What the committed write did, from its own result: "Saved as v3". */
@@ -16,12 +18,13 @@ export type Mutation<T> = {
 };
 
 /**
- * The one owner of screen writes. Each write runs once per key at a time, then the screen reloads. A failed write
+ * The one owner of screen writes. Each write runs once per key at a time, and nothing beside a running batch (`refused`); then the screen reloads. A failed write
  * changes nothing; a failed reload after a committed write is reported as such, and its retry only reloads.
  * `pending` holds the caller's tag per running key, for busy states.
  */
 export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
   const running = useRef(new Set<string>());
+  const lifetime = useLifetime();
   const [pending, setPending] = useState<Record<string, P>>({});
   const [unrefreshed, setUnrefreshed] = useState<{ title: string; detail: string } | null>(null);
   const [reloading, setReloading] = useState(false);
@@ -39,13 +42,13 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
   };
 
   const run = async <T,>(key: string, tag: P, { write, committed, written }: Mutation<T>): Promise<Outcome<T>> => {
-    if (running.current.has(key)) return { status: 'busy' };
+    if (refused(running.current, key)) return { status: 'busy' };
     running.current.add(key);
     setPending((p) => ({ ...p, [key]: tag }));
     try {
       let result: T;
       try {
-        result = await write();
+        result = await write(lifetime.current.signal);
       } catch (error) {
         return { status: 'failed', error: messageOf(error) };
       }
