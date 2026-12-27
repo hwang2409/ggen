@@ -40,7 +40,8 @@ test('spend meter popover', async ({ page }) => {
 test('project shell, keyboard to a stage', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('link', { name: /Ninety Days a Wife/ }).click();
-  await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/story$`));
+  // the row opens the furthest stage: the sample's bible is approved, so cast
+  await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/cast$`));
   await page.getByRole('link', { name: /production/ }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('link', { name: /production/ })).toHaveAttribute('aria-current', 'page');

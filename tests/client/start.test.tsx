@@ -18,15 +18,92 @@ const renderAt = (path: string, api: FakeApi) => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 describe('start screen', () => {
-  it('lists recent projects as links into the story stage', async () => {
-    renderAt('/', installFakeApi());
+  it('lists projects as links into their furthest stage, with progress and outstanding work', async () => {
+    renderAt('/', installFakeApi({ production: 'board' }));
     const list = await screen.findByRole('list');
     const rows = within(list).getAllByRole('link');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveAccessibleName(/Ninety Days a Wife/);
-    expect(rows[0]).toHaveAttribute('href', `/projects/${ninetyDaysId}/story`);
-    expect(within(rows[0]).getByText('45 s target')).toBeInTheDocument();
-    expect(screen.getByText(/hard stop \$25/)).toBeInTheDocument();
+    expect(rows[0]).toHaveAttribute('href', `/projects/${ninetyDaysId}/board`);
+    expect(rows[0]).toHaveTextContent(/3 production · 5\/10 clips/);
+    expect(within(rows[0]).getByText('3 to review')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('1 stale')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('45 s')).toBeInTheDocument();
+    // the top-right meter owns spend; the list no longer repeats it
+    expect(within(screen.getByRole('region', { name: 'Projects' })).queryByText(/hard stop/)).not.toBeInTheDocument();
+  });
+
+  it('still lists and opens projects when the progress read fails', async () => {
+    const api = installFakeApi();
+    api.failNext(/\/api\/projects\/summaries$/);
+    renderAt('/', api);
+    const row = within(await screen.findByRole('list')).getByRole('link');
+    expect(row).toHaveAttribute('href', `/projects/${ninetyDaysId}/story`);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('renames a project inline and keeps focus on the row', async () => {
+    const api = renderAt('/', installFakeApi());
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename Ninety Days a Wife' }));
+    const title = screen.getByLabelText('Project title');
+    expect(title).toHaveFocus();
+    fireEvent.change(title, { target: { value: '  Contract Bride  ' } });
+    fireEvent.submit(title);
+    expect(await screen.findByRole('link', { name: /Contract Bride/ })).toBeInTheDocument();
+    expect(api.requests).toContain(`PATCH /api/projects/${ninetyDaysId}`);
+    expect(api.projects[0].title).toBe('Contract Bride');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rename Contract Bride' })).toHaveFocus());
+  });
+
+  it('cancels a rename with Escape and refuses an empty title without a request', async () => {
+    const api = renderAt('/', installFakeApi());
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename Ninety Days a Wife' }));
+    const title = screen.getByLabelText('Project title');
+    fireEvent.change(title, { target: { value: '   ' } });
+    fireEvent.submit(title);
+    expect(title).toHaveAccessibleDescription('Give the project a title.');
+    fireEvent.keyDown(title, { key: 'Escape' });
+    expect(screen.getByRole('link', { name: /Ninety Days a Wife/ })).toBeInTheDocument();
+    expect(api.writes()).toEqual([]);
+  });
+
+  it('archives only after a confirmation, can undo, and restores from the archived list', async () => {
+    const api = renderAt('/', installFakeApi());
+    fireEvent.click(await screen.findByRole('button', { name: 'Archive Ninety Days a Wife' }));
+    const confirm = screen.getByRole('group', { name: 'Archive Ninety Days a Wife?' });
+    expect(api.writes()).toEqual([]);
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('group', { name: /Archive Ninety/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Ninety Days a Wife' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Archive Ninety Days a Wife?' })).getByRole('button', { name: 'Archive' }));
+    expect(await screen.findByRole('heading', { name: 'No active projects' })).toBeInTheDocument();
+    expect(api.projects[0].status).toBe('archived');
+    expect(screen.getByRole('button', { name: /Archived 1/ })).toBeInTheDocument();
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    expect(undo).toHaveFocus();
+    fireEvent.click(undo);
+    expect(await screen.findByRole('link', { name: /Ninety Days a Wife/ })).toBeInTheDocument();
+    expect(api.projects[0].status).toBe('active');
+
+    api.projects[0] = { ...api.projects[0], status: 'archived' };
+    fireEvent.click(screen.getByRole('button', { name: /Archived/ }));
+    // the store changed under the page; the filter still reads the loaded list
+    expect(await screen.findByRole('heading', { name: 'No archived projects' })).toBeInTheDocument();
+  });
+
+  it('shows archived projects behind the filter and restores one', async () => {
+    const api = installFakeApi();
+    api.projects[0] = { ...api.projects[0], status: 'archived' };
+    renderAt('/', api);
+    expect(await screen.findByRole('heading', { name: 'No active projects' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
+    expect(screen.getByRole('button', { name: /Archived 1/ })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(screen.getByRole('list')).getByRole('button', { name: 'Restore Ninety Days a Wife' }));
+    expect(await screen.findByRole('heading', { name: 'No archived projects' })).toBeInTheDocument();
+    expect(api.projects[0].status).toBe('active');
+    fireEvent.click(screen.getByRole('button', { name: 'Show active' }));
+    expect(screen.getByRole('link', { name: /Ninety Days a Wife/ })).toBeInTheDocument();
   });
 
   it('shows one empty-state action that fills the logline', async () => {

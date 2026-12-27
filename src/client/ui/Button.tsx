@@ -1,6 +1,6 @@
-import type { ButtonHTMLAttributes } from 'react';
+import type { ComponentProps } from 'react';
 
-type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
+type Props = ComponentProps<'button'> & {
   variant?: 'primary' | 'secondary' | 'text';
   size?: 'md' | 'sm';
   /** Price or mode shown inside the label, e.g. "$0 · mock". Estimates live in the action, never beside it. */

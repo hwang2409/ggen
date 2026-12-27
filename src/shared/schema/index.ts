@@ -9,6 +9,20 @@ export const Id = z.string().refine((value) => z.string().uuid().safeParse(value
 export const ProviderMode = z.enum(['mock', 'fal']);
 export type ProviderMode = z.infer<typeof ProviderMode>;
 
+/** One project's progress for the start list: GET /api/projects/summaries answers one per project, archived included. */
+export const ProjectSummary = z.object({
+  projectId: Id,
+  stage: z.enum(['story', 'cast', 'board', 'review']),
+  stageLabel: text(80),
+  needsReview: z.number().int().min(0),
+  stale: z.number().int().min(0),
+  shots: z.number().int().min(0),
+  keyframesApproved: z.number().int().min(0),
+  clipsApproved: z.number().int().min(0),
+  episodeReady: z.boolean(),
+}).strict();
+export type ProjectSummary = z.infer<typeof ProjectSummary>;
+
 export const Project = z.object({
   id: Id,
   title: text(200),
@@ -190,6 +204,7 @@ export const ListProjectsResponse = z.array(Project);
 export const GetProjectResponse = Project;
 export const UpdateProjectRequest = UpdateProject;
 export const UpdateProjectResponse = Project;
+export const ListProjectSummariesResponse = z.array(ProjectSummary);
 export const ListDocumentsResponse = z.array(Document);
 export const CreateDocumentRequest = CreateDocument;
 export const CreateDocumentResponse = Document;
