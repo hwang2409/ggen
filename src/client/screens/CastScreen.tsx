@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import type { SpendSummary } from '../data/fixtures';
+import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, Character, Project } from '../../shared';
-import { approvedOf, latest, standInLabel, type WorkshopApi } from '../data/workshop';
+import { assetUrl } from '../data/api';
+import { approvedOf, latest, type EstimateResponse, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -10,19 +10,63 @@ import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { StatusMarker } from '../ui/StatusMarker';
 import { Chip } from '../ui/Tag';
 import { useMutations } from './workshop/useMutations';
-import { chargeNote, estimateLabel, paidLocked, useElapsed, useWorkshopData } from './workshop/useWorkshop';
+import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
 
-type Props = { project: Project; spend: SpendSummary; api: WorkshopApi };
+type Props = { project: Project; api: WorkshopApi };
 
 /** Cast & look: the look strip from the approved bible, then one contact-sheet card per character reference. */
-export function CastScreen({ project, spend, api }: Props) {
+export function CastScreen({ project, api }: Props) {
   const { load, retry, refresh } = useWorkshopData(api, project);
   // per character: start time while generating, -1 while approving
   const { run, pending, refreshAlert } = useMutations<number>(refresh);
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
+  const [jobStates, setJobStates] = useState<Record<string, JobState>>({});
+
+  /** Queues one reference job (or follows `job`, already running after a reload) and waits for the server to store it. */
+  const generate = async (character: Character, version: number, price: EstimateResponse, job?: RunningJob) => {
+    const state = (s: JobState) => setJobStates((all) => ({ ...all, [character.id]: s }));
+    let queued = Boolean(job);
+    setFailures((f) => without(f, character.id));
+    state(job?.state ?? 'queued');
+    const out = await run(character.id, job?.startedAt ?? Date.now(), {
+      write: async () => {
+        const jobId = job?.id ?? await api.generate(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: character.id } });
+        queued = true;
+        await api.waitForJob(jobId, state);
+      },
+      committed: () => setSelected((s) => without(s, character.id)),
+      written: () => `${character.name} reference v${version} was generated`,
+    });
+    if (out.status === 'failed') {
+      setFailures((f) => ({ ...f, [character.id]: { title: `Reference v${version} was not generated.`, detail: `${out.error}. ${chargeNote(queued ? price.maxReservationUsdMicros : 0)}` } }));
+    }
+  };
+  const approve = async (character: Character, asset: Asset) => {
+    setFailures((f) => without(f, character.id));
+    const out = await run(character.id, -1, {
+      write: () => api.approveReference(character.id, asset.id),
+      written: () => `${character.name} reference v${asset.version} was approved`,
+    });
+    if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
+  };
+
+  // reference jobs still running from before a reload: show them and follow each to the end, without queuing another
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || load.status !== 'ready') return;
+    resumed.current = true;
+    const { data } = load;
+    for (const job of data.jobs) {
+      const target = job.request.target;
+      const character = target.scope === 'character' ? data.characters.find((c) => c.id === target.characterId) : undefined;
+      if (job.request.kind !== 'character_ref' || !character) continue;
+      const version = data.references.filter((a) => a.characterId === character.id).length + 1;
+      void generate(character, version, data.estimates.references[character.id], job);
+    }
+  });
 
   if (load.status === 'loading') {
     return <main className="flex-1 px-8 py-8"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the cast…</p></main>;
@@ -58,8 +102,6 @@ export function CastScreen({ project, spend, api }: Props) {
     );
   }
 
-  const estimate = data.estimates.reference;
-  const locked = paidLocked(project, spend) && estimate > 0;
   const cards = data.characters.map((character) => {
     const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);
     const info = bible.characters.find((c) => c.slug === character.slug);
@@ -71,23 +113,6 @@ export function CastScreen({ project, spend, api }: Props) {
   const primaryId = cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
 
-  const generate = async (character: Character, version: number) => {
-    setFailures((f) => without(f, character.id));
-    const out = await run(character.id, Date.now(), {
-      write: () => api.generateReference(project, character.id),
-      committed: () => setSelected((s) => without(s, character.id)),
-      written: () => `${character.name} reference v${version} was generated`,
-    });
-    if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `Reference v${version} was not generated.`, detail: `${out.error}. ${chargeNote(estimate)}` } }));
-  };
-  const approve = async (character: Character, asset: Asset) => {
-    setFailures((f) => without(f, character.id));
-    const out = await run(character.id, -1, {
-      write: () => api.approveReference(character.id, asset.id),
-      written: () => `${character.name} reference v${asset.version} was approved`,
-    });
-    if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
-  };
 
   return (
     <div className="flex-1 flex flex-col">
@@ -126,14 +151,12 @@ export function CastScreen({ project, spend, api }: Props) {
         <div className="cast-grid">
           {cards.map(({ character, info, versions, shown, awaiting }) => (
             <CastCard key={character.id} character={character} info={info} versions={versions} shown={shown} awaiting={awaiting}
-              primary={primaryId === character.id} startedAt={pending[character.id]} failure={failures[character.id]}
-              estimate={estimate} locked={locked} url={api.referenceUrl}
+              primary={primaryId === character.id} startedAt={pending[character.id]} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
+              estimate={data.estimates.references[character.id]}
               onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
-              onGenerate={() => void generate(character, versions.length + 1)} onApprove={(asset) => void approve(character, asset)} />
+              onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void approve(character, asset)} />
           ))}
         </div>
-
-        {locked && <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />Planned spend reached. Paid references are off; approving existing versions still works.</p>}
 
         <div className="banner">
           <AlertIcon className="i size-[18px] text-fg-3" />
@@ -158,23 +181,23 @@ type CardProps = {
   primary: boolean;
   /** Set while a call runs: start time for a generation, -1 for an approval. */
   startedAt?: number;
+  jobState: JobState;
   failure?: { title: string; detail: string };
-  estimate: number;
-  locked: boolean;
-  url: (asset: Asset) => string;
+  estimate: EstimateResponse;
   onSelect: (asset: Asset) => void;
   onGenerate: () => void;
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, versions, shown, awaiting, primary, startedAt, failure, estimate, locked, url, onSelect, onGenerate, onApprove }: CardProps) {
+function CastCard({ character, info, versions, shown, awaiting, primary, startedAt, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
   const elapsed = useElapsed(generating ? startedAt : undefined);
   const nextVersion = versions.length + 1;
   const approved = versions.find((v) => v.id === character.approvedAssetId);
+  const lock = blockedBy(estimate);
   const generateButton = (variant: 'secondary' | 'text') => (
-    <Button variant={variant} disabled={locked || startedAt !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{locked && <LockIcon />}Generate v{nextVersion}</Button>
+    <Button variant={variant} disabled={Boolean(lock) || startedAt !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
   );
   const corner = generating ? `v${nextVersion} · generating` : shown ? `v${shown.version}${shown.provider === 'mock' ? ' · mock' : ''}` : undefined;
 
@@ -183,7 +206,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
       <div className="flex gap-5 p-5">
         <div className={generating ? 'relative scan veil rounded-sm' : 'relative'}>
           {corner && <span className="corner">{corner}</span>}
-          {shown ? <Frame width={200} label={`${character.name} reference v${shown.version}`}><img src={url(shown)} alt="" /></Frame> : <Frame width={200} />}
+          {shown ? <Frame width={200} label={`${character.name} reference v${shown.version}`}><img src={assetUrl(shown.id)} alt="" /></Frame> : <Frame width={200} />}
         </div>
         <div className="flex-1 min-w-0 flex flex-col gap-3">
           <div className="flex flex-col gap-1">
@@ -193,7 +216,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
           {generating ? (
             <div className="flex flex-col gap-1" role="status">
               <StatusMarker tone="generating">{`generating v${nextVersion}`}</StatusMarker>
-              <span className="text-12 text-fg-3 num">{standInLabel} · {elapsed} elapsed · {estimateLabel(estimate)}</span>
+              <span className="text-12 text-fg-3 num">{[jobState, `${elapsed} elapsed`, estimateLabel(estimate)].filter(Boolean).join(' · ')}</span>
             </div>
           ) : approved && !awaiting ? <StatusMarker tone="approved">{`approved v${approved.version}`}</StatusMarker>
             : shown ? <StatusMarker tone="draft">{`v${shown.version} ready for review`}</StatusMarker>
@@ -210,7 +233,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
                 {versions.map((v) => (
                   <button key={v.id} type="button" className="thumb" aria-pressed={v.id === shown?.id} data-approved={v.id === character.approvedAssetId}
                     aria-label={`v${v.version}${v.id === character.approvedAssetId ? ', approved' : ''}`} onClick={() => onSelect(v)}>
-                    <Frame width={30}><img src={url(v)} alt="" /></Frame>v{v.version}
+                    <Frame width={30}><img src={assetUrl(v.id)} alt="" /></Frame>v{v.version}
                   </button>
                 ))}
               </div>
@@ -218,6 +241,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
           )}
         </div>
       </div>
+      {lock && !generating && <p className="mx-5 mb-4 text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue a new version: {lock}.</p>}
       {failure && (
         <div className="mx-5 mb-4 flex gap-2 items-start text-12 text-red-text" role="alert">
           <CrossIcon className="i size-3 mt-0.5" /><span><span className="font-medium">{failure.title}</span> {failure.detail}</span>

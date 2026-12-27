@@ -1,62 +1,117 @@
-// Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam the screens use: reads, document
-// writes, approvals, and the stale marking and character rows that come with them go to /api (api.ts); only
-// generation and its estimate go through the stand-in (standIn.ts) until their backend route exists.
+// Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam the screens use; every call goes
+// to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
 import type { Asset, Character, Document, DocumentKind, DocumentStatus, Project } from '../../shared';
-import { approveCharacterAsset, listAssets, listCharacters, listDocuments, createDocument, setDocumentStatus } from './api';
-import { createStandIn, type StandIn } from './standIn';
+import {
+  approveCharacterAsset, createDocument, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs,
+  setDocumentStatus, type EstimateResponse, type GenerateRequest, type Job,
+} from './api';
 
-export { approvedOf, downstreamOf, latest, standInLabel, upstreamOf } from './standIn';
+export type { EstimateResponse, GenerateRequest };
 
-/** `estimates` are per-call upper bounds in USD micros, fetched before anything can be queued. */
-export type WorkshopData = { documents: Document[]; characters: Character[]; references: Asset[]; estimates: { document: number; reference: number } };
+export const upstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: null, script: 'bible', shot_list: 'script' };
+export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 'script', script: 'shot_list', shot_list: null };
+
+const newest = (documents: Document[]) => documents.reduce<Document | undefined>((top, d) => (!top || d.version > top.version ? d : top), undefined);
+/** Latest version of one kind: the one the screens edit and approve. */
+export const latest = (documents: Document[], kind: DocumentKind) => newest(documents.filter((d) => d.kind === kind));
+/** Newest approved version of one kind: what downstream work is built from, even when a newer draft exists. */
+export const approvedOf = <K extends DocumentKind>(documents: Document[], kind: K) =>
+  newest(documents.filter((d) => d.kind === kind && d.status === 'approved')) as Extract<Document, { kind: K }> | undefined;
+
+/** What the screens show for a job that has not ended: the server's own status, no invented percent. */
+export type JobState = 'queued' | 'generating';
+/** A generation job still running on the server, picked up again after a reload. */
+export type RunningJob = { id: string; state: JobState; request: GenerateRequest; startedAt: number };
+
+/** `estimates` are the server's prices, fetched before anything can be queued: one per document kind and per character. */
+export type WorkshopData = {
+  documents: Document[];
+  characters: Character[];
+  references: Asset[];
+  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse> };
+  jobs: RunningJob[];
+};
 
 export type ContentOf<K extends DocumentKind> = Extract<Document, { kind: K }>['content'];
 export type NewDocument = { [K in DocumentKind]: { kind: K; content: ContentOf<K>; sourceDocumentId: string | null } }[DocumentKind];
 
-/** Every mutation is one server write (or one stand-in job); the screen then reloads to show what the server marked stale. */
+/** Every mutation is one server write; the screen then reloads to show what the server wrote and marked stale. */
 export type WorkshopApi = {
   load(project: Project): Promise<WorkshopData>;
-  /** Writes a new version of `kind` from the approved upstream documents. */
-  generateDocument(project: Project, kind: DocumentKind): Promise<void>;
+  /** Queues one generation job and returns its id. The server writes the new version when the job completes. */
+  generate(projectId: string, request: GenerateRequest): Promise<string>;
+  /** Polls a job until it ends: resolves on complete, throws the server's error on failed or cancelled. Writes nothing. */
+  waitForJob(jobId: string, onState?: (state: JobState) => void): Promise<void>;
   /** Saves edits as a new draft version and returns it; versions never overwrite. */
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
   setDocumentStatus(documentId: string, status: DocumentStatus): Promise<void>;
-  /** Adds a new reference version for one character. */
-  generateReference(project: Project, characterId: string): Promise<void>;
   /** Points the character at one reference version; older versions stay. */
   approveReference(characterId: string, assetId: string): Promise<void>;
-  referenceUrl(asset: Asset): string;
 };
 
-export function createWorkshopApi(standIn: StandIn = createStandIn()): WorkshopApi {
-  const finished = async (job: Promise<{ status: string; error?: string }>) => {
-    const done = await job;
-    if (done.status === 'failed') throw new Error(done.error ?? 'The job failed');
-  };
+const ended = new Set<Job['status']>(['complete', 'failed', 'cancelled']);
+const stateOf = (job: Job): JobState => (job.status === 'queued' ? 'queued' : 'generating');
+const errorOf = (job: Job) => {
+  const error = job.error as { message?: unknown } | string | null;
+  const message = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : undefined;
+  return message ?? (job.status === 'cancelled' ? 'The job was cancelled' : 'The job failed');
+};
+const generationKinds = new Set(['bible', 'script', 'shot_list', 'character_ref']);
+const asRunning = (job: Job): RunningJob | null => {
+  const request = job.input as GenerateRequest | null;
+  if (ended.has(job.status) || !job.type.startsWith('generate:') || !generationKinds.has(request?.kind ?? '')) return null;
+  return { id: job.id, state: stateOf(job), request: request!, startedAt: Date.parse(job.createdAt) };
+};
+
+const sleep = () => new Promise((resolve) => setTimeout(resolve, 1000));
+
+export function createWorkshopApi(): WorkshopApi {
   return {
     async load(project) {
-      const [documents, characters, references, document, reference] = await Promise.all([
-        listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'),
-        standIn.estimate(project, { kind: 'bible', target: { scope: 'project' } }),
-        standIn.estimate(project, { kind: 'character_ref', target: { scope: 'character', characterId: '' } }),
+      const [documents, characters, references, jobs] = await Promise.all([
+        listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'), listJobs(project.id),
       ]);
-      return { documents, characters: standIn.characters(characters), references: standIn.references(project.id, references), estimates: { document, reference } };
+      const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
+      const [documentPrices, referencePrices] = await Promise.all([
+        Promise.all(kinds.map((kind) => estimateGeneration(project.id, { kind, target: { scope: 'project' } }))),
+        Promise.all(characters.map((c) => estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
+      ]);
+      return {
+        documents, characters, references,
+        estimates: {
+          documents: Object.fromEntries(kinds.map((k, i) => [k, documentPrices[i]])) as Record<DocumentKind, EstimateResponse>,
+          references: Object.fromEntries(characters.map((c, i) => [c.id, referencePrices[i]])),
+        },
+        jobs: jobs.map(asRunning).filter((j): j is RunningJob => j !== null),
+      };
     },
-    generateDocument: (project, kind) => finished(standIn.generate(project, { kind, target: { scope: 'project' } })),
+    generate: async (projectId, request) => (await generate(projectId, request)).jobId,
+    async waitForJob(jobId, onState) {
+      for (;;) {
+        let job: Job;
+        try {
+          job = await getJob(jobId);
+        } catch (error) {
+          // the job keeps running on the server; a dropped poll is not a failed job, so keep asking
+          if (error instanceof Error && error.message === 'The local server did not answer') {
+            await sleep();
+            continue;
+          }
+          throw error;
+        }
+        if (job.status === 'complete') return;
+        if (ended.has(job.status)) throw new Error(errorOf(job));
+        onState?.(stateOf(job));
+        await sleep();
+      }
+    },
     saveDocument: (projectId, input) => createDocument(projectId, input),
     async setDocumentStatus(documentId, status) {
       await setDocumentStatus(documentId, status);
     },
-    async generateReference(project, characterId) {
-      const existing = await listAssets(project.id, 'character_ref');
-      await finished(standIn.generate(project, { kind: 'character_ref', target: { scope: 'character', characterId } }, existing));
-    },
     async approveReference(characterId, assetId) {
-      // shortcut: references the stand-in wrote are not stored, so only it can approve them; drop with the generate route
-      if (standIn.owns(assetId)) return standIn.approve(characterId, assetId);
       await approveCharacterAsset(characterId, assetId);
     },
-    referenceUrl: (asset) => standIn.referenceUrl(asset),
   };
 }

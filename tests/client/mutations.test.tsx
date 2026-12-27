@@ -16,7 +16,6 @@ const renderAt = async (stage: 'story' | 'cast') => {
   render(<StrictMode><App /></StrictMode>);
   await (stage === 'story' ? screen.findByRole('article', {}, slow) : screen.findByRole('heading', { name: 'Cast references' }, slow));
 };
-const writes = (api: FakeApi, from: number) => api.requests.slice(from).filter((r) => !r.startsWith('GET'));
 const versionsOf = (api: FakeApi, kind: string) => api.documents.filter((d) => d.kind === kind).map((d) => `v${d.version} ${d.status}`);
 const toolbar = (text: string) => screen.findByText(text, { selector: 'h1 + span' }, slow);
 const card = (name: string) => screen.getByRole('article', { name });
@@ -47,7 +46,7 @@ const rows: Row[] = [
     stage: 'story', act: async () => { await editPremise(); saveV4(); }, alert: null,
     check: async (api, before) => {
       expect(await toolbar('v4 · draft')).toBeInTheDocument();
-      expect(writes(api, before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
     },
   },
   {
@@ -67,7 +66,7 @@ const rows: Row[] = [
       expect(await toolbar('v4 · draft')).toBeInTheDocument();
       expect(screen.getByRole('textbox', { name: 'Premise' })).toHaveValue(premise);
       expect(versionsOf(api, 'bible')).toEqual(['v1 draft', 'v2 draft', 'v3 approved', 'v4 draft']);
-      expect(writes(api, before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
     },
   },
   {
@@ -75,7 +74,7 @@ const rows: Row[] = [
     stage: 'story', act: async () => { await editPremise(); saveV4(); saveV4(); }, alert: null,
     check: async (api, before) => {
       expect(await toolbar('v4 · draft')).toBeInTheDocument();
-      expect(writes(api, before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
     },
   },
   {
@@ -89,7 +88,21 @@ const rows: Row[] = [
     check: async (api, before) => {
       expect(await toolbar('v4 · draft')).toBeInTheDocument();
       expect(versionsOf(api, 'bible')).toEqual(['v1 draft', 'v2 draft', 'v3 approved', 'v4 draft']);
-      expect(writes(api, before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/generate`]);
+    },
+  },
+  {
+    name: 'generate document: a second click while the job runs queues nothing',
+    stage: 'story',
+    act: () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+      fireEvent.click(screen.getByRole('button', { name: /^Regenerate/ }));
+      fireEvent.click(screen.getByRole('button', { name: /^Regenerate/ }));
+    },
+    alert: null,
+    check: async (api, before) => {
+      expect(await toolbar('v4 · draft')).toBeInTheDocument();
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/generate`]);
     },
   },
   {
@@ -104,7 +117,7 @@ const rows: Row[] = [
       expect(await toolbar('v3 · approved')).toBeInTheDocument();
       expect(versionsOf(api, 'script')).toEqual(['v1 draft', 'v2 draft', 'v3 approved']);
       const v3 = api.documents.find((d) => d.kind === 'script' && d.version === 3)!;
-      expect(writes(api, before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`, `PATCH /api/documents/${v3.id}/status`]);
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`, `PATCH /api/documents/${v3.id}/status`]);
     },
   },
   {
@@ -112,9 +125,10 @@ const rows: Row[] = [
     stage: 'cast', fail: [refreshFails],
     act: () => { fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ })); },
     alert: /Celeste Vance reference v1 was generated, but the screen could not refresh\./,
-    check: async () => {
+    check: async (api, before) => {
       await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
       expect(within(card('Celeste Vance')).getAllByRole('button', { name: /^v\d/ }).map((b) => b.textContent)).toEqual(['v1']);
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/generate`]);
     },
   },
   {
@@ -125,7 +139,7 @@ const rows: Row[] = [
     check: async (api, before) => {
       await waitFor(() => expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument(), slow);
       const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
-      expect(writes(api, before)).toEqual([`PATCH /api/characters/${julian.id}/approved-asset`]);
+      expect(api.writes(before)).toEqual([`PATCH /api/characters/${julian.id}/approved-asset`]);
     },
   },
 ];
@@ -148,7 +162,7 @@ describe('screen writes', () => {
         await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument(), slow);
       }
     } else {
-      await waitFor(() => expect(writes(api, before).length).toBeGreaterThan(0), slow);
+      await waitFor(() => expect(api.writes(before).length).toBeGreaterThan(0), slow);
     }
     await check(api, before);
     if (!alert) expect(screen.queryByRole('alert')).not.toBeInTheDocument();

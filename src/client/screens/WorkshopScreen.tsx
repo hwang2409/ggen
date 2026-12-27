@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import type { SpendSummary } from '../data/fixtures';
+import { useEffect, useRef, useState } from 'react';
 import type { BibleInput, Document, DocumentKind, Project } from '../../shared';
-import { approvedOf, downstreamOf, latest, standInLabel, upstreamOf, type ContentOf, type WorkshopApi, type WorkshopData } from '../data/workshop';
+import {
+  approvedOf, downstreamOf, latest, upstreamOf, type ContentOf, type EstimateResponse, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
+} from '../data/workshop';
 import { Link, stagePath, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -10,7 +11,7 @@ import { SideSheet } from '../ui/SideSheet';
 import { StatusMarker } from '../ui/StatusMarker';
 import { Chip, initials, Tag } from '../ui/Tag';
 import { BibleDoc, fieldId, ScriptDoc, sectionId, ShotListDoc } from './workshop/editors';
-import { chargeNote, estimateLabel, paidLocked, useElapsed, useWorkshopData } from './workshop/useWorkshop';
+import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
 import { useMutations, type Mutation } from './workshop/useMutations';
 import { clean, validate, type Issues } from './workshop/validate';
 
@@ -23,10 +24,10 @@ const names: Record<DocumentKind, { rail: string; title: string; noun: string }>
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-type Props = { project: Project; spend: SpendSummary; api: WorkshopApi };
+type Props = { project: Project; api: WorkshopApi };
 
 /** Story workshop: stage rail (bible, episode, shots), the selected paper document, continuity rail. */
-export function WorkshopScreen({ project, spend, api }: Props) {
+export function WorkshopScreen({ project, api }: Props) {
   const { load, retry, refresh } = useWorkshopData(api, project);
   if (load.status === 'loading') {
     return <main className="flex-1 px-16 py-14"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the story…</p></main>;
@@ -45,13 +46,13 @@ export function WorkshopScreen({ project, spend, api }: Props) {
       </main>
     );
   }
-  return <Workshop project={project} spend={spend} api={api} data={load.data} refresh={refresh} />;
+  return <Workshop project={project} api={api} data={load.data} refresh={refresh} />;
 }
 
 type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number };
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
-function Workshop({ project, spend, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
+function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
   // open on the first document still waiting for approval
   const [kind, setKind] = useState<DocumentKind>(() => kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list');
   const [viewing, setViewing] = useState<Partial<Record<DocumentKind, number>>>({});
@@ -62,6 +63,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
+  const [jobState, setJobState] = useState<JobState>('queued');
   const mutation = useMutations<Busy>(refresh);
   const busy = mutation.pending.document ?? null;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
@@ -84,8 +86,9 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
   const allIssues: Issues = doc && content ? validate(kind, content) : {};
   const shown = attempted ? allIssues : Object.fromEntries(Object.entries(allIssues).filter(([path]) => touched.has(path)));
   const issueCount = Object.keys(allIssues).length;
-  const estimate = data.estimates.document;
-  const locked = paidLocked(project, spend) && estimate > 0;
+  const estimate = data.estimates.documents[kind];
+  // the server's refusal, shown when the upstream hint below does not already explain it
+  const lock = upstreamReady ? blockedBy(estimate) : null;
   const bible = approvedOf(data.documents, 'bible') ?? (latest(data.documents, 'bible') as Extract<Document, { kind: 'bible' }> | undefined);
   const unsaved = data.documents.filter((d) => drafts[d.id] && !same(drafts[d.id], d.content)).map((d) => `${names[d.kind].noun} v${d.version}`);
   useLeaveGuard(unsaved.length ? `Leave without saving your edits to the ${unsaved.join(' and ')}? They are not stored anywhere yet.` : null);
@@ -113,24 +116,43 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
     return false;
   };
   /** Every document write goes through `mutation`, one at a time; a failed write keeps the draft and says nothing changed. */
-  const write = <T,>(tag: Omit<Busy, 'startedAt'>, writing: Mutation<T>) => {
+  const write = <T,>(tag: Omit<Busy, 'startedAt'>, writing: Mutation<T>, startedAt = Date.now()) => {
     setFailure(null);
     setConfirmRegen(false);
-    return mutation.run('document', { ...tag, startedAt: Date.now() }, writing);
+    return mutation.run('document', { ...tag, startedAt }, writing);
   };
 
-  const generate = async (k: DocumentKind) => {
+  /** Queues one job (or follows `job`, already running after a reload) and waits for the server to write the version. */
+  const generate = async (k: DocumentKind, price: EstimateResponse = data.estimates.documents[k], job?: RunningJob) => {
     const current = latest(data.documents, k);
+    let queued = Boolean(job);
+    setJobState(job?.state ?? 'queued');
     const out = await write({ action: 'generate', kind: k }, {
-      write: () => api.generateDocument(project, k),
+      write: async () => {
+        const jobId = job?.id ?? await api.generate(project.id, { kind: k, target: { scope: 'project' } });
+        queued = true;
+        await api.waitForJob(jobId, setJobState);
+      },
       committed: () => resetEdits(k, current?.id),
       written: () => `${names[k].title} v${(current?.version ?? 0) + 1} was written`,
-    });
+    }, job?.startedAt);
     if (out.status === 'failed') {
-      setFailure({ kind: k, title: `The ${names[k].noun} was not written.`, detail: `${out.error}. ${chargeNote(estimate)}`,
-        retry: () => void generate(k), retryLabel: 'Try again', estimate: estimateLabel(estimate) });
+      setFailure({ kind: k, title: `The ${names[k].noun} was not written.`, detail: `${out.error}. ${chargeNote(queued ? price.maxReservationUsdMicros : 0)}`,
+        retry: () => void generate(k), retryLabel: 'Try again', estimate: estimateLabel(price) });
     }
   };
+
+  // a document job still running from before a reload: show it and follow it to the end, without queuing another
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current) return;
+    resumed.current = true;
+    const job = data.jobs.find((j) => j.request.kind !== 'character_ref');
+    if (!job) return;
+    const k = job.request.kind as DocumentKind;
+    setKind(k);
+    void generate(k, data.estimates.documents[k], job);
+  });
 
   const saveAs = (k: DocumentKind, from: Document, edited: ContentOf<DocumentKind>, action: Busy['action']) => write({ action, kind: k }, {
     write: () => api.saveDocument(project.id, { kind: k, content: clean(k, edited), sourceDocumentId: from.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]),
@@ -164,9 +186,11 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
         detail: `${out.error}.`, retry: () => void approveVersion(target, savedNow), retryLabel: savedNow ? `Approve v${target.version}` : 'Try again' });
     }
     const next = downstreamOf[k];
-    if (out.status === 'written' && out.data && next && !latest(out.data.documents, next) && !locked) {
+    const price = next && out.status === 'written' && out.data?.estimates.documents[next];
+    // only a $0 mock write follows the approval on its own; a paid one waits for its own priced click
+    if (out.status === 'written' && out.data && next && price && !latest(out.data.documents, next) && price.provider === 'mock' && !blockedBy(price)) {
       select(next);
-      await generate(next);
+      await generate(next, price);
     }
   };
 
@@ -175,7 +199,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
     void generate(kind);
   };
 
-  const lockReason = <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />Planned spend reached. Paid writing is off; switch this project to mock to keep going.</p>;
+  const lockReason = <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue this: {lock}.</p>;
   const busyHere = busy?.kind === kind ? busy : null;
   const failureHere = failure?.kind === kind ? failure : null;
   const next = downstreamOf[kind];
@@ -188,9 +212,10 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
       if (next) return <Button variant="primary" onClick={() => select(next)}>Open {names[next].noun}<ArrowRightIcon /></Button>;
       return <Link href={stagePath(project.id, 'cast')} className="btn primary no-underline">Cast references<ArrowRightIcon /></Link>;
     }
-    const writes = nextMissing && !locked;
+    const nextPrice = next ? data.estimates.documents[next] : undefined;
+    const writes = nextMissing && nextPrice?.provider === 'mock';
     const label = doc.status === 'stale' && !dirty ? `Keep v${doc.version} and approve` : writes ? `Approve & write ${names[next!].noun}` : `Approve ${names[kind].noun}`;
-    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy)} onClick={() => void approve()} estimate={writes ? estimateLabel(estimate) : undefined}>{label}</Button>;
+    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy)} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
   };
 
   const status = (d: Document | undefined) => {
@@ -249,16 +274,16 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
           {doc && viewingOld && <Button variant="text" onClick={() => setViewing((v) => ({ ...v, [kind]: undefined }))}>Back to v{latestDoc!.version}</Button>}
           {doc && !viewingOld && (
             <>
-              <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || !upstreamReady || locked} estimate={estimateLabel(estimate)}
-                title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{locked && <LockIcon />}Regenerate</Button>
+              <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+                title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>
               <Button onClick={() => void save()} disabled={!dirty || Boolean(busy)} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
             </>
           )}
           {primary()}
         </div>
 
-        {doc && !viewingOld && locked && <div className="w-[720px] max-w-full -mt-3">{lockReason}</div>}
-        {doc && !viewingOld && !locked && !upstreamReady && doc.status !== 'stale' && <p className="w-[720px] max-w-full -mt-3 text-12 text-fg-3">Regenerate needs an approved {names[upKind!].noun}; {upstream ? `v${upstream.version} is ${upstream.status}` : 'there is none yet'}.</p>}
+        {doc && !viewingOld && lock && <div className="w-[720px] max-w-full -mt-3">{lockReason}</div>}
+        {doc && !viewingOld && !upstreamReady && doc.status !== 'stale' && <p className="w-[720px] max-w-full -mt-3 text-12 text-fg-3">Regenerate needs an approved {names[upKind!].noun}; {upstream ? `v${upstream.version} is ${upstream.status}` : 'there is none yet'}.</p>}
 
         {confirmRegen && (
           <div className="banner w-[720px] max-w-full" role="alert">
@@ -272,7 +297,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
         {busyHere?.action === 'generate' && (
           <div className="banner scan w-[720px] max-w-full" role="status" aria-live="polite">
             <StatusMarker tone="generating">{`Writing ${names[kind].noun} v${(latestDoc?.version ?? 0) + 1}`}</StatusMarker>
-            <span className="text-12 text-fg-3 num ml-auto">{standInLabel} · {elapsed} elapsed · {estimateLabel(estimate)}</span>
+            <span className="text-12 text-fg-3 num ml-auto">{[jobState, `${elapsed} elapsed`, estimateLabel(estimate)].filter(Boolean).join(' · ')}</span>
           </div>
         )}
 
@@ -285,7 +310,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
               <span className="what">{failureHere.title}</span>
               <span className="text-12 text-fg-3">{failureHere.detail} {doc ? `v${doc.version}${dirty ? ' and your edits are' : ' is'} unchanged.` : ''}</span>
             </div>
-            <Button size="sm" disabled={Boolean(busy) || (Boolean(failureHere.estimate) && locked)} onClick={failureHere.retry} estimate={failureHere.estimate}>{failureHere.retryLabel}</Button>
+            <Button size="sm" disabled={Boolean(busy) || (Boolean(failureHere.estimate) && Boolean(lock))} onClick={failureHere.retry} estimate={failureHere.estimate}>{failureHere.retryLabel}</Button>
           </div>
         )}
 
@@ -293,7 +318,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
           <div className="banner w-[720px] max-w-full" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
             <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {names[upKind!].title} v{upstream.version} was {upstream.status === 'approved' ? 'approved' : 'edited'} after this version was written. v{doc.version} stays as it is; nothing regenerates on its own.{!upstreamReady && ` Approve ${names[upKind!].noun} v${upstream.version} to rewrite from it.`}</p>
-            <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || !upstreamReady || locked} estimate={estimateLabel(estimate)}
+            <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
               title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite from v{upstream.version}</Button>
           </div>
         )}
@@ -317,8 +342,8 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
                 <>
                   <p className="text-fg-3 max-w-[460px] -mt-4">{kind === 'bible' ? <>The bible is written from your logline: <span className="serif text-fg-2">“{project.logline}”</span></> : `It is written from ${names[upKind!].noun} v${upstream!.version}, approved. You can edit every line before you approve it.`}</p>
                   <div className="flex flex-col gap-2 items-start">
-                    <Button variant="primary" disabled={Boolean(busy) || locked} onClick={() => void generate(kind)} estimate={estimateLabel(estimate)}>{locked && <LockIcon />}Write {names[kind].noun}</Button>
-                    {locked && lockReason}
+                    <Button variant="primary" disabled={Boolean(busy) || Boolean(lock)} onClick={() => void generate(kind)} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Write {names[kind].noun}</Button>
+                    {lock && lockReason}
                   </div>
                 </>
               ) : (

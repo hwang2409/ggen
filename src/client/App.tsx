@@ -43,7 +43,7 @@ export default function App() {
   }
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
-    return <Shell spend={spend} project={{ project, stage: route.screen }}><StageScreen project={project} stage={route.screen} spend={spend} /></Shell>;
+    return <Shell spend={spend} project={{ project, stage: route.screen }}><StageScreen project={project} stage={route.screen} /></Shell>;
   }
   return (
     <Shell spend={spend}>
