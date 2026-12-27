@@ -28,6 +28,8 @@ type Row = {
   competing: () => HTMLElement[];
   /** Approves item 2 with an older version outside this screen (another tab), while item 1 is held. */
   approveElsewhere: (api: FakeApi) => void;
+  /** Item 2's approved version on the server now. */
+  secondApproved: (api: FakeApi) => string | null;
   /** The item at which the failure case stops (1-based), and the retry's label. */
   failAt: number;
   retry: string;
@@ -51,6 +53,7 @@ const rows: Row[] = [
     routes: (api) => [julian(api), celeste(api)].map((c) => `/api/characters/${c.id}/approved-asset`),
     competing: () => within(screen.getByRole('article', { name: 'Celeste Vance' })).getAllByRole('button'),
     approveElsewhere: (api) => { celeste(api).approvedAssetId = '00000000-0000-4000-8000-000000009997'; },
+    secondApproved: (api) => celeste(api).approvedAssetId,
     failAt: 2,
     retry: 'Approve 1 remaining',
     rest: 'Approve 1 mock reference',
@@ -77,6 +80,7 @@ const rows: Row[] = [
       screen.getByRole('button', { name: /^Approve keyframe v2/ }),
     ],
     approveElsewhere: (api) => { shot3(api).approvedKeyframeAssetId = keyframeOf(api, shotId(3), 1).id; },
+    secondApproved: (api) => shot3(api).approvedKeyframeAssetId,
     failAt: 4,
     retry: 'Approve 6 remaining',
     rest: 'Approve 8 mock keyframes',
@@ -150,6 +154,32 @@ describe.each(rows)('mock fast review on $screen', (row) => {
     const before = api.requests.length;
     fireEvent.click(within(alert).getByRole('button', { name: row.retry }));
     await waitFor(() => expect(api.writes(before)).toEqual(routes.slice(row.failAt - 1).map((r) => `PATCH ${r}`)), slow);
+  });
+
+  it('stops at an item approved elsewhere between its check and its write, and keeps that choice', async () => {
+    const api = row.server();
+    const routes = row.routes(api);
+    const serve = globalThis.fetch;
+    let kept: string | null = null;
+    // another tab approves item 2 after the batch's fresh read and just before its PATCH lands
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH' && input === routes[1]) { row.approveElsewhere(api); kept = row.secondApproved(api); }
+      return serve(input, init);
+    });
+    fireEvent.click(await open(row));
+    await screen.findByText(/^Approved \d/, {}, slow);
+    expect(kept).not.toBeNull();
+    expect(row.secondApproved(api), 'the choice made elsewhere is kept').toBe(kept);
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(`Approved 1 of ${routes.length} mock`);
+    expect(alert).toHaveTextContent('was not approved: it was changed elsewhere meanwhile.');
+    expect(api.writes(), 'the batch stops at the refused item').toEqual(routes.slice(0, 2).map((r) => `PATCH ${r}`));
+    const before = api.requests.length;
+    // the refresh shows item 2 approved, so the retry offers only the items after it
+    const rest = routes.length - 2;
+    if (rest === 0) return expect(within(alert).queryByRole('button')).toBeNull();
+    fireEvent.click(within(alert).getByRole('button', { name: `Approve ${rest} remaining` }));
+    await waitFor(() => expect(api.writes(before)).toEqual(routes.slice(2).map((r) => `PATCH ${r}`)), slow);
   });
 
   it('sends nothing more once its screen is left, and a return finds the screen unlocked', async () => {
