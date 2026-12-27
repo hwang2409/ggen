@@ -127,6 +127,9 @@ describe('spend meter', () => {
       ]);
       expect(popover).toHaveTextContent('Finish missing workup to $2.50');
       expect(popover).toHaveTextContent('For 5 items: 5 clips.');
+      // the running job's item is not in the maximum; its open reservation is shown on its own
+      expect(popover).toHaveTextContent('In flight$0.50 reserved');
+      expect(popover).toHaveTextContent('1 clip is already queued or generating. Its reservation is in the Reserved column, not in the maximum.');
       fireEvent.click(within(popover).getByRole('radio', { name: 'Tonight', hidden: true }));
       expect(popover).toHaveTextContent('Spend tonight');
     });
@@ -147,9 +150,9 @@ describe('spend meter', () => {
         reads.finish = {
           projectId: ninetyDaysId, maxReservationUsdMicros: 90_000, complete: false,
           stages: [
-            { stage: 'references', itemCount: 0, maxReservationUsdMicros: 0, model: null, unavailableReason: null },
-            { stage: 'keyframes', itemCount: 10, maxReservationUsdMicros: 90_000, model: 'blackforestlabs/flux-3/klein/edit-image', unavailableReason: null },
-            { stage: 'clips', itemCount: 11, maxReservationUsdMicros: null, model: null, unavailableReason: 'clips need approved keyframes' },
+            { stage: 'references', itemCount: 0, inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: 0, model: null, unavailableReason: null },
+            { stage: 'keyframes', itemCount: 10, inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: 90_000, model: 'blackforestlabs/flux-3/klein/edit-image', unavailableReason: null },
+            { stage: 'clips', itemCount: 11, inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: null, model: null, unavailableReason: 'clips need approved keyframes' },
           ],
         };
         api.projectSpend[ninetyDaysId] = reads;
@@ -168,6 +171,7 @@ describe('spend meter', () => {
       expect(stageRows(popover).at(-1)).toBe('Total$0.00$0.00');
       expect(popover).toHaveTextContent('Finish missing workup to $0.00');
       expect(popover).toHaveTextContent('Nothing is missing.');
+      expect(popover).not.toHaveTextContent('In flight');
       expect(popover).toHaveTextContent('Mock project: every image, clip, and edit is a local placeholder, so it costs $0.');
     });
 

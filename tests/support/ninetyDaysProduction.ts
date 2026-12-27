@@ -110,14 +110,15 @@ export type ProjectSpendReads = { spent: ProjectSpendResponse; finish: FinishEst
 /** Nothing spent and nothing missing, as the server answers for a new or mock project. */
 export const noProjectSpend = (projectId: string): ProjectSpendReads => ({
   spent: { projectId, settledUsdMicros: 0, reservedUsdMicros: 0, buckets: [] },
-  finish: { projectId, maxReservationUsdMicros: 0, complete: true, stages: (['references', 'keyframes', 'clips'] as const).map((stage) => ({ stage, itemCount: 0, maxReservationUsdMicros: 0, model: null, unavailableReason: null })) },
+  finish: { projectId, maxReservationUsdMicros: 0, complete: true, stages: (['references', 'keyframes', 'clips'] as const).map((stage) => ({ stage, itemCount: 0, inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: 0, model: null, unavailableReason: null })) },
 });
 
-/** The `normal` ledger of `ninetyDaysSpend` by stage (it all belongs to this project), and 5 clips still missing at $0.50 each. */
+/** The `normal` ledger of `ninetyDaysSpend` by stage (it all belongs to this project): 1 clip in flight on the open $0.50 reservation, 5 more missing at $0.50 each. */
 export function ninetyDaysProjectSpend(): ProjectSpendReads {
   const projectId = ninetyDaysId;
   const bucket = (stage: ProjectSpendResponse['buckets'][number]['stage'], model: string, settledUsdMicros: number, reservedUsdMicros = 0) => ({ stage, model, settledUsdMicros, reservedUsdMicros });
-  const stage = (name: FinishEstimateResponse['stages'][number]['stage'], itemCount: number, max: number, model: string | null = null) => ({ stage: name, itemCount, maxReservationUsdMicros: max, model, unavailableReason: null });
+  const stage = (name: FinishEstimateResponse['stages'][number]['stage'], itemCount: number, max: number, model: string | null = null, inFlightItemCount = 0, inFlightReservationUsdMicros = 0) =>
+    ({ stage: name, itemCount, inFlightItemCount, inFlightReservationUsdMicros, maxReservationUsdMicros: max, model, unavailableReason: null });
   return {
     spent: {
       projectId, settledUsdMicros: 3_420_000, reservedUsdMicros: 500_000,
@@ -128,6 +129,6 @@ export function ninetyDaysProjectSpend(): ProjectSpendReads {
         bucket('clips', 'fal-ai/wan/v2.7/image-to-video', 3_200_000, 500_000),
       ],
     },
-    finish: { projectId, maxReservationUsdMicros: 2_500_000, complete: true, stages: [stage('references', 0, 0), stage('keyframes', 0, 0), stage('clips', 5, 2_500_000, 'fal-ai/wan/v2.7/image-to-video')] },
+    finish: { projectId, maxReservationUsdMicros: 2_500_000, complete: true, stages: [stage('references', 0, 0), stage('keyframes', 0, 0), stage('clips', 5, 2_500_000, 'fal-ai/wan/v2.7/image-to-video', 1, 500_000)] },
   };
 }

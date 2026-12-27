@@ -143,6 +143,9 @@ function ProjectPanel({ project, reload }: { project: Project; reload: number })
   const missing = finish.stages.filter((s) => s.itemCount > 0);
   const priced = missing.filter((s) => s.maxReservationUsdMicros !== null);
   const unpriced = missing.filter((s) => s.maxReservationUsdMicros === null);
+  // items a running job already covers: the server keeps them out of the maximum and reports their open reservation
+  const inFlight = finish.stages.filter((s) => s.inFlightItemCount > 0);
+  const inFlightCount = inFlight.reduce((n, s) => n + s.inFlightItemCount, 0);
   const count = (list: typeof missing) => list.reduce((n, s) => n + s.itemCount, 0);
   const list = (stages: typeof missing) => stages.map((s) => items(s.itemCount, s.stage)).join(', ');
   return (
@@ -180,6 +183,15 @@ function ProjectPanel({ project, reload }: { project: Project; reload: number })
             </ul>
           </div>
         )}
+      {inFlight.length > 0 && <>
+        <dl className="flex flex-col m-0">
+          <div className="kv"><dt>In flight</dt><dd>{usd(inFlight.reduce((n, s) => n + s.inFlightReservationUsdMicros, 0))} reserved</dd></div>
+        </dl>
+        <p className="text-12 text-fg-3">
+          {inFlight.map((s) => items(s.inFlightItemCount, s.stage)).join(', ')} {inFlightCount === 1 ? 'is' : 'are'} already queued or generating.
+          {' '}{inFlightCount === 1 ? 'Its reservation is' : 'Their reservations are'} in the Reserved column, not in the maximum.
+        </p>
+      </>}
       {project.providerMode === 'mock' && <p className="text-12 text-fg-3">Mock project: every image, clip, and edit is a local placeholder, so it costs $0.</p>}
     </>
   );
