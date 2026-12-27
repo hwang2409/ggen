@@ -45,7 +45,8 @@ const formatTime = (value: number): string => {
 
 const wrapText = (text: string): string => {
   const words = text.split(/\s+/).filter(Boolean);
-  if (words.length < 2) return words.join(' ');
+  const normalized = words.join(' ');
+  if (normalized.length <= 32 || words.length < 2) return normalized;
   let bestBreak = 1;
   let bestDifference = Number.POSITIVE_INFINITY;
   for (let breakAt = 1; breakAt < words.length; breakAt += 1) {
@@ -89,8 +90,11 @@ export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], ou
     const manifest = join(temp, 'concat.txt');
     await writeFile(manifest, normalized.map((path) => `file '${escapeConcatPath(path.slice(temp.length + 1))}'`).join('\n'));
     const tempSrtPath = join(temp, 'episode.srt');
-    await writeFile(tempSrtPath, buildSrt(subtitles));
-    const filter = "[0:v]subtitles=episode.srt:force_style='FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=120'[v]";
+    const srt = buildSrt(subtitles);
+    await writeFile(tempSrtPath, srt);
+    const filter = srt
+      ? "[0:v]subtitles=episode.srt:force_style='FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=120'[v]"
+      : '[0:v]null[v]';
     await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', manifest, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-filter_complex', filter, '-map', '[v]', '-map', '1:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', videoPath], temp);
     await writeFile(srtPath, await readFile(tempSrtPath));
     const result = await probe(videoPath);

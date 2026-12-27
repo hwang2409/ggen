@@ -1,4 +1,4 @@
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -26,6 +26,7 @@ describe('media assembly', () => {
     expect(srt).toContain('00:00:01,250 --> 00:00:03,250');
     expect(srt).toContain('# 12 second');
     expect(srt).toContain('—> third');
+    expect(buildSrt([{ text: 'hello world', durationSeconds: 1 }])).toContain('\nhello world\n');
     expect(srt.replace(/\n/g, ' ')).toContain(longText);
   });
 
@@ -49,6 +50,25 @@ describe('media assembly', () => {
     expect(result.probe.duration).toBeCloseTo(expectedDuration, 1);
     expect(await probe(result.videoPath)).toEqual(result.probe);
     expect(await access(join(dir, 'MARKER')).then(() => true, () => false)).toBe(false);
+  });
+
+  it('assembles valid pass-through video when subtitles are empty', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'microdrama-'));
+    dirs.push(dir);
+    const clip = join(dir, 'clip.mp4');
+    await runFfmpeg(clip, '720x1280', 0.4, 30, false);
+    const cases: Array<{ name: string; subtitles: Array<{ text: string; durationSeconds: number }> }> = [
+      { name: 'no captions', subtitles: [] },
+      { name: 'empty captions', subtitles: [{ text: '', durationSeconds: 0.4 }] },
+    ];
+    for (const { name, subtitles } of cases) {
+      const outDir = join(dir, name);
+      const result = await assemble([{ path: clip, durationSeconds: 0.4 }], subtitles, outDir);
+      expect(result.probe).toMatchObject({ width: 720, height: 1280, codec: 'h264', hasAudio: true, audioCodec: 'aac' });
+      expect(result.probe.duration).toBeCloseTo(0.4, 1);
+      await expect(access(result.srtPath)).resolves.toBeUndefined();
+      await expect(readFile(result.srtPath, 'utf8')).resolves.toBe('');
+    }
   });
 
   it('reports ffmpeg stderr for invalid input', async () => {
