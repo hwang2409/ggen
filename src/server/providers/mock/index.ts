@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
+import { GenerationOutputError } from '../types.js';
 import type {
   GenerationProvider,
   GenerationRequest,
@@ -18,6 +19,8 @@ const HEIGHT = 1280;
 const MODEL = 'mock';
 
 type Pending = { request: GenerationRequest; result?: GenerationResult };
+type InvalidOutput = { invalidOutput: string; issues: string[]; repairAllowed: boolean };
+type MockProviderOptions = { invalidOutputFor?: (request: GenerationRequest) => InvalidOutput | undefined };
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const number = (value: string, offset = 0) => Number.parseInt(value.slice(offset, offset + 8), 16);
@@ -96,6 +99,11 @@ export class MockProvider implements GenerationProvider {
   readonly name = 'mock' as const;
   private readonly pending = new Map<string, Pending>();
   private readonly rootPromise = mkdtemp(path.join(os.tmpdir(), 'microdrama-mock-'));
+  private readonly invalidOutputFor?: MockProviderOptions['invalidOutputFor'];
+
+  constructor(options: MockProviderOptions = {}) {
+    this.invalidOutputFor = options.invalidOutputFor;
+  }
 
   estimate(request: GenerationRequest) { return { usdMicros: 0, model: MODEL, operation: request.kind, repair: 'repair' in request.input && Boolean(request.input.repair) }; }
 
@@ -115,6 +123,8 @@ export class MockProvider implements GenerationProvider {
     const pending = this.pending.get(submitted.requestId);
     if (!pending) throw new Error('unknown request');
     if (status.state !== 'completed') throw new Error(status.error ?? 'generation is not complete');
+    const invalidOutput = this.invalidOutputFor?.(pending.request);
+    if (invalidOutput) throw new GenerationOutputError(0, submitted.requestId, MODEL, invalidOutput);
     if (!pending.result) pending.result = await this.generate(pending.request, submitted.requestId);
     return pending.result;
   }

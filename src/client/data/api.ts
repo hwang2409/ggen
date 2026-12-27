@@ -1,10 +1,10 @@
 // Every call to the local server's /api routes. Responses are parsed with the shared schemas, so a contract drift
 // fails here with a named error instead of somewhere in a screen.
-import type { ZodType } from 'zod';
+import { z, type ZodType } from 'zod';
 import {
-  Character, CreateDocumentResponse, CreateProjectResponse, ListAssetsResponse, ListCharactersResponse, ListDocumentsResponse,
+  Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, GenerateResponse, ListAssetsResponse, ListCharactersResponse, ListDocumentsResponse,
   ListProjectsResponse, UpdateDocumentStatusResponse,
-  type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus,
+  type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest,
 } from '../../shared';
 
 async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<T> {
@@ -16,8 +16,9 @@ async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST'
   }
   const body: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
-    const error = (body as { error?: string; issues?: { path?: (string | number)[]; message?: string }[] } | undefined);
+    const error = (body as { error?: string; blockedReason?: string; issues?: { path?: (string | number)[]; message?: string }[] } | undefined);
     const issue = error?.issues?.[0];
+    if (error?.blockedReason) throw new Error(`The server refused to queue it: ${error.blockedReason}`);
     throw new Error(issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`);
   }
   const parsed = schema.safeParse(body);
@@ -38,3 +39,24 @@ export const listCharacters = (projectId: string) => call(`/projects/${id(projec
 export const listAssets = (projectId: string, kind: AssetKind) => call(`/projects/${id(projectId)}/assets?kind=${kind}`, ListAssetsResponse);
 /** Streams a stored asset file (images, clips) by id. */
 export const assetUrl = (assetId: string) => `/api/assets/${id(assetId)}`;
+
+// shortcut: no shared job response schema yet; this parses only the fields the screens read. Replace with
+// src/shared/schema/jobs.ts when slice 7 (PR #17) lands it.
+/** The part of a job row (src/server/jobs/store.ts) the screens read. */
+export const Job = z.object({
+  id: z.string(),
+  type: z.string(),
+  status: z.enum(['queued', 'running', 'recovering', 'cancel_requested', 'cancelled', 'complete', 'failed']),
+  error: z.unknown(),
+  /** One per call: for generation, `itemKey` is the document kind, the character id, or the shot id. */
+  items: z.array(z.object({ itemKey: z.string() })),
+  createdAt: z.string(),
+});
+export type Job = z.infer<typeof Job>;
+
+/** Prices one generate request before anything is queued; nothing is reserved. */
+export const estimateGeneration = (projectId: string, input: GenerateRequest) => call(`/projects/${id(projectId)}/estimate`, EstimateResponse, { method: 'POST', body: input });
+/** Queues one generation job; the server reserves its spend when the job runs. */
+export const generate = (projectId: string, input: GenerateRequest) => call(`/projects/${id(projectId)}/generate`, GenerateResponse, { method: 'POST', body: input });
+export const getJob = (jobId: string) => call(`/jobs/${id(jobId)}`, Job);
+export const listJobs = (projectId: string) => call(`/projects/${id(projectId)}/jobs`, z.array(Job));

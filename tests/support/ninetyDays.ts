@@ -5,6 +5,8 @@ import type { Asset, BibleInput, Character, Document, DocumentKind, DocumentStat
 /** A valid v4 UUID per number, so ids pass the shared `Id` schema. */
 export const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 export const ninetyDaysId = uid(1);
+/** What the test servers price one fal call at, in USD micros; mock calls are $0, as on the server. */
+export const falCallUsdMicros: number = 10_000;
 
 export const ninetyDaysProject: Project = {
   id: ninetyDaysId,
