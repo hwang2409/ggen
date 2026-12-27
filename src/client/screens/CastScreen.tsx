@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import type { Project, SpendSummary } from '../data/fixtures';
-import type { Asset, BibleInput, Character } from '../../shared';
+import type { SpendSummary } from '../data/fixtures';
+import type { Asset, BibleInput, Character, Project } from '../../shared';
 import { latest, type WorkshopApi } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
@@ -17,7 +17,7 @@ type Props = { project: Project; spend: SpendSummary; api: WorkshopApi };
 
 /** Cast & look: the look strip from the approved bible, then one contact-sheet card per character reference. */
 export function CastScreen({ project, spend, api }: Props) {
-  const { load, retry, refresh } = useWorkshopData(api, project.id);
+  const { load, retry, refresh } = useWorkshopData(api, project);
   const [pending, setPending] = useState<Record<string, number>>({});
   const [failures, setFailures] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
@@ -54,7 +54,7 @@ export function CastScreen({ project, spend, api }: Props) {
     );
   }
 
-  const estimate = api.estimate(project.providerMode, 'reference');
+  const estimate = data.estimates.reference;
   const locked = paidLocked(project, spend) && estimate > 0;
   const cards = data.characters.map((character) => {
     const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { Project, SpendSummary } from '../data/fixtures';
-import type { BibleInput, Document, DocumentKind } from '../../shared';
+import type { SpendSummary } from '../data/fixtures';
+import type { BibleInput, Document, DocumentKind, Project } from '../../shared';
 import { downstreamOf, latest, upstreamOf, type ContentOf, type WorkshopApi, type WorkshopData } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
@@ -26,7 +26,7 @@ type Props = { project: Project; spend: SpendSummary; api: WorkshopApi };
 
 /** Story workshop: stage rail (bible, episode, shots), the selected paper document, continuity rail. */
 export function WorkshopScreen({ project, spend, api }: Props) {
-  const { load, retry, refresh } = useWorkshopData(api, project.id);
+  const { load, retry, refresh } = useWorkshopData(api, project);
   if (load.status === 'loading') {
     return <main className="flex-1 px-16 py-14"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the story…</p></main>;
   }
@@ -82,7 +82,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
   const allIssues: Issues = doc && content ? validate(kind, content) : {};
   const shown = attempted ? allIssues : Object.fromEntries(Object.entries(allIssues).filter(([path]) => touched.has(path)));
   const issueCount = Object.keys(allIssues).length;
-  const estimate = api.estimate(project.providerMode, 'document');
+  const estimate = data.estimates.document;
   const locked = paidLocked(project, spend) && estimate > 0;
   const bible = (data.documents.filter((d): d is Extract<Document, { kind: 'bible' }> => d.kind === 'bible' && d.status === 'approved').sort((a, b) => b.version - a.version)[0]
     ?? latest(data.documents, 'bible')) as Extract<Document, { kind: 'bible' }> | undefined;

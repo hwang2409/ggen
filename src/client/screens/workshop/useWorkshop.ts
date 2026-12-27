@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Project, SpendSummary } from '../../data/fixtures';
+import type { Project } from '../../../shared';
+import type { SpendSummary } from '../../data/fixtures';
 import type { WorkshopApi, WorkshopData } from '../../data/workshop';
 import { spendLevel, usd } from '../../ui/SpendMeter';
 
 export type WorkshopLoad = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: WorkshopData };
 
 /** Loads a project's story and cast data once per mount; `refresh` reloads after a mutation without a loading flash. */
-export function useWorkshopData(api: WorkshopApi, projectId: string) {
+export function useWorkshopData(api: WorkshopApi, project: Project) {
   const [load, setLoad] = useState<WorkshopLoad>({ status: 'loading' });
-  const fetch = useCallback(() => api.load(projectId), [api, projectId]);
+  const fetch = useCallback(() => api.load(project), [api, project]);
   const retry = useCallback(() => {
     setLoad({ status: 'loading' });
     fetch().then((data) => setLoad({ status: 'ready', data }), (error: unknown) => setLoad({ status: 'error', message: messageOf(error) }));

@@ -1,13 +1,15 @@
-import type { Project, SpendSummary } from '../data/fixtures';
-import { createFixtureWorkshop, workshopOptionsFromUrl, type WorkshopApi } from '../data/workshop';
+import type { Project } from '../../shared';
+import type { SpendSummary } from '../data/fixtures';
+import { standInOptionsFromUrl, createStandIn } from '../data/standIn';
+import { createWorkshopApi, type WorkshopApi } from '../data/workshop';
 import { stages, type StageKey } from '../route';
 import { Frame } from '../ui/Frame';
 import { CastScreen } from './CastScreen';
 import { WorkshopScreen } from './WorkshopScreen';
 
-// shortcut: one in-memory story store per page load until phase 2 points this at the /api routes.
+// one per page load: the stand-in keeps generated references in memory until their routes exist
 let workshop: WorkshopApi | undefined;
-const workshopApi = () => (workshop ??= createFixtureWorkshop(workshopOptionsFromUrl()));
+const workshopApi = () => (workshop ??= createWorkshopApi(createStandIn(standInOptionsFromUrl())));
 
 const placeholders: Record<Exclude<StageKey, 'story' | 'cast'>, { title: string; outline: string[]; body: string }> = {
   board: { title: 'Production board', outline: ['shots', 'clips', 'assembly'], body: 'Shot cards appear here once the shot list is approved.' },

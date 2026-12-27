@@ -3,14 +3,17 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installFakeApi } from '../support/fakeApi';
+import { ninetyDaysId } from '../support/ninetyDays';
 
-// Each test gets a fresh app module, so the in-memory story store starts from the fixture again.
-// `?workshop=` picks the fixture's load-error and generation-error states; `?fixture=` the spend level.
-const renderAt = async (path: string) => {
-  window.history.replaceState(null, '', path);
+// Each test gets a fresh app module and a fresh fake server, so nothing carries over between tests.
+// The fake server stands in for /api; `?generate=fail` makes the generation stand-in fail once; `?fixture=` picks the spend level.
+const renderAt = async (path: string, api = installFakeApi()) => {
+  window.history.replaceState(null, '', path.replace('/projects/ninety-days/', `/projects/${ninetyDaysId}/`));
   vi.resetModules();
   const { default: App } = await import('../../src/client/App');
-  return render(<StrictMode><App /></StrictMode>);
+  render(<StrictMode><App /></StrictMode>);
+  return api;
 };
 const slow = { timeout: 4000 };
 /** Accessible name of a button with its estimate inside the label ("Regenerate" + "$0.01"). */
@@ -20,7 +23,7 @@ const toolbarState = (text: string) => screen.findByText(text, { selector: 'h1 +
 const doc = () => screen.findByRole('article', {}, slow);
 const versions = (rail: string) => within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('heading', { name: `${rail} versions` }).parentElement!;
 
-afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 describe('story workshop', () => {
   it('shows a loading state, then opens the first document waiting for approval with hook and cliffhanger tagged', async () => {
@@ -36,7 +39,7 @@ describe('story workshop', () => {
   });
 
   it('saves edits as a new version that survives leaving the screen, and keeps the old version', async () => {
-    await renderAt('/projects/ninety-days/story');
+    const api = await renderAt('/projects/ninety-days/story');
     await doc();
     fireEvent.change(screen.getByRole('textbox', { name: 'Beat 02 action' }), { target: { value: 'She signs without reading.' } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
@@ -50,6 +53,9 @@ describe('story workshop', () => {
     expect(await screen.findByRole('textbox', { name: 'Beat 02 action' }, slow)).toHaveValue('She signs without reading.');
     expect(within(versions('Episode')).getByRole('button', { name: /v2 · draft/ })).toBeInTheDocument();
     expect(within(versions('Episode')).getByRole('button', { name: /v3 · draft/ })).toBeInTheDocument();
+    // stored on the server as a new version; the shot list made from v1 stays stale
+    expect(api.documents.filter((d) => d.kind === 'script').map((d) => `v${d.version} ${d.status}`)).toEqual(['v1 approved', 'v2 draft', 'v3 draft']);
+    expect(api.documents.find((d) => d.kind === 'shot_list')?.status).toBe('stale');
   });
 
   it('refuses to approve with an invalid field and focuses it with a fix', async () => {
@@ -86,6 +92,8 @@ describe('story workshop', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/Writing bible v4.*\$0.01 reserved/);
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Premise' })).not.toHaveValue('A pastry chef marries for money.');
+    // a new bible version makes the script built on the old one stale; the old script stays
+    expect(within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('button', { name: /Episode/ })).toHaveTextContent('v2 stale');
   });
 
   it('keeps stale output visible and says why, with rewrite blocked until its source is approved', async () => {
@@ -112,7 +120,9 @@ describe('story workshop', () => {
   });
 
   it('shows a load error with one recovery action', async () => {
-    await renderAt('/projects/ninety-days/story?workshop=error');
+    const api = installFakeApi();
+    api.failNext(/\/documents$/);
+    await renderAt('/projects/ninety-days/story', api);
     const alert = await screen.findByRole('alert', {}, slow);
     expect(alert).toHaveTextContent('The story did not load.');
     expect(alert).toHaveTextContent('Nothing was charged');
@@ -122,7 +132,7 @@ describe('story workshop', () => {
   });
 
   it('shows a generation error with the possible charge and a priced retry, and keeps the current version', async () => {
-    await renderAt('/projects/ninety-days/story?workshop=fail');
+    await renderAt('/projects/ninety-days/story?generate=fail');
     await doc();
     fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
     fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0.01') }));
@@ -145,7 +155,7 @@ describe('story workshop', () => {
 
 describe('mock project from logline to approved cast', () => {
   it('reaches an approved shot list and approved cast references at $0', async () => {
-    await renderAt('/?fixture=empty');
+    const api = await renderAt('/', installFakeApi({ seed: false }));
     await screen.findByRole('heading', { name: 'No projects yet' });
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
     fireEvent.click(screen.getByRole('button', { name: /Create project/ }));
@@ -174,6 +184,6 @@ describe('mock project from logline to approved cast', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve v1' }));
     await waitFor(() => expect(screen.getByText('2 of 2 approved')).toBeInTheDocument(), slow);
     expect(screen.getByRole('link', { name: /Production board/ })).toHaveClass('primary');
-    expect(screen.getByRole('button', { name: /Spend \$0.00/ })).toBeInTheDocument();
+    expect(api.documents.map((d) => `${d.kind} v${d.version} ${d.status}`)).toEqual(['bible v1 approved', 'script v1 approved', 'shot_list v1 approved']);
   }, 20_000);
 });

@@ -3,18 +3,21 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installFakeApi } from '../support/fakeApi';
+import { ninetyDaysId } from '../support/ninetyDays';
 
-// Fresh app module per test, so the in-memory cast store starts from the fixture again.
-const renderAt = async (path: string) => {
-  window.history.replaceState(null, '', path);
+// Fresh app module and fake server per test, so nothing carries over between tests.
+const renderAt = async (path: string, api = installFakeApi()) => {
+  window.history.replaceState(null, '', path.replace('/projects/ninety-days/', `/projects/${ninetyDaysId}/`));
   vi.resetModules();
   const { default: App } = await import('../../src/client/App');
-  return render(<StrictMode><App /></StrictMode>);
+  render(<StrictMode><App /></StrictMode>);
+  return api;
 };
 const slow = { timeout: 4000 };
 const card = (name: string) => screen.getByRole('article', { name });
 
-afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 describe('cast & look', () => {
   it('shows a loading state, then the look strip and one card per character', async () => {
@@ -41,7 +44,9 @@ describe('cast & look', () => {
   });
 
   it('shows a load error with one recovery action', async () => {
-    await renderAt('/projects/ninety-days/cast?workshop=error');
+    const api = installFakeApi();
+    api.failNext(/\/characters$/);
+    await renderAt('/projects/ninety-days/cast', api);
     const alert = await screen.findByRole('alert', {}, slow);
     expect(alert).toHaveTextContent('The cast did not load.');
     fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
@@ -49,7 +54,7 @@ describe('cast & look', () => {
   });
 
   it('shows a failed reference on its card with the possible charge, and the retry adds the version', async () => {
-    await renderAt('/projects/ninety-days/cast?workshop=fail');
+    await renderAt('/projects/ninety-days/cast?generate=fail');
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0\.01$/ }));
     expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1.*\$0\.01 reserved/);

@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { exampleLogline, falFirstPassUsdMicros, tropeOptions, type NewProjectInput, type ProjectRow, type ProviderMode } from '../data/fixtures';
+import type { Project, ProviderMode } from '../../shared';
+import { exampleLogline, falFirstPassUsdMicros, tropeOptions, type NewProjectInput } from '../data/fixtures';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -7,10 +8,9 @@ import { Field } from '../ui/Field';
 import { Frame } from '../ui/Frame';
 import { CheckIcon, CrossIcon } from '../ui/icons';
 import { ModeBadge } from '../ui/ModeBadge';
-import { StatusMarker } from '../ui/StatusMarker';
 import { usd } from '../ui/SpendMeter';
 
-export type ProjectsLoad = { status: 'loading' } | { status: 'ready'; projects: ProjectRow[] } | { status: 'error'; message: string };
+export type ProjectsLoad = { status: 'loading' } | { status: 'ready'; projects: Project[] } | { status: 'error'; message: string };
 
 type Props = {
   load: ProjectsLoad;
@@ -38,7 +38,7 @@ export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
             <h2 id="projects-h" className="text-13 font-medium text-fg-2">
               Projects {load.status === 'ready' && load.projects.length > 0 && <span className="num text-fg-3">{load.projects.length}</span>}
             </h2>
-            {load.status === 'ready' && load.projects.length > 0 && <span className="text-12 text-fg-3">sorted by last opened</span>}
+            {load.status === 'ready' && load.projects.length > 0 && <span className="text-12 text-fg-3">newest first</span>}
           </div>
           <ProjectList load={load} onRetry={onRetry} onUseExample={() => setLogline(exampleLogline)} />
           {load.status === 'ready' && load.projects.length > 0 && (
@@ -80,15 +80,15 @@ function ProjectList({ load, onRetry, onUseExample }: { load: ProjectsLoad; onRe
   }
   return (
     <ul className="m-0 p-0 list-none flex flex-col gap-2">
-      {load.projects.map((project) => <li key={project.id}><ProjectRowLink project={project} /></li>)}
+      {load.projects.map((project) => <li key={project.id}><ProjectLink project={project} /></li>)}
     </ul>
   );
 }
 
-function ProjectRowLink({ project }: { project: ProjectRow }) {
+function ProjectLink({ project }: { project: Project }) {
   return (
     <Link href={stagePath(project.id, 'story')} className="flex gap-4 p-4 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
-      <Frame width={45}>{project.posterUrl && <img src={project.posterUrl} alt="" />}</Frame>
+      <Frame width={45} />
       <div className="flex flex-col gap-1 flex-1 min-w-0">
         <div className="flex justify-between gap-3 items-baseline">
           <span className="serif text-20 ellip">{project.title}</span>
@@ -96,10 +96,9 @@ function ProjectRowLink({ project }: { project: ProjectRow }) {
         </div>
         <span className="ellip text-13 text-fg-3">{project.logline}</span>
         <div className="flex items-center gap-3 mt-1.5">
-          <StatusMarker tone={project.progress.tone}>{project.progress.label}</StatusMarker>
+          <span className="text-12 text-fg-3 num">{project.targetSeconds} s target</span>
           <span className="flex-1" />
           <ModeBadge mode={project.providerMode} />
-          <span className="num text-13 text-fg-2 w-[52px] text-right">{usd(project.spentUsdMicros)}</span>
         </div>
       </div>
     </Link>

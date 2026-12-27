@@ -1,6 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
+import { ninetyDaysId } from '../tests/support/ninetyDays';
+import { mockApi } from './api';
 
-const open = async (page: Page, path: string) => {
+const open = async (page: Page, path: string, { seed = true } = {}) => {
+  await mockApi(page, { seed });
   await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
   await page.goto(path);
   await page.evaluate(() => document.fonts.ready);
@@ -13,13 +16,13 @@ test('start with projects', async ({ page }) => {
 });
 
 test('start empty', async ({ page }) => {
-  await open(page, '/?fixture=empty');
+  await open(page, '/', { seed: false });
   await expect(page.getByText('No projects yet')).toBeVisible();
   await expect(page).toHaveScreenshot('start-empty.png', { fullPage: true });
 });
 
 test('new project validation error', async ({ page }) => {
-  await open(page, '/?fixture=empty');
+  await open(page, '/', { seed: false });
   await page.getByLabel('Logline').fill('Rich guy marries girl.');
   await page.getByRole('button', { name: /Create project/ }).click();
   await expect(page.getByText(/Too short to write a hook/)).toBeVisible();
@@ -37,7 +40,7 @@ test('spend meter popover', async ({ page }) => {
 test('project shell, keyboard to a stage', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('link', { name: /Ninety Days a Wife/ }).click();
-  await expect(page).toHaveURL(/\/projects\/ninety-days\/story$/);
+  await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/story$`));
   await page.getByRole('link', { name: /production/ }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('link', { name: /production/ })).toHaveAttribute('aria-current', 'page');
@@ -51,7 +54,7 @@ test.describe('tablet 900 px', () => {
     await expect(page).toHaveScreenshot('start-projects-900.png', { fullPage: true });
   });
   test('project shell', async ({ page }) => {
-    await open(page, '/projects/ninety-days/story');
+    await open(page, `/projects/${ninetyDaysId}/story`);
     await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
     await expect(page).toHaveScreenshot('shell-story-900.png', { fullPage: true });
   });
