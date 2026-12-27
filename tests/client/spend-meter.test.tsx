@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../../src/client/App';
+import { installFakeApi } from '../support/fakeApi';
+import type { SpendVariant } from '../support/ninetyDaysProduction';
 
-const meterAt = async (search: string) => {
-  window.history.replaceState(null, '', `/${search}`);
+// the meter reads GET /api/spend; the fake server holds the ledger at each level
+const meterAt = async (spend: SpendVariant = 'normal') => {
+  installFakeApi({ spend });
+  window.history.replaceState(null, '', '/');
   render(<App />);
   return screen.findByRole('button', { name: /^Spend / });
 };
@@ -13,31 +17,31 @@ const meterAt = async (search: string) => {
 // the meter opens a native popover; read it through the meter's popovertarget, as the browser does
 const popoverOf = (meter: HTMLElement) => document.getElementById(meter.getAttribute('popovertarget') ?? '')!;
 
-afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 describe('spend meter', () => {
   it('counts settled plus reserved and stays neutral below 80% of the planned cap', async () => {
-    const meter = await meterAt('');
+    const meter = await meterAt();
     expect(meter).toHaveAttribute('data-level', 'ok');
     expect(meter).toHaveTextContent('$3.92 / $22 planned'); // $3.42 settled + $0.50 reserved
   });
 
   it('turns amber, and says so to screen readers, at exactly $17.60 including the reservation', async () => {
-    const meter = await meterAt('?fixture=warn'); // $17.10 settled + $0.50 reserved
+    const meter = await meterAt('warn'); // $17.10 settled + $0.50 reserved
     expect(meter).toHaveAttribute('data-level', 'warn');
     expect(meter).toHaveTextContent('$17.60 / $22 planned');
     expect(meter).toHaveAccessibleName(/near the planned stop/);
   });
 
   it('turns red at exactly $22 and says paid actions are off', async () => {
-    const meter = await meterAt('?fixture=stop'); // $21.50 settled + $0.50 reserved
+    const meter = await meterAt('stop'); // $21.50 settled + $0.50 reserved
     expect(meter).toHaveAttribute('data-level', 'stop');
     expect(meter).toHaveAccessibleName(/planned stop reached, paid actions are off/);
     expect(popoverOf(meter)).toHaveTextContent('Paid actions are off; mock actions and assembly still work.');
   });
 
   it('details settled, reserved, remaining to $22, hard stop, and calls by model', async () => {
-    const meter = await meterAt('');
+    const meter = await meterAt();
     const popover = popoverOf(meter);
     expect(popover).toHaveRole('dialog');
     expect(popover).toHaveTextContent('Spend tonight');
@@ -57,7 +61,7 @@ describe('spend meter', () => {
   });
 
   it('puts the thresholds on the boundary, one micro-dollar below stays lower', async () => {
-    expect(await meterAt('?fixture=warn')).toHaveAttribute('data-level', 'warn');
+    expect(await meterAt('warn')).toHaveAttribute('data-level', 'warn');
     // loaded after the behavior assertion so this test reaches it on a base without the module
     const modulePath = '../../src/client/ui/SpendMeter';
     const { spendLevel } = (await import(/* @vite-ignore */ modulePath)) as typeof import('../../src/client/ui/SpendMeter');

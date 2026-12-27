@@ -69,7 +69,7 @@ describe('cast & look', () => {
     await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
     expect(within(card('Celeste Vance')).queryByRole('alert')).not.toBeInTheDocument();
     const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
-    expect(api.jobs.map((j) => [j.type, j.items])).toEqual([1, 2].map(() => ['generate:character_ref', [{ itemKey: celeste.id }]]));
+    expect(api.jobs.map((j) => [j.type, j.items.map((i) => i.itemKey)])).toEqual([1, 2].map(() => ['generate:character_ref', [celeste.id]]));
   });
 
   it('turns paid references off with the server\'s reason when the cap would be passed, and keeps approving open', async () => {
@@ -85,8 +85,7 @@ describe('cast & look', () => {
   it('picks a running reference job up again after a reload and follows it without queuing another', async () => {
     const api = installFakeApi();
     const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
-    api.jobs.push({ id: '00000000-0000-4000-8000-000000008888', projectId: ninetyDaysId, type: 'generate:character_ref', status: 'queued',
-      items: [{ itemKey: celeste.id }], error: null, createdAt: new Date().toISOString() });
+    api.queueJob('character_ref', [celeste.id]);
     await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     await waitFor(() => expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1\s*(queued|generating) · 0:0\d elapsed · up to \$0\.01$/), slow);
