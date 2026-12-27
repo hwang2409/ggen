@@ -7,8 +7,14 @@
 .board { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .board-h { display: flex; align-items: center; gap: 24px; padding: 20px 32px; border-bottom: 1px solid var(--line); min-height: 89px; }
 .board-body { padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 16px; }
-.shot-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.shot-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; }
 @media (max-width: 1279px) { .board-h, .board-body { padding-left: 24px; padding-right: 24px; } }
+/* phone: one card column, and the actions wrap under the title */
+@media (max-width: 699px) {
+  .board-h { flex-wrap: wrap; gap: 12px 16px; padding: 16px; min-height: 0; }
+  .board-body { padding: 16px 16px 32px; }
+  .board .banner { flex-wrap: wrap; }
+}
 
 /* ---------- shot card: one button ---------- */
 .shot-card { width: 100%; height: 100%; display: flex; gap: 14px; padding: 12px; text-align: left; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--ink-1); color: var(--fg);
@@ -81,6 +87,11 @@
 @media (max-width: 1279px) {
   .inspector { position: fixed; right: 0; top: var(--topbar-h); bottom: 0; height: auto; width: 400px; z-index: 6; box-shadow: -16px 0 32px -16px rgba(0,0,0,.6); }
   .scrim { display: block; position: fixed; inset: var(--topbar-h) 0 0 0; background: rgba(13,13,13,.62); border: 0; z-index: 5; cursor: default; }
+}
+/* phone: the sheet and the bulk confirm take the whole width */
+@media (max-width: 699px) {
+  .inspector { width: 100%; }
+  .popover.confirm { width: auto; left: 16px; right: 16px; }
 }
 
 /* ---------- episode review: the screening room ---------- */

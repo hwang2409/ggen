@@ -127,7 +127,7 @@ function BoardHeader({ summary, children }: { summary: string; children?: ReactN
         <h1 className="text-20 font-semibold">Production</h1>
         <p className="text-13 text-fg-3 num">{summary}</p>
       </div>
-      {children && <div className="flex items-center gap-3 ml-auto">{children}</div>}
+      {children && <div className="flex flex-wrap items-center justify-end gap-3 ml-auto max-[699px]:ml-0 max-[699px]:justify-start">{children}</div>}
     </div>
   );
 }
