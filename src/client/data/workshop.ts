@@ -1,8 +1,8 @@
 // Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam the screens use; every call goes
 // to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
-import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project } from '../../shared';
+import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot } from '../../shared';
 import {
-  approveCharacterAsset, createDocument, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs,
+  approveCharacterAsset, createDocument, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
   setDocumentStatus, type Job,
 } from './api';
 import { generationJobKind } from './production';
@@ -28,6 +28,8 @@ export type WorkshopData = {
   documents: Document[];
   characters: Character[];
   references: Asset[];
+  /** The board's shot rows, so a `?shot=<id>` link from the board opens that shot in the shot list. */
+  shots: Shot[];
   estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse> };
   jobs: RunningJob[];
 };
@@ -69,8 +71,8 @@ const sleep = () => new Promise((resolve) => setTimeout(resolve, 1000));
 export function createWorkshopApi(): WorkshopApi {
   return {
     async load(project) {
-      const [documents, characters, references, jobs] = await Promise.all([
-        listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'), listJobs(project.id),
+      const [documents, characters, references, jobs, shots] = await Promise.all([
+        listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'), listJobs(project.id), listShots(project.id),
       ]);
       const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
       const [documentPrices, referencePrices] = await Promise.all([
@@ -78,7 +80,7 @@ export function createWorkshopApi(): WorkshopApi {
         Promise.all(characters.map((c) => estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
       ]);
       return {
-        documents, characters, references,
+        documents, characters, references, shots,
         estimates: {
           documents: Object.fromEntries(kinds.map((k, i) => [k, documentPrices[i]])) as Record<DocumentKind, EstimateResponse>,
           references: Object.fromEntries(characters.map((c, i) => [c.id, referencePrices[i]])),

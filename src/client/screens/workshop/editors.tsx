@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared';
 import { DocField } from '../../ui/DocField';
 import { CrossIcon } from '../../ui/icons';
@@ -9,6 +10,8 @@ import { splitDialogue, subtitleMax, type Issues } from './validate';
 export const fieldId = (path: string) => `doc-${path.replace(/\./g, '-')}`;
 /** DOM id of a document section, for the rail's jump links. */
 export const sectionId = (key: string) => `sec-${key}`;
+/** DOM id of one shot's row in the shot list, so a link from the board can scroll to it and focus it. */
+export const shotRowId = (ordinal: number) => sectionId(`shot-${ordinal}`);
 
 type Props<T> = {
   content: T;
@@ -151,9 +154,24 @@ export function ScriptDoc(props: Props<ScriptInput>) {
   );
 }
 
-export function ShotListDoc(props: Props<ShotListInput> & { cast: { slug: string; name: string }[]; locations: { slug: string; name: string }[] }) {
-  const { content, saved, label, cast, locations } = props;
+type ShotListProps = Props<ShotListInput> & {
+  cast: { slug: string; name: string }[];
+  locations: { slug: string; name: string }[];
+  /** Ordinal of the one shot being edited: the other shots collapse to one line each. `null` shows every shot. */
+  focus: number | null;
+};
+
+export function ShotListDoc(props: ShotListProps) {
+  const { content, saved, label, cast, locations, focus } = props;
   const { field } = useEditor(props);
+  // collapsed shots the user opened by hand; a shot with a shown issue never collapses, so a failed save can focus it
+  const [opened, setOpened] = useState<Set<number>>(new Set());
+  const collapsed = (ordinal: number, i: number) => focus !== null && ordinal !== focus && !opened.has(ordinal)
+    && !Object.keys(props.issues).some((path) => path.startsWith(`shots.${i}.`));
+  const open = (ordinal: number, i: number) => {
+    flushSync(() => setOpened((all) => new Set(all).add(ordinal)));
+    document.getElementById(fieldId(`shots.${i}.action`))?.focus();
+  };
   const total = content.shots.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
   return (
     <>
@@ -166,8 +184,22 @@ export function ShotListDoc(props: Props<ShotListInput> & { cast: { slug: string
         {content.shots.map((shot, i) => {
           const n = String(shot.ordinal).padStart(2, '0');
           const location = locations.findIndex((l) => l.slug === shot.locationSlug);
+          if (collapsed(shot.ordinal, i)) {
+            return (
+              <div key={i} className="doc-row -my-2.5" aria-label={`Shot ${n}`} role="group">
+                <span className="n !leading-[44px]">{n}</span>
+                <button type="button" className="min-h-[var(--target)] min-w-0 flex items-center gap-4 rounded-[var(--r-1)] text-left text-13 text-on-paper-2 hover:text-on-paper transition-colors"
+                  onClick={() => open(shot.ordinal, i)}>
+                  <span className="truncate">{shot.action}</span>
+                  <span className="num ml-auto flex-none">{shot.durationSeconds} s</span>
+                </button>
+                {edited(shot, saved.shots[i])}
+              </div>
+            );
+          }
+          const focused = shot.ordinal === focus;
           return (
-            <div key={i} className="doc-row" aria-label={`Shot ${n}`} role="group">
+            <div key={i} id={shotRowId(shot.ordinal)} tabIndex={focused ? -1 : undefined} className="doc-row scroll-mt-[calc(var(--topbar-h)+68px)] focus-visible:shadow-none" aria-label={`Shot ${n}`} role="group">
               <span className="n">{n}</span>
               <div className="flex flex-col gap-1 min-w-0">
                 <div className="flex items-center gap-3 flex-wrap text-12 text-on-paper-2">
@@ -193,7 +225,7 @@ export function ShotListDoc(props: Props<ShotListInput> & { cast: { slug: string
                 {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { d.shots[i].action = v; })}
                 {field(`shots.${i}.subtitle`, `Shot ${n} subtitle`, shot.subtitle ?? '', (d, v) => { d.shots[i].subtitle = v || undefined; }, { look: 'small', caption: 'subtitle', aside: counter(shot.subtitle) })}
                 {field(`shots.${i}.continuityNotes`, `Shot ${n} continuity`, shot.continuityNotes, (d, v) => { d.shots[i].continuityNotes = v; }, { look: 'small', caption: 'continuity' })}
-                <details className="prompts" open={Boolean(props.issues[`shots.${i}.imagePrompt`] || props.issues[`shots.${i}.motionPrompt`]) || undefined}>
+                <details className="prompts" open={focused || Boolean(props.issues[`shots.${i}.imagePrompt`] || props.issues[`shots.${i}.motionPrompt`]) || undefined}>
                   <summary>Image and motion prompts</summary>
                   <div className="grid grid-cols-2 gap-4 pt-2">
                     {field(`shots.${i}.imagePrompt`, `Shot ${n} image prompt`, shot.imagePrompt, (d, v) => { d.shots[i].imagePrompt = v; }, { look: 'mono', caption: 'image prompt' })}
