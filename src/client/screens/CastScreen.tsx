@@ -146,7 +146,7 @@ export function CastScreen({ project, api }: Props) {
             <h1 className="text-20 font-semibold">Cast references</h1>
             <p className="text-13 text-fg-3">One approved 9:16 reference per character. Every keyframe is generated from these.</p>
           </div>
-          <span className="text-13 text-fg-3 num">{approvedCount} of {cards.length} approved</span>
+          <span className="text-13 text-fg-3 num whitespace-nowrap">{approvedCount} of {cards.length} approved</span>
           {readyRefs.length > 0 && <Button variant="primary" busy={batchBusy} onClick={() => void approveAll(readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
         </div>
 
