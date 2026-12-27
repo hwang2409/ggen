@@ -97,8 +97,44 @@ export async function approveEach(noun: string, items: Approval[]): Promise<Appr
   return { noun, approved: items.length, total: items.length, failed: null, remaining: [] };
 }
 
+/** What a batch write ended with: either screen's write runner (`useWrites` or `useMutations`) fits. */
+type BatchOutcome = { status: 'busy' | 'failed' } | { status: 'written'; result: ApprovalReport };
+
+/**
+ * Mock fast review for one screen: runs one batch at a time, keeps its report, and offers a retry for only the
+ * items of the stopped batch that are still ready. `busy` is true for the whole batch: the screen locks every
+ * control that could approve or change a shown version until it ends, so the batch never overwrites a new choice.
+ */
+export function useFastReview<N extends string>(write: (noun: N, items: Approval[]) => Promise<BatchOutcome>) {
+  const running = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<ApprovalReport | null>(null);
+
+  const approve = async (noun: N, items: Approval[]) => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    try {
+      const out = await write(noun, items);
+      if (out.status === 'written') setReport(out.result);
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
+
+  /** The last batch's banner; `ready` holds what is approvable now, by noun, so the retry skips anything approved or changed since. */
+  const banner = (ready: Record<N, Approval[]>, disabled = false) => {
+    if (!report) return null;
+    const retry = report.failed ? ready[report.noun as N].filter((i) => report.remaining.includes(i.id)) : [];
+    return <ApprovalBanner report={report} retry={retry.length} busy={busy} disabled={disabled} onRetry={() => void approve(report.noun as N, retry)} />;
+  };
+
+  return { busy, approve, banner };
+}
+
 /** The batch's count, and on a stop: what was approved, why it stopped, and a retry for only the items still waiting. */
-export function ApprovalBanner({ report, retry, busy, onRetry }: { report: ApprovalReport; retry: number; busy: boolean; onRetry: () => void }) {
+function ApprovalBanner({ report, retry, busy, disabled, onRetry }: { report: ApprovalReport; retry: number; busy: boolean; disabled: boolean; onRetry: () => void }) {
   if (!report.failed) {
     return (
       <div className="banner" role="status">
@@ -114,7 +150,7 @@ export function ApprovalBanner({ report, retry, busy, onRetry }: { report: Appro
         <span className="what num">Approved {report.approved} of {plural(report.total, report.noun)}.</span>
         <span className="text-13 text-fg-2">{report.failed.label} was not approved: {report.failed.cause}. The batch stopped there; what was approved stays approved.</span>
       </div>
-      {retry > 0 && <Button size="sm" busy={busy} onClick={onRetry}>Approve {retry} remaining</Button>}
+      {retry > 0 && <Button size="sm" busy={busy} disabled={disabled} onClick={onRetry}>Approve {retry} remaining</Button>}
     </div>
   );
 }

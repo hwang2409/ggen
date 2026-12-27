@@ -159,5 +159,40 @@ describe('cast & look', () => {
       expect(api.writes(before)).toEqual([`PATCH /api/characters/${celeste.id}/approved-asset`]);
       expect(within(card('Celeste Vance')).getByText('approved v1')).toBeInTheDocument();
     });
+
+    it('locks every card while the batch runs, so a version the user picks mid-batch is never overwritten', async () => {
+      const api = mockApi();
+      const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+      const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
+      const ref = api.assets.find((a) => a.characterId === julian.id)!;
+      api.assets.push({ ...ref, id: '00000000-0000-4000-8000-000000009997', characterId: celeste.id, version: 1 });
+      api.assets.push({ ...ref, id: '00000000-0000-4000-8000-000000009998', characterId: celeste.id, version: 2 });
+      // hold the batch's first approval (Julian) until the test releases it
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const serve = globalThis.fetch;
+      const sent: string[] = [];
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') sent.push(input);
+        if (init?.method === 'PATCH' && input.includes(julian.id)) await held;
+        return serve(input, init);
+      });
+      await renderAt('/projects/ninety-days/cast', api);
+      await screen.findByRole('heading', { name: 'Cast references' }, slow);
+      fireEvent.click(screen.getByRole('button', { name: 'Approve 2 mock references' }));
+      await waitFor(() => expect(sent).toEqual([`/api/characters/${julian.id}/approved-asset`]), slow);
+      // mid-batch: pick Celeste's v1 and approve it, the approval the batch would overwrite with v2
+      const later = card('Celeste Vance');
+      fireEvent.click(within(later).getByRole('button', { name: 'v1' }));
+      fireEvent.click(within(later).getByRole('button', { name: /^Approve v/ }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(sent, 'no competing approval while the batch runs').toEqual([`/api/characters/${julian.id}/approved-asset`]);
+      // every control that writes or changes the shown version waits for the batch
+      for (const button of within(later).getAllByRole('button')) expect(button).toBeDisabled();
+      release();
+      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 2 mock references.');
+      expect(sent).toEqual([`/api/characters/${julian.id}/approved-asset`, `/api/characters/${celeste.id}/approved-asset`]);
+      expect(within(card('Celeste Vance')).getByText('approved v2')).toBeInTheDocument();
+    });
   });
 });

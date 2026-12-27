@@ -8,7 +8,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { Frame } from '../ui/Frame';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { StatusMarker } from '../ui/StatusMarker';
-import { ApprovalBanner, approveEach, approveLabel, type Approval, type ApprovalReport } from './production/useWrites';
+import { approveEach, approveLabel, useFastReview, type Approval } from './production/useWrites';
 import { Chip } from '../ui/Tag';
 import { useMutations } from './workshop/useMutations';
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
@@ -25,7 +25,6 @@ export function CastScreen({ project, api }: Props) {
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [jobStates, setJobStates] = useState<Record<string, JobState>>({});
-  const [report, setReport] = useState<ApprovalReport | null>(null);
 
   /** Queues one reference job (or follows `job`, already running after a reload) and waits for the server to store it. */
   const generate = async (character: Character, version: number, price: EstimateResponse, job?: RunningJob) => {
@@ -54,10 +53,7 @@ export function CastScreen({ project, api }: Props) {
     });
     if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
   };
-  const approveAll = async (items: Approval[]) => {
-    const out = await run('approve-all', -1, { write: () => approveEach('reference', items), written: (r) => `Approved ${r.approved} of ${r.total} references` });
-    if (out.status === 'written') setReport(out.result);
-  };
+  const review = useFastReview((noun: 'reference', items) => run('approve-all', -1, { write: () => approveEach(noun, items), written: (r) => `Approved ${r.approved} of ${r.total} references` }));
 
   // reference jobs still running from before a reload: show them and follow each to the end, without queuing another
   const resumed = useRef(false);
@@ -118,8 +114,6 @@ export function CastScreen({ project, api }: Props) {
   // mock fast review: characters with a ready reference and none approved; an approved reference is never replaced
   const readyRefs: Approval[] = project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
     shown && !character.approvedAssetId && pending[character.id] === undefined ? [{ id: character.id, label: character.name, approve: () => api.approveReference(character.id, shown.id) }] : []);
-  const retryRefs = report?.failed ? readyRefs.filter((i) => report.remaining.includes(i.id)) : [];
-  const batchBusy = pending['approve-all'] !== undefined;
   // one filled primary per view: the batch approval when it is offered, else the first card waiting for approval, or the way on once every reference is approved
   const primaryId = readyRefs.length > 0 ? undefined : cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
@@ -147,10 +141,10 @@ export function CastScreen({ project, api }: Props) {
             <p className="text-13 text-fg-3">One approved 9:16 reference per character. Every keyframe is generated from these.</p>
           </div>
           <span className="text-13 text-fg-3 num whitespace-nowrap">{approvedCount} of {cards.length} approved</span>
-          {readyRefs.length > 0 && <Button variant="primary" busy={batchBusy} onClick={() => void approveAll(readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
+          {readyRefs.length > 0 && <Button variant="primary" busy={review.busy} onClick={() => void review.approve('reference', readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
         </div>
 
-        {report && <ApprovalBanner report={report} retry={retryRefs.length} busy={batchBusy} onRetry={() => void approveAll(retryRefs)} />}
+        {review.banner({ reference: readyRefs })}
 
         {approvedBible && bibleDoc && bibleDoc.version > approvedBible.version && (
           <div className="banner" role="status">
@@ -165,7 +159,7 @@ export function CastScreen({ project, api }: Props) {
         <div className="cast-grid">
           {cards.map(({ character, info, versions, shown, awaiting }) => (
             <CastCard key={character.id} character={character} info={info} versions={versions} shown={shown} awaiting={awaiting}
-              primary={primaryId === character.id} startedAt={pending[character.id]} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
+              primary={primaryId === character.id} locked={review.busy} startedAt={pending[character.id]} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
               estimate={data.estimates.references[character.id]}
               onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
               onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void approve(character, asset)} />
@@ -193,6 +187,8 @@ type CardProps = {
   shown?: Asset;
   awaiting: boolean;
   primary: boolean;
+  /** True while a batch approval runs: every control here waits, so the batch never overwrites a version picked meanwhile. */
+  locked: boolean;
   /** Set while a call runs: start time for a generation, -1 for an approval. */
   startedAt?: number;
   jobState: JobState;
@@ -203,7 +199,7 @@ type CardProps = {
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, versions, shown, awaiting, primary, startedAt, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
+function CastCard({ character, info, versions, shown, awaiting, primary, locked, startedAt, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
   const elapsed = useElapsed(generating ? startedAt : undefined);
@@ -211,7 +207,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
   const approved = versions.find((v) => v.id === character.approvedAssetId);
   const lock = blockedBy(estimate);
   const generateButton = (variant: 'secondary' | 'text') => (
-    <Button variant={variant} disabled={Boolean(lock) || startedAt !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
+    <Button variant={variant} disabled={Boolean(lock) || locked || startedAt !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
   );
   const corner = generating ? `v${nextVersion} · generating` : shown ? `v${shown.version}${shown.provider === 'mock' ? ' · mock' : ''}` : undefined;
 
@@ -246,7 +242,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
               <div className="flex gap-y-2.5 flex-wrap">
                 {versions.map((v) => (
                   <button key={v.id} type="button" className="thumb" aria-pressed={v.id === shown?.id} data-approved={v.id === character.approvedAssetId}
-                    aria-label={`v${v.version}${v.id === character.approvedAssetId ? ', approved' : ''}`} onClick={() => onSelect(v)}>
+                    aria-label={`v${v.version}${v.id === character.approvedAssetId ? ', approved' : ''}`} disabled={locked} onClick={() => onSelect(v)}>
                     <Frame width={30}><img src={assetUrl(v.id)} alt="" /></Frame>v{v.version}
                   </button>
                 ))}
@@ -266,7 +262,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
           : awaiting && shown ? (
             <>
               {generateButton('text')}
-              <Button variant={primary ? 'primary' : 'secondary'} busy={approving} disabled={startedAt !== undefined} onClick={() => onApprove(shown)}>
+              <Button variant={primary ? 'primary' : 'secondary'} busy={approving} disabled={locked || startedAt !== undefined} onClick={() => onApprove(shown)}>
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>
