@@ -1,14 +1,14 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 
-export type ProbeResult = { width: number; height: number; duration: number; codec: string; hasAudio: boolean };
+export type ProbeResult = { width: number; height: number; duration: number; codec: string; hasAudio: boolean; audioCodec: string | null };
 export type SubtitleItem = { text: string; durationSeconds: number };
 export type ClipInput = { path: string; durationSeconds: number };
 export type AssemblyResult = { videoPath: string; srtPath: string; probe: ProbeResult };
 
-const run = (command: string, args: string[]): Promise<{ stdout: string; stderr: string }> => new Promise((resolve, reject) => {
-  const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+const run = (command: string, args: string[], cwd?: string): Promise<{ stdout: string; stderr: string }> => new Promise((resolve, reject) => {
+  const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
@@ -22,7 +22,8 @@ export async function probe(path: string): Promise<ProbeResult> {
   const data = JSON.parse(stdout) as { streams?: Array<Record<string, unknown>>; format?: Record<string, unknown> };
   const video = data.streams?.find((stream) => stream.codec_type === 'video');
   if (!video) throw new Error('ffprobe found no video stream');
-  return { width: Number(video.width), height: Number(video.height), duration: Number(video.duration ?? data.format?.duration ?? 0), codec: String(video.codec_name ?? ''), hasAudio: Boolean(data.streams?.some((stream) => stream.codec_type === 'audio')) };
+  const audio = data.streams?.find((stream) => stream.codec_type === 'audio');
+  return { width: Number(video.width), height: Number(video.height), duration: Number(video.duration ?? data.format?.duration ?? 0), codec: String(video.codec_name ?? ''), hasAudio: Boolean(audio), audioCodec: audio ? String(audio.codec_name ?? '') : null };
 }
 
 const seconds = (value: number): string => value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '') || '0';
@@ -44,13 +45,16 @@ const formatTime = (value: number): string => {
 
 const wrapText = (text: string): string => {
   const words = text.split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let line = '';
-  for (const word of words) {
-    if (line && line.length + word.length + 1 > 32) { lines.push(line); line = word; } else line += `${line ? ' ' : ''}${word}`;
+  if (words.length < 2) return words.join(' ');
+  let bestBreak = 1;
+  let bestDifference = Number.POSITIVE_INFINITY;
+  for (let breakAt = 1; breakAt < words.length; breakAt += 1) {
+    const first = words.slice(0, breakAt).join(' ');
+    const second = words.slice(breakAt).join(' ');
+    const difference = Math.abs(first.length - second.length);
+    if (difference < bestDifference) { bestBreak = breakAt; bestDifference = difference; }
   }
-  if (line) lines.push(line);
-  return lines.slice(0, 2).join('\n');
+  return `${words.slice(0, bestBreak).join(' ')}\n${words.slice(bestBreak).join(' ')}`;
 };
 
 export function buildSrt(items: SubtitleItem[]): string {
@@ -69,8 +73,6 @@ export function buildSrt(items: SubtitleItem[]): string {
 }
 
 const escapeConcatPath = (path: string): string => path.replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/\n/g, '\\n');
-const escapeFilterPath = (path: string): string => path.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/:/g, '\\:').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
-
 export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], outDir: string): Promise<AssemblyResult> {
   if (clips.length === 0) throw new Error('cannot assemble an episode without clips');
   await mkdir(outDir, { recursive: true });
@@ -85,10 +87,12 @@ export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], ou
       normalized.push(path);
     }
     const manifest = join(temp, 'concat.txt');
-    await writeFile(manifest, normalized.map((path) => `file '${escapeConcatPath(path)}'`).join('\n'));
-    await writeFile(srtPath, buildSrt(subtitles));
-    const filter = `[0:v]subtitles='${escapeFilterPath(srtPath)}':force_style='FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=120'[v]`;
-    await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', manifest, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-filter_complex', filter, '-map', '[v]', '-map', '1:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', videoPath]);
+    await writeFile(manifest, normalized.map((path) => `file '${escapeConcatPath(path.slice(temp.length + 1))}'`).join('\n'));
+    const tempSrtPath = join(temp, 'episode.srt');
+    await writeFile(tempSrtPath, buildSrt(subtitles));
+    const filter = "[0:v]subtitles=episode.srt:force_style='FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=120'[v]";
+    await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', manifest, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-filter_complex', filter, '-map', '[v]', '-map', '1:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', videoPath], temp);
+    await writeFile(srtPath, await readFile(tempSrtPath));
     const result = await probe(videoPath);
     const expected = clips.reduce((sum, clip) => sum + clip.durationSeconds, 0);
     if (result.width !== 720 || result.height !== 1280 || Math.abs(result.duration - expected) > 0.15) throw new Error(`assembled episode probe failed: ${result.width}x${result.height}, ${result.duration}s (expected ${expected}s)`);
