@@ -118,10 +118,12 @@ it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
 
     expect(await new JobWorker(db, registry).runOnce()).toBe(true);
     const afterFailure = getJob(db, job.id)!;
+    expect(afterFailure.status, 'submitted work must remain claimable after a transient provider error').toBe(
+      failurePoint === 'provider-terminal' ? 'failed' : 'recovering',
+    );
     expect(afterFailure.items).toEqual([
       expect.objectContaining({ itemKey: 'default', providerRequestId: 'request-1' }),
     ]);
-    expect(afterFailure.status).toBe(failurePoint === 'provider-terminal' ? 'failed' : 'recovering');
     expect(afterFailure.error).toMatchObject(failurePoint === 'provider-terminal'
       ? { code: 'needs_reconcile' }
       : { message: expect.stringContaining(failurePoint === 'timeout' ? 'timeout' : 'temporary') });
