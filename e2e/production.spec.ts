@@ -43,7 +43,7 @@ test('an open bulk confirm is the only decision; focus goes in and comes back on
 test('board with the inspector', async ({ page }) => {
   await open(page, `${board}?shot=${shotId(7)}`);
   await expect(page.getByRole('heading', { name: 'Shot 07' })).toBeVisible();
-  await expect(page).toHaveScreenshot('board-inspector.png');
+  await expect(page).toHaveScreenshot('board-inspector.png', { maxDiffPixels: 0 });
 });
 
 test('inspector plays the shot clip, paused on its poster', async ({ page }) => {
@@ -139,7 +139,7 @@ test.describe('tablet 900 px', () => {
   test('board with the inspector as an overlay sheet', async ({ page }) => {
     await open(page, `${board}?shot=${shotId(7)}`);
     await expect(page.getByRole('heading', { name: 'Shot 07' })).toBeVisible();
-    await expect(page).toHaveScreenshot('board-inspector-900.png');
+    await expect(page).toHaveScreenshot('board-inspector-900.png', { maxDiffPixels: 0 });
   });
   test('inspector clip fits the overlay sheet', async ({ page }) => {
     await open(page, `${board}?shot=${shotId(2)}`);
