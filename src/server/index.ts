@@ -75,8 +75,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.use('/api', spendRouter(db));
   app.use('/api', assembleRouter(db));
   app.use('/api', pipelineRouter(db, generation));
-  const falEstimator = typeof generation.providers.fal === 'function' ? new FalProvider(assets) : generation.providers.fal ?? new FalProvider(assets);
-  app.use('/api', conceptsRouter(db, falEstimator));
+  app.use('/api', conceptsRouter(db));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);

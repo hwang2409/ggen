@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { Concept, ConceptDraft, UpdateConceptRequest } from '../../../shared/schema/concepts.js';
 import type { Project } from '../../../shared/schema/index.js';
+import { deriveProjectTitle } from './projectTitle.js';
 
 type ConceptRow = {
   id: string; logline: string; tropes_json: string; hook_sentence: string | null;
@@ -29,6 +30,7 @@ const mapProject = (row: ProjectRow): Project => ({
 
 export class ConceptNotFoundError extends Error {}
 export class ConceptPromotedError extends Error {}
+export class ActiveConceptLimitError extends Error {}
 
 export function createConceptRepository(db: Database.Database) {
   const get = (id: string): Concept | undefined => {
@@ -48,13 +50,15 @@ export function createConceptRepository(db: Database.Database) {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       const ids: string[] = [];
       db.transaction(() => {
+        const active = (db.prepare("SELECT COUNT(*) AS count FROM concepts WHERE status = 'active'").get() as { count: number }).count;
+        if (active + drafts.length > 5) throw new ActiveConceptLimitError('at most 5 active concepts are allowed');
         for (const draft of drafts) {
           const id = randomUUID();
           ids.push(id);
           insert.run(id, draft.logline, JSON.stringify(draft.tropes ?? []), draft.hookSentence ?? null,
             draft.castCount ?? null, draft.locationCount ?? null, draft.targetSeconds ?? 45, now, now);
         }
-      })();
+      }).immediate();
       return ids.map((id) => get(id)!);
     },
     update(id: string, patch: UpdateConceptRequest): Concept {
@@ -62,10 +66,17 @@ export function createConceptRepository(db: Database.Database) {
       if (!current) throw new ConceptNotFoundError('concept not found');
       if (current.status === 'promoted') throw new ConceptPromotedError('promoted concepts cannot be edited');
       const next = { ...current, ...patch, updatedAt: new Date().toISOString() };
-      db.prepare(`UPDATE concepts SET logline = ?, tropes_json = ?, hook_sentence = ?, cast_count = ?,
-        location_count = ?, target_seconds = ?, status = ?, updated_at = ? WHERE id = ?`)
-        .run(next.logline, JSON.stringify(next.tropes), next.hookSentence, next.castCount, next.locationCount,
-          next.targetSeconds, next.status, next.updatedAt, id);
+      const update = () => {
+        if (next.status === 'active' && current.status !== 'active') {
+          const active = (db.prepare("SELECT COUNT(*) AS count FROM concepts WHERE status = 'active'").get() as { count: number }).count;
+          if (active >= 5) throw new ActiveConceptLimitError('at most 5 active concepts are allowed');
+        }
+        db.prepare(`UPDATE concepts SET logline = ?, tropes_json = ?, hook_sentence = ?, cast_count = ?,
+          location_count = ?, target_seconds = ?, status = ?, updated_at = ? WHERE id = ?`)
+          .run(next.logline, JSON.stringify(next.tropes), next.hookSentence, next.castCount, next.locationCount,
+            next.targetSeconds, next.status, next.updatedAt, id);
+      };
+      db.transaction(update).immediate();
       return get(id)!;
     },
     promote(id: string): { concept: Concept; project: Project; created: boolean } {
@@ -80,7 +91,7 @@ export function createConceptRepository(db: Database.Database) {
         db.prepare(`INSERT INTO projects
           (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at)
           VALUES (?, ?, ?, NULL, ?, 'mock', ?, 'active', ?, ?)`)
-          .run(projectId, existing.logline, existing.logline, JSON.stringify(existing.tropes), existing.targetSeconds, now, now);
+          .run(projectId, deriveProjectTitle(existing.logline), existing.logline, JSON.stringify(existing.tropes), existing.targetSeconds, now, now);
         const update = db.prepare('UPDATE concepts SET status = ?, promoted_project_id = ?, updated_at = ? WHERE id = ? AND promoted_project_id IS NULL')
           .run('promoted', projectId, now, id);
         if (update.changes === 1) created = true;
