@@ -37,11 +37,11 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
 
   await expect(page).toHaveURL(/\/projects\/[^/]+\/story$/);
   await expect(page.getByRole('heading', { name: /series bible/i })).toBeVisible();
-  await page.getByRole('button', { name: /regenerate/i }).click();
+  await page.getByRole('button', { name: /write bible/i }).click();
   await waitForIdle(page);
-  await approveDocument(page, /approve(?: & write)? bible/i);
-  await approveDocument(page, /approve(?: & write)? episode/i);
-  await approveDocument(page, /approve(?: & write)? shots/i);
+  await approveDocument(page, /approve & write episode script/i);
+  await approveDocument(page, /approve & write shot list/i);
+  await approveDocument(page, /approve shot list/i);
 
   await page.getByRole('link', { name: /cast references/i }).click();
   await expect(page.getByRole('heading', { name: /cast references/i })).toBeVisible();
@@ -49,18 +49,21 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await reference.click();
   await waitForIdle(page);
   await page.getByRole('button', { name: /approve v1/i }).first().click();
-  await expect(page.getByRole('button', { name: /production board/i })).toBeVisible();
+  await expect(page.getByRole('link', { name: /production board/i })).toBeVisible();
 
   await page.getByRole('link', { name: /production board/i }).click();
-  await expect(page.getByRole('heading', { name: /production board/i })).toBeVisible();
-  await page.getByRole('button', { name: /generate .*keyframe/i }).first().click();
+  await expect(page.getByRole('heading', { name: /^production$/i })).toBeVisible();
+  await page.getByRole('button', { name: /shot 01/i }).click();
+  await page.getByRole('button', { name: /draw keyframe/i }).click();
+  await expect(page.getByRole('button', { name: /^(in queue|drawing)$/i })).toBeVisible({ timeout: 10_000 });
   await page.reload();
   await waitForIdle(page);
+  await page.getByRole('button', { name: /shot 01/i }).click();
   await expect(page.getByText(/keyframe/i).first()).toBeVisible();
-  await page.getByRole('button', { name: /approve/i }).first().click();
-  await page.getByRole('button', { name: /generate .*clip/i }).first().click();
+  await page.getByRole('button', { name: /approve keyframe/i }).click();
+  await page.getByRole('button', { name: /shot 01/i }).click();
+  await page.getByRole('button', { name: /animate/i }).click();
   await waitForIdle(page);
-  await page.getByRole('button', { name: /approve/i }).first().click();
   await page.getByRole('button', { name: /^assemble$/i }).click();
   await waitForIdle(page);
 
