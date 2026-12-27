@@ -16,7 +16,7 @@ type Props = {
 /** Top bar on every screen: product mark, project crumb and stages when inside a project, persistent spend meter. */
 export function Shell({ spend, project, children }: Props) {
   return (
-    <div className="app">
+    <div className="app" data-stage={project?.stage}>
       <header className="topbar">
         <Link href="/" className="brand" aria-label="microdrama studio, all projects">
           <span className="brand-mark" aria-hidden="true" />

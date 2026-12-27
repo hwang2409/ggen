@@ -48,6 +48,23 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
   .stage:not([aria-current="page"]) .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .stage:not([aria-current="page"]) .n { font-size: 14px; color: var(--fg-3); }
 }
+/* authoring needs 900 px; only the review screen (the 9:16 player) goes narrower, so only its top bar collapses further */
+body:has(.app[data-stage="review"]) { min-width: 0; }
+@media (max-width: 899px) {
+  [data-stage="review"] .topbar { padding-right: 16px; }
+  [data-stage="review"] .crumb { display: none; }
+  [data-stage="review"] .stages { margin-left: 0; }
+  [data-stage="review"] .stage { padding: 0 12px; }
+  [data-stage="review"] .stage[aria-current="page"]::after { left: 12px; right: 12px; }
+  [data-stage="review"] .topbar .right { gap: 12px; }
+  [data-stage="review"] .meter { width: auto; }
+  [data-stage="review"] .meter .cap { display: none; }
+  [data-stage="review"] .popover { right: 16px; max-width: calc(100vw - 32px); }
+}
+/* phone: authoring is out, so the bar keeps the home mark, the current stage, the mode, and the spend meter */
+@media (max-width: 699px) {
+  [data-stage="review"] .stage:not([aria-current="page"]) { display: none; }
+}
 .rail { width: var(--rail-stage); flex: none; border-right: 1px solid var(--line); background: var(--ink-1); padding: 24px 16px; display: flex; flex-direction: column; gap: 24px; }
 .sec-h { font-size: 12px; line-height: 16px; color: var(--fg-3); font-weight: 500; display: flex; justify-content: space-between; align-items: center; }
 

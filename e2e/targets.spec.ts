@@ -99,3 +99,17 @@ for (const width of [1440, 900]) {
     }
   });
 }
+
+// the review screen is the one screen that must work on a phone
+test.describe('390 px', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test('review: every control has a separate 44 px target', async ({ page }) => {
+    await mockApi(page, { production: 'episode', spend: 'normal' });
+    await page.clock.setFixedTime(at);
+    await page.goto(`/projects/${ninetyDaysId}/review`);
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    const result = await targets(page);
+    expect(result.count).toBeGreaterThan(5);
+    expect({ small: result.small, overlaps: result.overlaps }).toEqual({ small: [], overlaps: [] });
+  });
+});
