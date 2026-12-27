@@ -215,8 +215,9 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
       </section>
 
       <section className="review-right" aria-labelledby="provenance-h">
-        <details open={provenanceOpen} onToggle={(event) => { if (event.currentTarget.open !== provenanceOpen) setChosenOpen(event.currentTarget.open); }}>
-          <summary>
+        <details open={provenanceOpen}>
+          {/* the summary records the user's choice itself: a toggle event arrives late and cannot tell a click from a resize */}
+          <summary onClick={(event) => { event.preventDefault(); setChosenOpen(!provenanceOpen); }}>
             <ChevronDownIcon className="i chev" />
             <h2 id="provenance-h" className="text-14 font-medium">Provenance</h2>
             <span className="text-12 text-fg-3 num">this episode {usd(episodeCost)}</span>
