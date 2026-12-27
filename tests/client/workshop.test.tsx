@@ -212,6 +212,7 @@ describe('story workshop', () => {
     });
     await renderAt('/projects/ninety-days/cast', api);
     const card = await screen.findByRole('article', { name: character.name }, slow);
+    // the card renders on the first ready paint; the resume effect marks it running one render later
     expect(await within(card).findByRole('status', {}, slow)).toHaveTextContent(/generating v\d+generating · 0:0\d elapsed/);
     await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
     expect(api.writes()).toEqual([]);
@@ -333,19 +334,22 @@ describe('one shot from the board', () => {
     // shot 08 is open, prompts included, and has focus; the other nine are one line each
     expect(within(shot('08')).getByRole('textbox', { name: 'Shot 08 action' })).toBeInTheDocument();
     expect(within(shot('08')).getByText('Image and motion prompts').closest('details')).toHaveAttribute('open');
-    expect(shot('08')).toHaveFocus();
+    // the focus moves in an effect after the shot list renders
+    await waitFor(() => expect(shot('08')).toHaveFocus(), slow);
     expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
     expect(within(shot('03')).getByRole('button')).toHaveTextContent('Pen over the signature line; a drop of ink.4 s');
 
     fireEvent.click(screen.getByRole('link', { name: 'Back to shot 08' }));
-    expect(await screen.findByRole('heading', { name: 'Shot 08' }, slow)).toHaveFocus();
+    const heading = await screen.findByRole('heading', { name: 'Shot 08' }, slow);
+    await waitFor(() => expect(heading).toHaveFocus(), slow);
     expect(window.location.pathname + window.location.search).toBe(board);
   });
 
   it('keeps the focus on a reload, opens other shots on demand, and leaves it from the outline', async () => {
     await renderAt(story, installFakeApi({ production: 'board' }));
     await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
-    expect(shot('08')).toHaveFocus();
+    // the focus moves in an effect after the shot list renders
+    await waitFor(() => expect(shot('08')).toHaveFocus(), slow);
     fireEvent.click(within(shot('03')).getByRole('button'));
     expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toHaveFocus();
     expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
@@ -408,7 +412,8 @@ describe('one shot from the board', () => {
       // the normal workshop: no way back to a shot, every shot open, and a reload opens the same
       expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
       expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
-      expect(window.location.search).toBe('');
+      // a shot id with nothing to focus leaves the URL in an effect after the render
+      await waitFor(() => expect(window.location.search).toBe(''), slow);
       fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
       expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toBeInTheDocument();
     }
