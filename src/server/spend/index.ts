@@ -172,9 +172,10 @@ function terminalEntry(db: Database.Database, reservationId: string): EntryRow |
   return db.prepare("SELECT * FROM spend_entries WHERE reservation_id = ? AND state IN ('settled', 'released') ORDER BY created_at, id LIMIT 1").get(reservationId) as EntryRow | undefined;
 }
 
-export function assertActiveReservation(db: Database.Database, reservationId: string): Reservation {
+function activeReservation(db: Database.Database, reservationId: string, allowSubmitted: boolean): Reservation {
   const entry = reservationEntry(db, reservationId);
-  if (!entry || terminalEntry(db, reservationId)) throw new InvalidReservationError(reservationId);
+  const submitted = db.prepare("SELECT 1 FROM spend_entries WHERE reservation_id = ? AND state = 'submitted'").get(reservationId);
+  if (!entry || terminalEntry(db, reservationId) || (submitted && !allowSubmitted)) throw new InvalidReservationError(reservationId);
   return {
     reservationId,
     jobId: entry.job_id ?? '',
@@ -184,14 +185,18 @@ export function assertActiveReservation(db: Database.Database, reservationId: st
   };
 }
 
+export function assertActiveReservation(db: Database.Database, reservationId: string): Reservation {
+  return activeReservation(db, reservationId, false);
+}
+
 export function markSubmitted(db: Database.Database, reservationId: string, providerRequestId: string): void {
   beginImmediate(db, () => {
-    const reservation = assertActiveReservation(db, reservationId);
     const existing = db.prepare("SELECT provider_request_id FROM spend_entries WHERE reservation_id = ? AND state = 'submitted'").get(reservationId) as { provider_request_id: string } | undefined;
     if (existing) {
       if (existing.provider_request_id !== providerRequestId) throw new Error(`reservation ${reservationId} has a different provider request`);
       return;
     }
+    const reservation = assertActiveReservation(db, reservationId);
     const timestamp = now();
     db.prepare(`
       INSERT INTO spend_entries
@@ -210,7 +215,7 @@ export function settle(db: Database.Database, reservationId: string, actualUsdMi
       if (existing.actual_usd_micros !== actualUsdMicros || existing.provider_request_id !== providerRequestId) throw new ConflictingSettlementError(reservationId);
       return mapLineItem(existing);
     }
-    const reservation = assertActiveReservation(db, reservationId);
+    const reservation = activeReservation(db, reservationId, true);
     const submitted = db.prepare("SELECT provider_request_id FROM spend_entries WHERE reservation_id = ? AND state = 'submitted'").get(reservationId) as { provider_request_id: string } | undefined;
     if (submitted && submitted.provider_request_id !== providerRequestId) throw new ConflictingSettlementError(reservationId);
     const id = randomUUID();
@@ -230,7 +235,7 @@ export function release(db: Database.Database, reservationId: string, reason: st
   return beginImmediate(db, () => {
     const existing = db.prepare("SELECT * FROM spend_entries WHERE reservation_id = ? AND state = 'released'").get(reservationId) as EntryRow | undefined;
     if (existing) return mapLineItem(existing);
-    const reservation = assertActiveReservation(db, reservationId);
+    const reservation = activeReservation(db, reservationId, true);
     const submitted = db.prepare("SELECT 1 FROM spend_entries WHERE reservation_id = ? AND state = 'submitted'").get(reservationId);
     if (submitted && !options.confirmedNoCharge) throw new Error('submitted reservations require confirmedNoCharge before release');
     const id = randomUUID();

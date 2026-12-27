@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { GenerationProvider, GenerationRequest, GenerationResult, SubmittedGeneration } from '../providers/types.js';
 import {
+  activeReservationsForJob,
   assertActiveReservation,
   isProviderRequestSettled,
   markSubmitted,
@@ -29,6 +30,10 @@ type ResultMeta = GenerationResult & {
 
 const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+function reservedTotal(db: Database.Database, jobId: string): number {
+  return activeReservationsForJob(db, jobId).reduce((total, reservation) => total + reservation.estimateUsdMicros, 0);
+}
+
 async function beforeDeadline<T>(promise: Promise<T>, deadline: number, providerRequestId: string): Promise<T> {
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new ProviderTimeoutError(providerRequestId);
@@ -50,14 +55,16 @@ export async function runGeneration(
   jobId: string,
   provider: GenerationProvider,
   request: GenerationRequest,
-  options: { pollIntervalMs?: number; timeoutMs?: number; resumeProviderRequestId?: string } = {},
+  options: { pollIntervalMs?: number; timeoutMs?: number; resumeProviderRequestId?: string; reservationId?: string } = {},
 ): Promise<GenerationResult> {
   const job = getJob(db, jobId);
   if (!job) throw new Error(`job ${jobId} not found`);
   const estimate = provider.estimate(request);
   let reservation = options.resumeProviderRequestId
     ? reservationForProviderRequest(db, jobId, options.resumeProviderRequestId)
-    : undefined;
+    : options.reservationId
+      ? assertActiveReservation(db, options.reservationId)
+      : undefined;
   let submitted: SubmittedGeneration;
 
   if (options.resumeProviderRequestId && job.result) {
@@ -65,7 +72,7 @@ export async function runGeneration(
     if (isProviderRequestSettled(db, jobId, options.resumeProviderRequestId)) return savedResult;
     if (reservation) {
       settle(db, reservation.reservationId, savedResult.actualUsdMicros, options.resumeProviderRequestId);
-      updateJob(db, jobId, { reservedUsdMicros: 0 });
+      updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
       return savedResult;
     }
   }
@@ -78,18 +85,21 @@ export async function runGeneration(
       kind: request.kind,
       reservationId: reservation.reservationId,
     };
-    assertActiveReservation(db, reservation.reservationId);
     markSubmitted(db, reservation.reservationId, submitted.requestId);
   } else {
-    reservation = reserve(db, {
+    reservation ??= reserve(db, {
       jobId,
       estimateUsdMicros: estimate.usdMicros,
       model: estimate.model,
       operation: estimate.operation,
     });
-    updateJob(db, jobId, { phase: 'generating', reservedUsdMicros: reservation.estimateUsdMicros });
+    if (reservation.jobId !== jobId || reservation.estimateUsdMicros < estimate.usdMicros || reservation.operation !== estimate.operation || reservation.model !== estimate.model) {
+      throw new Error('reserved estimate does not authorize this generation request');
+    }
+    updateJob(db, jobId, { phase: 'generating', reservedUsdMicros: reservedTotal(db, jobId) });
     if (getJob(db, jobId)?.status === 'cancel_requested') {
       release(db, reservation.reservationId, 'job cancelled before submission');
+      updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
       throw new Error('job cancelled');
     }
     assertActiveReservation(db, reservation.reservationId);
@@ -114,6 +124,6 @@ export async function runGeneration(
   if (result.providerRequestId !== submitted.requestId) throw new Error('provider result request id does not match the submitted request');
   updateJob(db, jobId, { result });
   settle(db, reservation.reservationId, result.actualUsdMicros, submitted.requestId);
-  updateJob(db, jobId, { reservedUsdMicros: 0 });
+  updateJob(db, jobId, { reservedUsdMicros: reservedTotal(db, jobId) });
   return result;
 }

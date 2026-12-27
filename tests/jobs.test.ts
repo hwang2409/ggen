@@ -12,8 +12,9 @@ import type {
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp } from '../src/server/index.js';
 import { createJob, getJob, recoverStaleJobs, requestCancellation, updateJob } from '../src/server/jobs/store.js';
+import { runGeneration } from '../src/server/jobs/generation.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
-import { getSpendSummary, markSubmitted, reserve } from '../src/server/spend/index.js';
+import { getSpendSummary, markSubmitted, reserve, reserveBatch } from '../src/server/spend/index.js';
 import { MockProvider } from '../src/server/providers/mock/index.js';
 
 const directories: string[] = [];
@@ -81,6 +82,22 @@ describe('durable jobs', () => {
     const summary = getSpendSummary(db);
     expect(summary).toMatchObject({ settledUsdMicros: 0, reservedUsdMicros: 0 });
     expect(summary.lineItems.some((item) => item.state === 'settled' && item.actualUsdMicros === 0)).toBe(true);
+    db.close();
+  });
+
+  it('uses an item reservation from an all-or-nothing batch', async () => {
+    const db = setup();
+    const provider = new FakeProvider();
+    const job = createJob(db, { type: 'generate', projectId: 'project-1', provider: 'mock', input: request, progressTotal: 2 });
+    const reservations = reserveBatch(db, [
+      { jobId: job.id, estimateUsdMicros: 10, model: 'fake', operation: 'bible' },
+      { jobId: job.id, estimateUsdMicros: 10, model: 'fake', operation: 'bible' },
+    ]);
+
+    await runGeneration(db, job.id, provider, request, { reservationId: reservations[0].reservationId, timeoutMs: 100 });
+
+    expect(getSpendSummary(db)).toMatchObject({ settledUsdMicros: 10, reservedUsdMicros: 10 });
+    expect(getJob(db, job.id)?.reservedUsdMicros).toBe(10);
     db.close();
   });
 

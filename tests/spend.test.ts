@@ -90,6 +90,7 @@ describe('spend ledger', () => {
     addJob(db);
     const reservation = reserve(db, { jobId: 'job-1', estimateUsdMicros: 10_000, model: 'image', operation: 'keyframe' });
     markSubmitted(db, reservation.reservationId, 'request-1');
+    expect(() => assertActiveReservation(db, reservation.reservationId)).toThrow(InvalidReservationError);
     expect(() => release(db, reservation.reservationId, 'cancelled')).toThrow('confirmedNoCharge');
     expect(release(db, reservation.reservationId, 'provider confirmed', { confirmedNoCharge: true }).state).toBe('released');
     db.close();
