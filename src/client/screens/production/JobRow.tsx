@@ -21,7 +21,8 @@ const title = (job: Job) => {
  * A running job: phase, items done of total, elapsed, and what it still holds. The bar fills only by finished items;
  * the item in flight gets a moving segment inside its own slot, never an invented percent.
  */
-export function JobRow({ job, views, now, onCancelQueued }: { job: Job; views: ShotView[]; now: number; onCancelQueued: () => void }) {
+/** `locked`: a batch approval runs, and the write owner refuses every other write until it ends. */
+export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; views: ShotView[]; now: number; locked: boolean; onCancelQueued: () => void }) {
   const ordinal = (shotId: string) => pad2(views.find((v) => v.shot.id === shotId)?.shot.ordinal ?? 0);
   const inFlight = job.items.filter((i) => i.status === 'generating' || i.status === 'downloading');
   const queued = job.items.filter((i) => i.status === 'queued');
@@ -47,7 +48,7 @@ export function JobRow({ job, views, now, onCancelQueued }: { job: Job; views: S
           <div><dt>elapsed</dt><dd>{clock(now - Date.parse(job.createdAt))}</dd></div>
           <div><dt>reserved</dt><dd>{usd(job.reservedUsdMicros)}</dd></div>
         </dl>
-        {queued.length > 0 && <Button variant="text" onClick={onCancelQueued}>Cancel queued</Button>}
+        {queued.length > 0 && <Button variant="text" disabled={locked} onClick={onCancelQueued}>Cancel queued</Button>}
       </div>
       <div className="job-track" aria-hidden="true">
         <i style={{ width: `${fill}%` }} />

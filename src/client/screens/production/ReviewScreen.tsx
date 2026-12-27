@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import type { Asset, Project } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, navigate, stagePath } from '../../route';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
-import { ArrowRightIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
+import { ArrowRightIcon, ChevronDownIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
 import { modelLabel, pad2, seconds, shotViews, timecode, type ShotView } from './model';
@@ -78,6 +78,15 @@ function RebuildFailure({ failure, views, project }: { failure: WriteFailure; vi
   );
 }
 
+// below 1280 px the player leads and provenance waits behind its summary (production.css)
+const narrowQuery = '(max-width: 1279px)';
+const subscribeNarrow = (change: () => void) => {
+  const query = window.matchMedia?.(narrowQuery);
+  query?.addEventListener('change', change);
+  return () => query?.removeEventListener('change', change);
+};
+const isNarrow = () => window.matchMedia?.(narrowQuery).matches ?? false;
+
 function Review({ project, data, views, episode, assembling, onRebuild, notice }: ReviewProps) {
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
@@ -89,6 +98,10 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
+  // provenance follows the breakpoint (open beside the player when wide) until the user opens or folds it
+  const narrow = useSyncExternalStore(subscribeNarrow, isNarrow);
+  const [chosenOpen, setChosenOpen] = useState<boolean | null>(null);
+  const provenanceOpen = chosenOpen ?? !narrow;
   const current = Math.max(0, starts.filter((start) => start <= time + 1e-6).length - 1);
 
   const seek = useCallback((t: number) => {
@@ -108,7 +121,7 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (target.matches('input, textarea, select') || event.metaKey || event.ctrlKey || event.altKey) return;
-      if ((event.key === ' ' || event.key === 'Enter') && target.matches('button, a')) return; // the focused control handles it
+      if ((event.key === ' ' || event.key === 'Enter') && target.matches('button, a, summary')) return; // the focused control handles it
       const key = event.key.toLowerCase();
       if (key === ' ') toggle();
       else if (key === 'arrowleft') seek(starts[Math.max(0, time - starts[current] > 0.5 ? current : current - 1)]);
@@ -144,27 +157,13 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
 
   return (
     <main className="review">
-      <section className="review-left" aria-label="Episode">
-        <div className="flex flex-col gap-2">
-          <p className="text-13 text-fg-3">{project.title} · episode 1</p>
-          <h1 className="serif text-32 font-normal tracking-[-0.01em]">{project.title}</h1>
-          {stale ? <StatusMarker tone="stale">source changed · rebuild to include new clips</StatusMarker>
-            : <StatusMarker tone="complete">{`assembled ${assembledAt} · edit v${episode.version}`}</StatusMarker>}
-        </div>
-        <dl className="review-facts num">
-          <div><dt>Length</dt><dd>{seconds(total)}</dd></div>
-          <div><dt>Shots</dt><dd>{cut.length}{cut.length < views.length && ` of ${views.length}`}</dd></div>
-          <div><dt>Video</dt><dd>720×1280 · H.264</dd></div>
-          <div><dt>Subtitles</dt><dd>burned in + .srt</dd></div>
-          <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
-        </dl>
-        {notice}
-        <Button estimate="$0" busy={assembling} onClick={onRebuild}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>
-        <div className="flex gap-2 -mx-2">
-          <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
-        </div>
-        <p className="text-12 text-fg-3 mt-auto">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
-      </section>
+      <header className="review-head">
+        <h1 className="serif text-32 font-normal tracking-[-0.01em]">{data.scriptTitle ?? 'Episode 1'}</h1>
+        {/* a new project's title is its logline, and the crumb already shows it */}
+        {project.title !== project.logline && <p className="review-logline text-14 text-fg-2" title={project.logline}>{project.logline}</p>}
+        {stale ? <StatusMarker tone="stale">source changed · rebuild to include new clips</StatusMarker>
+          : <StatusMarker tone="complete">{`episode 1 · assembled ${assembledAt} · edit v${episode.version}`}</StatusMarker>}
+      </header>
 
       <section className="review-center" aria-label="Player">
         <div className="player">
@@ -175,31 +174,8 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
         <div className="player-controls">
           <Button className="size-11 shrink-0 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
           <span className="num text-13"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(total)}</span></span>
-          {subtitles && <a className="btn text sm ml-auto" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
-          <span className={`text-12 text-fg-3 inline-flex items-center gap-1.5${subtitles ? '' : ' ml-auto'}`}><SpeakerIcon />no audio</span>
+          <span className="text-12 text-fg-3 inline-flex items-center gap-1.5 ml-auto"><SpeakerIcon />no audio</span>
         </div>
-      </section>
-
-      <section className="review-right" aria-labelledby="provenance-h">
-        <div className="flex justify-between items-baseline">
-          <h2 id="provenance-h" className="text-14 font-medium">Provenance</h2>
-          <span className="text-12 text-fg-3 num">this episode {usd(episodeCost)}</span>
-        </div>
-        <table className="ptable prov">
-          <thead><tr><th>Shot</th><th>Clip</th><th>Model</th><th className="r">Cost</th></tr></thead>
-          <tbody>
-            {views.map((v) => (
-              <tr key={v.shot.id} aria-current={cut[current]?.shot.id === v.shot.id || undefined}>
-                <td className="m">{pad2(v.shot.ordinal)}</td>
-                <td>{v.clip ? <>v{v.clip.version}{v.clips.length > 1 && <span className="text-fg-3"> {v.clips.length - 1} {v.clips.length === 2 ? 'retry' : 'retries'}</span>}</> : <span className="text-fg-3">no clip</span>}</td>
-                <td>{v.clip ? modelLabel(v.clip.model) : '—'}</td>
-                <td className="r">{usd(clipCost(v))}</td>
-              </tr>
-            ))}
-            {extras.map((e) => <tr key={e.label}><td className="m">—</td><td>{e.label}</td><td>{e.model}</td><td className="r">{usd(e.usdMicros)}</td></tr>)}
-            <tr className="total"><td /><td className="m">Total</td><td /><td className="r m">{usd(episodeCost)}</td></tr>
-          </tbody>
-        </table>
       </section>
 
       <section className="strip" aria-label="Shot strip" style={{ '--track': `${track}px` } as CSSProperties}>
@@ -220,6 +196,50 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
           {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
         </div>
       </section>
+
+      <section className="review-left" aria-label="Episode">
+        <dl className="review-facts num">
+          <div><dt>Length</dt><dd>{seconds(total)}</dd></div>
+          <div><dt>Shots</dt><dd>{cut.length}{cut.length < views.length && ` of ${views.length}`}</dd></div>
+          <div><dt>Video</dt><dd>720×1280 · H.264</dd></div>
+          <div><dt>Subtitles</dt><dd>burned in + .srt</dd></div>
+          <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
+        </dl>
+        <div className="review-downloads">
+          <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
+          {subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
+        </div>
+        {notice}
+        <Button estimate="$0" busy={assembling} onClick={onRebuild}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>
+        <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
+      </section>
+
+      <section className="review-right" aria-labelledby="provenance-h">
+        <details open={provenanceOpen}>
+          {/* the summary records the user's choice itself: a toggle event arrives late and cannot tell a click from a resize */}
+          <summary onClick={(event) => { event.preventDefault(); setChosenOpen(!provenanceOpen); }}>
+            <ChevronDownIcon className="i chev" />
+            <h2 id="provenance-h" className="text-14 font-medium">Provenance</h2>
+            <span className="text-12 text-fg-3 num">this episode {usd(episodeCost)}</span>
+          </summary>
+          <table className="ptable prov">
+            <thead><tr><th>Shot</th><th>Clip</th><th>Model</th><th className="r">Cost</th></tr></thead>
+            <tbody>
+              {views.map((v) => (
+                <tr key={v.shot.id} aria-current={cut[current]?.shot.id === v.shot.id || undefined}>
+                  <td className="m">{pad2(v.shot.ordinal)}</td>
+                  <td>{v.clip ? <>v{v.clip.version}{v.clips.length > 1 && <span className="text-fg-3"> {v.clips.length - 1} {v.clips.length === 2 ? 'retry' : 'retries'}</span>}</> : <span className="text-fg-3">no clip</span>}</td>
+                  <td>{v.clip ? modelLabel(v.clip.model) : '—'}</td>
+                  <td className="r">{usd(clipCost(v))}</td>
+                </tr>
+              ))}
+              {extras.map((e) => <tr key={e.label}><td className="m">—</td><td>{e.label}</td><td>{e.model}</td><td className="r">{usd(e.usdMicros)}</td></tr>)}
+              <tr className="total"><td /><td className="m">Total</td><td /><td className="r m">{usd(episodeCost)}</td></tr>
+            </tbody>
+          </table>
+        </details>
+      </section>
+
     </main>
   );
 }
