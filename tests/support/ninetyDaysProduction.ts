@@ -84,7 +84,7 @@ export function assembleJob(id: string, status: Job['status'], total: number, re
 export function ninetyDaysSpend(variant: SpendVariant = 'normal'): SpendSummary {
   let n = 0;
   const line = (model: string, operation: string, usd: number, state = 'settled') => ({
-    id: uid(800 + ++n), reservationId: uid(900 + n), jobId: uid(950 + (state === 'reserved' ? 0 : 1)), state, model, operation, estimatedUsdMicros: usd,
+    id: uid(800 + ++n), reservationId: uid(900 + n), jobId: uid(950 + (state === 'reserved' ? 0 : 1)), state, model, operation, kind: null, repair: false, estimatedUsdMicros: usd,
     actualUsdMicros: state === 'settled' ? usd : null, providerRequestId: null, reason: null, createdAt: at('07:00'),
   });
   const times = (count: number, model: string, operation: string, usd: number) => Array.from({ length: count }, () => line(model, operation, usd));
