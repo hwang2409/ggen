@@ -1,9 +1,10 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
+import type { Options } from '../tests/support/fakeServer';
 import { mockApi } from './api';
 
-const open = async (page: Page, path: string, { seed = true } = {}) => {
-  const server = await mockApi(page, { seed });
+const open = async (page: Page, path: string, options: Options = {}) => {
+  const server = await mockApi(page, options);
   await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
   await page.goto(path);
   await page.evaluate(() => document.fonts.ready);
@@ -126,5 +127,56 @@ test.describe('trope toggles at 900 px', () => {
   test('wrapped trope toggles are separate 44 px targets', async ({ page }) => {
     await open(page, '/', { seed: false });
     await expectSeparateTargets(page.locator('button.toggle'), 6);
+  });
+});
+
+test.describe('concept bench', () => {
+  const openBench = async (page: Page, options: Options) => {
+    const server = await open(page, '/', options);
+    await page.getByRole('button', { name: 'Compare up to 5 loglines' }).click();
+    await expect(page.getByRole('heading', { name: 'Concept bench' })).toBeVisible();
+    return server;
+  };
+  const noOverflow = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+
+  test('empty bench', async ({ page }) => {
+    await openBench(page, {});
+    await expect(page.getByRole('heading', { name: 'Nothing on the bench yet' })).toBeVisible();
+    await expect(page).toHaveScreenshot('bench-empty.png', { fullPage: true });
+  });
+
+  test('compare by keyboard, then promote one into a mock project', async ({ page }) => {
+    const server = await openBench(page, { concepts: true });
+    const [, second] = server.concepts;
+    await expect(page.getByRole('listitem', { name: second.logline })).toContainText('up to $');
+    await noOverflow(page);
+    await expect(page).toHaveScreenshot('bench-compare.png', { fullPage: true });
+
+    // the radios share one name: Tab lands on the group, arrows choose
+    await page.getByRole('radio', { name: `Select ${server.concepts[0].logline}` }).focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('radio', { name: `Select ${second.logline}` })).toBeChecked();
+    await page.getByRole('button', { name: /Promote selected to mock project/ }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/projects\/[^/]+\/story$/);
+    const project = server.projects.find((p) => p.id === second.promotedProjectId)!;
+    expect(project).toEqual(expect.objectContaining({ logline: second.logline, providerMode: 'mock', targetSeconds: second.targetSeconds }));
+    expect(server.concepts.filter((c) => c.status === 'active')).toHaveLength(2);
+  });
+
+  test.describe('900 px', () => {
+    test.use({ viewport: { width: 900, height: 1100 } });
+    test('compare and a new row stack without overflow, with 44 px targets', async ({ page }) => {
+      await openBench(page, { concepts: true });
+      await page.getByRole('radio').first().check({ force: true });
+      await page.getByRole('button', { name: 'Add logline' }).click();
+      await page.getByRole('textbox', { name: 'Logline' }).fill('A night nurse discovers the patient in bed four is the husband who faked his own death.');
+      await page.getByRole('textbox', { name: 'Logline' }).blur();
+      await noOverflow(page);
+      await expectSeparateTargets(page.locator('main .pick'), 3);
+      await expectSeparateTargets(page.locator('main li button.btn'), 6);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect(page).toHaveScreenshot('bench-compare-900.png', { fullPage: true });
+    });
   });
 });
