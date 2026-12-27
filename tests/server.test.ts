@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, checkMediaTools, configureFalKey } from '../src/server/index';
+import { openDatabase } from '../src/server/db/index';
 
 const originalKey = process.env.FAL_KEY;
 const originalAiKey = process.env.FAL_AI_KEY;
@@ -10,6 +11,17 @@ afterEach(() => {
 });
 
 describe('bootstrap server', () => {
+  it('mounts the concepts router through createApp', async () => {
+    const db = openDatabase(':memory:');
+    const server = createApp({ db }).listen(0);
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/concepts`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ concepts: [{ logline: 'A door remembers.' }] }),
+      });
+      expect(response.status, 'createApp exposes manual concept creation').toBe(201);
+    } finally { server.close(); db.close(); }
+  });
+
   it('reports health without exposing the key', async () => {
     process.env.FAL_KEY = 'fake-secret-key';
     const server = createApp().listen(0);

@@ -36,7 +36,8 @@ describe('concept routes', () => {
     });
     expect(response.status, 'manual concept batch is created').toBe(201);
     expect(records(body)).toHaveLength(2);
-    expect(records(body)[0]).toMatchObject({ logline: 'A courier finds a door that remembers her.', tropes: [], targetSeconds: 45, status: 'active', promotedProjectId: null });
+    expect(records(body)[0]).toMatchObject({ logline: 'A courier finds a door that remembers her.', tropes: [], targetSeconds: 45, status: 'active', promotedProjectId: null, estimateBasis: { targetSeconds: 45, castCount: 2, maxShots: 12 } });
+    expect(records(body)[0].estimatedFirstEpisodeUsdMicros).toBeGreaterThan(0);
     const listed = await request('GET', '/api/concepts');
     expect(listed.body).toHaveLength(2);
   });

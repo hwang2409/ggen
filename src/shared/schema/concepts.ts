@@ -25,6 +25,8 @@ export const Concept = z.object({
   promotedProjectId: Id.nullable(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
+  estimatedFirstEpisodeUsdMicros: z.number().int().nonnegative().nullable(),
+  estimateBasis: z.object({ targetSeconds: z.number().int(), castCount: z.number().int(), maxShots: z.number().int() }).nullable(),
 }).strict();
 export type Concept = z.infer<typeof Concept>;
 

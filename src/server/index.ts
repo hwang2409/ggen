@@ -11,6 +11,7 @@ import { jobsRouter } from './routes/jobs';
 import { spendRouter } from './routes/spend';
 import { assembleRouter } from './routes/assemble';
 import { pipelineRouter } from './routes/pipeline';
+import { conceptsRouter } from './routes/concepts';
 import { JobRegistry, JobWorker, registerAssemblyHandler } from './jobs/index';
 import { type GenerationRuntime, type ProviderRegistry } from './generation/stages';
 import { MockProvider } from './providers/mock/index';
@@ -74,6 +75,8 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.use('/api', spendRouter(db));
   app.use('/api', assembleRouter(db));
   app.use('/api', pipelineRouter(db, generation));
+  const falEstimator = typeof generation.providers.fal === 'function' ? new FalProvider(assets) : generation.providers.fal ?? new FalProvider(assets);
+  app.use('/api', conceptsRouter(db, falEstimator));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);

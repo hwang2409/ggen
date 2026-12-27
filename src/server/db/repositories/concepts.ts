@@ -18,6 +18,7 @@ const mapConcept = (row: ConceptRow): Concept => ({
   hookSentence: row.hook_sentence, castCount: row.cast_count, locationCount: row.location_count,
   targetSeconds: row.target_seconds, status: row.status, promotedProjectId: row.promoted_project_id,
   createdAt: row.created_at, updatedAt: row.updated_at,
+  estimatedFirstEpisodeUsdMicros: null, estimateBasis: null,
 });
 const mapProject = (row: ProjectRow): Project => ({
   id: row.id, title: row.title, logline: row.logline,
