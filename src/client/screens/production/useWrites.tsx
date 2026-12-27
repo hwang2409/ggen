@@ -93,7 +93,10 @@ export function useWrites(reload: () => Promise<unknown>) {
   return { run, busy: pending.length > 0, isPending: (key: string) => pending.includes(key), failure, setFailure, refreshAlert };
 }
 
-/** One item of a mock batch approval. `label` names it when it fails ("Shot 04"); `assetId` is the version it approves; `approve` is its existing PATCH route. */
+/**
+ * One item of a mock batch approval. `label` names it when it fails ("Shot 04"); `assetId` is the version it approves; `approve` is its
+ * existing PATCH route with `expectedApprovedId: null`, so the server refuses it (409 `approval changed`) once anything is approved there.
+ */
 export type Approval = { id: string; label: string; assetId: string; approve: () => Promise<unknown> };
 /** How a batch approval ended. `failed` names the item that stopped it; `remaining` holds the ids not approved, that one first. */
 export type ApprovalReport = { noun: string; approved: number; total: number; failed: { label: string; cause: string } | null; remaining: string[] };
@@ -103,8 +106,9 @@ export const approveLabel = (n: number, noun: string) => `Approve ${plural(n, no
 
 /**
  * Mock fast review: one approval route call at a time. Before each call it reads what is approvable now (`latest`) and skips
- * an item no longer offered with the same version, so a choice made any other way since the batch began is never overwritten.
- * The first refusal stops the rest, so nothing runs behind an error; so does `signal` (the screen closed). Never throws.
+ * an item no longer offered with the same version; the server refuses one approved between that read and the write. So a choice made
+ * any other way since the batch began is never overwritten. The first refusal stops the rest, so nothing runs behind an error;
+ * so does `signal` (the screen closed). Never throws.
  */
 export async function approveEach(noun: string, items: Approval[], latest: () => Promise<Approval[]>, signal: AbortSignal): Promise<ApprovalReport> {
   let approved = 0;
@@ -116,7 +120,8 @@ export async function approveEach(noun: string, items: Approval[], latest: () =>
       await item.approve();
       approved += 1;
     } catch (error) {
-      return { noun, approved, total: items.length, failed: { label: item.label, cause: messageOf(error) }, remaining: items.slice(index).map((i) => i.id) };
+      const cause = error instanceof ApiError && error.code === 'approval changed' ? 'it was changed elsewhere meanwhile' : messageOf(error);
+      return { noun, approved, total: items.length, failed: { label: item.label, cause }, remaining: items.slice(index).map((i) => i.id) };
     }
   }
   return { noun, approved, total: items.length, failed: null, remaining: [] };

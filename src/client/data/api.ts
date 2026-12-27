@@ -7,9 +7,9 @@ import {
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest, type UpdateProjectRequest,
 } from '../../shared';
 
-/** A refused request: the route's status and its readable text. */
+/** A refused request: the route's status, its readable text, and its `error` code when it sent one. */
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
 export async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<T> {
@@ -23,8 +23,8 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
   if (!response.ok) {
     const error = (body as { error?: string; blockedReason?: string; issues?: { path?: (string | number)[]; message?: string }[] } | undefined);
     const issue = error?.issues?.[0];
-    if (error?.blockedReason) throw new ApiError(response.status, `The server refused to queue it: ${error.blockedReason}`);
-    throw new ApiError(response.status, issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`);
+    if (error?.blockedReason) throw new ApiError(response.status, `The server refused to queue it: ${error.blockedReason}`, error.error);
+    throw new ApiError(response.status, issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`, error?.error);
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new Error(`The server sent an unexpected ${path} response`);
@@ -41,8 +41,12 @@ export const createProject = (input: CreateProjectRequest) => call('/projects', 
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
 export const setDocumentStatus = (documentId: string, status: DocumentStatus) => call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status } });
-/** Points a character at one stored reference; the server marks shots that used the old one stale in the same write. */
-export const approveCharacterAsset = (characterId: string, assetId: string) => call(`/characters/${id(characterId)}/approved-asset`, Character, { method: 'PATCH', body: { assetId } });
+/**
+ * Points a character at one stored reference; the server marks shots that used the old one stale in the same write.
+ * With `expectedApprovedId` the server writes only while that is still the approved one (null: none), else 409 `approval changed`.
+ */
+export const approveCharacterAsset = (characterId: string, assetId: string, expectedApprovedId?: string | null) =>
+  call(`/characters/${id(characterId)}/approved-asset`, Character, { method: 'PATCH', body: { assetId, expectedApprovedId } });
 export const listCharacters = (projectId: string) => call(`/projects/${id(projectId)}/characters`, ListCharactersResponse);
 export const listShots = (projectId: string) => call(`/projects/${id(projectId)}/shots`, ListShotsResponse);
 export const listAssets = (projectId: string, kind?: AssetKind) => call(`/projects/${id(projectId)}/assets${kind ? `?kind=${kind}` : ''}`, ListAssetsResponse);
