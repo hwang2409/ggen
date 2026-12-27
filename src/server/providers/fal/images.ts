@@ -42,7 +42,7 @@ export class FalImageProvider implements GenerationProvider {
   estimate(request: GenerationRequest): CostEstimate {
     if (request.kind !== 'characterReference' && request.kind !== 'keyframe') throw new Error(`fal image provider does not support ${request.kind}`);
     const operation = request.kind;
-    return { usdMicros: Math.max(MIN_ESTIMATE, FAL_IMAGE_PRICES[operation]), model: operation === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL, operation };
+    return { usdMicros: Math.max(MIN_ESTIMATE, FAL_IMAGE_PRICES[operation]), model: operation === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL, operation, repair: false };
   }
 
   async submit(request: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
@@ -62,7 +62,7 @@ export class FalImageProvider implements GenerationProvider {
       input.image_urls = await Promise.all(request.input.referenceAssets.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
     }
     const submitted = await fal.queue.submit(endpoint, { input: input as never });
-    return { provider: 'fal', requestId: requestId(submitted), kind: request.kind, reservationId: options.reservationId };
+    return { provider: 'fal', requestId: requestId(submitted), kind: request.kind, reservationId: options.reservationId, request };
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
