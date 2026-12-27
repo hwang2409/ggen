@@ -3,6 +3,9 @@ import express, { type Express } from 'express';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
+import { openDatabase, migrate } from './db/index';
+import { apiRouter } from './routes/api';
+import { createAssetStorage } from './assets/storage';
 
 dotenv.config();
 
@@ -13,15 +16,21 @@ export function configureFalKey(): void {
 configureFalKey();
 
 export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' }): void {
-  for (const command of Object.values(commands)) {
+  for (const [name, command] of Object.entries(commands)) {
     const result = spawnSync(command, ['-version'], { stdio: 'ignore' });
-    if (result.error || result.status !== 0) throw new Error(`missing ${command}; install with: brew install ffmpeg (macOS) or apt-get install ffmpeg (Linux)`);
+    if (result.error || result.status !== 0) throw new Error(`missing ${name}; install with: brew install ffmpeg (macOS) or apt-get install ffmpeg (Linux)`);
   }
 }
 
-export function createApp(): Express {
+export function createApp(options: { db?: ReturnType<typeof openDatabase> } = {}): Express {
   const app = express();
+  const db = options.db ?? openDatabase();
+  migrate(db);
+  const assets = createAssetStorage(db);
+  app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
+  app.use('/api', apiRouter(db));
+  app.get('/api/assets/:id', (req, res) => { try { const asset = assets.row(req.params.id); if (!asset) return res.status(404).json({ error: 'not found' }); const file = assets.pathForTrustedAsset(req.params.id); res.type(asset.mime_type).sendFile(file); } catch { res.status(404).json({ error: 'not found' }); } });
   return app;
 }
 
