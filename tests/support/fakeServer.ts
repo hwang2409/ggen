@@ -223,30 +223,16 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
     settleJob(job);
   };
 
-  // mirrors src/server/db/repositories/projectSummaries.ts closely enough for the start list (it skips the latest-asset version rules)
+  // Start-screen progress is a fixed fixture. Repository SQL rules are covered by project-summaries.test.ts.
   const summary = (projectId: string): ProjectSummary => {
-    const shots = api.shots.filter((s) => s.projectId === projectId);
-    const assets = api.assets.filter((a) => a.projectId === projectId);
-    const characters = api.characters.filter((c) => c.projectId === projectId);
-    const documents = api.documents.filter((d) => d.projectId === projectId);
-    const latest = (['bible', 'script', 'shot_list'] as const).map((kind) => documents.filter((d) => d.kind === kind).sort((a, b) => b.version - a.version)[0]).filter(Boolean);
-    const keyframesApproved = shots.filter((s) => s.approvedKeyframeAssetId).length;
-    const clipsApproved = shots.filter((s) => s.approvedClipAssetId).length;
-    const episodeReady = assets.some((a) => a.kind === 'episode');
-    const waiting = (shotId: string, kind: 'keyframe' | 'clip', approved: string | null) => !approved && assets.some((a) => a.shotId === shotId && a.kind === kind);
-    const approved = (kind: DocumentKind) => latest.some((d) => d.kind === kind && d.status === 'approved');
-    const castReady = approved('bible') && approved('script') && approved('shot_list') && characters.every((c) => c.approvedAssetId);
-    const all = (count: number) => shots.length > 0 && count === shots.length;
-    const stage = episodeReady || all(clipsApproved) ? 'review' : shots.length > 0 || castReady ? 'board' : approved('bible') ? 'cast' : 'story';
-    return {
-      projectId, stage, shots: shots.length, keyframesApproved, clipsApproved, episodeReady,
-      stageLabel: episodeReady ? 'episode assembled' : clipsApproved > 0 ? `${clipsApproved}/${shots.length} clips` : shots.length > 0 ? `${keyframesApproved}/${shots.length} keyframes`
-        : approved('shot_list') ? 'shot list approved' : approved('script') ? 'script approved' : approved('bible') ? 'bible approved' : documents.length > 0 ? 'bible draft' : 'no draft yet',
-      needsReview: latest.filter((d) => d.status === 'draft').length
-        + characters.filter((c) => !c.approvedAssetId && assets.some((a) => a.characterId === c.id)).length
-        + shots.filter((s) => waiting(s.id, 'keyframe', s.approvedKeyframeAssetId) || waiting(s.id, 'clip', s.approvedClipAssetId)).length,
-      stale: documents.filter((d) => d.status === 'stale').length + characters.filter((c) => c.staleAt).length + shots.filter((s) => s.staleAt).length,
-    };
+    const fixture = production === 'board'
+      ? { stage: 'board' as const, stageLabel: '5/10 clips', needsReview: 3, stale: 1, shots: 10, keyframesApproved: 9, clipsApproved: 5, episodeReady: false }
+      : production === 'ready'
+        ? { stage: 'review' as const, stageLabel: '10/10 clips', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: false }
+        : production === 'episode'
+          ? { stage: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
+          : { stage: 'story' as const, stageLabel: 'bible draft', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
+    return { projectId, ...fixture };
   };
 
   const handle = (method: string, path: string, body: unknown): Response => {

@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { ProjectSummary } from '../../../shared/schema';
 
-type SummaryRow = {
+export type SummaryRow = {
   project_id: string;
   documents: number;
   bible_approved: number;
@@ -16,6 +16,22 @@ type SummaryRow = {
   needs_review: number;
   stale: number;
 };
+
+type StageRow = Pick<SummaryRow, 'episode_ready' | 'shots' | 'clips_approved' | 'keyframes_approved' | 'documents' | 'bible_approved' | 'script_approved' | 'shot_list_approved' | 'characters' | 'characters_approved'>;
+
+export function deriveProjectStage(row: StageRow): { stage: ProjectSummary['stage']; stageLabel: string } {
+  const completeClips = row.shots > 0 && row.clips_approved === row.shots;
+  const storyReady = row.bible_approved === 1 && row.script_approved === 1 && row.shot_list_approved === 1;
+  const castReady = storyReady && row.characters === row.characters_approved;
+  const stage = row.episode_ready || completeClips ? 'review'
+    : row.shots > 0 || castReady ? 'board' : row.bible_approved ? 'cast' : 'story';
+  const stageLabel = row.episode_ready ? 'episode assembled'
+    : row.clips_approved > 0 ? `${row.clips_approved}/${row.shots} clips`
+    : row.shots > 0 ? `${row.keyframes_approved}/${row.shots} keyframes`
+    : row.shot_list_approved ? 'shot list approved' : row.script_approved ? 'script approved' : row.bible_approved ? 'bible approved'
+    : row.documents > 0 ? 'bible draft' : 'no draft yet';
+  return { stage, stageLabel };
+}
 
 export function createProjectSummaryRepository(db: Database.Database) {
   return {
@@ -35,6 +51,13 @@ export function createProjectSummaryRepository(db: Database.Database) {
           ) latest ON latest.project_id = a.project_id AND latest.kind = a.kind
             AND latest.version = a.version
             AND latest.character_id IS a.character_id AND latest.shot_id IS a.shot_id
+        ),
+        approved_documents AS (
+          SELECT project_id,
+            max(CASE WHEN kind = 'bible' AND status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
+            max(CASE WHEN kind = 'script' AND status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
+            max(CASE WHEN kind = 'shot_list' AND status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved
+          FROM documents GROUP BY project_id
         ),
         document_stats AS (
           SELECT project_id, count(*) AS documents,
@@ -56,8 +79,8 @@ export function createProjectSummaryRepository(db: Database.Database) {
           SELECT s.project_id, count(s.id) AS shots,
             sum(CASE WHEN k.id IS NOT NULL AND s.approved_keyframe_asset_id IS k.id AND k.stale_at IS NULL THEN 1 ELSE 0 END) AS keyframes_approved,
             sum(CASE WHEN c.id IS NOT NULL AND s.approved_clip_asset_id IS c.id AND c.stale_at IS NULL THEN 1 ELSE 0 END) AS clips_approved,
-            sum(CASE WHEN s.stale_at IS NULL AND k.id IS NOT NULL AND s.approved_keyframe_asset_id IS NOT k.id AND k.stale_at IS NULL THEN 1 ELSE 0 END)
-              + sum(CASE WHEN s.stale_at IS NULL AND c.id IS NOT NULL AND s.approved_clip_asset_id IS NOT c.id AND c.stale_at IS NULL THEN 1 ELSE 0 END) AS needs_review,
+            sum(CASE WHEN k.id IS NOT NULL AND s.approved_keyframe_asset_id IS NOT k.id AND k.stale_at IS NULL THEN 1 ELSE 0 END)
+              + sum(CASE WHEN c.id IS NOT NULL AND s.approved_clip_asset_id IS NOT c.id AND c.stale_at IS NULL THEN 1 ELSE 0 END) AS needs_review,
             sum(CASE WHEN s.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
           FROM shots s
           LEFT JOIN latest_assets k ON k.shot_id = s.id AND k.kind = 'keyframe'
@@ -70,9 +93,9 @@ export function createProjectSummaryRepository(db: Database.Database) {
         )
         SELECT p.id AS project_id,
           coalesce(d.documents, 0) AS documents,
-          coalesce(d.bible_approved, 0) AS bible_approved,
-          coalesce(d.script_approved, 0) AS script_approved,
-          coalesce(d.shot_list_approved, 0) AS shot_list_approved,
+          coalesce(ad.bible_approved, 0) AS bible_approved,
+          coalesce(ad.script_approved, 0) AS script_approved,
+          coalesce(ad.shot_list_approved, 0) AS shot_list_approved,
           coalesce(ch.characters, 0) AS characters,
           coalesce(ch.approved, 0) AS characters_approved,
           coalesce(sh.shots, 0) AS shots,
@@ -84,24 +107,14 @@ export function createProjectSummaryRepository(db: Database.Database) {
           coalesce(d.stale, 0) + coalesce(ch.stale, 0) + coalesce(sh.stale, 0) AS stale
         FROM projects p
         LEFT JOIN document_stats d ON d.project_id = p.id
+        LEFT JOIN approved_documents ad ON ad.project_id = p.id
         LEFT JOIN character_stats ch ON ch.project_id = p.id
         LEFT JOIN shot_stats sh ON sh.project_id = p.id
         LEFT JOIN episode_stats e ON e.project_id = p.id
         ORDER BY p.created_at DESC
       `).all() as SummaryRow[];
       return rows.map((row) => {
-        const completeClips = row.shots > 0 && row.clips_approved === row.shots;
-        const storyReady = row.bible_approved === 1 && row.script_approved === 1 && row.shot_list_approved === 1;
-        const castReady = storyReady && row.characters === row.characters_approved;
-        // shots exist only once a shot list was turned into them, so the board has work even while looks are unapproved
-        const stage = row.episode_ready || completeClips ? 'review'
-          : row.shots > 0 || castReady ? 'board' : row.bible_approved ? 'cast' : 'story';
-        const stageLabel = row.episode_ready ? 'episode assembled'
-          : row.clips_approved > 0 ? `${row.clips_approved}/${row.shots} clips`
-          : row.shots > 0 ? `${row.keyframes_approved}/${row.shots} keyframes`
-          // the furthest approved story document, so a project with only a bible draft does not read as an episode draft
-          : row.shot_list_approved ? 'shot list approved' : row.script_approved ? 'script approved' : row.bible_approved ? 'bible approved'
-          : row.documents > 0 ? 'bible draft' : 'no draft yet';
+        const { stage, stageLabel } = deriveProjectStage(row);
         return {
           projectId: row.project_id, stage, stageLabel,
           needsReview: row.needs_review, stale: row.stale, shots: row.shots,

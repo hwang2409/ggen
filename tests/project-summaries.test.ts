@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/server';
 import { migrate, openDatabase } from '../src/server/db';
-import { createProjectRepository, createProjectSummaryRepository } from '../src/server/db/repositories';
+import { createProjectRepository, createProjectSummaryRepository, deriveProjectStage } from '../src/server/db/repositories';
 import { ProjectSummary } from '../src/shared/schema';
 
 const directories: string[] = [];
@@ -94,8 +94,24 @@ describe('project summaries', () => {
     const currentShot = insertShot(app.db, project.id);
     insertAsset(app.db, project.id, 'keyframe', { shotId: currentShot });
     const summary = app.summaries.list()[0];
-    expect(summary).toMatchObject({ stage: 'board', stageLabel: '0/2 keyframes', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 2, stale: 2 });
+    expect(summary).toMatchObject({ stage: 'board', stageLabel: '0/2 keyframes', shots: 2, keyframesApproved: 0, clipsApproved: 0, needsReview: 3, stale: 2 });
     app.db.close();
+  });
+
+  it('keeps cast available from an approved bible when its latest version is a draft', () => {
+    const app = setup();
+    const project = app.projects.create({ logline: 'draft after approval', providerMode: 'mock', targetSeconds: 45 });
+    insertDocument(app.db, project.id, 'bible', 'approved', 1);
+    insertDocument(app.db, project.id, 'bible', 'draft', 2);
+    expect(app.summaries.list()[0]).toMatchObject({ stage: 'cast', needsReview: 1 });
+    app.db.close();
+  });
+
+  it('derives stage and label from one aggregate row', () => {
+    expect(deriveProjectStage({ episode_ready: 0, shots: 0, clips_approved: 0, keyframes_approved: 0, documents: 1, bible_approved: 1, script_approved: 0, shot_list_approved: 0, characters: 0, characters_approved: 0 }))
+      .toEqual({ stage: 'cast', stageLabel: 'bible approved' });
+    expect(deriveProjectStage({ episode_ready: 1, shots: 2, clips_approved: 2, keyframes_approved: 2, documents: 3, bible_approved: 1, script_approved: 1, shot_list_approved: 1, characters: 1, characters_approved: 1 }))
+      .toEqual({ stage: 'review', stageLabel: 'episode assembled' });
   });
 
   it('labels story progress by the furthest approved document', () => {
