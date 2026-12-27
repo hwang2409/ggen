@@ -62,6 +62,14 @@ const allAnimatable = (api: FakeApi) => {
 };
 
 describe('production board', () => {
+  it('gives every card its full continuity note as its description and hover title, even when two lines cut it short', async () => {
+    const note = 'Keep the amber scarf and rose pin visible when they face each other, and match the rain on the window from shot 02 so the cut does not jump.';
+    await open(board, 'board', 'normal', (api) => { Object.assign(api.shots.find((s) => s.id === shotId(3))!.content as object, { continuityNotes: note }); });
+    await screen.findByRole('button', { name: /^Shot 03,/ });
+    expect(card('03')).toHaveAccessibleDescription(note);
+    expect(within(card('03')).getByText(note)).toHaveAttribute('title', note);
+  });
+
   it('shows queued and generating cards with what the server reserved, and never invents a percent', async () => {
     const api = await open(board);
     // shots 06–08 have an approved keyframe and no clip; 09 and 10 cannot be animated, so each shot is its own request
@@ -179,7 +187,7 @@ describe('production board', () => {
 
   it('counts reservations toward the stop: settled alone under the cap still locks paid work', async () => {
     const { paidLock } = await import('../../src/client/screens/production/model');
-    const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [] });
+    const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [], unattributedUsdMicros: 0 });
     expect(paidLock(spend(21_500_000, 0), 'fal', 400_000)).toBeNull();
     expect(paidLock(spend(21_500_000, 500_000), 'fal', 9_000)).toMatch(/Paid generation is off/);
     expect(paidLock(spend(21_500_000, 500_000), 'fal', null)).toMatch(/Paid generation is off/);
@@ -295,10 +303,38 @@ describe('episode review', () => {
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Pause (Space)' }));
     expect(screen.getByRole('button', { name: 'Play (Space)' })).toBeInTheDocument();
-    // subtitles are burned into the MP4; the sidecar .srt downloads next to the player
+    // subtitles are burned into the MP4; the sidecar .srt downloads with it
     expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
     expect((video as HTMLVideoElement).currentTime).toBe(4); // shot 02 starts after the 4 s hook
+  });
+
+  it('leads with the episode title and the player, then delivery and provenance', async () => {
+    await open(review, 'episode');
+    const title = await screen.findByRole('heading', { level: 1 });
+    expect(title).toHaveTextContent('The Signature'); // the approved script's title, not the project logline
+    expect(screen.getAllByText(/^A broke pastry chef signs a 90-day marriage contract/)).toHaveLength(1);
+    const parts = [title, screen.getByRole('region', { name: 'Player' }), screen.getByRole('region', { name: 'Episode' }), screen.getByRole('region', { name: 'Provenance' })];
+    parts.slice(1).forEach((part, i) => expect(parts[i].compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
+    // both downloads sit together with the delivery facts
+    const delivery = screen.getByRole('region', { name: 'Episode' });
+    expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('download', 'episode-1-v1.mp4');
+    expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toBeInTheDocument();
+  });
+
+  it('says a new project’s logline once, in the crumb, when the title is still the logline', async () => {
+    await open(review, 'episode', 'normal', (api) => { api.projects[0] = { ...api.projects[0], title: api.projects[0].logline }; });
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('The Signature');
+    expect(screen.getAllByText(/^A broke pastry chef signs a 90-day marriage contract/)).toHaveLength(1);
+  });
+
+  it('folds provenance under its summary below 1280 px', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 1279px)', addEventListener: () => {}, removeEventListener: () => {} }));
+    await open(review, 'episode');
+    const provenance = await screen.findByRole('region', { name: 'Provenance' });
+    expect(provenance.querySelector('details')).not.toHaveAttribute('open');
+    fireEvent.click(within(provenance).getByText('Provenance'));
+    expect(provenance.querySelector('details')).toHaveAttribute('open');
   });
 
   it('opens a shot’s inspector from its time segment', async () => {

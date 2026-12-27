@@ -5,39 +5,40 @@ import { createProjectRepository } from '../db/repositories/projects.js';
 import { activePipelineItems, planPipelineAction, type PipelineAction } from '../pipeline/orchestrator.js';
 import type { GenerationRuntime } from '../generation/stages.js';
 
-type FinishStage = { stage: 'references' | 'keyframes' | 'clips'; action: Exclude<PipelineAction, 'assembly'>; missingCount: (db: Database.Database, projectId: string) => number };
+type FinishStage = { stage: 'references' | 'keyframes' | 'clips'; action: Exclude<PipelineAction, 'assembly'>; missingItemIds: (db: Database.Database, projectId: string) => string[] };
 
 const finishStages: FinishStage[] = [
-  { stage: 'references', action: 'character-references', missingCount: (db, projectId) => Number((db.prepare("SELECT COUNT(*) AS count FROM characters c WHERE c.project_id = ? AND c.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.character_id = c.id AND a.kind = 'character_ref' AND a.stale_at IS NULL)").get(projectId) as { count: number }).count) },
-  { stage: 'keyframes', action: 'keyframes', missingCount: (db, projectId) => Number((db.prepare("SELECT COUNT(*) AS count FROM shots s WHERE s.project_id = ? AND s.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'keyframe' AND a.stale_at IS NULL)").get(projectId) as { count: number }).count) },
-  { stage: 'clips', action: 'clips', missingCount: (db, projectId) => Number((db.prepare("SELECT COUNT(*) AS count FROM shots s WHERE s.project_id = ? AND s.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'clip' AND a.stale_at IS NULL)").get(projectId) as { count: number }).count) },
+  { stage: 'references', action: 'character-references', missingItemIds: (db, projectId) => (db.prepare("SELECT c.id FROM characters c WHERE c.project_id = ? AND c.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.character_id = c.id AND a.kind = 'character_ref' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
+  { stage: 'keyframes', action: 'keyframes', missingItemIds: (db, projectId) => (db.prepare("SELECT s.id FROM shots s WHERE s.project_id = ? AND s.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'keyframe' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
+  { stage: 'clips', action: 'clips', missingItemIds: (db, projectId) => (db.prepare("SELECT s.id FROM shots s WHERE s.project_id = ? AND s.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'clip' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) }, 
 ];
 
 function estimateFinishStage(
   db: Database.Database,
   generation: GenerationRuntime,
   projectId: string,
-  { stage, action, missingCount }: FinishStage,
+  { stage, action, missingItemIds }: FinishStage,
 ) {
+  const missing = missingItemIds(db, projectId);
+  const active = activePipelineItems(db, projectId, action);
+  const activeIds = new Set(active?.itemIds ?? []);
+  const inFlightItemCount = active?.itemIds.length ?? 0;
+  const inFlightReservationUsdMicros = active ? activeReservationsForJob(db, active.jobId).reduce((sum, reservation) => sum + reservation.estimateUsdMicros, 0) : 0;
+  const remaining = missing.filter((id) => !activeIds.has(id));
   try {
-    const active = activePipelineItems(db, projectId, action);
-    const plan = planPipelineAction(db, { storage: generation.storage, providers: generation.providers }, projectId, action);
-    if (!plan) return { stage, itemCount: missingCount(db, projectId), inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: null, model: null, unavailableReason: 'project not found' };
-    const activeIds = new Set(active?.itemIds ?? []);
-    const inFlightItemCount = plan.resolvedItemIds.filter((id) => activeIds.has(id)).length;
-    const inFlightReservationUsdMicros = active ? activeReservationsForJob(db, active.jobId).reduce((sum, reservation) => sum + reservation.estimateUsdMicros, 0) : 0;
-    const estimates = plan.estimates.filter((_, index) => !activeIds.has(plan.resolvedItemIds[index]));
+    const plan = planPipelineAction(db, { storage: generation.storage, providers: generation.providers }, projectId, action, remaining);
+    if (!plan) return { stage, itemCount: remaining.length, inFlightItemCount, inFlightReservationUsdMicros, maxReservationUsdMicros: null, model: null, unavailableReason: 'project not found' };
     return {
       stage,
-      itemCount: estimates.length,
+      itemCount: remaining.length,
       inFlightItemCount,
       inFlightReservationUsdMicros,
-      maxReservationUsdMicros: estimates.reduce((sum, estimate) => sum + estimate.usdMicros, 0),
-      model: estimates[0]?.model ?? null,
+      maxReservationUsdMicros: plan.estimates.reduce((sum, estimate) => sum + estimate.usdMicros, 0),
+      model: plan.estimates[0]?.model ?? null,
       unavailableReason: null,
     };
   } catch (error) {
-    return { stage, itemCount: missingCount(db, projectId), inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: null, model: null, unavailableReason: error instanceof Error ? error.message : String(error) };
+    return { stage, itemCount: remaining.length, inFlightItemCount, inFlightReservationUsdMicros, maxReservationUsdMicros: null, model: null, unavailableReason: error instanceof Error ? error.message : String(error) };
   }
 }
 

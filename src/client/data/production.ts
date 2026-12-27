@@ -63,6 +63,8 @@ export type Production = {
   jobs: Job[];
   /** Present whenever there are shots: `load` refuses shots without a readable bible. */
   bible: BibleInput | null;
+  /** The episode's own title, from the approved script (else the newest); null before there is a readable script. */
+  scriptTitle: string | null;
   spend: SpendSummary;
   entries: SpendEntry[];
 };
@@ -78,8 +80,11 @@ export type ProductionApi = {
   generate(request: ShotGenerateRequest): Promise<GenerateResponse>;
   /** `POST /api/projects/:id/assemble {}`: a $0 ffmpeg cut. Returns the running assembly when one exists; 409 when a shot has no approved clip. */
   assemble(): Promise<Job>;
-  /** `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId}`: one write; the server marks what goes stale. */
-  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string): Promise<void>;
+  /**
+   * `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId, expectedApprovedId?}`: one write; the server marks what goes stale.
+   * With `expectedApprovedId` it writes only while that is still the approved one (null: none), else 409 `approval changed`.
+   */
+  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string, expectedApprovedId?: string | null): Promise<void>;
   /** `POST /api/jobs/:id/cancel`. */
   cancelQueued(jobId: string): Promise<void>;
 };
@@ -114,6 +119,7 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
     plannedCapUsdMicros: spend.paidDisabled ? used : used + spend.availableToPlannedUsdMicros,
     hardCapUsdMicros: used + spend.availableToHardUsdMicros,
     callsByModel: [...calls.values()].filter((row) => row.usdMicros > 0),
+    unattributedUsdMicros: (spend.unattributedSettledUsdMicros ?? 0) + (spend.unattributedReservedUsdMicros ?? 0),
   };
 }
 
@@ -198,6 +204,8 @@ export function createProductionApi(projectId: string): ProductionApi {
       // the approved bible is what the shots were built from; a newer draft does not change the board
       const bibleDocument = newest(documents.filter((d) => d.status === 'approved'), 'bible') ?? newest(documents, 'bible');
       const bible = bibleDocument ? Bible.safeParse(bibleDocument.content).data ?? null : null;
+      const scriptDocument = newest(documents.filter((d) => d.status === 'approved'), 'script') ?? newest(documents, 'script');
+      const scriptTitle = scriptDocument?.kind === 'script' ? scriptDocument.content.title : null;
       const shots = rawShots.map((shot) => {
         const content = shotContent.safeParse(shot.content);
         if (!content.success) throw new Error(`Shot ${shot.ordinal} has content the board cannot read`);
@@ -209,7 +217,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       }));
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {
-        shotList, bible, entries, spend: spendView(spend), shots, assets,
+        shotList, bible, scriptTitle, entries, spend: spendView(spend), shots, assets,
         jobs: jobs.map(jobView).filter((j): j is Job => j !== null),
       };
     },
@@ -219,8 +227,8 @@ export function createProductionApi(projectId: string): ProductionApi {
       const { job } = await call(`/projects/${p}/assemble`, AssembleResponse, { method: 'POST', body: {} });
       return jobView(job)!;
     },
-    async useVersion(shotId, kind, assetId) {
-      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId } });
+    async useVersion(shotId, kind, assetId, expectedApprovedId) {
+      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId } });
     },
     async cancelQueued(jobId) {
       await call(`/jobs/${id(jobId)}/cancel`, CancelJobResponse, { method: 'POST', body: {} });

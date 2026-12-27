@@ -13,6 +13,8 @@ export type SpendSummary = {
   plannedCapUsdMicros: number;
   hardCapUsdMicros: number;
   callsByModel: { model: string; calls: number; usdMicros: number }[];
+  /** Settled + reserved ledger spend that no project's job owns; the server reports it so the projects add up to the total. */
+  unattributedUsdMicros: number;
 };
 
 // shortcut: a fixed figure for the fal first pass; replace with the server's estimate endpoint when slice 3 lands.

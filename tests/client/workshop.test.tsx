@@ -212,7 +212,8 @@ describe('story workshop', () => {
     });
     await renderAt('/projects/ninety-days/cast', api);
     const card = await screen.findByRole('article', { name: character.name }, slow);
-    expect(within(card).getByRole('status')).toHaveTextContent(/generating v\d+generating · 0:0\d elapsed/);
+    // the card renders on the first ready paint; the resume effect marks it running one render later
+    expect(await within(card).findByRole('status', {}, slow)).toHaveTextContent(/generating v\d+generating · 0:0\d elapsed/);
     await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
     expect(api.writes()).toEqual([]);
   });
@@ -333,19 +334,22 @@ describe('one shot from the board', () => {
     // shot 08 is open, prompts included, and has focus; the other nine are one line each
     expect(within(shot('08')).getByRole('textbox', { name: 'Shot 08 action' })).toBeInTheDocument();
     expect(within(shot('08')).getByText('Image and motion prompts').closest('details')).toHaveAttribute('open');
-    expect(shot('08')).toHaveFocus();
+    // the focus moves in an effect after the shot list renders
+    await waitFor(() => expect(shot('08')).toHaveFocus(), slow);
     expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
     expect(within(shot('03')).getByRole('button')).toHaveTextContent('Pen over the signature line; a drop of ink.4 s');
 
     fireEvent.click(screen.getByRole('link', { name: 'Back to shot 08' }));
-    expect(await screen.findByRole('heading', { name: 'Shot 08' }, slow)).toHaveFocus();
+    const heading = await screen.findByRole('heading', { name: 'Shot 08' }, slow);
+    await waitFor(() => expect(heading).toHaveFocus(), slow);
     expect(window.location.pathname + window.location.search).toBe(board);
   });
 
   it('keeps the focus on a reload, opens other shots on demand, and leaves it from the outline', async () => {
     await renderAt(story, installFakeApi({ production: 'board' }));
     await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
-    expect(shot('08')).toHaveFocus();
+    // the focus moves in an effect after the shot list renders
+    await waitFor(() => expect(shot('08')).toHaveFocus(), slow);
     fireEvent.click(within(shot('03')).getByRole('button'));
     expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toHaveFocus();
     expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
@@ -408,7 +412,8 @@ describe('one shot from the board', () => {
       // the normal workshop: no way back to a shot, every shot open, and a reload opens the same
       expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
       expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
-      expect(window.location.search).toBe('');
+      // a shot id with nothing to focus leaves the URL in an effect after the render
+      await waitFor(() => expect(window.location.search).toBe(''), slow);
       fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
       expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toBeInTheDocument();
     }
@@ -461,3 +466,53 @@ describe('one shot from the board', () => {
     expect(window.location.pathname + window.location.search).toBe(board);
   });
 });
+
+describe('first 3 seconds checkpoint', () => {
+  const checkpoint = () => screen.findByRole('region', { name: 'First 3 seconds' }, slow);
+  const row = (label: string) => within(screen.getByRole('region', { name: 'First 3 seconds' })).getByRole('button', { name: new RegExp(`^${label}`) });
+
+  it('shows the opening of the episode from the current documents, jumps to each owning field, and never blocks approval', async () => {
+    const api = await renderAt('/projects/ninety-days/story');
+    await doc();
+    const lines = await checkpoint();
+    expect(within(lines).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'OpeningJulian slides a contract across the marble. His signet ring clicks on stone.',
+      'LineJulian: Sign, and your father’s debt is gone.',
+      'ConflictClose on Mara, flour to the wrists, piping sugar roses. A man’s voice behind her names the terms: ninety days, then she disappears.',
+      'PromiseThe father’s debt · beat 01 · open · +2 more',
+      // shot list v1 times the opening, stale or not: its first shot runs 4 s
+      'Second 3Shot 01 · 0–4 s. The first cut comes after second 3.',
+    ]);
+
+    fireEvent.click(row('Conflict'));
+    expect(screen.getByRole('textbox', { name: 'Hook' })).toHaveFocus();
+    // an edit shows at once, as a plain warning, and approval still goes through
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 01 line, Julian' }), { target: { value: '' } });
+    expect(row('Line')).toHaveTextContent('No line or caption. With the sound off, the picture is all.');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+    expect(api.documents.find((d) => d.kind === 'script' && d.version === 3)?.status).toBe('approved');
+    expect(row('Line')).toHaveTextContent('No line or caption.');
+
+    fireEvent.click(row('Second 3'));
+    expect(await doc()).toHaveAccessibleName('Shot list v1');
+    const duration = screen.getByRole('spinbutton', { name: 'Shot 01 duration in seconds' });
+    expect(duration).toHaveFocus();
+    fireEvent.change(duration, { target: { value: '3' } });
+    expect(row('Second 3')).toHaveTextContent(/^Second 3Shot 01 · 0–3 s, cuts on second 3$/);
+    expect(row('Line')).toHaveTextContent('01 · Ninety days. Then you disappear.');
+  });
+
+  it('moves the one-shot view to the shot a line comes from', async () => {
+    await renderAt(`/projects/${ninetyDaysId}/story?shot=${shotId(8)}`, installFakeApi({ production: 'board' }));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    expect(screen.queryByRole('textbox', { name: 'Shot 01 action' })).toBeNull();
+    fireEvent.click((await checkpoint()) && row('Opening'));
+    expect(screen.getByRole('textbox', { name: 'Shot 01 action' })).toHaveFocus();
+    expect(window.location.search).toBe(`?shot=${shotId(1)}`);
+    expect(screen.getByRole('link', { name: 'Back to shot 01' })).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Shot 08 action' })).toBeNull();
+  });
+});
+

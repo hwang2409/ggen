@@ -92,6 +92,7 @@ export function SpendMeter({ spend, project }: { spend: SpendSummary; project?: 
             ))}</tbody>
           </table>
         )}
+        {spend.unattributedUsdMicros > 0 && <p className="text-12 text-fg-3">{usd(spend.unattributedUsdMicros)} of this is not tied to any project.</p>}
         <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
           {level === 'stop' ? `Planned stop reached. Paid actions are off; mock actions and assembly still work.`
             : level === 'warn' ? `Near the planned stop. Paid controls turn off at ${plannedLabel}.`
@@ -141,13 +142,14 @@ function ProjectPanel({ project, reload }: { project: Project; reload: number })
   const { spent, finish } = load.data;
   const byStage = (stage: ProjectSpendStage) => spent.buckets.filter((b) => b.stage === stage);
   const missing = finish.stages.filter((s) => s.itemCount > 0);
-  const priced = missing.filter((s) => s.maxReservationUsdMicros !== null);
+  // a stage the server cannot plan has no maximum; then the total is partial and is not shown as one
   const unpriced = missing.filter((s) => s.maxReservationUsdMicros === null);
   // items a running job already covers: the server keeps them out of the maximum and reports their open reservation
   const inFlight = finish.stages.filter((s) => s.inFlightItemCount > 0);
-  const inFlightCount = inFlight.reduce((n, s) => n + s.inFlightItemCount, 0);
-  const count = (list: typeof missing) => list.reduce((n, s) => n + s.itemCount, 0);
-  const list = (stages: typeof missing) => stages.map((s) => items(s.itemCount, s.stage)).join(', ');
+  const count = (list: typeof missing, of: (s: (typeof missing)[number]) => number) => list.reduce((n, s) => n + of(s), 0);
+  const plural = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
+  const missingCount = count(missing, (s) => s.itemCount);
+  const inFlightCount = count(inFlight, (s) => s.inFlightItemCount);
   return (
     <>
       {heading}
@@ -170,28 +172,27 @@ function ProjectPanel({ project, reload }: { project: Project; reload: number })
       </table>
       <hr className="rule" />
       <dl className="flex flex-col m-0">
-        <div className="kv"><dt>Finish missing work</dt><dd>{finish.complete ? `up to ${usd(finish.maxReservationUsdMicros)}` : 'not fully priced'}</dd></div>
-      </dl>
-      {missing.length === 0 ? <p className="text-12 text-fg-3">Nothing is missing.</p>
-        : finish.complete ? <p className="text-12 text-fg-3">For {count(missing)} {count(missing) === 1 ? 'item' : 'items'}: {list(missing)}. The most it can reserve; each call settles at its real price.</p>
-        : (
-          <div className="flex flex-col gap-2 text-12 text-fg-3">
-            <p>{count(unpriced)} missing {count(unpriced) === 1 ? 'item has' : 'items have'} no price yet, so there is no full maximum.
-              {priced.length > 0 && ` The priced part is up to ${usd(finish.maxReservationUsdMicros)} for ${list(priced)}.`}</p>
-            <ul className="flex flex-col gap-1 m-0 p-0 list-none">
-              {unpriced.map((s) => <li key={s.stage}><span className="text-fg-2">{items(s.itemCount, s.stage)}:</span> {s.unavailableReason ?? 'no price available'}</li>)}
-            </ul>
-          </div>
+        <div className="kv"><dt>Finish missing work</dt><dd>{
+          missing.length === 0 ? 'nothing missing'
+            : !finish.complete ? 'cannot estimate'
+            : `up to ${usd(finish.maxReservationUsdMicros)} for ${plural(missingCount)}`}</dd></div>
+        {inFlight.length > 0 && (
+          <div className="kv"><dt>In flight</dt><dd>{plural(inFlightCount)}, {usd(count(inFlight, (s) => s.inFlightReservationUsdMicros))} reserved</dd></div>
         )}
-      {inFlight.length > 0 && <>
-        <dl className="flex flex-col m-0">
-          <div className="kv"><dt>In flight</dt><dd>{usd(inFlight.reduce((n, s) => n + s.inFlightReservationUsdMicros, 0))} reserved</dd></div>
-        </dl>
+      </dl>
+      {!finish.complete ? (
+        <ul className="flex flex-col gap-1 m-0 p-0 list-none text-12 text-fg-3" aria-label="Why it cannot be estimated">
+          {unpriced.map((s) => <li key={s.stage}><span className="text-fg-2">{items(s.itemCount, s.stage)}:</span> {s.unavailableReason ?? 'no price available'}</li>)}
+        </ul>
+      ) : missing.length > 0 && (
+        <p className="text-12 text-fg-3">{missing.map((s) => items(s.itemCount, s.stage)).join(', ')}. The most it can reserve; each call settles at its real price.</p>
+      )}
+      {inFlight.length > 0 && (
         <p className="text-12 text-fg-3">
-          {inFlight.map((s) => items(s.inFlightItemCount, s.stage)).join(', ')} {inFlightCount === 1 ? 'is' : 'are'} already queued or generating.
-          {' '}{inFlightCount === 1 ? 'Its reservation is' : 'Their reservations are'} in the Reserved column, not in the maximum.
+          {inFlight.map((s) => items(s.inFlightItemCount, s.stage)).join(', ')} {inFlightCount === 1 ? 'is' : 'are'} already queued or generating,
+          {' '}so {inFlightCount === 1 ? 'it is' : 'they are'} not in the maximum.
         </p>
-      </>}
+      )}
       {project.providerMode === 'mock' && <p className="text-12 text-fg-3">Mock project: every image, clip, and edit is a local placeholder, so it costs $0.</p>}
     </>
   );

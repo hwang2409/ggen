@@ -1,18 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, Character, EstimateResponse, Project } from '../../shared';
 import { assetUrl } from '../data/api';
-import { approvedOf, latest, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
+import { approvedOf, latest, type JobState, type RunningJob, type WorkshopApi, type WorkshopData } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Frame } from '../ui/Frame';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { StatusMarker } from '../ui/StatusMarker';
+import { approveEach, approveLabel, BATCH, useFastReview, type Approval } from './production/useWrites';
 import { Chip } from '../ui/Tag';
 import { useMutations } from './workshop/useMutations';
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
+
+/** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */
+const castCards = (data: WorkshopData, selected: Record<string, string>) => data.characters.map((character) => {
+  const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);
+  const shown = versions.find((v) => v.id === selected[character.id]) ?? versions.find((v) => v.id === character.approvedAssetId) ?? versions.at(-1);
+  return { character, versions, shown, awaiting: Boolean(shown && shown.id !== character.approvedAssetId) };
+});
+/** Mock fast review: characters with a shown reference and none approved; an approved reference is never replaced. */
+const readyRefsOf = (cards: ReturnType<typeof castCards>, project: Project, api: WorkshopApi): Approval[] => project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
+  shown && !character.approvedAssetId ? [{ id: character.id, label: character.name, assetId: shown.id, approve: () => api.approveReference(character.id, shown.id, null) }] : []);
 
 type Props = { project: Project; api: WorkshopApi };
 
@@ -52,6 +63,11 @@ export function CastScreen({ project, api }: Props) {
     });
     if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
   };
+  // each item is checked against a fresh read first, so the batch never approves over a newer choice
+  const review = useFastReview((noun: 'reference', items) => run(BATCH, -1, {
+    write: (signal) => approveEach(noun, items, async () => readyRefsOf(castCards(await refresh(), selected), project, api), signal),
+    written: (r) => `Approved ${r.approved} of ${r.total} references`,
+  }), pending[BATCH] !== undefined);
 
   // reference jobs still running from before a reload: show them and follow each to the end, without queuing another
   const resumed = useRef(false);
@@ -102,15 +118,11 @@ export function CastScreen({ project, api }: Props) {
     );
   }
 
-  const cards = data.characters.map((character) => {
-    const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);
-    const info = bible.characters.find((c) => c.slug === character.slug);
-    const shown = versions.find((v) => v.id === selected[character.id]) ?? versions.find((v) => v.id === character.approvedAssetId) ?? versions.at(-1);
-    return { character, info, versions, shown, awaiting: Boolean(shown && shown.id !== character.approvedAssetId) };
-  });
+  const cards = castCards(data, selected).map((card) => ({ ...card, info: bible.characters.find((c) => c.slug === card.character.slug) }));
   const approvedCount = cards.filter((c) => c.character.approvedAssetId).length;
-  // one filled primary per view: the first card waiting for approval, or the way on once every reference is approved
-  const primaryId = cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
+  const readyRefs = readyRefsOf(cards, project, api).filter((r) => pending[r.id] === undefined);
+  // one filled primary per view: the batch approval when it is offered, else the first card waiting for approval, or the way on once every reference is approved
+  const primaryId = readyRefs.length > 0 ? undefined : cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
 
 
@@ -135,8 +147,11 @@ export function CastScreen({ project, api }: Props) {
             <h1 className="text-20 font-semibold">Cast references</h1>
             <p className="text-13 text-fg-3">One approved 9:16 reference per character. Every keyframe is generated from these.</p>
           </div>
-          <span className="text-13 text-fg-3 num">{approvedCount} of {cards.length} approved</span>
+          <span className="text-13 text-fg-3 num whitespace-nowrap">{approvedCount} of {cards.length} approved</span>
+          {readyRefs.length > 0 && <Button variant="primary" busy={review.busy} onClick={() => void review.approve('reference', readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
         </div>
+
+        {review.banner({ reference: readyRefs })}
 
         {approvedBible && bibleDoc && bibleDoc.version > approvedBible.version && (
           <div className="banner" role="status">
@@ -151,7 +166,7 @@ export function CastScreen({ project, api }: Props) {
         <div className="cast-grid">
           {cards.map(({ character, info, versions, shown, awaiting }) => (
             <CastCard key={character.id} character={character} info={info} versions={versions} shown={shown} awaiting={awaiting}
-              primary={primaryId === character.id} startedAt={pending[character.id]} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
+              primary={primaryId === character.id} locked={review.busy} startedAt={pending[character.id]} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
               estimate={data.estimates.references[character.id]}
               onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
               onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void approve(character, asset)} />
@@ -179,6 +194,8 @@ type CardProps = {
   shown?: Asset;
   awaiting: boolean;
   primary: boolean;
+  /** True while a batch approval runs: every control here waits, so the batch never overwrites a version picked meanwhile. */
+  locked: boolean;
   /** Set while a call runs: start time for a generation, -1 for an approval. */
   startedAt?: number;
   jobState: JobState;
@@ -189,7 +206,7 @@ type CardProps = {
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, versions, shown, awaiting, primary, startedAt, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
+function CastCard({ character, info, versions, shown, awaiting, primary, locked, startedAt, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
   const elapsed = useElapsed(generating ? startedAt : undefined);
@@ -197,7 +214,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
   const approved = versions.find((v) => v.id === character.approvedAssetId);
   const lock = blockedBy(estimate);
   const generateButton = (variant: 'secondary' | 'text') => (
-    <Button variant={variant} disabled={Boolean(lock) || startedAt !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
+    <Button variant={variant} disabled={Boolean(lock) || locked || startedAt !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
   );
   const corner = generating ? `v${nextVersion} · generating` : shown ? `v${shown.version}${shown.provider === 'mock' ? ' · mock' : ''}` : undefined;
 
@@ -232,7 +249,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
               <div className="flex gap-y-2.5 flex-wrap">
                 {versions.map((v) => (
                   <button key={v.id} type="button" className="thumb" aria-pressed={v.id === shown?.id} data-approved={v.id === character.approvedAssetId}
-                    aria-label={`v${v.version}${v.id === character.approvedAssetId ? ', approved' : ''}`} onClick={() => onSelect(v)}>
+                    aria-label={`v${v.version}${v.id === character.approvedAssetId ? ', approved' : ''}`} disabled={locked} onClick={() => onSelect(v)}>
                     <Frame width={30}><img src={assetUrl(v.id)} alt="" /></Frame>v{v.version}
                   </button>
                 ))}
@@ -252,7 +269,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
           : awaiting && shown ? (
             <>
               {generateButton('text')}
-              <Button variant={primary ? 'primary' : 'secondary'} busy={approving} disabled={startedAt !== undefined} onClick={() => onApprove(shown)}>
+              <Button variant={primary ? 'primary' : 'secondary'} busy={approving} disabled={locked || startedAt !== undefined} onClick={() => onApprove(shown)}>
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>

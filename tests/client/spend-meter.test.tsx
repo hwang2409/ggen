@@ -62,6 +62,16 @@ describe('spend meter', () => {
     ]);
   });
 
+  it('says in one quiet line how much of tonight is not tied to any project, only when there is some', async () => {
+    const quiet = /not tied to any project/;
+    expect(popoverOf(await meterAt())).not.toHaveTextContent(quiet);
+    cleanup();
+    const api = installFakeApi();
+    Object.assign(api.spend, { unattributedSettledUsdMicros: 120_000, unattributedReservedUsdMicros: 30_000 });
+    render(<App />);
+    expect(popoverOf(await screen.findByRole('button', { name: /^Spend / }))).toHaveTextContent('$0.15 of this is not tied to any project.');
+  });
+
   // the server's ledger is append-only: a reserved row stays, and a later settled or released row names it to close it
   const popoverWithLedger = async (edit: (lines: SpendLineItem[], open: SpendLineItem) => void) => {
     const api = installFakeApi();
@@ -96,7 +106,7 @@ describe('spend meter', () => {
     // loaded after the behavior assertion so this test reaches it on a base without the module
     const modulePath = '../../src/client/ui/SpendMeter';
     const { spendLevel } = (await import(/* @vite-ignore */ modulePath)) as typeof import('../../src/client/ui/SpendMeter');
-    const at = (settled: number, reserved: number) => spendLevel({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [] });
+    const at = (settled: number, reserved: number) => spendLevel({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [], unattributedUsdMicros: 0 });
     expect(at(17_599_999, 0)).toBe('ok');
     expect(at(17_000_000, 600_000)).toBe('warn');
     expect(at(21_999_999, 0)).toBe('warn');
@@ -125,11 +135,11 @@ describe('spend meter', () => {
       expect(stageRows(popover)).toEqual([
         'Story$0.04$0.00', 'References$0.02$0.00', 'Keyframes$0.16$0.00', 'Clips$3.20$0.50', 'Assembly$0.00$0.00', 'Total$3.42$0.50',
       ]);
-      expect(popover).toHaveTextContent('Finish missing workup to $2.50');
-      expect(popover).toHaveTextContent('For 5 items: 5 clips.');
-      // the running job's item is not in the maximum; its open reservation is shown on its own
-      expect(popover).toHaveTextContent('In flight$0.50 reserved');
-      expect(popover).toHaveTextContent('1 clip is already queued or generating. Its reservation is in the Reserved column, not in the maximum.');
+      expect(popover).toHaveTextContent('Finish missing workup to $2.50 for 5 items');
+      expect(popover).toHaveTextContent('5 clips. The most it can reserve');
+      // the running job's item is not in the maximum; its count and open reservation are shown on their own
+      expect(popover).toHaveTextContent('In flight1 item, $0.50 reserved');
+      expect(popover).toHaveTextContent('1 clip is already queued or generating, so it is not in the maximum.');
       fireEvent.click(within(popover).getByRole('radio', { name: 'Tonight', hidden: true }));
       expect(popover).toHaveTextContent('Spend tonight');
     });
@@ -152,15 +162,18 @@ describe('spend meter', () => {
           stages: [
             { stage: 'references', itemCount: 0, inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: 0, model: null, unavailableReason: null },
             { stage: 'keyframes', itemCount: 10, inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: 90_000, model: 'blackforestlabs/flux-3/klein/edit-image', unavailableReason: null },
-            { stage: 'clips', itemCount: 11, inFlightItemCount: 0, inFlightReservationUsdMicros: 0, maxReservationUsdMicros: null, model: null, unavailableReason: 'clips need approved keyframes' },
+            { stage: 'clips', itemCount: 11, inFlightItemCount: 2, inFlightReservationUsdMicros: 1_000_000, maxReservationUsdMicros: null, model: null, unavailableReason: 'clips need approved keyframes' },
           ],
         };
         api.projectSpend[ninetyDaysId] = reads;
       });
-      expect(popover).toHaveTextContent('Finish missing worknot fully priced');
-      expect(popover).not.toHaveTextContent(/Finish missing work\s*up to/);
-      expect(popover).toHaveTextContent('11 missing items have no price yet, so there is no full maximum. The priced part is up to $0.09 for 10 keyframes.');
-      expect(within(popover).getByRole('listitem', { hidden: true })).toHaveTextContent('11 clips: clips need approved keyframes');
+      expect(popover).toHaveTextContent('Finish missing workcannot estimate');
+      expect(popover).not.toHaveTextContent('up to');
+      expect(popover).not.toHaveTextContent('$0.09');
+      const reasons = within(popover).getByRole('list', { name: 'Why it cannot be estimated', hidden: true });
+      expect(within(reasons).getAllByRole('listitem', { hidden: true }).map((li) => li.textContent)).toEqual(['11 clips: clips need approved keyframes']);
+      // a blocked plan still reports the work already running
+      expect(popover).toHaveTextContent('In flight2 items, $1.00 reserved');
     });
 
     it('shows a mock project at $0 and says why', async () => {
@@ -169,8 +182,7 @@ describe('spend meter', () => {
         delete api.projectSpend[ninetyDaysId];
       });
       expect(stageRows(popover).at(-1)).toBe('Total$0.00$0.00');
-      expect(popover).toHaveTextContent('Finish missing workup to $0.00');
-      expect(popover).toHaveTextContent('Nothing is missing.');
+      expect(popover).toHaveTextContent('Finish missing worknothing missing');
       expect(popover).not.toHaveTextContent('In flight');
       expect(popover).toHaveTextContent('Mock project: every image, clip, and edit is a local placeholder, so it costs $0.');
     });

@@ -1,9 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp } from '../src/server/index.js';
+import { reserve } from '../src/server/spend/index.js';
+import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
+import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
 
 const directories: string[] = [];
 const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
@@ -76,3 +80,66 @@ describe('jobs and spend routes', () => {
     db.close();
   });
 });
+
+  it.each([
+    ['keyframes', false, false, false],
+    ['keyframes', true, false, false],
+    ['keyframes', true, true, false],
+    ['keyframes', true, false, true],
+    ['clips', true, true, false],
+  ] as const)('keeps in-flight work while estimating %s (active=%s blocked=%s allInFlight=%s)', async (action, active, blocked, allInFlight) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-finish-'));
+    directories.push(directory);
+    const db = openDatabase(path.join(directory, 'test.sqlite'));
+    const assetsRoot = path.join(directory, 'assets');
+    fs.mkdirSync(path.join(assetsRoot, 'asset'), { recursive: true });
+    migrate(db);
+    const project = createProjectRepository(db).create({ logline: 'A microdrama.', providerMode: 'mock', targetSeconds: 12 });
+    const documents = createDocumentRepository(db);
+    const bible = documents.create(project.id, { kind: 'bible', content: sampleBible });
+    const script = documents.create(project.id, { kind: 'script', content: sampleScript, sourceDocumentId: bible.id });
+    const shotList = documents.create(project.id, { kind: 'shot_list', content: sampleShotList, sourceDocumentId: script.id });
+    for (const document of [bible, script, shotList]) documents.setStatus(document.id, 'approved');
+    const now = new Date().toISOString();
+    const characterIds = [randomUUID(), randomUUID()];
+    const refAva = randomUUID();
+    const refBob = randomUUID();
+    db.prepare("INSERT INTO characters (id,project_id,slug,name,description_json,approved_asset_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+      .run(characterIds[0], project.id, 'ava', 'Ava', JSON.stringify(sampleBible.characters[0]), refAva, now, now);
+    db.prepare("INSERT INTO characters (id,project_id,slug,name,description_json,approved_asset_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+      .run(characterIds[1], project.id, 'bob', 'Bob', JSON.stringify(sampleBible.characters[0]), blocked ? null : refBob, now, now);
+    db.prepare("INSERT INTO assets (id,project_id,character_id,kind,version,provider,local_path,mime_type,cost_usd_micros,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(refAva, project.id, characterIds[0], 'character_ref', 1, 'mock', 'asset', 'image/png', 0, now);
+    if (!blocked) db.prepare("INSERT INTO assets (id,project_id,character_id,kind,version,provider,local_path,mime_type,cost_usd_micros,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(refBob, project.id, characterIds[1], 'character_ref', 1, 'mock', 'asset', 'image/png', 0, now);
+    const shotIds = [randomUUID(), randomUUID()];
+    const shotContent = (castSlug: string) => JSON.stringify({ ...sampleShotList.shots[0], castSlugs: [castSlug] });
+    for (const [index, castSlug] of ['ava', 'bob'].entries()) {
+      db.prepare("INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?)")
+        .run(shotIds[index], project.id, index + 1, 3, shotContent(castSlug), now, now);
+    }
+    if (action === 'clips') {
+      db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run('keyframe-1', shotIds[0]);
+      db.prepare("INSERT INTO assets (id,project_id,shot_id,kind,version,provider,local_path,mime_type,cost_usd_micros,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+        .run('keyframe-1', project.id, shotIds[0], 'keyframe', 1, 'mock', 'asset', 'image/png', 0, now);
+      if (!blocked) db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run('keyframe-2', shotIds[1]);
+    }
+    if (active) {
+      const jobId = randomUUID();
+      const itemIds = allInFlight ? shotIds : [shotIds[0]];
+      db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,progress_total,input_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
+        .run(jobId, project.id, 'pipeline', 'mock', 'running', itemIds.length, JSON.stringify({ action, intent: 'default', itemIds, requests: itemIds.map(() => ({ kind: action === 'clips' ? 'clip' : 'keyframe' })), estimates: itemIds.map(() => ({ usdMicros: 7 })) }), now, now);
+      reserve(db, { jobId, model: 'mock', operation: action, kind: action === 'clips' ? 'clip' : 'keyframe', estimateUsdMicros: 7 });
+    }
+    const server = createApp({ db, assetsRoot }).listen(0);
+    servers.push(server);
+    const port = (server.address() as { port: number }).port;
+    const response = await fetch(`http://127.0.0.1:${port}/api/projects/${project.id}/finish-estimate`);
+    const body = await response.json() as { stages: Array<{ stage: string; itemCount: number; inFlightItemCount: number; inFlightReservationUsdMicros: number; maxReservationUsdMicros: number | null; unavailableReason: string | null }> };
+    const stage = body.stages.find((entry) => entry.stage === (action === 'clips' ? 'clips' : 'keyframes'))!;
+    expect(stage.inFlightItemCount).toBe(active ? (allInFlight ? 2 : 1) : 0);
+    expect(stage.inFlightReservationUsdMicros).toBe(active ? 7 : 0);
+    expect(stage.itemCount).toBe(allInFlight ? 0 : active ? 1 : 2);
+    expect(stage.maxReservationUsdMicros).toBe(blocked ? null : 0);
+    if (blocked) expect(stage.unavailableReason).toMatch(/approved current|approved reference/);
+  });
