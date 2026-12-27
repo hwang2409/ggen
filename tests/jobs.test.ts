@@ -4,6 +4,7 @@ import { migrate, openDatabase } from '../src/server/db/index';
 import { runGeneration } from '../src/server/jobs/generation';
 import { createJob, getJob, recoverStaleJobs, requestCancellation, updateJob } from '../src/server/jobs/store';
 import { JobRegistry, JobWorker } from '../src/server/jobs/worker';
+import { finalizeJob } from '../src/server/jobs/attempts';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../src/server/providers/types';
 import { getSpendSummary } from '../src/server/spend/index';
 
@@ -315,7 +316,9 @@ describe('generation attempts', () => {
     const queued = job(db);
     const provider = new FakeProvider();
     await runGeneration(db, queued.id, provider, request);
-    updateJob(db, queued.id, { status: 'complete', phase: 'complete' });
+    expect(() => updateJob(db, queued.id, { status: 'complete', phase: 'complete' } as unknown as Parameters<typeof updateJob>[2]))
+      .toThrow('terminal job statuses must be written through finalizeJob');
+    finalizeJob(db, queued.id, { completed: true, result: { savedItemIds: ['default'] } });
 
     expect(requestCancellation(db, queued.id)).toMatchObject({ status: 'complete' });
     expect(recoverStaleJobs(db, new Date(Date.now() + 1_000))).toEqual({ polling: 0, requeued: 0, needsReconcile: 0 });
