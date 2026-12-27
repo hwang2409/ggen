@@ -1,0 +1,229 @@
+// Production data for the board and review: every read and write goes to /api and is parsed with the shared schemas.
+// This module keeps only the board's view of a job; the transport shapes live in src/shared.
+import {
+  AssembleResponse, Bible, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
+  type Asset, type BibleInput, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
+  type ShotListInput,
+} from '../../shared';
+import type { SpendSummary } from './fixtures';
+import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listDocuments, listJobs } from './api';
+
+export { ApiError } from './api';
+
+export type ShotContent = ShotListInput['shots'][number];
+export type BoardShot = Shot & { content: ShotContent };
+export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
+
+/** Files stream from `GET /api/assets/:id`. */
+export const assetUrl = (asset: Asset): string => fileUrl(asset.id);
+
+export type JobItemStatus = 'queued' | 'generating' | 'downloading' | 'complete' | 'failed' | 'cancelled';
+
+/** What went wrong, in the words the UI shows: plain cause and whether money may be gone. */
+export type JobError = {
+  title: string;
+  cause: string;
+  requestId?: string;
+  /** Submitted to the provider and not confirmed: its reservation stays held until it is reconciled. */
+  mayHaveBeenCharged: boolean;
+};
+
+/** One item of a job; `shotId` is the server's item key (a character id for references, `episode` for assembly). */
+export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null };
+
+export type JobType = GenerationKind | 'assemble';
+
+/** A job as the board shows it, from `GET /api/projects/:id/jobs`. */
+export type Job = {
+  id: string;
+  type: JobType;
+  provider: string;
+  /** `complete` with failed items is a partial batch. */
+  status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
+  progressCurrent: number;
+  progressTotal: number;
+  items: JobItem[];
+  attempt: number;
+  /** What the ledger holds for this job right now. */
+  reservedUsdMicros: number;
+  createdAt: string;
+  finishedAt: string | null;
+  /** The server's error text for a failed job. */
+  error: string | null;
+};
+
+/** A settled ledger line of this project, for episode provenance. */
+export type SpendEntry = { id: string; jobId: string | null; state: string; model: string; operation: string; usdMicros: number };
+
+export type Production = {
+  /** The newest shot list; board cards exist only once it is approved. */
+  shotList: ShotListDocument | null;
+  shots: BoardShot[];
+  assets: Asset[];
+  jobs: Job[];
+  /** Present whenever there are shots: `load` refuses shots without a readable bible. */
+  bible: BibleInput | null;
+  spend: SpendSummary;
+  entries: SpendEntry[];
+};
+
+/** The board only generates shot media. */
+export type ShotGenerateRequest = GenerateRequest & { kind: 'keyframe' | 'clip' };
+
+export type ProductionApi = {
+  load(): Promise<Production>;
+  /** `POST /api/projects/:id/estimate`: prices the request and says whether it may run; nothing is reserved. */
+  estimate(request: ShotGenerateRequest): Promise<EstimateResponse>;
+  /** `POST /api/projects/:id/generate`: reserves and enqueues one job; 409 when it is blocked or over the cap. */
+  generate(request: ShotGenerateRequest): Promise<GenerateResponse>;
+  /** `POST /api/projects/:id/assemble {}`: a $0 ffmpeg cut. Returns the running assembly when one exists; 409 when a shot has no approved clip. */
+  assemble(): Promise<Job>;
+  /** `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId}`: one write; the server marks what goes stale. */
+  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string): Promise<void>;
+  /** `POST /api/jobs/:id/cancel`. */
+  cancelQueued(jobId: string): Promise<void>;
+};
+
+export const isActive = (job: Job) => job.status === 'queued' || job.status === 'running';
+
+export const loadSpend = () => call('/spend', SpendSummaryResponse).then(spendView);
+
+// ---------- server shapes to board shapes ----------
+
+/**
+ * The meter reads settled + reserved from the ledger. The caps are not sent, so they come back from what is
+ * still available; at the planned stop the server says 0 available and the planned cap equals what is used.
+ */
+export function spendView(spend: SpendSummaryResponse): SpendSummary {
+  const used = spend.settledUsdMicros + spend.reservedUsdMicros;
+  const calls = new Map<string, { model: string; calls: number; usdMicros: number }>();
+  for (const line of spend.lineItems) {
+    if (line.state !== 'settled' || !line.model) continue;
+    const row = calls.get(line.model) ?? { model: line.model, calls: 0, usdMicros: 0 };
+    row.calls += 1;
+    row.usdMicros += line.actualUsdMicros ?? line.estimatedUsdMicros;
+    calls.set(line.model, row);
+  }
+  // the ledger is append-only: a reservation stays open until a settled or released row names it (the server's own rule)
+  const closed = new Set(spend.lineItems.filter((l) => l.state === 'settled' || l.state === 'released').map((l) => l.reservationId));
+  const open = spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id));
+  return {
+    settledUsdMicros: spend.settledUsdMicros,
+    reservedUsdMicros: spend.reservedUsdMicros,
+    openReservations: open.length,
+    plannedCapUsdMicros: spend.paidDisabled ? used : used + spend.availableToPlannedUsdMicros,
+    hardCapUsdMicros: used + spend.availableToHardUsdMicros,
+    callsByModel: [...calls.values()].filter((row) => row.usdMicros > 0),
+  };
+}
+
+const generationKind = EstimateResponse.shape.kind;
+// lane a's pipeline jobs (`type: 'pipeline'`) name their stage in `input.action`
+const pipelineKinds: Record<string, GenerationKind> = {
+  bible: 'bible', script: 'script', 'shot-list': 'shot_list', 'character-references': 'character_ref', keyframes: 'keyframe', clips: 'clip',
+};
+
+/** The board kind of a server job type: `generate:<kind>`, `pipeline`, or `assemble`; null for anything else. */
+export function generationJobKind(job: Pick<ServerJob, 'type' | 'input'>): GenerationKind | null {
+  if (job.type.startsWith('generate:')) return generationKind.safeParse(job.type.slice('generate:'.length)).data ?? null;
+  if (job.type === 'pipeline') return pipelineKinds[String((job.input as { action?: unknown } | null)?.action)] ?? null;
+  return null;
+}
+
+function jobType(job: ServerJob): JobType | null {
+  return job.type === 'assemble' ? 'assemble' : generationJobKind(job);
+}
+
+const errorField = (error: unknown, key: string) => {
+  const value = error && typeof error === 'object' ? (error as Record<string, unknown>)[key] : undefined;
+  return typeof value === 'string' && value ? value : null;
+};
+
+const attemptStatus: Record<ServerJobItem['state'], JobItemStatus> = {
+  reserved: 'queued', submitting: 'generating', submitted: 'generating', collected: 'downloading', settled: 'complete',
+  released: 'failed', ambiguous: 'failed', failed: 'failed',
+};
+
+/** One attempt as a board item: an unconfirmed submission may have been charged; a released one was not. */
+function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
+  const status = item.state === 'released' && cancelled ? 'cancelled' : attemptStatus[item.state];
+  if (status !== 'failed') return { shotId: item.itemKey, status, error: null };
+  const mayHaveBeenCharged = item.state === 'ambiguous' || errorField(item.error, 'code') === 'needs_reconcile';
+  return {
+    shotId: item.itemKey, status,
+    error: {
+      title: mayHaveBeenCharged ? 'The provider did not confirm this call' : 'The provider call failed',
+      cause: `${(errorField(item.error, 'message') ?? errorField(item.error, 'reason') ?? 'No reason was recorded').replace(/\.?$/, '.')}`,
+      ...(item.providerRequestId ? { requestId: item.providerRequestId } : {}),
+      mayHaveBeenCharged,
+    },
+  };
+}
+
+/** Every job type the server creates, so a reload finds a running job again and keeps polling it. */
+export function jobView(job: ServerJob): Job | null {
+  const type = jobType(job);
+  if (!type) return null;
+  const status = job.status === 'cancelled' || job.status === 'complete' || job.status === 'failed' || job.status === 'queued' ? job.status : 'running';
+  const cancelled = job.status === 'cancelled' || job.status === 'cancel_requested';
+  const items: JobItem[] = type === 'assemble'
+    ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
+    : job.items.map((item) => itemView(item, cancelled));
+  return {
+    id: job.id, type, provider: job.provider, status,
+    progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),
+    items, attempt: job.attempt, reservedUsdMicros: job.reservedUsdMicros, createdAt: job.createdAt,
+    finishedAt: status === 'complete' || status === 'failed' || status === 'cancelled' ? job.updatedAt : null,
+    error: errorField(job.error, 'message') ?? (job.error ? JSON.stringify(job.error) : null),
+  };
+}
+
+const newest = (documents: Document[], kind: Document['kind']) =>
+  documents.filter((d) => d.kind === kind).sort((a, b) => b.version - a.version)[0];
+const shotContent = ShotList.shape.shots.element;
+
+/** The board's data and writes for one project. */
+export function createProductionApi(projectId: string): ProductionApi {
+  const p = id(projectId);
+  return {
+    async load() {
+      const [rawShots, assets, documents, jobs, spend] = await Promise.all([
+        call(`/projects/${p}/shots`, ListShotsResponse),
+        listAssets(projectId),
+        listDocuments(projectId),
+        listJobs(projectId),
+        call('/spend', SpendSummaryResponse),
+      ]);
+      const shotList = (newest(documents, 'shot_list') ?? null) as ShotListDocument | null;
+      // the approved bible is what the shots were built from; a newer draft does not change the board
+      const bibleDocument = newest(documents.filter((d) => d.status === 'approved'), 'bible') ?? newest(documents, 'bible');
+      const bible = bibleDocument ? Bible.safeParse(bibleDocument.content).data ?? null : null;
+      const shots = rawShots.map((shot) => {
+        const content = shotContent.safeParse(shot.content);
+        if (!content.success) throw new Error(`Shot ${shot.ordinal} has content the board cannot read`);
+        return { ...shot, content: content.data };
+      }).sort((a, b) => a.ordinal - b.ordinal);
+      const jobIds = new Set(jobs.map((j) => j.id));
+      const entries = spend.lineItems.filter((l) => l.state === 'settled' && l.jobId && jobIds.has(l.jobId)).map((l) => ({
+        id: l.id, jobId: l.jobId, state: l.state, model: l.model ?? '', operation: l.operation, usdMicros: l.actualUsdMicros ?? l.estimatedUsdMicros,
+      }));
+      if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
+      return {
+        shotList, bible, entries, spend: spendView(spend), shots, assets,
+        jobs: jobs.map(jobView).filter((j): j is Job => j !== null),
+      };
+    },
+    estimate: (request) => estimateGeneration(projectId, request),
+    generate: (request) => generate(projectId, request),
+    async assemble() {
+      const { job } = await call(`/projects/${p}/assemble`, AssembleResponse, { method: 'POST', body: {} });
+      return jobView(job)!;
+    },
+    async useVersion(shotId, kind, assetId) {
+      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId } });
+    },
+    async cancelQueued(jobId) {
+      await call(`/jobs/${id(jobId)}/cancel`, CancelJobResponse, { method: 'POST', body: {} });
+    },
+  };
+}

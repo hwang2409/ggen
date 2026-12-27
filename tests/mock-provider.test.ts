@@ -23,6 +23,17 @@ function ffprobe(path: string, ...args: string[]) {
   });
 }
 
+function firstFrame(path: string) {
+  return new Promise<Buffer>((resolve, reject) => {
+    const child = spawn('ffmpeg', ['-v', 'error', '-i', path, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks: Buffer[] = []; let error = '';
+    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => { error += chunk.toString(); });
+    child.once('error', reject);
+    child.once('close', (code) => code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(error)));
+  });
+}
+
 describe('mock provider', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -39,13 +50,34 @@ describe('mock provider', () => {
     expect(firstBible).toEqual(again.content);
     expect(firstBible).not.toEqual(other.content);
 
-    const script = await generate(provider, { kind: 'script', input: { bible: firstBible, targetSeconds: 45 } });
+    const script = await generate(provider, { kind: 'script', input: { bible: firstBible, targetSeconds: 37 } });
     if (script.kind !== 'script') throw new Error('expected script result');
     const scriptContent = Script.parse(script.content);
-    const shotList = await generate(provider, { kind: 'shotList', input: { bible: firstBible, script: scriptContent, targetSeconds: 45, repair: { invalidOutput: '{}', issues: ['missing shots'] } } });
+    const shotList = await generate(provider, { kind: 'shotList', input: { bible: firstBible, script: scriptContent, targetSeconds: 37, repair: { invalidOutput: '{}', issues: ['missing shots'] } } });
     if (shotList.kind !== 'shotList') throw new Error('expected shot list result');
+    expect(scriptContent.targetSeconds).toBe(37);
     expect(scriptContent.cliffhanger.tag).toBe('cliffhanger');
-    expect(ShotList.parse(shotList.content).shots).toHaveLength(11);
+    const shots = ShotList.parse(shotList.content).shots;
+    expect(shots).toHaveLength(9);
+    expect(shots.every(({ durationSeconds }) => Number.isInteger(durationSeconds) && durationSeconds >= 2 && durationSeconds <= 5)).toBe(true);
+    expect(shots.reduce((total, { durationSeconds }) => total + durationSeconds, 0)).toBe(37);
+  });
+
+  it('distributes every supported target into 6-12 integer shots with an exact sum', async () => {
+    const provider = new MockProvider();
+    const bible = await generate(provider, bibleRequest('A baker steals the moon'));
+    if (bible.kind !== 'bible') throw new Error('expected bible result');
+    for (let targetSeconds = 12; targetSeconds <= 60; targetSeconds += 1) {
+      const script = await generate(provider, { kind: 'script', input: { bible: bible.content, targetSeconds } });
+      if (script.kind !== 'script') throw new Error('expected script result');
+      const shotList = await generate(provider, { kind: 'shotList', input: { bible: bible.content, script: script.content, targetSeconds } });
+      if (shotList.kind !== 'shotList') throw new Error('expected shot list result');
+      const shots = ShotList.parse(shotList.content).shots;
+      expect(shots.length, `target ${targetSeconds}`).toBeGreaterThanOrEqual(6);
+      expect(shots.length, `target ${targetSeconds}`).toBeLessThanOrEqual(12);
+      expect(shots.every(({ durationSeconds }) => Number.isInteger(durationSeconds) && durationSeconds >= 2 && durationSeconds <= 5), `target ${targetSeconds}`).toBe(true);
+      expect(shots.reduce((total, { durationSeconds }) => total + durationSeconds, 0), `target ${targetSeconds}`).toBe(targetSeconds);
+    }
   });
 
   it('renders deterministic 9:16 png references without network access', async () => {
@@ -82,10 +114,12 @@ describe('mock provider', () => {
     if (otherKeyframe.kind !== 'keyframe') throw new Error('expected other keyframe result');
     expect(await readFile(keyframeResult.file.path)).not.toEqual(await readFile(otherKeyframe.file.path));
     const clip = await generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'keyframe', localPath: keyframeResult.file.path }, durationSeconds: 4 } });
-    if (clip.kind !== 'clip') throw new Error('expected clip result');
+    const otherClip = await generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'other-keyframe', localPath: otherKeyframe.file.path }, durationSeconds: 4 } });
+    if (clip.kind !== 'clip' || otherClip.kind !== 'clip') throw new Error('expected clip results');
     expect(clip.file.mime).toBe('video/mp4');
     expect(await ffprobe(clip.file.path, '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height,pix_fmt', '-of', 'csv=p=0')).toBe('h264,720,1280,yuv420p');
     expect(Number(await ffprobe(clip.file.path, '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1'))).toBeCloseTo(4, 1);
+    expect(await firstFrame(clip.file.path)).not.toEqual(await firstFrame(otherClip.file.path));
     const requests: GenerationRequest[] = [
       bibleRequest('x'),
       { kind: 'script', input: { bible: bible.content, targetSeconds: 45 } },
@@ -101,9 +135,11 @@ describe('mock provider', () => {
     await expect(generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'missing', localPath: '/missing/keyframe.png' }, durationSeconds: 4 } })).rejects.toThrow('keyframe file is missing');
   });
 
-  it('reports zero cost and rejects submission without a reservation', async () => {
+  it('reports zero cost, preserves the repair flag, and rejects submission without a reservation', async () => {
     const provider = new MockProvider();
-    expect(provider.estimate(bibleRequest('x')).usdMicros).toBe(0);
+    expect(provider.estimate(bibleRequest('x'))).toMatchObject({ usdMicros: 0, repair: false });
+    expect(provider.estimate({ kind: 'script', input: { bible: Bible.parse({ premise: 'x', genre: 'x', tropes: [], visualRules, characters: [character], relationships: [], locations: [{ slug: 'primary', name: 'room', description: 'room' }], promises: [], continuityNotes: [] }), targetSeconds: 45, repair: { invalidOutput: '{}', issues: ['bad'] } } })).toMatchObject({ usdMicros: 0, repair: true });
+    expect(provider.estimate({ kind: 'clip', input: { shot, keyframe: { assetId: 'keyframe', localPath: '/tmp/keyframe.png' }, durationSeconds: 4 } })).toMatchObject({ usdMicros: 0, repair: false });
     await expect(provider.submit(bibleRequest('x'), { reservationId: '' })).rejects.toThrow('active reservation');
   });
 });

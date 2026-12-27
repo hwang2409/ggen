@@ -1,0 +1,118 @@
+import type Database from 'better-sqlite3';
+import { EstimateResponse, type EstimateResponse as EstimateResponseType, type GenerateRequest as GenerateRequestType } from '../../shared/schema/index.js';
+import { createProjectRepository } from '../db/repositories/index.js';
+import type { Job } from '../jobs/index.js';
+import { enqueuePipelinePlan, planPipelineAction, type PipelineAction, type PipelinePlan } from '../pipeline/orchestrator.js';
+import { CapExceededError, getSpendSummary } from '../spend/index.js';
+import type { GenerationRuntime } from './stages.js';
+
+export class GenerationBlockedError extends Error {
+  constructor(readonly blockedReason: string) {
+    super(blockedReason);
+    this.name = 'GenerationBlockedError';
+  }
+}
+
+type AdapterInput = { action: Exclude<PipelineAction, 'assembly'>; itemIds?: string[] };
+type GenerationPlan = { pipeline: PipelinePlan | null; adapter: AdapterInput; estimate: EstimateResponseType };
+
+function adapterInput(input: GenerateRequestType): AdapterInput {
+  const action = input.kind === 'shot_list' ? 'shot-list'
+    : input.kind === 'character_ref' ? 'character-references'
+    : input.kind === 'keyframe' ? 'keyframes'
+    : input.kind === 'clip' ? 'clips' : input.kind;
+  if (input.target.scope === 'character') return { action, itemIds: [input.target.characterId] };
+  if (input.target.scope === 'shot') return { action, itemIds: [input.target.shotId] };
+  return { action };
+}
+
+function spend(db: Database.Database) {
+  const value = getSpendSummary(db);
+  return {
+    settledUsdMicros: value.settledUsdMicros,
+    reservedUsdMicros: value.reservedUsdMicros,
+    availableToPlannedUsdMicros: value.availableToPlannedUsdMicros,
+    availableToHardUsdMicros: value.availableToHardUsdMicros,
+  };
+}
+
+function generationBlockedReason(message: string): string {
+  if (message.includes('bible must be approved')) return 'an approved bible is required';
+  if (message.includes('script must be approved')) return 'an approved script is required';
+  if (message.includes('shot_list must be approved')) return 'an approved shot list is required';
+  const reference = /approved current reference for (.+)$/.exec(message);
+  if (reference) return `an approved character reference is required for ${reference[1]}`;
+  if (message.includes('approved current keyframe')) return 'an approved keyframe is required for every clip';
+  return message;
+}
+
+function responseFor(
+  db: Database.Database,
+  input: GenerateRequestType,
+  provider: 'mock' | 'fal',
+  plan: PipelinePlan | null,
+  blockedReason?: string,
+): EstimateResponseType {
+  const perCallUsdMicros = plan?.estimates.map(({ usdMicros }) => usdMicros) ?? [];
+  const maxReservationUsdMicros = perCallUsdMicros.reduce((sum, value) => sum + value, 0);
+  const summary = spend(db);
+  return EstimateResponse.parse({
+    kind: input.kind,
+    provider,
+    model: plan?.estimates[0]?.model ?? plan?.provider.name ?? provider,
+    calls: perCallUsdMicros.length,
+    perCallUsdMicros,
+    maxReservationUsdMicros,
+    spend: summary,
+    wouldExceedCap: maxReservationUsdMicros > Math.min(summary.availableToPlannedUsdMicros, summary.availableToHardUsdMicros),
+    blockedReason,
+  });
+}
+
+function planGeneration(
+  db: Database.Database,
+  runtime: GenerationRuntime,
+  projectId: string,
+  input: GenerateRequestType,
+): GenerationPlan | null {
+  const project = createProjectRepository(db).get(projectId);
+  if (!project) return null;
+  const adapter = adapterInput(input);
+  try {
+    const pipeline = planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, projectId, adapter.action, adapter.itemIds);
+    return { pipeline, adapter, estimate: responseFor(db, input, project.providerMode, pipeline) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message === 'fal is unavailable: set FAL_AI_KEY in .env') throw error;
+    return { pipeline: null, adapter, estimate: responseFor(db, input, project.providerMode, null, generationBlockedReason(message)) };
+  }
+}
+
+export function estimateGeneration(
+  db: Database.Database,
+  runtime: GenerationRuntime,
+  projectId: string,
+  input: GenerateRequestType,
+): EstimateResponseType | null {
+  return planGeneration(db, runtime, projectId, input)?.estimate ?? null;
+}
+
+export function enqueueGeneration(
+  db: Database.Database,
+  runtime: GenerationRuntime,
+  projectId: string,
+  input: GenerateRequestType,
+): { job: Job; estimate: EstimateResponseType } | null {
+  const planned = planGeneration(db, runtime, projectId, input);
+  if (!planned) return null;
+  if (planned.estimate.blockedReason) throw new GenerationBlockedError(planned.estimate.blockedReason);
+  if (!planned.pipeline) throw new Error('generation plan is unavailable');
+  if (planned.estimate.wouldExceedCap) {
+    throw new CapExceededError(Math.min(planned.estimate.spend.availableToPlannedUsdMicros, planned.estimate.spend.availableToHardUsdMicros));
+  }
+  const intent = planned.adapter.itemIds === undefined ? 'default' : 'explicit';
+  return {
+    job: enqueuePipelinePlan(db, projectId, planned.adapter.action, planned.pipeline, intent),
+    estimate: planned.estimate,
+  };
+}

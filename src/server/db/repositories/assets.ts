@@ -12,7 +12,7 @@ export const mapAsset = (row:AssetRow):Asset => ({ id:row.id, projectId:row.proj
 export function createAssetRepository(db:Database.Database) {
   const row = (id:string) => db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as AssetRow | undefined;
   const get = (id:string) => { const value=row(id); return value && mapAsset(value); };
-  const insertNext = db.transaction((input:AssetInsert, id:string, publish:(version:number)=>string):Asset => {
+  const insertRows = (rows:Array<{ input:AssetInsert; id:string; publish:(version:number)=>string }>):Asset[] => rows.map(({ input, id, publish }) => {
     const identity = [input.projectId, input.kind, input.characterId ?? null, input.shotId ?? null];
     const { version } = db.prepare(`SELECT coalesce(max(version), 0) + 1 AS version FROM assets
       WHERE project_id = ? AND kind = ? AND character_id IS ? AND shot_id IS ?`).get(...identity) as {version:number};
@@ -24,10 +24,17 @@ export function createAssetRepository(db:Database.Database) {
       .run(id,input.projectId,input.characterId??null,input.shotId??null,input.kind,version,input.provider,input.model??null,localPath,input.sourceUrl??null,input.mime,input.width??null,input.height??null,input.durationSeconds??null,input.prompt??null,input.seed??null,input.costUsdMicros??0,JSON.stringify(input.metadata??{}),new Date().toISOString());
     return get(id)!;
   });
+  const insertNext = db.transaction((input:AssetInsert, id:string, publish:(version:number)=>string):Asset => insertRows([{ input, id, publish }])[0]);
+  const insertGroup = db.transaction((rows:Array<{ input:AssetInsert; id:string; publish:(version:number)=>string }>, finalize?: (assets:Asset[]) => void) => {
+    const assets = insertRows(rows);
+    finalize?.(assets);
+    return assets.map((asset) => get(asset.id)!);
+  });
   return {
     row,
     get,
     insertNext,
+    insertGroup,
     list(projectId:string, kind?:AssetKind):Asset[] {
       const rows=kind ? db.prepare('SELECT * FROM assets WHERE project_id = ? AND kind = ? ORDER BY created_at').all(projectId,kind) : db.prepare('SELECT * FROM assets WHERE project_id = ? ORDER BY created_at').all(projectId);
       return (rows as AssetRow[]).map(mapAsset);

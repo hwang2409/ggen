@@ -29,6 +29,22 @@ async function setup() {
   return {db,assetsRoot,request,close};
 }
 
+describe('generation routes', () => {
+  it('estimates mock generation with typed request and blocks missing prerequisites', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).json());
+      const estimate=await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'bible',target:{scope:'project'}})});
+      expect(estimate.status).toBe(200);
+      expect(await estimate.json()).toMatchObject({kind:'bible',provider:'mock',calls:1,maxReservationUsdMicros:0,wouldExceedCap:false});
+      const blocked=await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'script',target:{scope:'project'}})});
+      expect(blocked.status).toBe(200);
+      expect(await blocked.json()).toMatchObject({kind:'script',blockedReason:'an approved bible is required'});
+      expect((await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'clip',target:{scope:'project'}})})).status).toBe(400);
+    } finally { await app.close(); }
+  });
+});
+
 describe('slice 1 routes', () => {
   it('creates, reads, lists, and updates a project with shared response shapes', async () => {
     const app=await setup();
@@ -98,6 +114,18 @@ describe('slice 1 routes', () => {
       const listed=ListAssetsResponse.parse(await (await app.request(`/projects/${project.id}/assets?kind=episode`)).json());
       expect(listed.map(({id}) => id)).toEqual([asset.id]);
       expect((await app.request(`/projects/${project.id}/assets?kind=nope`)).status).toBe(400);
+    } finally { await app.close(); }
+  });
+
+  it('serves downloadable subtitles with a safe project filename and content type', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'A dangerous title: yes!'})})).json());
+      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('1\\n00:00:00,000 --> 00:00:01,000\\nhello\\n'),{projectId:project.id,kind:'subtitle',mime:'application/x-subrip',provider:'local'});
+      const response=await app.request(`/assets/${asset.id}?download=1`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('application/x-subrip');
+      expect(response.headers.get('content-disposition')).toBe('attachment; filename="a-dangerous-title-yes-v1.srt"');
     } finally { await app.close(); }
   });
 

@@ -1,0 +1,60 @@
+import type Database from 'better-sqlite3';
+import { createAssetStorage } from '../assets/storage.js';
+import { createAssetRepository, createProjectRepository, createShotRepository } from '../db/repositories/index.js';
+import { assembleEpisode } from '../media/episode.js';
+import { isAssetSourceCurrent } from '../pipeline/staleness.js';
+import { createJob, getJob, updateJob, type Job } from './store.js';
+import type { JobRegistry } from './worker.js';
+
+export function missingApprovedClipOrdinals(db: Database.Database, projectId: string): number[] {
+  const shots = db.prepare(`SELECT id, ordinal, approved_clip_asset_id FROM shots
+    WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal`).all(projectId) as Array<{
+      id: string;
+      ordinal: number;
+      approved_clip_asset_id: string | null;
+    }>;
+  const assets = createAssetRepository(db);
+  return shots.filter((shot) => {
+    if (!shot.approved_clip_asset_id) return true;
+    const asset = assets.get(shot.approved_clip_asset_id);
+    return !asset || asset.projectId !== projectId || asset.shotId !== shot.id || asset.kind !== 'clip'
+      || !isAssetSourceCurrent(db, asset.id);
+  }).map((shot) => shot.ordinal);
+}
+
+export function enqueueAssemblyJob(db: Database.Database, projectId: string): Job {
+  return db.transaction(() => {
+    const existing = db.prepare(`
+      SELECT id FROM jobs
+      WHERE project_id = ? AND type = 'assemble' AND status IN ('queued', 'running')
+      ORDER BY created_at LIMIT 1
+    `).get(projectId) as { id: string } | undefined;
+    if (existing) return getJob(db, existing.id)!;
+    const { count } = db.prepare('SELECT count(*) AS count FROM shots WHERE project_id = ?').get(projectId) as { count: number };
+    return createJob(db, { type: 'assemble', projectId, provider: 'local', input: {}, progressTotal: count });
+  })();
+}
+
+export function registerAssemblyHandler(registry: JobRegistry, assetsRoot?: string): void {
+  registry.register('assemble', async (job, context) => {
+    const storage = createAssetStorage(context.db, assetsRoot);
+    const result = await assembleEpisode({
+      projects: createProjectRepository(context.db),
+      shots: createShotRepository(context.db),
+      assets: createAssetRepository(context.db),
+      storage,
+      isAssetSourceCurrent: (assetId) => isAssetSourceCurrent(context.db, assetId),
+      markAssetsStale: (assetIds) => {
+        const timestamp = new Date().toISOString();
+        const mark = context.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?');
+        for (const assetId of assetIds) mark.run(timestamp, assetId);
+      },
+    }, job.projectId, {
+      onProgress: ({ phase, current, total }) => {
+        context.heartbeat(phase);
+        updateJob(context.db, job.id, { phase, progressCurrent: current, progressTotal: total });
+      },
+    });
+    return { episodeAssetId: result.episodeAsset.id, subtitleAssetId: result.subtitleAsset.id };
+  });
+}

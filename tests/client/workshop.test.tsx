@@ -1,0 +1,463 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installFakeApi } from '../support/fakeApi';
+import { ninetyDaysId } from '../support/ninetyDays';
+import { shotId } from '../support/ninetyDaysProduction';
+
+// Each test gets a fresh app module and a fresh fake server, so nothing carries over between tests.
+// The fake server stands in for /api, generation jobs included: each job poll moves it one step (queued, running, done).
+const renderAt = async (path: string, api = installFakeApi()) => {
+  window.history.replaceState(null, '', path.replace('/projects/ninety-days/', `/projects/${ninetyDaysId}/`));
+  vi.resetModules();
+  const { default: App } = await import('../../src/client/App');
+  render(<StrictMode><App /></StrictMode>);
+  return api;
+};
+const slow = { timeout: 4000 };
+/** Accessible name of a button with its estimate inside the label ("Regenerate" + "up to $0.01"). */
+const priced = (label: string, estimate: string) => new RegExp(`^${label.replace(/[&]/g, '\\$&')}\\s*${estimate.replace('$', '\\$').replace('.', '\\.')}$`);
+const fal = 'up to $0.01'; // the fake prices one fal call at falCallUsdMicros
+const mock = '$0.00 mock';
+/** The toolbar line under the document title: "v3 · draft". */
+const toolbarState = (text: string) => screen.findByText(text, { selector: 'h1 + span' }, slow);
+const doc = () => screen.findByRole('article', {}, slow);
+/** The running-job banner under the toolbar, found by its marker text. */
+const jobBanner = async (marker: string) => (await screen.findByText(marker, {}, slow)).closest('[role="status"]') as HTMLElement;
+const versions = (rail: string) => within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('heading', { name: `${rail} versions` }).parentElement!;
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
+
+describe('story workshop', () => {
+  it('shows a loading state, then opens the first document waiting for approval with hook and cliffhanger tagged', async () => {
+    await renderAt('/projects/ninety-days/story');
+    expect(await screen.findByText('Loading the story…')).toHaveAttribute('role', 'status');
+    const script = await doc();
+    expect(script).toHaveAccessibleName('Episode script v2');
+    expect(within(within(script).getByRole('region', { name: 'Hook' })).getByText('hook')).toHaveClass('tag');
+    expect(within(within(script).getByRole('region', { name: 'Cliffhanger' })).getByText('cliffhanger')).toHaveClass('tag', 'fill');
+    const outline = screen.getByRole('navigation', { name: 'Story outline' });
+    expect(within(outline).getByRole('button', { name: /Shots/ })).toHaveTextContent('v1 stale');
+    expect(within(outline).getByText(/source changed — episode v2 edited/)).toBeInTheDocument();
+  });
+
+  it('saves edits as a new version that survives leaving the screen, and keeps the old version', async () => {
+    const api = await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 02 action' }), { target: { value: 'She signs without reading.' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+    expect(screen.getByText(/v2 · draft · unsaved edits/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save v3' }));
+    expect(await toolbarState('v3 · draft')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(screen.getByRole('link', { name: /story/ }));
+    expect(await screen.findByRole('textbox', { name: 'Beat 02 action' }, slow)).toHaveValue('She signs without reading.');
+    expect(within(versions('Episode')).getByRole('button', { name: /v2 · draft/ })).toBeInTheDocument();
+    expect(within(versions('Episode')).getByRole('button', { name: /v3 · draft/ })).toBeInTheDocument();
+    // stored on the server as a new version; the shot list made from v1 stays stale
+    expect(api.documents.filter((d) => d.kind === 'script').map((d) => `v${d.version} ${d.status}`)).toEqual(['v1 approved', 'v2 draft', 'v3 draft']);
+    expect(api.documents.find((d) => d.kind === 'shot_list')?.status).toBe('stale');
+  });
+
+  it('refuses to approve with an invalid field and focuses it with a fix', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    const line = screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' });
+    expect(line).toHaveAttribute('aria-invalid', 'true');
+    expect(line).toHaveFocus();
+    expect(line).toHaveAccessibleDescription(/Subtitle is 105 characters. Keep it under 84/);
+    expect(screen.getByText(/1 field needs fixing/)).toBeInTheDocument();
+
+    fireEvent.change(line, { target: { value: 'She won’t last a week.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+  });
+
+  it('shows the regenerate estimate before anything is queued, and asks before dropping unsaved edits', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    expect(await screen.findByRole('button', { name: priced('Regenerate', fal) })).toBeEnabled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Premise' }), { target: { value: 'A pastry chef marries for money.' } });
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', fal) }));
+
+    const confirm = screen.getByRole('alert');
+    expect(confirm).toHaveTextContent('Regenerating replaces your unsaved edits.');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByRole('textbox', { name: 'Premise' })).toHaveValue('A pastry chef marries for money.');
+    expect(screen.queryByRole('button', { name: /v4 ·/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', fal) }));
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: priced('Discard and regenerate', fal) }));
+    const running = await jobBanner('Writing bible v4');
+    expect(running).toHaveTextContent(/Writing bible v4\s*(queued|generating) · 0:00 elapsed · up to \$0\.01$/);
+    // the job's own status from GET /api/jobs/:id, never a made-up percent or a reservation the server did not report
+    await waitFor(() => expect(running).toHaveTextContent(/Writing bible v4\s*generating · 0:0\d elapsed · up to \$0\.01$/), slow);
+    expect(running).not.toHaveTextContent(/reserved|%/);
+    expect(await toolbarState('v4 · draft')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Premise' })).not.toHaveValue('A pastry chef marries for money.');
+    // a draft changes nothing downstream; the server marks the script stale only when a new bible is approved
+    expect(within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('button', { name: /Episode/ })).toHaveTextContent('v2 draft');
+  });
+
+  it('keeps stale output visible and says why, with rewrite blocked until its source is approved', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    expect(await doc()).toHaveAccessibleName('Shot list v1');
+    expect(screen.getByRole('textbox', { name: 'Shot 01 action' })).toHaveValue('Mara pipes sugar roses, flour to the wrists.');
+    expect(screen.getByText(/Source changed\./).parentElement).toHaveTextContent('Episode script v2 was edited after this version was written. v1 stays as it is; nothing regenerates on its own. Approve episode script v2 to rewrite from it.');
+    expect(screen.getByRole('button', { name: /^Rewrite from v2/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Keep v1 and approve' })).toBeEnabled();
+  });
+
+  it('points a too-long or fractional clip at its duration field', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    await doc();
+    const duration = screen.getByRole('spinbutton', { name: 'Shot 01 duration in seconds' });
+    fireEvent.change(duration, { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(duration).toHaveFocus();
+    expect(duration).toHaveAccessibleDescription('Clips are 2–5 s in v0. Split the beat into two shots or shorten it.');
+    fireEvent.change(duration, { target: { value: '3.5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(duration).toHaveAccessibleDescription('Clips are whole seconds in v0. Round it to 2, 3, 4, or 5 s.');
+  });
+
+  it('shows a load error with one recovery action', async () => {
+    const api = installFakeApi();
+    api.failNext(/\/documents$/);
+    await renderAt('/projects/ninety-days/story', api);
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('The story did not load.');
+    expect(alert).toHaveTextContent('Nothing was charged');
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(await doc()).toHaveAccessibleName('Episode script v2');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows a failed job with what it may have cost, a priced retry, and the current version kept', async () => {
+    const api = installFakeApi();
+    api.failNextJob('The provider timed out after 60 s');
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', fal) }));
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('The bible was not written.');
+    expect(alert).toHaveTextContent('The provider timed out after 60 s. It may have been charged up to $0.01; the ledger settles it. v3 is unchanged.');
+    expect(await doc()).toHaveAccessibleName('Series bible v3');
+    fireEvent.click(within(alert).getByRole('button', { name: priced('Try again', fal) }));
+    expect(await toolbarState('v4 · draft')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.writes().filter((r) => r.endsWith('/generate'))).toHaveLength(2);
+  });
+
+  it('says nothing was charged when the job was never queued', async () => {
+    const api = installFakeApi();
+    api.failNext(/^POST .*\/generate$/);
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', fal) }));
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('The local server did not answer. Nothing was charged. v3 is unchanged.');
+    expect(api.jobs).toHaveLength(0);
+  });
+
+  it.each([
+    ['a blockedReason', (api: ReturnType<typeof installFakeApi>) => { api.blockedReason = 'fal provider not available'; }, 'fal provider not available'],
+    ['a call past the spend cap', (api: ReturnType<typeof installFakeApi>) => { api.capReached = true; }, `up to $0.01 would pass the spend cap`],
+  ])('turns paid writing off for %s, with the server\'s reason and no bypass', async (_, setUp, reason) => {
+    const api = installFakeApi();
+    setUp(api);
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    await doc();
+    expect(screen.getByRole('button', { name: /Regenerate/ })).toBeDisabled();
+    expect(screen.getByText(`The server will not queue this: ${reason}.`)).toBeInTheDocument();
+    // saving and approving cost nothing and stay open; no other control queues a job
+    expect(screen.queryAllByRole('button').filter((b) => /regenerate|write|try again/i.test(b.textContent ?? '') && !b.hasAttribute('disabled'))).toEqual([]);
+    expect(api.writes()).toEqual([]);
+  });
+
+  it('picks a queued pipeline bible job up after reload and follows it without queuing another', async () => {
+    const api = installFakeApi();
+    const startedAt = new Date(Date.now() - 65_000).toISOString();
+    const job = api.queueJob('bible', ['bible'], startedAt);
+    Object.assign(job, { type: 'pipeline', input: { action: 'bible', intent: 'default', itemIds: [] } });
+    await renderAt('/projects/ninety-days/story', api);
+    const running = await jobBanner('Writing bible v4');
+    expect(running).toHaveTextContent(/Writing bible v4\s*(queued|generating) · 1:0\d elapsed · up to \$0\.01$/);
+    expect(screen.getByRole('button', { name: /^Regenerate/ })).toBeDisabled();
+    await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
+    expect(api.writes()).toEqual([]);
+  });
+
+  it('picks a running pipeline character-reference job up after reload and resumes polling', async () => {
+    const api = installFakeApi();
+    const character = api.characters[0];
+    const job = api.queueJob('character_ref', [character.id]);
+    Object.assign(job, {
+      type: 'pipeline', status: 'running', phase: 'generating',
+      input: { action: 'character-references', intent: 'default', itemIds: [character.id] },
+    });
+    await renderAt('/projects/ninety-days/cast', api);
+    const card = await screen.findByRole('article', { name: character.name }, slow);
+    expect(within(card).getByRole('status')).toHaveTextContent(/generating v\d+generating · 0:0\d elapsed/);
+    await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
+    expect(api.writes()).toEqual([]);
+  });
+
+  it('asks before leaving with unsaved edits, and cancel keeps them', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 02 action' }), { target: { value: 'She signs without reading.' } });
+    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    expect(confirm).toHaveBeenCalledWith('Leave without saving your edits to the episode script v2? They are not stored anywhere yet.');
+    expect(screen.getByRole('textbox', { name: 'Beat 02 action' })).toHaveValue('She signs without reading.');
+    expect(window.location.pathname).toBe(`/projects/${ninetyDaysId}/story`);
+    const unload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    expect(await screen.findByRole('heading', { name: 'Cast references' }, slow)).toBeInTheDocument();
+  });
+
+  it('asks before browser back/forward with unsaved edits, and cancel keeps the route and the edit', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    const story = `/projects/${ninetyDaysId}/story`;
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 02 action' }), { target: { value: 'She signs without reading.' } });
+    // what the back button does: the URL moves first, then popstate fires
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(confirm).toHaveBeenCalledWith('Leave without saving your edits to the episode script v2? They are not stored anywhere yet.');
+    expect(window.location.pathname).toBe(story);
+    expect(screen.getByRole('textbox', { name: 'Beat 02 action' })).toHaveValue('She signs without reading.');
+
+    confirm.mockReturnValue(true);
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(await screen.findByRole('link', { name: /Ninety Days a Wife/ }, slow)).toBeInTheDocument();
+  });
+
+  it('saves with one server write; stale marking is left to the server', async () => {
+    const api = await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Premise' }), { target: { value: 'A pastry chef marries for money.' } });
+    const before = api.requests.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
+    expect(await toolbarState('v4 · draft')).toBeInTheDocument();
+    expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
+  });
+
+  it('says a saved-but-unapproved version was stored, and its retry approves without saving again', async () => {
+    const api = await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+    api.failNext(/\/status$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('Saved as v3, but not approved.');
+    expect(alert).not.toHaveTextContent(/not saved/);
+    expect(await toolbarState('v3 · draft')).toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole('button', { name: 'Approve v3' }));
+    expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+    expect(api.documents.filter((d) => d.kind === 'script').map((d) => `v${d.version} ${d.status}`)).toEqual(['v1 draft', 'v2 draft', 'v3 approved']);
+  });
+});
+
+describe('mock project from logline to approved cast', () => {
+  it('reaches an approved shot list and approved cast references at $0', async () => {
+    const api = await renderAt('/', installFakeApi({ seed: false }));
+    await screen.findByRole('heading', { name: 'No projects yet' });
+    fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create project/ }));
+
+    expect(await screen.findByRole('heading', { name: 'No bible yet' }, slow)).toBeInTheDocument();
+    // the cast stage is empty until the bible is approved
+    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    expect(await screen.findByRole('heading', { name: 'No cast yet' }, slow)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: 'Open story workshop' }));
+    fireEvent.click(await screen.findByRole('button', { name: priced('Write bible', mock) }, slow));
+
+    fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write episode script', mock) }, slow));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Episode script v1'), slow);
+    fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write shot list', mock) }, slow));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve shot list' }, slow));
+    fireEvent.click(await screen.findByRole('link', { name: /Cast references/ }, slow));
+
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    expect(screen.getByText('0 of 2 approved')).toBeInTheDocument();
+    for (const button of screen.getAllByRole('button', { name: priced('Generate v1', mock) })) fireEvent.click(button);
+    expect(screen.getAllByText('generating v1')).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^Approve v1/ })).toHaveLength(2), slow);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Approve v1' })[0]);
+    await waitFor(() => expect(screen.getByText('1 of 2 approved')).toBeInTheDocument(), slow);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve v1' }));
+    await waitFor(() => expect(screen.getByText('2 of 2 approved')).toBeInTheDocument(), slow);
+    expect(screen.getByRole('link', { name: /Production board/ })).toHaveClass('primary');
+    expect(api.documents.map((d) => `${d.kind} v${d.version} ${d.status}`)).toEqual(['bible v1 approved', 'script v1 approved', 'shot_list v1 approved']);
+    // every version and reference came from a server job, one POST each
+    expect(api.writes().filter((r) => r.endsWith('/generate'))).toHaveLength(5);
+  }, 20_000);
+});
+
+describe('one shot from the board', () => {
+  const story = `/projects/${ninetyDaysId}/story?shot=${shotId(8)}`;
+  const board = `/projects/${ninetyDaysId}/board?shot=${shotId(8)}`;
+  const shot = (n: string) => screen.getByRole('group', { name: `Shot ${n}` });
+
+  it('opens the shot list at that shot from its inspector, collapses the others, and goes back to its inspector', async () => {
+    await renderAt(board, installFakeApi({ production: 'board' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit in shot list' }, slow));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    expect(window.location.pathname + window.location.search).toBe(story);
+    // shot 08 is open, prompts included, and has focus; the other nine are one line each
+    expect(within(shot('08')).getByRole('textbox', { name: 'Shot 08 action' })).toBeInTheDocument();
+    expect(within(shot('08')).getByText('Image and motion prompts').closest('details')).toHaveAttribute('open');
+    expect(shot('08')).toHaveFocus();
+    expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
+    expect(within(shot('03')).getByRole('button')).toHaveTextContent('Pen over the signature line; a drop of ink.4 s');
+
+    fireEvent.click(screen.getByRole('link', { name: 'Back to shot 08' }));
+    expect(await screen.findByRole('heading', { name: 'Shot 08' }, slow)).toHaveFocus();
+    expect(window.location.pathname + window.location.search).toBe(board);
+  });
+
+  it('keeps the focus on a reload, opens other shots on demand, and leaves it from the outline', async () => {
+    await renderAt(story, installFakeApi({ production: 'board' }));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    expect(shot('08')).toHaveFocus();
+    fireEvent.click(within(shot('03')).getByRole('button'));
+    expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toHaveFocus();
+    expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 10 shots' }));
+    expect(screen.getByRole('textbox', { name: 'Shot 05 action' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to shot 08' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse other shots' }));
+    expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    expect(window.location.search).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    expect(screen.getByRole('textbox', { name: 'Shot 05 action' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
+  });
+
+  type Api = ReturnType<typeof installFakeApi>;
+  const latestList = (api: Api) => api.documents.filter((d) => d.kind === 'shot_list').sort((a, b) => b.version - a.version)[0] as Extract<Api['documents'][number], { kind: 'shot_list' }>;
+  // the focus follows the URL and the latest shot list on every render: on load, and after a write refreshes the data
+  it.each<{ name: string; id: string; seed?: (api: Api) => void; act?: () => Promise<void>; focused: boolean }>([
+    { name: 'a shot the latest list has, on load', id: shotId(8), focused: true },
+    { name: 'an unknown shot id, on load', id: 'no-such-shot', focused: false },
+    {
+      // the shot row stays, marked stale, after a new shot list drops its ordinal
+      name: 'a stale shot row the latest list dropped, on load', id: shotId(8), focused: false,
+      seed: (api) => { const list = latestList(api); list.content = { ...list.content, shots: list.content.shots.filter((s) => s.ordinal !== 8) }; },
+    },
+    {
+      // an approved 24 s script makes the mock writer return six shots, so the regenerated v2 has no shot 08
+      name: 'a regeneration that drops the shot, while open', id: shotId(8), focused: false,
+      seed: (api) => {
+        const script = api.documents.filter((d) => d.kind === 'script').sort((a, b) => b.version - a.version)[0] as Extract<Api['documents'][number], { kind: 'script' }>;
+        Object.assign(script, { status: 'approved', content: { ...script.content, targetSeconds: 24 } });
+      },
+      act: async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Regenerate/ }));
+        expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+      },
+    },
+    {
+      name: 'a saved new version that keeps the shot, while open', id: shotId(8), focused: true,
+      act: async () => {
+        fireEvent.change(screen.getByRole('textbox', { name: 'Shot 08 action' }), { target: { value: 'The ledger, open at her name.' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+        expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+      },
+    },
+  ])('$name', async ({ id, seed, act, focused }) => {
+    const api = installFakeApi({ production: 'board' });
+    seed?.(api);
+    await renderAt(`/projects/${ninetyDaysId}/story?shot=${id}`, api);
+    await doc();
+    await act?.();
+    if (focused) {
+      expect(screen.getByRole('link', { name: 'Back to shot 08' })).toBeInTheDocument();
+      expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
+      expect(window.location.search).toBe(`?shot=${id}`);
+    } else {
+      // the normal workshop: no way back to a shot, every shot open, and a reload opens the same
+      expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+      expect(window.location.search).toBe('');
+      fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+      expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toBeInTheDocument();
+    }
+  });
+
+  it('saves as before, and a failed save opens the collapsed shot with the issue', async () => {
+    const api = await renderAt(story, installFakeApi({ production: 'board' }));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 10 shots' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 03 action' }), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse other shots' }));
+    expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toHaveFocus();
+    expect(api.writes()).toEqual([]);
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 03 action' }), { target: { value: 'Pen over the line.' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 08 action' }), { target: { value: 'The ledger, open at her name.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+    expect(api.writes()).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
+    expect(api.documents.find((d) => d.kind === 'shot_list' && d.version === 2)?.content).toMatchObject({ shots: expect.arrayContaining([expect.objectContaining({ ordinal: 8, action: 'The ledger, open at her name.' })]) });
+    // still one shot in view, with the way back
+    expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Back to shot 08' })).toBeInTheDocument();
+  });
+
+  it('asks before leaving unsaved shot edits, by the back link or the browser, and cancel keeps the shot in the URL', async () => {
+    await renderAt(story, installFakeApi({ production: 'board' }));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 08 action' }), { target: { value: 'The ledger, open at her name.' } });
+    const warning = 'Leave without saving your edits to the shot list v1? They are not stored anywhere yet.';
+
+    fireEvent.click(screen.getByRole('link', { name: 'Back to shot 08' }));
+    expect(confirm).toHaveBeenLastCalledWith(warning);
+    expect(window.location.pathname + window.location.search).toBe(story);
+
+    // the browser's back button, to the board this link came from: the URL moves first, then popstate fires
+    window.history.pushState(null, '', board);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(window.location.pathname + window.location.search).toBe(story);
+    expect(screen.getByRole('textbox', { name: 'Shot 08 action' })).toHaveValue('The ledger, open at her name.');
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('link', { name: 'Back to shot 08' }));
+    expect(await screen.findByRole('heading', { name: 'Shot 08' }, slow)).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search).toBe(board);
+  });
+});

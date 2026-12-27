@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { exampleLogline, falFirstPassUsdMicros, tropeOptions, type NewProjectInput, type ProjectRow, type ProviderMode } from '../data/fixtures';
+import type { Project, ProviderMode } from '../../shared';
+import { exampleLogline, falFirstPassUsdMicros, tropeOptions, type NewProjectInput } from '../data/fixtures';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -7,17 +8,17 @@ import { Field } from '../ui/Field';
 import { Frame } from '../ui/Frame';
 import { CheckIcon, CrossIcon } from '../ui/icons';
 import { ModeBadge } from '../ui/ModeBadge';
-import { StatusMarker } from '../ui/StatusMarker';
 import { usd } from '../ui/SpendMeter';
 
-export type ProjectsLoad = { status: 'loading' } | { status: 'ready'; projects: ProjectRow[] } | { status: 'error'; message: string };
+export type ProjectsLoad = { status: 'loading' } | { status: 'ready'; projects: Project[] } | { status: 'error'; message: string };
 
 type Props = {
   load: ProjectsLoad;
   onRetry: () => void;
   onCreate: (input: NewProjectInput) => Promise<void>;
   /** Shown under the list: the planned and hard stops from the spend ledger. */
-  spendLine: { spentUsdMicros: number; plannedCapUsdMicros: number; hardCapUsdMicros: number };
+  /** Null until the ledger answers. */
+  spendLine: { spentUsdMicros: number; plannedCapUsdMicros: number; hardCapUsdMicros: number } | null;
 };
 
 export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
@@ -30,7 +31,7 @@ export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
             <h1 className="serif text-44 font-normal tracking-[-0.02em]">Logline in.<br />Episode out.</h1>
             <p className="text-fg-2 text-16 max-w-[440px]">Write the hook, approve each frame, and watch a 9:16 episode — one shot at a time, with every cent on the meter.</p>
           </div>
-          <NewProjectForm logline={logline} setLogline={setLogline} onCreate={onCreate} plannedCapUsdMicros={spendLine.plannedCapUsdMicros}
+          <NewProjectForm logline={logline} setLogline={setLogline} onCreate={onCreate} plannedCapUsdMicros={spendLine?.plannedCapUsdMicros ?? null}
             offerExample={!(load.status === 'ready' && load.projects.length === 0)} />
         </div>
         <section aria-labelledby="projects-h" className="flex flex-col gap-2">
@@ -38,10 +39,10 @@ export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
             <h2 id="projects-h" className="text-13 font-medium text-fg-2">
               Projects {load.status === 'ready' && load.projects.length > 0 && <span className="num text-fg-3">{load.projects.length}</span>}
             </h2>
-            {load.status === 'ready' && load.projects.length > 0 && <span className="text-12 text-fg-3">sorted by last opened</span>}
+            {load.status === 'ready' && load.projects.length > 0 && <span className="text-12 text-fg-3">newest first</span>}
           </div>
           <ProjectList load={load} onRetry={onRetry} onUseExample={() => setLogline(exampleLogline)} />
-          {load.status === 'ready' && load.projects.length > 0 && (
+          {spendLine && load.status === 'ready' && load.projects.length > 0 && (
             <p className="mt-2 px-4 py-4 border-t border-line text-12 text-fg-3 num">
               Spend tonight <span className="text-fg-2">{usd(spendLine.spentUsdMicros)}</span> of {usd(spendLine.plannedCapUsdMicros, { whole: true })} planned · hard stop {usd(spendLine.hardCapUsdMicros, { whole: true })}
             </p>
@@ -80,15 +81,15 @@ function ProjectList({ load, onRetry, onUseExample }: { load: ProjectsLoad; onRe
   }
   return (
     <ul className="m-0 p-0 list-none flex flex-col gap-2">
-      {load.projects.map((project) => <li key={project.id}><ProjectRowLink project={project} /></li>)}
+      {load.projects.map((project) => <li key={project.id}><ProjectLink project={project} /></li>)}
     </ul>
   );
 }
 
-function ProjectRowLink({ project }: { project: ProjectRow }) {
+function ProjectLink({ project }: { project: Project }) {
   return (
     <Link href={stagePath(project.id, 'story')} className="flex gap-4 p-4 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
-      <Frame width={45}>{project.posterUrl && <img src={project.posterUrl} alt="" />}</Frame>
+      <Frame width={45} />
       <div className="flex flex-col gap-1 flex-1 min-w-0">
         <div className="flex justify-between gap-3 items-baseline">
           <span className="serif text-20 ellip">{project.title}</span>
@@ -96,10 +97,9 @@ function ProjectRowLink({ project }: { project: ProjectRow }) {
         </div>
         <span className="ellip text-13 text-fg-3">{project.logline}</span>
         <div className="flex items-center gap-3 mt-1.5">
-          <StatusMarker tone={project.progress.tone}>{project.progress.label}</StatusMarker>
+          <span className="text-12 text-fg-3 num">{project.targetSeconds} s target</span>
           <span className="flex-1" />
           <ModeBadge mode={project.providerMode} />
-          <span className="num text-13 text-fg-2 w-[52px] text-right">{usd(project.spentUsdMicros)}</span>
         </div>
       </div>
     </Link>
@@ -132,7 +132,7 @@ type FormProps = {
   logline: string;
   setLogline: (value: string) => void;
   onCreate: Props['onCreate'];
-  plannedCapUsdMicros: number;
+  plannedCapUsdMicros: number | null;
   /** Hidden when the empty project list already shows the example card. */
   offerExample: boolean;
 };
@@ -177,7 +177,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
       </Field>
       <Field label="Tropes" aside="optional" group>
         {() => (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-x-2 gap-y-3">
             {tropeOptions.map((trope) => (
               <button key={trope} type="button" className="toggle" aria-pressed={tropes.includes(trope)} onClick={() => toggleTrope(trope)}>
                 {tropes.includes(trope) && <CheckIcon />}{trope}
@@ -206,7 +206,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
             <label className="radio">
               <input className="sr-only" type="radio" name="provider" value="fal" checked={providerMode === 'fal'} onChange={() => setProviderMode('fal')} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">fal <span className="text-fg-3">· paid</span></span><span className="d2 block num">First pass up to {usd(falFirstPassUsdMicros)}. Counts toward {usd(plannedCapUsdMicros, { whole: true })}.</span></span>
+              <span><span className="t block">fal <span className="text-fg-3">· paid</span></span><span className="d2 block num">First pass up to {usd(falFirstPassUsdMicros)}. {plannedCapUsdMicros !== null && <>Counts toward {usd(plannedCapUsdMicros, { whole: true })}.</>}</span></span>
             </label>
           </div>
         )}

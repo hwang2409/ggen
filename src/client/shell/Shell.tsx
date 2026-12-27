@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react';
-import type { Project, SpendSummary } from '../data/fixtures';
+import type { Project } from '../../shared';
+import type { SpendSummary } from '../data/fixtures';
 import { Link, stagePath, stages, type StageKey } from '../route';
 import { ModeBadge } from '../ui/ModeBadge';
 import { SpendMeter } from '../ui/SpendMeter';
 
 type Props = {
-  spend: SpendSummary;
+  /** Null until the ledger answers. */
+  spend: SpendSummary | null;
   /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. */
   project?: { project: Project; stage: StageKey };
   children: ReactNode;
@@ -14,7 +16,7 @@ type Props = {
 /** Top bar on every screen: product mark, project crumb and stages when inside a project, persistent spend meter. */
 export function Shell({ spend, project, children }: Props) {
   return (
-    <div className="app">
+    <div className="app" data-stage={project?.stage}>
       <header className="topbar">
         <Link href="/" className="brand" aria-label="microdrama studio, all projects">
           <span className="brand-mark" aria-hidden="true" />
@@ -37,7 +39,7 @@ export function Shell({ spend, project, children }: Props) {
         )}
         <div className="right">
           {project && <ModeBadge mode={project.project.providerMode} />}
-          <SpendMeter spend={spend} />
+          {spend ? <SpendMeter spend={spend} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
         </div>
       </header>
       {children}

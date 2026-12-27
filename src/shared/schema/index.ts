@@ -16,7 +16,7 @@ export const Project = z.object({
   genre: optionalText(200),
   tropes: z.array(text(200)).max(50).default([]),
   providerMode: ProviderMode,
-  targetSeconds: z.number().int().positive().max(600),
+  targetSeconds: z.number().int().min(12).max(60),
   status: text(100),
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -27,7 +27,7 @@ export const NewProject = z.object({
   logline: text(),
   genre: optionalText(200),
   tropes: z.array(text(200)).max(50).optional(),
-  targetSeconds: z.number().int().positive().max(600).default(45),
+  targetSeconds: z.number().int().min(12).max(60).default(45),
   providerMode: ProviderMode.default('mock'),
 }).strict();
 export type NewProjectInput = z.infer<typeof NewProject>;
@@ -36,7 +36,7 @@ export const UpdateProject = z.object({
   title: optionalText(200),
   logline: optionalText(),
   providerMode: ProviderMode.optional(),
-  targetSeconds: z.number().int().positive().max(600).optional(),
+  targetSeconds: z.number().int().min(12).max(60).optional(),
   status: optionalText(100),
   genre: optionalText(200),
   tropes: z.array(text(200)).max(50).optional(),
@@ -70,7 +70,7 @@ export type BibleInput = z.infer<typeof Bible>;
 
 export const Script = z.object({
   title: text(200),
-  targetSeconds: z.number().int().positive().max(600),
+  targetSeconds: z.number().int().min(12).max(60),
   hook: Tagged,
   beats: z.array(z.object({
     visual: text(),
@@ -216,3 +216,4 @@ export type ListShotsResponse = z.infer<typeof ListShotsResponse>;
 export type ListAssetsResponse = z.infer<typeof ListAssetsResponse>;
 export type GetAssetResponse = z.infer<typeof GetAssetResponse>;
 export type DocumentInput = Document;
+export * from './generation.js';

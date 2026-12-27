@@ -7,6 +7,16 @@ import { createServer as createViteServer } from 'vite';
 import { openDatabase, migrate } from './db/index';
 import { apiRouter } from './routes/api';
 import { createAssetStorage } from './assets/storage';
+import { jobsRouter } from './routes/jobs';
+import { spendRouter } from './routes/spend';
+import { assembleRouter } from './routes/assemble';
+import { pipelineRouter } from './routes/pipeline';
+import { JobRegistry, JobWorker, registerAssemblyHandler } from './jobs/index';
+import { type GenerationRuntime, type ProviderRegistry } from './generation/stages';
+import { MockProvider } from './providers/mock/index';
+import { FalProvider } from './providers/fal/index';
+import { registerPipelineHandler } from './pipeline/orchestrator';
+import { createProjectRepository } from './db/repositories/projects';
 
 dotenv.config();
 
@@ -30,6 +40,11 @@ export function checkFalConfiguration(mode = process.env.GENERATION_PROVIDER ?? 
 }
 
 type ByteRange = { start:number; end:number };
+export function downloadFilename(title:string|undefined, version:number, mime:string):string {
+  const slug = (title ?? 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  const extension = mime === 'video/mp4' ? 'mp4' : 'srt';
+  return `${slug}-v${version}.${extension}`;
+}
 function parseRange(value:string,size:number):ByteRange|undefined {
   const match=/^bytes=(\d*)-(\d*)$/.exec(value);
   if (!match || (!match[1] && !match[2])) return undefined;
@@ -44,14 +59,27 @@ function parseRange(value:string,size:number):ByteRange|undefined {
   return {start,end:Math.min(requestedEnd,size-1)};
 }
 
-export function createApp(options: { db?: ReturnType<typeof openDatabase>; assetsRoot?:string } = {}): Express {
+export function createGenerationRuntime(storage:ReturnType<typeof createAssetStorage>, providers:ProviderRegistry = {}):GenerationRuntime {
+  return { storage, providers: {
+    mock: providers.mock ?? new MockProvider(),
+    fal: providers.fal ?? (() => createAvailableFalProvider(storage)),
+  } };
+}
+
+export function createApp(options: { db?: ReturnType<typeof openDatabase>; assetsRoot?:string; generation?:GenerationRuntime } = {}): Express {
   const app = express();
   const db = options.db ?? openDatabase();
   migrate(db);
-  const assets = createAssetStorage(db,options.assetsRoot);
+  const assets = options.generation?.storage ?? createAssetStorage(db,options.assetsRoot);
+  const generation = options.generation ?? createGenerationRuntime(assets);
+  const projects = createProjectRepository(db);
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
-  app.use('/api', apiRouter(db));
+  app.use('/api', apiRouter(db,generation));
+  app.use('/api', jobsRouter(db));
+  app.use('/api', spendRouter(db));
+  app.use('/api', assembleRouter(db));
+  app.use('/api', pipelineRouter(db, generation));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);
@@ -64,7 +92,11 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
         response.set('Content-Range',`bytes */${size}`);
         return response.status(416).json({error:'range not satisfiable'});
       }
-      response.type(asset.mime).set('Accept-Ranges','bytes');
+      if (request.query.download === '1') {
+        const project = projects.get(asset.projectId);
+        response.set('Content-Disposition', `attachment; filename="${downloadFilename(project?.title, asset.version, asset.mime)}"`);
+      }
+      response.set('Content-Type', asset.mime).set('Accept-Ranges','bytes');
       if (range) {
         response.status(206).set({
           'Content-Range':`bytes ${range.start}-${range.end}/${size}`,
@@ -84,16 +116,51 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   return app;
 }
 
+function createAvailableFalProvider(storage: ReturnType<typeof createAssetStorage>): FalProvider {
+  if (!process.env.FAL_AI_KEY && !process.env.FAL_KEY) throw new Error('fal is unavailable: set FAL_AI_KEY in .env');
+  return new FalProvider(storage);
+}
+
+export function createDefaultWorker(
+  db: ReturnType<typeof openDatabase>,
+  generationOrAssetsRoot: GenerationRuntime | string = createGenerationRuntime(createAssetStorage(db)),
+): JobWorker {
+  const assetsRoot = typeof generationOrAssetsRoot === 'string' ? generationOrAssetsRoot : undefined;
+  const generation = typeof generationOrAssetsRoot === 'string'
+    ? createGenerationRuntime(createAssetStorage(db, generationOrAssetsRoot))
+    : generationOrAssetsRoot;
+  const registry = new JobRegistry();
+  const mockAdapter = generation.providers.mock ?? new MockProvider();
+  registerPipelineHandler(registry, {
+    providers: { mock: mockAdapter, fal: generation.providers.fal ?? (() => createAvailableFalProvider(generation.storage)) },
+    storage: generation.storage,
+  });
+  registerAssemblyHandler(registry, assetsRoot);
+  return new JobWorker(db, registry);
+}
+
 const port = Number(process.env.PORT || 5173);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   checkMediaTools();
   checkFalConfiguration();
   const start = async () => {
-    const app = createApp();
+    const db = openDatabase();
+    migrate(db);
+    const generation = createGenerationRuntime(createAssetStorage(db));
+    const app = createApp({ db, generation });
+    const worker = createDefaultWorker(db,generation);
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
-    app.listen(port, () => console.log(`microdrama studio: http://localhost:${port}`));
+    const server = app.listen(port, () => console.log(`microdrama studio: http://localhost:${port}`));
+    worker.start();
+    const shutdown = async () => {
+      await worker.stop();
+      await vite.close();
+      server.close(() => db.close());
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
   };
   start().catch((error) => { console.error(error); process.exitCode = 1; });
 }

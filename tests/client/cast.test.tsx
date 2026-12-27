@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installFakeApi } from '../support/fakeApi';
+import { ninetyDaysId } from '../support/ninetyDays';
+
+// Fresh app module and fake server per test, so nothing carries over between tests.
+const renderAt = async (path: string, api = installFakeApi()) => {
+  window.history.replaceState(null, '', path.replace('/projects/ninety-days/', `/projects/${ninetyDaysId}/`));
+  vi.resetModules();
+  const { default: App } = await import('../../src/client/App');
+  render(<StrictMode><App /></StrictMode>);
+  return api;
+};
+const slow = { timeout: 4000 };
+const card = (name: string) => screen.getByRole('article', { name });
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
+
+describe('cast & look', () => {
+  it('shows a loading state, then the look strip and one card per character', async () => {
+    await renderAt('/projects/ninety-days/cast');
+    expect(await screen.findByText('Loading the cast…')).toHaveAttribute('role', 'status');
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const look = screen.getByRole('region', { name: 'Look' });
+    expect(look).toHaveTextContent('9:16 · 720×1280');
+    expect(look).toHaveTextContent('cold window key for the Vances');
+    expect(screen.getByText('1 of 3 approved')).toBeInTheDocument();
+    expect(within(card('Mara Quell')).getByText('approved v3')).toBeInTheDocument();
+    expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toHaveClass('primary');
+    expect(within(card('Celeste Vance')).getByText('no reference yet')).toBeInTheDocument();
+  });
+
+  it('replaces an approved reference only on request and keeps every version', async () => {
+    await renderAt('/projects/ninety-days/cast');
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const mara = card('Mara Quell');
+    fireEvent.click(within(mara).getByRole('button', { name: 'v1' }));
+    fireEvent.click(within(mara).getByRole('button', { name: 'Use v1 instead of v3' }));
+    await waitFor(() => expect(within(card('Mara Quell')).getByText('approved v1')).toBeInTheDocument(), slow);
+    expect(within(card('Mara Quell')).getAllByRole('button', { name: /^v\d/ }).map((b) => b.textContent)).toEqual(['v1', 'v2', 'v3']);
+  });
+
+  it('shows a load error with one recovery action', async () => {
+    const api = installFakeApi();
+    api.failNext(/\/characters$/);
+    await renderAt('/projects/ninety-days/cast', api);
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('The cast did not load.');
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { name: 'Cast references' }, slow)).toBeInTheDocument();
+  });
+
+  it('prices generation from the server, shows the job status, and says what a failed job may have cost', async () => {
+    const api = installFakeApi();
+    api.failNextJob('The provider timed out after 60 s');
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*up to \$0\.01$/ }));
+    const running = within(card('Celeste Vance')).getByRole('status');
+    expect(running).toHaveTextContent(/generating v1\s*queued · 0:00 elapsed · up to \$0\.01$/);
+    await waitFor(() => expect(running).toHaveTextContent(/generating v1\s*generating · 0:0\d elapsed · up to \$0\.01$/), slow);
+    expect(running).not.toHaveTextContent(/reserved|%/);
+    const alert = await within(card('Celeste Vance')).findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('Reference v1 was not generated. The provider timed out after 60 s. It may have been charged up to $0.01; the ledger settles it.');
+    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*up to \$0\.01$/ }));
+    await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(within(card('Celeste Vance')).queryByRole('alert')).not.toBeInTheDocument();
+    const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
+    expect(api.jobs.map((j) => [j.type, j.items.map((i) => i.itemKey)])).toEqual([1, 2].map(() => ['generate:character_ref', [celeste.id]]));
+  });
+
+  it('turns paid references off with the server\'s reason when the cap would be passed, and keeps approving open', async () => {
+    const api = installFakeApi();
+    api.capReached = true;
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    expect(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ })).toBeDisabled();
+    expect(within(card('Celeste Vance')).getByText('The server will not queue a new version: up to $0.01 would pass the spend cap.')).toBeInTheDocument();
+    expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeEnabled();
+  });
+
+  it('picks a running reference job up again after a reload and follows it without queuing another', async () => {
+    const api = installFakeApi();
+    const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
+    api.queueJob('character_ref', [celeste.id]);
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    await waitFor(() => expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1\s*(queued|generating) · 0:0\d elapsed · up to \$0\.01$/), slow);
+    await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(api.writes()).toEqual([]);
+  });
+
+  it('keeps the approved cast visible after a newer bible draft is saved, and names the draft', async () => {
+    const api = installFakeApi();
+    const approved = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved')!;
+    const version = Math.max(...api.documents.filter((d) => d.kind === 'bible').map((d) => d.version)) + 1;
+    api.documents.push({ ...approved, id: '00000000-0000-4000-8000-000000009999', version, status: 'draft' });
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    expect(within(card('Mara Quell')).getByText('approved v3')).toBeInTheDocument();
+    expect(screen.getByText('1 of 3 approved')).toBeInTheDocument();
+    expect(screen.getByText(/Newer bible draft\./).parentElement).toHaveTextContent(`Bible v${version} is draft; this cast follows approved v${approved.version} until you approve the newer one.`);
+  });
+
+  it('approves a stored reference through the server, which owns the stale marking', async () => {
+    const api = await renderAt('/projects/ninety-days/cast');
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    await waitFor(() => expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument(), slow);
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    expect(api.requests).toContain(`PATCH /api/characters/${julian.id}/approved-asset`);
+    expect(julian.approvedAssetId).toBe(api.assets.find((a) => a.characterId === julian.id && a.version === 2)!.id);
+  });
+});

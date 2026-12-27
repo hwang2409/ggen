@@ -1,0 +1,57 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
+import { FalProvider } from '../src/server/providers/fal';
+
+function child(label: string): GenerationProvider {
+  return {
+    name: 'fal',
+    estimate: vi.fn((request: GenerationRequest) => ({ usdMicros: 1, model: label, operation: request.kind, repair: false })),
+    submit: vi.fn(async (request: GenerationRequest, { reservationId }: { reservationId: string }) => ({ provider: 'fal' as const, requestId: label, kind: request.kind, reservationId, request })),
+    poll: vi.fn(async () => ({ state: 'completed' as const, logs: [label] })),
+    collect: vi.fn(async (submitted: SubmittedGeneration) => ({ kind: 'clip' as const, file: { path: label, mime: 'video/mp4' as const, width: 720, height: 1280 }, actualUsdMicros: 1, model: label, providerRequestId: submitted.requestId })),
+  };
+}
+
+const bible = { premise: 'x', genre: 'thriller', tropes: [], visualRules: { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft'] }, characters: [{ slug: 'maya', name: 'Maya', role: 'lead', description: 'detective', wardrobe: 'coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'roof', name: 'Roof', description: 'rainy roof' }], promises: [], continuityNotes: [] };
+const script = { title: 'x', targetSeconds: 12, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } };
+const shot = { ordinal: 1, durationSeconds: 2, castSlugs: [], locationSlug: 'roof', framing: 'wide', action: 'waits', continuityNotes: 'same coat', imagePrompt: 'rain', motionPrompt: 'slow rain' };
+const requests: GenerationRequest[] = [
+  { kind: 'bible', input: { logline: 'x', targetSeconds: 12 } },
+  { kind: 'script', input: { bible, targetSeconds: 12 } },
+  { kind: 'shotList', input: { bible, script, targetSeconds: 12 } },
+  { kind: 'characterReference', input: { character: bible.characters[0], visualRules: bible.visualRules } },
+  { kind: 'keyframe', input: { shot, referenceAssets: [], visualRules: bible.visualRules } },
+  { kind: 'clip', input: { shot, keyframe: { assetId: crypto.randomUUID(), localPath: '/tmp/frame' }, durationSeconds: 2 } },
+];
+
+describe('FalProvider', () => {
+  it.each(requests.map((request) => [request.kind, request] as const))('routes %s through the matching child for every method', async (kind, request) => {
+    const llm = child('llm');
+    const image = child('image');
+    const clip = child('clip');
+    const storage = {} as ConstructorParameters<typeof FalProvider>[0];
+    const provider = new FalProvider(storage, { llm, image, clip });
+    const expected = kind === 'bible' || kind === 'script' || kind === 'shotList' ? llm : kind === 'characterReference' || kind === 'keyframe' ? image : clip;
+    expect(provider.estimate(request).model).toBe(expected === llm ? 'llm' : expected === image ? 'image' : 'clip');
+    const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
+    const status = await provider.poll(submitted);
+    const result = await provider.collect(submitted, status);
+    expect(expected.submit).toHaveBeenCalledOnce();
+    expect(expected.poll).toHaveBeenCalledOnce();
+    expect(expected.collect).toHaveBeenCalledOnce();
+    expect(status).toEqual({ state: 'completed', logs: [expected === llm ? 'llm' : expected === image ? 'image' : 'clip'] });
+    expect(result.model).toBe(expected === llm ? 'llm' : expected === image ? 'image' : 'clip');
+  });
+
+  it('rejects non-fal and mismatched submissions before child polling', async () => {
+    const llm = child('llm');
+    const image = child('image');
+    const clip = child('clip');
+    const provider = new FalProvider({} as ConstructorParameters<typeof FalProvider>[0], { llm, image, clip });
+    const request = requests[0];
+    const submitted = { provider: 'mock' as const, requestId: 'x', kind: request.kind, reservationId: 'r', request };
+    expect(() => provider.poll(submitted)).toThrow('non-fal');
+    expect(() => provider.poll({ ...submitted, provider: 'fal', kind: 'clip' })).toThrow('does not match');
+    expect(llm.poll).not.toHaveBeenCalled();
+  });
+});

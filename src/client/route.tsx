@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type AnchorHTMLAttributes } from 'react';
+import { useEffect, useSyncExternalStore, type AnchorHTMLAttributes } from 'react';
 
 // Five screens, path-based: `/` and `/projects/:id/<stage>`. The Express server serves the SPA for any path.
 export const stages = [
@@ -22,20 +22,69 @@ export function parseRoute(path: string): Route {
 export const stagePath = (projectId: string, stage: StageKey) => `/projects/${encodeURIComponent(projectId)}/${stage}`;
 
 const listeners = new Set<() => void>();
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  window.addEventListener('popstate', listener);
-  return () => { listeners.delete(listener); window.removeEventListener('popstate', listener); };
+const notify = () => listeners.forEach((listener) => listener());
+let leaveWarning: string | null = null;
+const here = () => window.location.pathname + window.location.search;
+const pathOf = (url: string) => url.split('?')[0];
+// the URL the screens show, query (`?shot=`) included; back/forward has already moved the URL when `popstate` fires,
+// so a cancel restores this one whole. Routes match its pathname.
+let shownUrl = here();
+const onPopState = () => {
+  if (leaveWarning && window.location.pathname !== pathOf(shownUrl) && !window.confirm(leaveWarning)) {
+    window.history.pushState(null, '', shownUrl);
+    return;
+  }
+  shownUrl = here();
+  notify();
 };
+const subscribe = (listener: () => void) => {
+  if (listeners.size === 0) {
+    shownUrl = here();
+    window.addEventListener('popstate', onPopState);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) window.removeEventListener('popstate', onPopState);
+  };
+};
+
+/** While `warning` is set, in-app and back/forward navigation ask before leaving, and the browser warns before unload. */
+export function useLeaveGuard(warning: string | null): void {
+  useEffect(() => {
+    if (!warning) return;
+    leaveWarning = warning;
+    const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      leaveWarning = null;
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [warning]);
+}
 
 export function navigate(path: string): void {
   if (path === window.location.pathname) return;
+  if (leaveWarning && !window.confirm(leaveWarning)) return;
   window.history.pushState(null, '', path);
-  listeners.forEach((listener) => listener());
+  shownUrl = here();
+  notify();
+}
+
+/** Rewrites the current history entry's query on the same screen: no leave check, no new entry. */
+export function replaceUrl(url: string): void {
+  window.history.replaceState(null, '', url);
+  shownUrl = here();
+  notify();
+}
+
+/** One query parameter of the URL the screens show (`?shot=`), kept current through navigate, replaceUrl, and back/forward. */
+export function useSearchParam(name: string): string | null {
+  return new URLSearchParams(useSyncExternalStore(subscribe, () => shownUrl).split('?')[1] ?? '').get(name);
 }
 
 export function useRoute(): Route {
-  return parseRoute(useSyncExternalStore(subscribe, () => window.location.pathname));
+  return parseRoute(pathOf(useSyncExternalStore(subscribe, () => shownUrl)));
 }
 
 /** In-app link: plain navigation for clicks, browser default for new-tab/modifier clicks. */

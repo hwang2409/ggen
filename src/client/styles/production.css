@@ -1,0 +1,142 @@
+/* production board, shot inspector, job row, and episode review. values come from tokens.css; shared primitives stay in components.css */
+@layer components {
+.i.fill { fill: currentColor; stroke: none; }
+
+/* ---------- board layout: 4 columns closed, 3 with the docked inspector at 1440; 2 at 900 with an overlay sheet ---------- */
+.board-layout { flex: 1; min-height: 0; display: flex; }
+.board { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.board-h { display: flex; align-items: center; gap: 24px; padding: 20px 32px; border-bottom: 1px solid var(--line); min-height: 89px; }
+.board-body { padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 16px; }
+.shot-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+@media (max-width: 1279px) { .board-h, .board-body { padding-left: 24px; padding-right: 24px; } }
+
+/* ---------- shot card: one button ---------- */
+.shot-card { width: 100%; height: 100%; display: flex; gap: 14px; padding: 12px; text-align: left; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--ink-1); color: var(--fg);
+  transition: background-color var(--dur-1) ease, border-color var(--dur-1) ease; }
+@media (hover: hover) and (pointer: fine) { .shot-card:hover { background: var(--ink-2); border-color: var(--line-strong); } }
+.shot-card[aria-pressed="true"] { border-color: var(--fg-2); background: var(--ink-2); }
+.shot-card[data-failed] { border-color: #6b2a24; }
+.shot-card .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.shot-card .head { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--fg-3); white-space: nowrap; }
+.shot-card .ord { font-size: 13px; font-weight: 600; color: var(--fg); }
+.shot-card .sub { font-family: var(--font-serif); font-size: 15px; line-height: 20px; color: var(--fg); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.shot-card .note { font-size: 12px; line-height: 16px; color: var(--fg-3); }
+.shot-card .foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; }
+.shot-card .next { font-size: 12px; line-height: 16px; color: var(--fg-3); display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.chip { min-width: 20px; height: 20px; padding: 0 3px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-1); font-size: 11px; font-weight: 600; }
+
+/* frame overlays: corner mark, ordinal and duration */
+.frame .mk { position: absolute; top: 6px; left: 6px; font-size: 10px; line-height: 14px; padding: 0 4px; border-radius: 1px; background: rgba(18,18,18,.82); color: var(--fg-2); }
+.frame .mk.red { color: var(--red-text); }
+.frame .ov { position: absolute; left: 6px; right: 6px; bottom: 4px; display: flex; justify-content: space-between; font-size: 11px; line-height: 14px; color: var(--fg); text-shadow: 0 1px 1px rgba(0,0,0,.8); }
+.frame.generating::before { content: ""; position: absolute; inset: 0; background: rgba(13,13,13,.45); }
+.frame.failed { outline-color: var(--red); }
+.frame .frame-empty-label { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--fg-3); outline: 1px dashed var(--line-strong); outline-offset: -1px; border-radius: var(--r-2); }
+
+/* ---------- job row: a banner with an honest track ---------- */
+.banner.job { flex-direction: column; align-items: stretch; gap: 14px; padding: 16px 16px 14px; }
+.job-stats { display: flex; gap: 24px; margin: 0; text-align: center; }
+.job-stats dt { font-size: 12px; line-height: 16px; color: var(--fg-3); }
+.job-stats dd { margin: 4px 0 0; font-size: 14px; line-height: 20px; color: var(--fg); }
+.job-track { position: relative; height: 3px; background: var(--line-strong); border-radius: 1px; overflow: hidden; container-type: inline-size; }
+.job-track i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--lime); }
+/* the item in flight: a segment moving inside its own slot, linear, the same pass as the scan line */
+.job-track b { position: absolute; top: 0; bottom: 0; overflow: hidden; }
+.job-track b::after { content: ""; position: absolute; top: 0; bottom: 0; left: -18cqw; width: 18cqw; background: linear-gradient(90deg, transparent, var(--lime)); animation: slot var(--scan-dur) linear infinite; }
+/* --slot is the in-flight item's share of the track, set inline */
+@keyframes slot { to { transform: translateX(calc(var(--slot) + 18cqw)); } }
+.lock-reason { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--fg-3); }
+
+/* bulk confirm: anchored under its button where anchor positioning exists, centered where it does not */
+.popover.confirm { width: 360px; top: anchor(bottom); right: anchor(right); margin-top: 8px; transform-origin: top right; }
+
+/* ---------- inspector: docked at desktop, an overlay sheet under 1280 ---------- */
+.inspector { width: var(--sheet-w); flex: none; height: calc(100dvh - var(--topbar-h)); position: sticky; top: var(--topbar-h); display: flex; flex-direction: column; background: var(--ink-1); border-left: 1px solid var(--line-strong);
+  transition: transform var(--dur-sheet) var(--ease-out), opacity var(--dur-sheet) var(--ease-out); }
+@starting-style { .inspector { transform: translateX(24px); opacity: 0; } }
+.inspector-h { display: flex; align-items: flex-start; gap: 16px; padding: 20px 24px; border-bottom: 1px solid var(--line); }
+.inspector-b { flex: 1; overflow: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 20px; }
+.inspector-f { padding: 16px 24px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.icon-btn { width: 32px; height: 32px; margin: -4px -8px 0 0; display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--fg-2); border-radius: var(--r-2); position: relative; }
+.icon-btn::after { content: ""; position: absolute; inset: -6px; }
+@media (hover: hover) and (pointer: fine) { .icon-btn:hover { color: var(--fg); background: var(--ink-3); } }
+.inspector-facts { flex: 1; min-width: 0; margin: 0; display: flex; flex-direction: column; gap: 14px; }
+.inspector-facts dt { font-size: 12px; line-height: 16px; color: var(--fg-3); margin-bottom: 4px; }
+.inspector-facts dd { margin: 0; }
+.inspector-text dd { color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.inspector .ref { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--fg-2); }
+.inspector .swatch { width: 12px; height: 21px; border-radius: 1px; flex: none; }
+.inspector .version { width: 30px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: var(--r-1); }
+.inspector .version[data-current] { outline: 2px solid var(--lime); outline-offset: 2px; }
+.err-block { padding: 14px 16px; border: 1px solid #6b2a24; background: #1f1513; border-radius: var(--r-2); display: flex; flex-direction: column; gap: 8px; }
+.history-row { display: grid; grid-template-columns: 76px 1fr auto auto; gap: 12px; align-items: center; font-size: 12px; line-height: 16px; min-height: 36px; border-bottom: 1px solid var(--line); }
+.scrim { display: none; }
+@media (max-width: 1279px) {
+  .inspector { position: fixed; right: 0; top: var(--topbar-h); bottom: 0; height: auto; width: 400px; z-index: 6; box-shadow: -16px 0 32px -16px rgba(0,0,0,.6); }
+  .scrim { display: block; position: fixed; inset: var(--topbar-h) 0 0 0; background: rgba(13,13,13,.62); border: 0; z-index: 5; cursor: default; }
+}
+
+/* ---------- episode review: the screening room ---------- */
+.review-empty { flex: 1; padding: 56px 64px; background: var(--ink-0); }
+.review { flex: 1; display: grid; grid-template-columns: 360px minmax(0, 1fr) 380px; grid-template-rows: 1fr auto; background: var(--ink-0); }
+.review-left { padding: 32px; display: flex; flex-direction: column; gap: 24px; }
+.review-facts { margin: 0; display: flex; flex-direction: column; }
+.review-facts div { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
+.review-facts dt { color: var(--fg-2); } .review-facts dd { margin: 0; color: var(--fg); }
+.review-center { padding: 24px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.player { position: relative; height: clamp(480px, calc(100dvh - var(--topbar-h) - 220px - 48px), 1280px); aspect-ratio: 9 / 16; border-radius: var(--r-2); overflow: hidden; background: var(--ink-2); }
+.player video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; cursor: pointer; }
+.player-controls > * { white-space: nowrap; }
+.player-controls { display: flex; align-items: center; gap: 12px; width: min(100%, calc(clamp(480px, calc(100dvh - var(--topbar-h) - 220px - 48px), 1280px) * 9 / 16)); }
+.review-right { padding: 32px; display: flex; flex-direction: column; gap: 16px; }
+.ptable.prov td:nth-child(3), .ptable.prov th:nth-child(3) { padding-left: 12px; }
+.ptable.prov tr[aria-current] td { background: var(--ink-2); }
+.ptable.prov tr.total td { color: var(--fg); }
+.strip { grid-column: 1 / -1; padding: 20px 32px 28px; border-top: 1px solid var(--line); background: var(--ink); display: flex; flex-direction: column; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
+/* --track is the width at which the shortest shot is still a 44 px target; a narrower strip scrolls inside itself */
+.strip > * { min-width: var(--track); }
+.ruler { position: relative; height: 16px; font-size: 12px; line-height: 16px; color: var(--fg-3); }
+.ruler span { position: absolute; top: 0; }
+.ruler .end { right: 0; }
+.segments { position: relative; display: flex; gap: 3px; height: 96px; }
+.segment { position: relative; min-width: 0; flex-basis: 0; border: 0; padding: 0; border-radius: var(--r-1); background-color: var(--ink-2); background-size: auto 100%; background-repeat: repeat-x; }
+.segment[aria-current="true"] { outline: 1px solid var(--fg-2); outline-offset: 0; }
+@media (hover: hover) and (pointer: fine) { .segment:hover { outline: 1px solid var(--fg-3); } }
+.segment:focus-visible { box-shadow: var(--focus); }
+.segment .mk { position: absolute; top: 6px; left: 6px; font-size: 11px; line-height: 14px; padding: 0 4px; border-radius: 1px; background: rgba(18,18,18,.82); color: var(--fg); }
+.playhead { position: absolute; top: -8px; bottom: -8px; width: 2px; margin-left: -1px; background: var(--paper); pointer-events: none; }
+.playhead::before { content: ""; position: absolute; top: -2px; left: -4px; border: 5px solid transparent; border-top-color: var(--paper); }
+.strip-foot { display: flex; align-items: center; gap: 16px; margin-top: 6px; }
+.tag { min-width: fit-content; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border-radius: var(--r-1); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .04em; flex: none; }
+.tag.hook { border: 1px solid var(--red); color: var(--red-text); }
+.tag.cliff { background: var(--red); color: var(--ink); }
+@media (max-width: 1279px) {
+  .review { grid-template-columns: minmax(0, 1fr) 360px; }
+  .review-left { grid-column: 1 / -1; grid-row: 3; }
+  .review-center { grid-column: 1; grid-row: 1; }
+  .review-right { grid-column: 2; grid-row: 1; padding: 24px; }
+  .strip { grid-row: 2; padding: 20px 24px 28px; }
+}
+/* under 900 px only the review screen renders (authoring keeps a 900 px body): the player is bounded by width as well as height */
+@media (max-width: 899px) {
+  .review-center { padding: 24px 16px; --player-w: min(100%, calc(clamp(480px, calc(100dvh - var(--topbar-h) - 268px), 1280px) * 9 / 16)); }
+  .player { height: auto; width: var(--player-w); }
+  .player-controls { width: var(--player-w); }
+}
+/* phone: the player, sized to the screen, then the strip, provenance, and the episode facts in one column */
+@media (max-width: 699px) {
+  .review { grid-template-columns: minmax(0, 1fr); }
+  .review-center { grid-row: 1; padding: 16px; --player-w: min(100%, calc((100dvh - var(--topbar-h) - 88px) * 9 / 16)); }
+  .player-controls { gap: 8px; }
+  .strip { grid-row: 2; padding: 16px 16px 20px; }
+  .strip-foot .hint { display: none; }
+  .strip-foot .tag.cliff { margin-left: auto; }
+  .review-right { grid-column: 1; grid-row: 3; padding: 24px 16px; }
+  .review-left { grid-row: 4; padding: 24px 16px 32px; border-top: 1px solid var(--line); }
+}
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-track b::after { animation: none; left: 0; width: 100%; background: repeating-linear-gradient(90deg, var(--lime) 0 2px, transparent 2px 4px); }
+  @starting-style { .inspector { transform: none; } }
+}

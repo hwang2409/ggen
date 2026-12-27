@@ -1,0 +1,151 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import type { createAssetStorage } from '../../assets/storage.js';
+import type { MediaFile } from '../types.js';
+import { getFalClient } from './client.js';
+
+type Storage = ReturnType<typeof createAssetStorage>;
+const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const DOWNLOAD_DEADLINE_MS = 60_000;
+const PROBE_DEADLINE_MS = 10_000;
+const WIDTH = 720;
+const HEIGHT = 1280;
+const VIDEO_DURATION_TOLERANCE_SECONDS = 0.25;
+
+type ProbeOutput = {
+  streams?: Array<{ width?: number; height?: number; codec_type?: string; codec_name?: string; pix_fmt?: string; duration?: string }>;
+  format?: { format_name?: string; duration?: string };
+};
+
+type MediaExpectation =
+  | { kind: 'image'; mime: 'image/png'; width: number; height: number }
+  | { kind: 'video'; mime: 'video/mp4'; width: number; height: number; durationSeconds: number };
+
+export function trustedAssetPath(storage: Storage, assetId: string, localPath: string): string {
+  const trusted = storage.pathForTrustedAsset(assetId);
+  if (path.resolve(localPath) !== path.resolve(trusted)) throw new Error('localPath does not match trusted asset');
+  return trusted;
+}
+
+export async function uploadTrustedAsset(storage: Storage, assetId: string, localPath: string): Promise<string> {
+  const trusted = trustedAssetPath(storage, assetId, localPath);
+  return getFalClient().storage.upload(new Blob([await readFile(trusted)]));
+}
+
+function probe(file: string): Promise<ProbeOutput> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('ffprobe', [
+      '-v', 'error', '-select_streams', 'v:0',
+      '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,duration:format=format_name,duration',
+      '-of', 'json', file,
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      callback();
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(() => reject(new Error('fal output probe timed out')));
+    }, PROBE_DEADLINE_MS);
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    child.on('error', (error) => finish(() => reject(error)));
+    child.on('close', (code) => finish(() => {
+      if (code !== 0) return reject(new Error(`fal output probe failed: ${stderr.slice(-500)}`));
+      try { resolve(JSON.parse(stdout) as ProbeOutput); } catch (error) { reject(error); }
+    }));
+  });
+}
+
+async function validateMedia(file: string, expected: MediaExpectation): Promise<MediaFile> {
+  const parsed = await probe(file);
+  const stream = parsed.streams?.[0];
+  const formats = parsed.format?.format_name?.split(',') ?? [];
+  if (!stream || stream.codec_type !== 'video' || stream.width !== expected.width || stream.height !== expected.height) {
+    throw new Error(`fal output has wrong ${expected.kind} format or dimensions`);
+  }
+  if (expected.kind === 'image') {
+    if (stream.codec_name !== 'png' || !formats.some((format) => format === 'png_pipe' || format === 'image2')) {
+      throw new Error('fal output has wrong png format or dimensions');
+    }
+    return { path: file, mime: expected.mime, width: expected.width, height: expected.height };
+  }
+  if (stream.codec_name !== 'h264' || stream.pix_fmt !== 'yuv420p' || !formats.includes('mp4')) throw new Error('fal output has wrong browser-playable mp4 codec or format');
+  const duration = Number(stream.duration ?? parsed.format?.duration);
+  if (!Number.isFinite(duration) || duration <= 0 || Math.abs(duration - expected.durationSeconds) > VIDEO_DURATION_TOLERANCE_SECONDS) {
+    throw new Error('fal output has wrong video duration');
+  }
+  return { path: file, mime: expected.mime, width: expected.width, height: expected.height, durationSeconds: duration };
+}
+
+async function downloadFalMedia(url: string, expected: MediaExpectation, deadlineMs: number): Promise<MediaFile> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), deadlineMs);
+  let output: string | undefined;
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`fal download failed: ${response.status}`);
+    const mime = (response.headers.get('content-type') ?? '').split(';', 1)[0];
+    if (mime !== expected.mime) throw new Error(`unsupported fal output mime: ${mime || 'missing'}`);
+    if (!response.body) throw new Error('fal download has no body');
+    const directory = path.join(os.tmpdir(), 'microdrama-fal');
+    await mkdir(directory, { recursive: true });
+    output = path.join(directory, `${randomUUID()}.${expected.kind === 'image' ? 'png' : 'mp4'}`);
+    let bytes = 0;
+    const counting = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        bytes += chunk.length;
+        callback(bytes > MAX_DOWNLOAD_BYTES ? new Error('fal output is too large') : null, chunk);
+      },
+    });
+    await pipeline(Readable.fromWeb(response.body as unknown as NodeReadableStream), counting, createWriteStream(output, { flags: 'wx' }), { signal: controller.signal });
+    return await validateMedia(output, expected);
+  } catch (error) {
+    if (output) await rm(output, { force: true }).catch(() => undefined);
+    if (controller.signal.aborted) throw new Error('fal download timed out');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function downloadFalImage(
+  url: string,
+  expected = { width: WIDTH, height: HEIGHT },
+  deadlineMs = DOWNLOAD_DEADLINE_MS,
+): Promise<MediaFile> {
+  return downloadFalMedia(url, { kind: 'image', mime: 'image/png', ...expected }, deadlineMs);
+}
+
+export function downloadFalVideo(
+  url: string,
+  expected: { width?: number; height?: number; durationSeconds: number },
+  deadlineMs = DOWNLOAD_DEADLINE_MS,
+): Promise<MediaFile> {
+  return downloadFalMedia(url, {
+    kind: 'video', mime: 'video/mp4', width: expected.width ?? WIDTH, height: expected.height ?? HEIGHT,
+    durationSeconds: expected.durationSeconds,
+  }, deadlineMs);
+}
+
+export async function assertDownloadedFile(pathname: string): Promise<void> {
+  const info = await stat(pathname);
+  if (info.size > MAX_DOWNLOAD_BYTES) throw new Error('fal output is too large');
+  await validateMedia(pathname, { kind: 'image', mime: 'image/png', width: WIDTH, height: HEIGHT });
+}
+
+export async function removeDownloadedFile(pathname: string): Promise<void> {
+  await rm(pathname, { force: true });
+}

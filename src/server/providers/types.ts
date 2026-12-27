@@ -1,5 +1,17 @@
 import type { BibleInput, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
 
+export class GenerationOutputError extends Error {
+  constructor(
+    public readonly actualUsdMicros: number,
+    public readonly providerRequestId: string,
+    public readonly model: string,
+    public readonly repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean },
+  ) {
+    super('generation output was invalid');
+    this.name = 'GenerationOutputError';
+  }
+}
+
 export type GenerationRequest =
   | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } }
   | {
@@ -34,6 +46,7 @@ export type CostEstimate = {
   usdMicros: number;
   model: string;
   operation: GenerationKind;
+  repair: boolean;
 };
 
 export type SubmittedGeneration = {
@@ -41,6 +54,7 @@ export type SubmittedGeneration = {
   requestId: string;
   kind: GenerationKind;
   reservationId: string;
+  request: GenerationRequest;
 };
 
 export type GenerationStatus = {
@@ -48,6 +62,7 @@ export type GenerationStatus = {
   progress?: number;
   logs?: string[];
   error?: string;
+  confirmedNoCharge?: boolean;
 };
 
 export type ResultMeta = {
@@ -63,7 +78,7 @@ type DocumentResult =
   | ({ kind: 'script'; content: ScriptInput } & ResultMeta)
   | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta);
 
-type MediaFile = {
+export type MediaFile = {
   path: string;
   mime: 'image/png' | 'video/mp4';
   width: number;

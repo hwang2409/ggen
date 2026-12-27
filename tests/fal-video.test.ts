@@ -1,0 +1,134 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const fal = vi.hoisted(() => ({
+  config: vi.fn(),
+  storage: { upload: vi.fn(async () => 'https://upload.invalid/keyframe.png') },
+  queue: {
+    submit: vi.fn(async () => ({ request_id: 'req_clip_01' })),
+    status: vi.fn(async () => ({ status: 'COMPLETED', logs: [] })),
+    result: vi.fn(async () => ({ data: { video: { url: 'https://output.invalid/clip.mp4' }, seed: 77 } })),
+  },
+}));
+vi.mock('@fal-ai/client', () => ({ fal }));
+
+import { createAssetStorage } from '../src/server/assets/storage';
+import { migrate, openDatabase } from '../src/server/db';
+import { createProjectRepository } from '../src/server/db/repositories';
+import { resetFalClientForTests } from '../src/server/providers/fal/client';
+import { FalClipProvider, WAN_ENDPOINT } from '../src/server/providers/fal/video';
+
+const shot = { ordinal: 1, durationSeconds: 2, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'watchful pose', motionPrompt: 'Maya slowly raises one eyebrow' };
+let directory = '';
+let db: ReturnType<typeof openDatabase> | undefined;
+
+function ffmpeg(args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('ffmpeg', args, { stdio: 'ignore' });
+    child.on('error', reject);
+    child.on('close', (code) => code === 0 ? resolve() : reject(new Error(`ffmpeg failed (${code})`)));
+  });
+}
+
+async function videoFixture(duration = 2, codec = 'libx264', pixelFormat = 'yuv420p'): Promise<Buffer> {
+  const file = path.join(os.tmpdir(), `fal-video-${process.pid}-${duration}-${codec}-${pixelFormat}.mp4`);
+  await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=720x1280:r=24', '-t', String(duration), '-an', '-c:v', codec, '-pix_fmt', pixelFormat, file]);
+  try { return await fsp.readFile(file); } finally { await fsp.rm(file, { force: true }); }
+}
+
+async function setup() {
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fal-video-test-'));
+  db = openDatabase(path.join(directory, 'db.sqlite'));
+  migrate(db);
+  const project = createProjectRepository(db).create({ logline: 'x', providerMode: 'fal', targetSeconds: 45 });
+  const storage = createAssetStorage(db, path.join(directory, 'assets'));
+  const png = path.join(directory, 'frame.png');
+  await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=720x1280', '-frames:v', '1', png]);
+  const asset = await storage.put(await fsp.readFile(png), { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+  const request = { kind: 'clip' as const, input: { shot, keyframe: { assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }, durationSeconds: 2 } };
+  return { storage, request };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  process.env.FAL_KEY = 'test-only';
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('unexpected network request'); }));
+});
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  resetFalClientForTests();
+  db?.close();
+  db = undefined;
+  if (directory) await fsp.rm(directory, { recursive: true, force: true });
+});
+
+describe('fal clip provider', () => {
+  it.each([2, 3, 4, 5])('estimates %i seconds at the exact deterministic rate', async (durationSeconds) => {
+    const { storage, request } = await setup();
+    expect(new FalClipProvider(storage).estimate({ ...request, input: { ...request.input, durationSeconds } })).toEqual({
+      usdMicros: durationSeconds * 100_000, model: WAN_ENDPOINT, operation: 'clip', repair: false,
+    });
+  });
+
+  it.each([1, 6, 2.5, Number.NaN])('rejects invalid duration %s before fal access', async (durationSeconds) => {
+    const { storage, request } = await setup();
+    expect(() => new FalClipProvider(storage).estimate({ ...request, input: { ...request.input, durationSeconds } })).toThrow('integer from 2 through 5');
+    expect(fal.storage.upload).not.toHaveBeenCalled();
+    expect(fal.queue.submit).not.toHaveBeenCalled();
+  });
+
+  it('uploads the trusted keyframe and submits the exact wan payload', async () => {
+    const { storage, request } = await setup();
+    const submitted = await new FalClipProvider(storage).submit(request, { reservationId: 'reservation-1' });
+    expect(submitted).toMatchObject({ provider: 'fal', requestId: 'req_clip_01', kind: 'clip', request });
+    expect(fal.queue.submit).toHaveBeenCalledWith('fal-ai/wan/v2.7/image-to-video', { input: {
+      image_url: 'https://upload.invalid/keyframe.png',
+      prompt: expect.stringContaining('Maya slowly raises one eyebrow'),
+      negative_prompt: 'identity drift, face distortion, extra limbs, extra people, wardrobe change, object morphing, camera shake, fast motion, cut, transition, text, subtitles, logo',
+      resolution: '720p', duration: 2, enable_prompt_expansion: false, enable_safety_checker: true,
+    } });
+  });
+
+  it('resumes by request id, downloads a real h264 mp4, and reports exact cost', async () => {
+    const { storage, request } = await setup();
+    const bytes = await videoFixture(2);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { status: 200, headers: { 'content-type': 'video/mp4' } })));
+    const provider = new FalClipProvider(storage);
+    const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
+    const persisted = JSON.parse(JSON.stringify(submitted));
+    const status = await provider.poll(persisted);
+    const result = await provider.collect(persisted, status);
+    expect(result).toMatchObject({ kind: 'clip', actualUsdMicros: 200_000, model: WAN_ENDPOINT, providerRequestId: 'req_clip_01', seed: 77, sourceUrl: 'https://output.invalid/clip.mp4' });
+    if (result.kind === 'clip') {
+      expect(result.file).toMatchObject({ mime: 'video/mp4', width: 720, height: 1280 });
+      await fsp.rm(result.file.path, { force: true });
+    }
+    expect(fal.queue.status).toHaveBeenCalledWith(WAN_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
+    expect(fal.queue.result).toHaveBeenCalledWith(WAN_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
+    expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps a completed fal error to failed without claiming no charge', async () => {
+    const { storage, request } = await setup();
+    fal.queue.status.mockResolvedValueOnce({ status: 'COMPLETED', error: 'unsafe' } as never);
+    const submitted = { provider: 'fal' as const, requestId: 'req_clip_01', kind: 'clip' as const, reservationId: 'reservation-1', request };
+    const status = await new FalClipProvider(storage).poll(submitted);
+    expect(status).toEqual({ state: 'failed', error: 'unsafe' });
+    expect(status).not.toHaveProperty('confirmedNoCharge');
+  });
+
+  it('rejects wrong codec, pixel format, and duration and removes every failed download', async () => {
+    const { storage, request } = await setup();
+    const provider = new FalClipProvider(storage);
+    const submitted = { provider: 'fal' as const, requestId: 'req_clip_01', kind: 'clip' as const, reservationId: 'reservation-1', request };
+    for (const bytes of [await videoFixture(2, 'mpeg4'), await videoFixture(2, 'libx264', 'yuv444p'), await videoFixture(3)]) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { status: 200, headers: { 'content-type': 'video/mp4' } })));
+      await expect(provider.collect(submitted, { state: 'completed' })).rejects.toThrow(/codec|duration/);
+      expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+    }
+  });
+});

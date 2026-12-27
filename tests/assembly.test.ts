@@ -41,11 +41,13 @@ describe('media assembly', () => {
     await runFfmpeg(clip3, '720x1280', 0.7, 24, false);
     const outDir = join(dir, "episode 'hostile\\: path, here");
     const expectedDuration = 1.8;
+    const progress: Array<[number, number]> = [];
     const result = await assemble([
       { path: clip1, durationSeconds: 0.5 },
       { path: clip2, durationSeconds: 0.6 },
       { path: clip3, durationSeconds: 0.7 },
-    ], [{ text: 'hello', durationSeconds: expectedDuration }], outDir);
+    ], [{ text: 'hello', durationSeconds: expectedDuration }], outDir, (current, total) => progress.push([current, total]));
+    expect(progress).toEqual([[1, 3], [2, 3], [3, 3]]);
     expect(result.probe).toMatchObject({ width: 720, height: 1280, codec: 'h264', hasAudio: true, audioCodec: 'aac' });
     expect(result.probe.duration).toBeCloseTo(expectedDuration, 1);
     expect(result.probe.formatDuration).toBeCloseTo(expectedDuration, 1);

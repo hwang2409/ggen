@@ -1,23 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createFixtureStudio, fixtureVariantFromUrl, type NewProjectInput } from './data/fixtures';
+import type { Project } from '../shared';
+import { createProject, listProjects } from './data/api';
+import type { NewProjectInput, SpendSummary } from './data/fixtures';
+import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
 import { Link, navigate, stagePath, useRoute } from './route';
+import { BoardScreen } from './screens/production/BoardScreen';
+import { ReviewScreen } from './screens/production/ReviewScreen';
 import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
 
 export default function App() {
-  // slices 6/7 swap this fixture studio for API hooks with the same shape
-  const [studio] = useState(() => createFixtureStudio(fixtureVariantFromUrl()));
+  // the meter reads the server ledger; the board and review replace it with every poll
+  const [spend, setSpend] = useState<SpendSummary | null>(null);
+  // a failed read leaves the meter empty; the board and review load it again with every poll
+  const spendLoaded = useRef(false);
+  useEffect(() => {
+    if (spendLoaded.current) return;
+    spendLoaded.current = true;
+    loadSpend().then(setSpend, () => undefined);
+  }, []);
+  // one API per project for the life of the page
+  const [productions] = useState(() => new Map<string, ProductionApi>());
+  const productionFor = (project: Project) => productions.get(project.id)
+    ?? productions.set(project.id, createProductionApi(project.id)).get(project.id)!;
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 
   const reload = useCallback(() => {
     setLoad({ status: 'loading' });
-    studio.listProjects().then(
+    listProjects().then(
       (projects) => setLoad({ status: 'ready', projects }),
       (error: unknown) => setLoad({ status: 'error', message: error instanceof Error ? error.message : String(error) }),
     );
-  }, [studio]);
+  }, []);
   // load once per mount; StrictMode's second effect run would otherwise send a second request that hides the first one's error
   const loaded = useRef(false);
   useEffect(() => {
@@ -27,23 +43,25 @@ export default function App() {
   }, [reload]);
 
   const create = async (input: NewProjectInput) => {
-    const project = await studio.createProject(input);
-    setLoad({ status: 'ready', projects: await studio.listProjects() });
+    const project = await createProject(input);
+    setLoad({ status: 'ready', projects: await listProjects() });
     navigate(stagePath(project.id, 'story'));
   };
 
-  const { spend } = studio;
   if (route.screen === 'start') {
     return (
       <Shell spend={spend}>
         <StartScreen load={load} onRetry={reload} onCreate={create}
-          spendLine={{ spentUsdMicros: spend.settledUsdMicros + spend.reservedUsdMicros, plannedCapUsdMicros: spend.plannedCapUsdMicros, hardCapUsdMicros: spend.hardCapUsdMicros }} />
+          spendLine={spend && { spentUsdMicros: spend.settledUsdMicros + spend.reservedUsdMicros, plannedCapUsdMicros: spend.plannedCapUsdMicros, hardCapUsdMicros: spend.hardCapUsdMicros }} />
       </Shell>
     );
   }
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
-    return <Shell spend={spend} project={{ project, stage: route.screen }}><StageScreen project={project} stage={route.screen} /></Shell>;
+    const screen = route.screen === 'board' ? <BoardScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+      : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+      : <StageScreen project={project} stage={route.screen} />;
+    return <Shell spend={spend} project={{ project, stage: route.screen }}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend}>
