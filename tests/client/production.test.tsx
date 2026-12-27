@@ -302,6 +302,26 @@ describe('production board', () => {
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
   });
 
+  it('takes focus and steps shots on a key pressed the moment the inspector first shows', async () => {
+    // a key that lands right after the inspector's first paint, before React runs passive effects, must not be lost
+    let focusedAtShow: boolean | undefined;
+    const observer = new MutationObserver(() => {
+      const heading = screen.queryByRole('heading', { name: 'Shot 07' });
+      if (focusedAtShow !== undefined || !heading) return;
+      focusedAtShow = document.activeElement === heading;
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      await open(`${board}?shot=${shotId(7)}`);
+      await waitFor(() => expect(focusedAtShow).toBeDefined(), poll);
+      expect(await screen.findByRole('heading', { name: 'Shot 08' }, poll), 'ArrowRight pressed on first show steps to shot 08').toBeInTheDocument();
+      expect(focusedAtShow, 'the inspector heading has focus as soon as it shows').toBe(true);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it('switches the inspector between keyframe and clip, and plays the version picked in the history, paused', async () => {
     const api = await open(`${board}?shot=${shotId(2)}`);
     const panel = await screen.findByRole('complementary');
@@ -412,6 +432,24 @@ describe('episode review', () => {
     });
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it('plays on a Space pressed the moment the player first shows', async () => {
+    // a key that lands right after the player's first paint, before React runs passive effects, must not be lost
+    let pressed = false;
+    const observer = new MutationObserver(() => {
+      if (pressed || !screen.queryByLabelText('Ninety Days a Wife, episode 1')) return;
+      pressed = true;
+      fireEvent.keyDown(document.body, { key: ' ' });
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      await open(review, 'episode');
+      await waitFor(() => expect(pressed).toBe(true), poll);
+      expect(HTMLMediaElement.prototype.play, 'Space pressed on first show plays the episode').toHaveBeenCalled();
+    } finally {
+      observer.disconnect();
+    }
+  });
 
   it('plays the stored episode MP4 with keyboard-usable controls', async () => {
     await open(review, 'episode');

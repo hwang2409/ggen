@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Asset, BibleInput, EstimateResponse, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
@@ -39,7 +39,8 @@ const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(mic
 export function Inspector({ view, index, total, provider, spend, bible, references, busy, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [shot.id]);
+  // a layout effect, so focus is on the heading in the same commit the inspector shows
+  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [shot.id]);
 
   const location = locationLabel(bible, shot.content.locationSlug);
   // the estimate route prices both actions and says why one may not run; nothing is reserved by asking
