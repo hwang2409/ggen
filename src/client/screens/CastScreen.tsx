@@ -25,7 +25,7 @@ const castCards = (data: WorkshopData, selected: Record<string, string>) => data
 });
 /** Mock fast review: characters with a shown reference and none approved; an approved reference is never replaced. */
 const readyRefsOf = (cards: ReturnType<typeof castCards>, project: Project, api: WorkshopApi): Approval[] => project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
-  shown && !character.approvedAssetId ? [{ id: character.id, label: character.name, assetId: shown.id, approve: () => api.approveReference(character.id, shown.id) }] : []);
+  shown && !character.approvedAssetId ? [{ id: character.id, label: character.name, assetId: shown.id, approve: () => api.approveReference(character.id, shown.id, null) }] : []);
 
 type Props = { project: Project; api: WorkshopApi };
 

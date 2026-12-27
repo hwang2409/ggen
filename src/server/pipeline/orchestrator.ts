@@ -141,6 +141,21 @@ function immediate<T>(db: Database.Database, work: () => T): T {
   }
 }
 
+export type ActivePipelineItems = { jobId: string; itemIds: readonly string[]; intent: 'default' | 'explicit' };
+
+export function activePipelineItems(db: Database.Database, projectId: string, action: Exclude<PipelineAction, 'assembly'>): ActivePipelineItems | null {
+  const active = db.prepare(`
+    SELECT id, input_json FROM jobs
+    WHERE project_id = ? AND type = 'pipeline'
+      AND status IN ('queued', 'running', 'recovering', 'cancel_requested')
+      AND json_extract(input_json, '$.action') = ?
+    ORDER BY created_at LIMIT 1
+  `).get(projectId, action) as { id: string; input_json: string } | undefined;
+  if (!active) return null;
+  const input = PipelineInput.parse(JSON.parse(active.input_json));
+  return { jobId: active.id, itemIds: Object.freeze([...input.itemIds]), intent: input.intent };
+}
+
 export function enqueuePipelinePlan(
   db: Database.Database,
   projectId: string,
@@ -152,18 +167,11 @@ export function enqueuePipelinePlan(
     const project = createProjectRepository(db).get(projectId);
     if (!project) throw new Error('project not found');
     const resolved = [...plan.resolvedItemIds];
-    const active = db.prepare(`
-      SELECT id, input_json FROM jobs
-      WHERE project_id = ? AND type = 'pipeline'
-        AND status IN ('queued', 'running', 'recovering', 'cancel_requested')
-        AND json_extract(input_json, '$.action') = ?
-      ORDER BY created_at LIMIT 1
-    `).get(projectId, action) as { id: string; input_json: string } | undefined;
+    const active = activePipelineItems(db, projectId, action);
     if (active) {
-      const activeInput = PipelineInput.parse(JSON.parse(active.input_json));
-      const coversRequest = (activeInput.intent === 'default' || intent === 'explicit')
-        && resolved.every((id) => activeInput.itemIds.includes(id));
-      if (coversRequest) return getJob(db, active.id)!;
+      const coversRequest = (active.intent === 'default' || intent === 'explicit')
+        && resolved.every((id) => active.itemIds.includes(id));
+      if (coversRequest) return getJob(db, active.jobId)!;
       throw new Error(`another ${action} job is running for this project; retry after it finishes`);
     }
     return createJob(db, {

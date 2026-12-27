@@ -72,7 +72,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
   app.use('/api', apiRouter(db,generation));
   app.use('/api', jobsRouter(db));
-  app.use('/api', spendRouter(db));
+  app.use('/api', spendRouter(db, generation));
   app.use('/api', assembleRouter(db));
   app.use('/api', pipelineRouter(db, generation));
   app.use('/api', conceptsRouter(db));
