@@ -103,6 +103,7 @@
 .review-logline { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; max-width: 65ch; }
 .review-left { grid-area: side; padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 20px; }
 .review-downloads { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -8px; }
+.review-handoff { display: flex; flex-direction: column; gap: 8px; }
 .review-facts { margin: 0; display: flex; flex-direction: column; }
 .review-facts div { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
 .review-facts dt { color: var(--fg-2); } .review-facts dd { margin: 0; color: var(--fg); }

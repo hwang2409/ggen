@@ -32,6 +32,8 @@ export type FakeApi = Store & {
   blockedReason?: string;
   /** Set to make every paid estimate pass the spend cap. */
   capReached?: boolean;
+  /** Set to make the handoff status refuse with this reason, as a stale source the board does not show would. */
+  handoffReason?: string;
   /** Requests from index `from` on that change server state: every non-GET except estimates, which only read. */
   writes(from?: number): string[];
   /** Puts a queued generation job straight into the store, as one left running before a reload. It reserved nothing. */
@@ -339,6 +341,14 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       recount();
       api.jobs.push(job);
       return json(202, { jobId: job.id, estimate });
+    }
+    if ((m = /^\/api\/projects\/([^/]+)\/export\/handoff\/status$/.exec(path)) && method === 'GET') {
+      // src/server/export/handoff.ts owns the rule; the fake covers the newest episode and the `handoffReason` knob
+      const projectId = m[1];
+      if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'project not found' });
+      const episode = api.assets.filter((a) => a.projectId === projectId && a.kind === 'episode').sort((a, b) => b.version - a.version)[0];
+      const reason = !episode ? 'episode not found' : episode.staleAt ? 'episode source is no longer current' : api.handoffReason;
+      return json(200, reason ? { available: false, reason } : { available: true });
     }
     if ((m = /^\/api\/projects\/([^/]+)\/assemble$/.exec(path)) && method === 'POST') {
       // src/server/routes/assemble.ts: 409 names the shots without an approved clip; a running assembly is returned, not doubled

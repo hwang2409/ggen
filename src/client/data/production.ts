@@ -1,7 +1,7 @@
 // Production data for the board and review: every read and write goes to /api and is parsed with the shared schemas.
 // This module keeps only the board's view of a job; the transport shapes live in src/shared.
 import {
-  AssembleResponse, Bible, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
+  AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
   type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
   type ShotListInput,
 } from '../../shared';
@@ -92,6 +92,8 @@ export type ProductionApi = {
   useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string, expectedApprovedId?: string | null): Promise<void>;
   /** `POST /api/jobs/:id/cancel`. */
   cancelQueued(jobId: string): Promise<void>;
+  /** `GET /api/projects/:id/export/handoff/status`: whether the handoff download would be served now, and the server's reason if not. */
+  handoffStatus(): Promise<HandoffStatusResponse>;
 };
 
 export const loadSpend = () => call('/spend', SpendSummaryResponse).then(spendView);
@@ -237,5 +239,6 @@ export function createProductionApi(projectId: string): ProductionApi {
     async cancelQueued(jobId) {
       await call(`/jobs/${id(jobId)}/cancel`, CancelJobResponse, { method: 'POST', body: {} });
     },
+    handoffStatus: () => call(`/projects/${p}/export/handoff/status`, HandoffStatusResponse),
   };
 }

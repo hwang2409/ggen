@@ -214,6 +214,12 @@ export const ListCharactersResponse = z.array(Character);
 export const ListShotsResponse = z.array(Shot);
 export const ListAssetsResponse = z.array(Asset);
 export const GetAssetResponse = Asset;
+/** GET /api/projects/:id/export/handoff/status: whether the handoff download would be served now; `reason` is the server's refusal. */
+export const HandoffStatusResponse = z.discriminatedUnion('available', [
+  z.object({ available: z.literal(true) }).strict(),
+  z.object({ available: z.literal(false), reason: text(500) }).strict(),
+]);
+export type HandoffStatusResponse = z.infer<typeof HandoffStatusResponse>;
 
 export type CreateProjectRequest = z.input<typeof CreateProjectRequest>;
 export type CreateProjectResponse = z.infer<typeof CreateProjectResponse>;

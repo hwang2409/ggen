@@ -132,3 +132,37 @@ describe('handoff export route', () => {
     finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
   });
 });
+
+describe('handoff status route', () => {
+  /** GET /export/handoff/status through createApp, after `change` edits the fixture. */
+  const status = async (change: (f: Awaited<ReturnType<typeof fixture>>) => void, projectId?: string) => {
+    const f = await fixture(); change(f);
+    const server = createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }).listen(0);
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try { const response = await fetch(`${base}/api/projects/${projectId ?? f.project.id}/export/handoff/status`); return { status: response.status, body: await response.json() as unknown }; }
+    finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+  };
+  const staleAt = new Date().toISOString();
+  it('says available for a current cut', async () => {
+    expect(await status(() => {})).toEqual({ status: 200, body: { available: true } });
+  });
+  it('gives the download route\'s reason when a source clip is stale while the episode is current', async () => {
+    expect(await status((f) => { f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(staleAt, f.clip.id); }))
+      .toEqual({ status: 200, body: { available: false, reason: 'asset source is no longer current' } });
+  });
+  it('says unavailable for a stale episode', async () => {
+    expect(await status((f) => { f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(staleAt, f.pair[0].id); }))
+      .toEqual({ status: 200, body: { available: false, reason: 'episode source is no longer current' } });
+  });
+  it('says unavailable when no episode was assembled', async () => {
+    expect(await status((f) => { f.db.prepare("DELETE FROM assets WHERE kind IN ('episode', 'subtitle')").run(); }))
+      .toEqual({ status: 200, body: { available: false, reason: 'episode not found' } });
+  });
+  it('says unavailable when the episode\'s paired subtitle is missing', async () => {
+    expect(await status((f) => { f.db.prepare('DELETE FROM assets WHERE id = ?').run(f.pair[1].id); }))
+      .toEqual({ status: 200, body: { available: false, reason: 'episode subtitles are no longer current' } });
+  });
+  it('answers 404 for an unknown project', async () => {
+    expect(await status(() => {}, crypto.randomUUID())).toEqual({ status: 404, body: { error: 'project not found' } });
+  });
+});

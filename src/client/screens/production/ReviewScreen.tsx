@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import type { Asset, Project } from '../../../shared';
+import type { Asset, HandoffStatusResponse, Project } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath } from '../../route';
@@ -24,6 +24,18 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
   // the route returns the running assembly when one exists; the owner's key stops a double click before it
   const rebuild = () => void writes.run('assemble', () => api.assemble(), () => 'Rebuild started');
   const rebuilding = writes.isPending('assemble');
+  // the server owns the export rule: ask it on every load (a finished rebuild is one), keep the last answer meanwhile
+  const [handoff, setHandoff] = useState<HandoffStatusResponse | null>(null);
+  const loaded = load.status === 'ready' ? load.data : null;
+  useEffect(() => {
+    if (!loaded) return;
+    let live = true;
+    api.handoffStatus().then(
+      (status) => { if (live) setHandoff(status); },
+      (error: unknown) => { if (live) setHandoff({ available: false, reason: `the export check did not answer (${error instanceof Error ? error.message : String(error)})` }); },
+    );
+    return () => { live = false; };
+  }, [api, loaded]);
 
   if (load.status === 'loading') return <main className="review-empty"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the episode…</p></main>;
   if (load.status === 'error') {
@@ -57,10 +69,10 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
       </main>
     );
   }
-  return <Review project={project} data={data} views={views} episode={episode} assembling={Boolean(assembling) || rebuilding} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
+  return <Review project={project} data={data} views={views} episode={episode} handoff={handoff} assembling={Boolean(assembling) || rebuilding} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
 }
 
-type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; assembling: boolean; onRebuild: () => void; notice: ReactNode };
+type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; handoff: HandoffStatusResponse | null; assembling: boolean; onRebuild: () => void; notice: ReactNode };
 
 /** A refused rebuild: 409 names the shots without a clip and opens the first; anything else is shown as is. */
 function RebuildFailure({ failure, views, project }: { failure: WriteFailure; views: ShotView[]; project: Project }) {
@@ -96,7 +108,7 @@ export function rulerTicks(total: number, pxPerSecond: number): number[] {
   return Array.from({ length: Math.floor(total / step) + 1 }, (_, i) => i * step).filter((t) => t === 0 || (total - t) * pxPerSecond >= 64);
 }
 
-function Review({ project, data, views, episode, assembling, onRebuild, notice }: ReviewProps) {
+function Review({ project, data, views, episode, handoff, assembling, onRebuild, notice }: ReviewProps) {
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
   const starts = cut.reduce<number[]>((acc, v, i) => [...acc, i === 0 ? 0 : acc[i - 1] + cut[i - 1].shot.durationSeconds], []);
@@ -257,6 +269,13 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
         <div className="review-downloads">
           <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
           {subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
+        </div>
+        {/* a plain link: the browser streams the ZIP to disk; it is offered only when the server says it would build it now */}
+        <div className="review-handoff">
+          {handoff?.available ? <a className="btn secondary" href={`/api/projects/${encodeURIComponent(project.id)}/export/handoff`} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
+            : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
+          <p id="handoff-note" className="text-12 text-fg-3">{!handoff ? 'Checking the package…' : handoff.available ? 'ZIP · episode.mp4, subtitles.srt, a poster image, metadata.json · $0'
+            : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
         </div>
         {notice}
         <Button estimate="$0" busy={assembling} onClick={onRebuild}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>

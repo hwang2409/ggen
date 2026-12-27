@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId, uid } from '../support/ninetyDays';
@@ -483,6 +483,81 @@ describe('episode review', () => {
     const delivery = screen.getByRole('region', { name: 'Episode' });
     expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('download', 'episode-1-v1.mp4');
     expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toBeInTheDocument();
+  });
+
+  it('offers the handoff package after the single downloads, naming what the ZIP holds', async () => {
+    await open(review, 'episode');
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    const handoff = await within(delivery).findByRole('link', { name: 'Download handoff package' });
+    expect(handoff).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
+    expect(handoff).toHaveAttribute('download');
+    expect(handoff).toHaveAccessibleDescription('ZIP · episode.mp4, subtitles.srt, a poster image, metadata.json · $0');
+    // the package follows the single files and comes before the rebuild action
+    const srt = within(delivery).getByRole('link', { name: 'Subtitles .srt' });
+    const rebuild = within(delivery).getByRole('button', { name: /Rebuild edit/ });
+    expect(srt.compareDocumentPosition(handoff) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(handoff.compareDocumentPosition(rebuild) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('holds the handoff package while the cut is stale, and keeps the single downloads', async () => {
+    await open(review, 'episode', 'normal', (api) => { Object.assign(api.assets.find((a) => a.id === episodeId)!, { staleAt: new Date(start).toISOString() }); });
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    const held = within(delivery).getByRole('button', { name: 'Download handoff package' });
+    await waitFor(() => expect(held).toHaveAccessibleDescription('Not ready: episode source is no longer current. Rebuild the edit, then download.'));
+    expect(within(delivery).queryByRole('link', { name: 'Download handoff package' })).not.toBeInTheDocument();
+    expect(held).toBeDisabled();
+    expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('href', `/api/assets/${episodeId}`);
+    expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
+  });
+
+  it('holds the handoff package with the server’s reason when a source is stale behind a current episode, until a rebuild', async () => {
+    // the episode itself is current; only the server sees that a clip it was cut from changed
+    const api = await open(review, 'episode', 'normal', (fake) => { fake.handoffReason = 'asset source is no longer current'; });
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    expect(within(delivery).queryByRole('link', { name: 'Download handoff package' })).not.toBeInTheDocument();
+    const held = within(delivery).getByRole('button', { name: 'Download handoff package' });
+    await waitFor(() => expect(held).toHaveAccessibleDescription('Not ready: asset source is no longer current. Rebuild the edit, then download.'));
+    expect(held).toBeDisabled();
+    // a finished rebuild asks the server again
+    delete api.handoffReason;
+    fireEvent.click(within(delivery).getByRole('button', { name: /Rebuild edit/ }));
+    await waitFor(() => expect(writes(api, /^POST .*assemble$/)).toHaveLength(1));
+    api.finishJobs();
+    expect(await within(delivery).findByRole('link', { name: 'Download handoff package' }, poll)).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
+  });
+
+  it('never lets an old handoff answer that arrives after a rebuild overwrite the newer one', async () => {
+    const api = await open(review, 'episode', 'normal', (fake) => { fake.handoffReason = 'asset source is no longer current'; });
+    // the first status answer is computed now (unavailable) but delivered only on release
+    const serve = globalThis.fetch;
+    let release!: () => void;
+    let held: Promise<Response> | undefined;
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      if (held || !input.endsWith('/export/handoff/status')) return serve(input, init);
+      const answer = serve(input, init);
+      held = new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('the held handoff status response was not released within 10 s')), 10_000);
+        release = () => { clearTimeout(timer); resolve(answer); };
+      });
+      return held;
+    });
+    // the stub goes in before the first load finishes, so the first status request is the held one
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    try {
+      await waitFor(() => expect(held).toBeDefined());
+      delete api.handoffReason;
+      fireEvent.click(within(delivery).getByRole('button', { name: /Rebuild edit/ }));
+      await waitFor(() => expect(writes(api, /^POST .*assemble$/)).toHaveLength(1));
+      api.finishJobs();
+      const link = await within(delivery).findByRole('link', { name: 'Download handoff package' }, poll);
+      // a macrotask after delivery lets the client's json parse and state update run
+      await act(async () => { release(); await held; await new Promise((resolve) => setTimeout(resolve, 50)); });
+      expect(link, 'the old unavailable answer must not replace the newer available one').toBeInTheDocument();
+      expect(within(delivery).queryByRole('button', { name: 'Download handoff package' })).not.toBeInTheDocument();
+    } finally {
+      release?.();
+      await held?.catch(() => undefined);
+    }
   });
 
   it('says a new project’s logline once, in the crumb, when the title is still the logline', async () => {

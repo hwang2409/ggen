@@ -7,7 +7,7 @@ import { createAssetStorage } from '../assets/storage.js';
 import { createProjectRepository } from '../db/repositories/projects.js';
 import { createDocumentRepository } from '../db/repositories/documents.js';
 import { createAssetRepository } from '../db/repositories/assets.js';
-import type { Asset, ScriptInput } from '../../shared/schema/index.js';
+import type { Asset, HandoffStatusResponse, ScriptInput } from '../../shared/schema/index.js';
 
 export class HandoffError extends Error {
   constructor(readonly status: 404 | 409 | 503, message: string) { super(message); this.name = 'HandoffError'; }
@@ -25,9 +25,11 @@ type ResolvedCut = {
   references: Asset[];
   sourceClipAssetIds: string[];
   poster: Asset;
+  posterExt: string;
   script: ScriptInput;
 };
 
+/** The newest episode and every source it was cut from, each still current: the one rule for both the status and the download. */
 function resolveCut(db: Database.Database, storage: Storage, projectId: string): ResolvedCut {
   const project = createProjectRepository(db).get(projectId); if (!project) throw new HandoffError(404, 'project not found');
   const assets = createAssetRepository(db).list(projectId); const meta = (asset: Asset) => object(asset.metadata);
@@ -41,7 +43,9 @@ function resolveCut(db: Database.Database, storage: Storage, projectId: string):
     const reference = storage.get(id); if (!reference || reference.projectId !== projectId || reference.staleAt) throw new HandoffError(409, 'asset source is no longer current'); return reference;
   });
   const script = createDocumentRepository(db).list(projectId, 'script').find((document) => document.status === 'approved'); if (!script) throw new HandoffError(409, 'an approved script is required');
-  return { episode, subtitle, clips, keyframes, references, sourceClipAssetIds, poster: keyframes[0], script: script.content as ScriptInput };
+  const poster = keyframes[0];
+  const posterExt = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg' } as Record<string, string>)[poster.mime]; if (!posterExt) throw new HandoffError(409, 'episode poster has an unsupported image type');
+  return { episode, subtitle, clips, keyframes, references, sourceClipAssetIds, poster, posterExt, script: script.content as ScriptInput };
 }
 
 function validateCutCurrency(storage: Storage, cut: ResolvedCut) {
@@ -51,11 +55,17 @@ function validateCutCurrency(storage: Storage, cut: ResolvedCut) {
   cut.references.forEach((asset) => { const latest = storage.get(asset.id); if (!latest || latest.projectId !== cut.episode.projectId || latest.kind !== asset.kind || latest.staleAt) throw new HandoffError(409, 'asset source is no longer current'); });
 }
 
+/** Whether `createHandoffPackage` would build now, by the same rule and without writing anything; 404 only for an unknown project. */
+export function handoffStatus(db: Database.Database, storage: Storage, projectId: string): HandoffStatusResponse {
+  if (!createProjectRepository(db).get(projectId)) throw new HandoffError(404, 'project not found');
+  try { resolveCut(db, storage, projectId); return { available: true }; }
+  catch (error) { if (error instanceof HandoffError) return { available: false, reason: error.message }; throw error; }
+}
+
 export type ZipRunner = (args: string[]) => Promise<void>;
 
 export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string, zipRunner: ZipRunner = runZip) {
-  const cut = resolveCut(db, storage, projectId); const project = createProjectRepository(db).get(projectId)!;
-  const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg' } as Record<string, string>)[cut.poster.mime]; if (!ext) throw new HandoffError(409, 'episode poster has an unsupported image type');
+  const cut = resolveCut(db, storage, projectId); const project = createProjectRepository(db).get(projectId)!; const ext = cut.posterExt;
   const directory = await mkdtemp(join(tmpdir(), 'ggen-handoff-')); let cleaned = false; const cleanup = async () => { if (!cleaned) { cleaned = true; await rm(directory, { recursive: true, force: true }); } };
   try {
     const provenanceAssets = new Map<string, Asset>();
