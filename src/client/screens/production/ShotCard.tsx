@@ -91,7 +91,8 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
       right: { text: error?.mayHaveBeenCharged ? 'reservation held' : `attempt ${failure.job.attempt} · not charged` },
     };
   }
-  const next = (verb: string) => (paidLock(spend, provider, null) ? { text: 'paid stop', lock: true } : { text: provider === 'mock' ? `${verb} · $0` : verb });
+  // a hint, not a control: the card opens the inspector, where the step starts
+  const next = (verb: string) => (paidLock(spend, provider, null) ? { text: 'paid stop', lock: true } : { text: `open to ${verb}${provider === 'mock' ? ' · $0' : ''}` });
   if (keyframe && !view.keyframeApproved) return { left: { tone: 'draft', text: `keyframe v${keyframe.version}` }, right: { text: 'needs review' } };
   if (pendingClip) return { left: { tone: 'draft', text: `clip v${pendingClip.version}` }, right: { text: 'needs review' } };
   if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };

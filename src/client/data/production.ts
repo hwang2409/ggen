@@ -104,10 +104,13 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
     row.usdMicros += line.actualUsdMicros ?? line.estimatedUsdMicros;
     calls.set(line.model, row);
   }
+  // the ledger is append-only: a reservation stays open until a settled or released row names it (the server's own rule)
+  const closed = new Set(spend.lineItems.filter((l) => l.state === 'settled' || l.state === 'released').map((l) => l.reservationId));
+  const open = spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id));
   return {
     settledUsdMicros: spend.settledUsdMicros,
     reservedUsdMicros: spend.reservedUsdMicros,
-    runningJobs: new Set(spend.lineItems.filter((l) => l.state === 'reserved').map((l) => l.jobId)).size,
+    openReservations: open.length,
     plannedCapUsdMicros: spend.paidDisabled ? used : used + spend.availableToPlannedUsdMicros,
     hardCapUsdMicros: used + spend.availableToHardUsdMicros,
     callsByModel: [...calls.values()].filter((row) => row.usdMicros > 0),

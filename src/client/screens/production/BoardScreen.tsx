@@ -172,7 +172,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   }
 
   const level = spendLevel(data.spend);
-  const { staleKeyframes, missingClips } = batchPlans(views);
+  const { missingKeyframes, staleKeyframes, missingClips } = batchPlans(views);
   const shotJobs = running.filter(shotJob);
   const batch = shotJobs[0];
   // what every running shot job still makes, by kind: one shot's request is its own job
@@ -192,6 +192,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   // one filled primary per view: the inspector's when open, else the board's next step
   const primary = open ? null
     : partialBatch && !retryLock ? 'retry'
+    : missingKeyframes.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'keyframes'
     : missingClips.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'clips'
     : missing === 0 ? 'assemble' : null;
 
@@ -212,9 +213,9 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     useVersion: (asset: Asset) => void writes.useVersion(view.shot.id, asset),
   });
   const perShot = (plan: BatchPlan): ShotGenerateRequest[] => plan.shots.map((s) => ({ kind: plan.type, target: { scope: 'shot', shotId: s.id } }));
-  // the server's `missing` clip scope is every shot without an approved clip; it is one batch only when that is exactly this plan
-  const clipRequests: ShotGenerateRequest[] = views.every((v) => v.clip || missingClips.shots.includes(v.shot))
-    ? [{ kind: 'clip', target: { scope: 'missing' } }] : perShot(missingClips);
+  // the server's `missing` scope is every shot without an approved keyframe (or clip); it is one batch only when that is exactly this plan
+  const missingRequests = (plan: BatchPlan, has: (v: ShotView) => boolean): ShotGenerateRequest[] => views.every((v) => has(v) || plan.shots.includes(v.shot))
+    ? [{ kind: plan.type, target: { scope: 'missing' } }] : perShot(plan);
 
   return (
     <div className="board-layout" data-inspector={open ? true : undefined}>
@@ -224,8 +225,9 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             <Button busy>{making('clip') > 0 ? `Generating ${making('clip')} ${making('clip') === 1 ? 'clip' : 'clips'}` : `Drawing ${making('keyframe')} ${making('keyframe') === 1 ? 'keyframe' : 'keyframes'}`}</Button>
           ) : (
             <>
+              {missingKeyframes.shots.length > 0 && <BulkAction plan={missingKeyframes} provider={provider} spend={data.spend} variant={primary === 'keyframes' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingKeyframes, (v) => v.keyframeApproved)} onStart={start} />}
               {staleKeyframes.shots.length > 0 && <BulkAction plan={staleKeyframes} provider={provider} spend={data.spend} variant="text" busy={busy} api={api} requests={perShot(staleKeyframes)} onStart={start} />}
-              {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={clipRequests} onStart={start} />}
+              {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingClips, (v) => Boolean(v.clip))} onStart={start} />}
             </>
           )}
           <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch)} busy={Boolean(assembling)} onClick={assemble}>
@@ -324,8 +326,9 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
   const perCall = estimates?.flatMap((e) => e.perCallUsdMicros) ?? null;
   const maxReservation = estimates?.reduce((sum, e) => sum + e.maxReservationUsdMicros, 0) ?? null;
   const blocked = estimates?.find((e) => e.blockedReason)?.blockedReason ?? null;
-  const id = `confirm-${plan.type}`;
-  const label = plan.type === 'clip' ? `Generate ${n} missing ${n === 1 ? 'clip' : 'clips'}` : `Redo ${n} stale ${n === 1 ? 'keyframe' : 'keyframes'}`;
+  const id = `confirm-${plan.why}-${plan.type}`;
+  const noun = n === 1 ? plan.type : `${plan.type}s`;
+  const label = plan.why === 'missing' ? `Generate ${n} missing ${noun}` : `Redo ${n} stale ${noun}`;
   const lock = blocked ?? paidLock(spend, provider, maxReservation);
   const model = plan.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : 'flux-3 klein · 1K';
   const anchor = { anchorName: `--${id}` } as CSSProperties;
@@ -351,7 +354,7 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
         <div className="flex justify-end gap-2">
           <Button variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
           <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" onClick={() => onStart(requests)} disabled={busy || maxReservation === null || Boolean(lock)}>
-            {provider === 'mock' ? `Start ${n} mock ${plan.type === 'clip' ? (n === 1 ? 'clip' : 'clips') : (n === 1 ? 'keyframe' : 'keyframes')}` : maxReservation === null ? 'Reserve and start' : `Reserve up to ${usd(maxReservation)} and start`}
+            {provider === 'mock' ? `Start ${n} mock ${noun}` : maxReservation === null ? 'Reserve and start' : `Reserve up to ${usd(maxReservation)} and start`}
           </Button>
         </div>
       </div>

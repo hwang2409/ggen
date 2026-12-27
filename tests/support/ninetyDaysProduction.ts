@@ -76,7 +76,7 @@ export function assembleJob(id: string, status: Job['status'], total: number, re
 }
 
 /**
- * `GET /api/spend`: $3.42 settled over 30 calls, $0.50 reserved by one running job, against the planned $22 and hard $25.
+ * `GET /api/spend`: $3.42 settled over 30 calls, $0.50 held by one open reservation, against the planned $22 and hard $25.
  * `warn` and `stop` add settled clip spend up to exactly $17.60 and $22.00 including the reservation.
  */
 export function ninetyDaysSpend(variant: SpendVariant = 'normal'): SpendSummaryResponse {
