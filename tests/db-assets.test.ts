@@ -66,7 +66,7 @@ describe('asset storage', () => {
     const {storage,project,db}=setup();
     const timestamp=new Date().toISOString();
     const characterIds=[crypto.randomUUID(),crypto.randomUUID()];
-    for (const [index,id] of characterIds.entries()) db.prepare('INSERT INTO characters VALUES (?, ?, ?, ?, ?, NULL, ?, ?)').run(id,project.id,`c${index}`,`C${index}`,'{}',timestamp,timestamp);
+    for (const [index,id] of characterIds.entries()) db.prepare('INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)').run(id,project.id,`c${index}`,`C${index}`,'{}',timestamp,timestamp);
     const shotIds=[crypto.randomUUID(),crypto.randomUUID()];
     for (const [index,id] of shotIds.entries()) db.prepare('INSERT INTO shots VALUES (?, ?, ?, 3, ?, NULL, NULL, NULL, ?, ?)').run(id,project.id,index+1,'{}',timestamp,timestamp);
     const characters=await Promise.all(characterIds.map((characterId) => storage.put(Buffer.from('x'),{projectId:project.id,characterId,kind:'character_ref',mime:'image/png',provider:'mock'})));
