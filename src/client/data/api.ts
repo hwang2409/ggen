@@ -66,8 +66,9 @@ export const Job = z.object({
   id: z.string(),
   type: z.string(),
   status: z.enum(['queued', 'running', 'recovering', 'cancel_requested', 'cancelled', 'complete', 'failed']),
-  input: z.unknown(),
   error: z.unknown(),
+  /** One per call: for generation, `itemKey` is the document kind, the character id, or the shot id. */
+  items: z.array(z.object({ itemKey: z.string() })),
   createdAt: z.string(),
 });
 export type Job = z.infer<typeof Job>;

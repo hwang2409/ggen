@@ -147,9 +147,9 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   useEffect(() => {
     if (resumed.current) return;
     resumed.current = true;
-    const job = data.jobs.find((j) => j.request.kind !== 'character_ref');
+    const job = data.jobs.find((j) => j.kind !== 'character_ref');
     if (!job) return;
-    const k = job.request.kind as DocumentKind;
+    const k = job.kind as DocumentKind;
     setKind(k);
     void generate(k, data.estimates.documents[k], job);
   });

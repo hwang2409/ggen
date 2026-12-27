@@ -9,7 +9,7 @@ import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 
 /** A job row as GET /api/jobs/:id returns it (the fields the client reads). */
-export type FakeJob = { id: string; projectId: string; type: string; status: 'queued' | 'running' | 'complete' | 'failed'; input: GenerateRequest; error: { code: string; message: string } | null; createdAt: string };
+export type FakeJob = { id: string; projectId: string; type: string; status: 'queued' | 'running' | 'complete' | 'failed'; items: { itemKey: string }[]; error: { code: string; message: string } | null; createdAt: string };
 type Store = { projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; jobs: FakeJob[] };
 export type FakeApi = Store & {
   /** Fail the next request whose "METHOD /path" matches, as an unreachable server would. */
@@ -70,12 +70,14 @@ export function installFakeApi({ seed = true }: { seed?: boolean } = {}): FakeAp
   const runJob = (job: FakeJob) => {
     const project = api.projects.find((p) => p.id === job.projectId)!;
     const at = now();
-    const { kind, target } = job.input;
-    if (kind === 'character_ref' && target.scope === 'character') {
-      const version = api.assets.filter((a) => a.characterId === target.characterId).length + 1;
-      api.assets.push({ id: id(), projectId: project.id, characterId: target.characterId, shotId: null, kind: 'character_ref', version, provider: project.providerMode,
-        model: project.providerMode === 'fal' ? 'flux-3/klein/text-to-image' : 'mock', costUsdMicros: project.providerMode === 'fal' ? falCallUsdMicros : 0, createdAt: at, staleAt: null,
-        sourceUrl: null, mime: 'image/png', width: 720, height: 1280, durationSeconds: null, prompt: null, seed: null, metadata: null });
+    const kind = job.type.replace('generate:', '') as DocumentKind | 'character_ref';
+    if (kind === 'character_ref') {
+      for (const { itemKey: characterId } of job.items) {
+        const version = api.assets.filter((a) => a.characterId === characterId).length + 1;
+        api.assets.push({ id: id(), projectId: project.id, characterId, shotId: null, kind: 'character_ref', version, provider: project.providerMode,
+          model: project.providerMode === 'fal' ? 'flux-3/klein/text-to-image' : 'mock', costUsdMicros: project.providerMode === 'fal' ? falCallUsdMicros : 0, createdAt: at, staleAt: null,
+          sourceUrl: null, mime: 'image/png', width: 720, height: 1280, durationSeconds: null, prompt: null, seed: null, metadata: null });
+      }
       return;
     }
     const bible = approved(project.id, 'bible');
@@ -95,7 +97,10 @@ export function installFakeApi({ seed = true }: { seed?: boolean } = {}): FakeAp
       if (m[2] === 'estimate') return json(200, price);
       if (price.blockedReason) return json(409, { error: 'blocked', blockedReason: price.blockedReason });
       if (price.wouldExceedCap) return json(409, { error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
-      const job: FakeJob = { id: id(), projectId: project.id, type: `generate:${price.kind}`, status: 'queued', input: body as GenerateRequest, error: null, createdAt: now() };
+      const request = body as GenerateRequest;
+      // like the server's plan: one item per call, keyed by document kind or character id
+      const itemKey = request.target.scope === 'character' ? request.target.characterId : request.kind;
+      const job: FakeJob = { id: id(), projectId: project.id, type: `generate:${price.kind}`, status: 'queued', items: [{ itemKey }], error: null, createdAt: now() };
       api.jobs.push(job);
       return json(202, { jobId: job.id, estimate: price });
     }

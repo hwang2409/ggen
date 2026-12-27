@@ -20,8 +20,9 @@ export const approvedOf = <K extends DocumentKind>(documents: Document[], kind: 
 
 /** What the screens show for a job that has not ended: the server's own status, no invented percent. */
 export type JobState = 'queued' | 'generating';
-/** A generation job still running on the server, picked up again after a reload. */
-export type RunningJob = { id: string; state: JobState; request: GenerateRequest; startedAt: number };
+type ScreenKind = DocumentKind | 'character_ref';
+/** A generation job still running on the server, picked up again after a reload. `itemKeys` are its character ids for references. */
+export type RunningJob = { id: string; state: JobState; kind: ScreenKind; itemKeys: string[]; startedAt: number };
 
 /** `estimates` are the server's prices, fetched before anything can be queued: one per document kind and per character. */
 export type WorkshopData = {
@@ -57,11 +58,11 @@ const errorOf = (job: Job) => {
   const message = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : undefined;
   return message ?? (job.status === 'cancelled' ? 'The job was cancelled' : 'The job failed');
 };
-const generationKinds = new Set(['bible', 'script', 'shot_list', 'character_ref']);
+const screenKinds = new Set<string>(['bible', 'script', 'shot_list', 'character_ref']);
 const asRunning = (job: Job): RunningJob | null => {
-  const request = job.input as GenerateRequest | null;
-  if (ended.has(job.status) || !job.type.startsWith('generate:') || !generationKinds.has(request?.kind ?? '')) return null;
-  return { id: job.id, state: stateOf(job), request: request!, startedAt: Date.parse(job.createdAt) };
+  const kind = job.type.replace(/^generate:/, '');
+  if (ended.has(job.status) || !job.type.startsWith('generate:') || !screenKinds.has(kind)) return null;
+  return { id: job.id, state: stateOf(job), kind: kind as ScreenKind, itemKeys: job.items.map((i) => i.itemKey), startedAt: Date.parse(job.createdAt) };
 };
 
 const sleep = () => new Promise((resolve) => setTimeout(resolve, 1000));

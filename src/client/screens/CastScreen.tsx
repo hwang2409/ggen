@@ -59,12 +59,12 @@ export function CastScreen({ project, api }: Props) {
     if (resumed.current || load.status !== 'ready') return;
     resumed.current = true;
     const { data } = load;
-    for (const job of data.jobs) {
-      const target = job.request.target;
-      const character = target.scope === 'character' ? data.characters.find((c) => c.id === target.characterId) : undefined;
-      if (job.request.kind !== 'character_ref' || !character) continue;
-      const version = data.references.filter((a) => a.characterId === character.id).length + 1;
-      void generate(character, version, data.estimates.references[character.id], job);
+    for (const job of data.jobs.filter((j) => j.kind === 'character_ref')) {
+      // one job can cover several characters (the server's `missing` scope); each card follows it
+      for (const character of data.characters.filter((c) => job.itemKeys.includes(c.id))) {
+        const version = data.references.filter((a) => a.characterId === character.id).length + 1;
+        void generate(character, version, data.estimates.references[character.id], job);
+      }
     }
   });
 
