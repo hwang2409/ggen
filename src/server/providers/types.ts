@@ -1,5 +1,15 @@
 import type { BibleInput, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
 
+export class ProviderTerminalError extends Error {
+  constructor(
+    message: string,
+    public readonly confirmedNoCharge: boolean,
+  ) {
+    super(message);
+    this.name = 'ProviderTerminalError';
+  }
+}
+
 export class GenerationOutputError extends Error {
   constructor(
     public readonly actualUsdMicros: number,

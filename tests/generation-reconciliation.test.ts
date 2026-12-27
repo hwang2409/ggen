@@ -5,7 +5,7 @@ import { runGeneration } from '../src/server/jobs/generation';
 import { createJob, getJob } from '../src/server/jobs/store';
 import { JobRegistry, JobWorker } from '../src/server/jobs/worker';
 import { MockProvider } from '../src/server/providers/mock';
-import { GenerationOutputError } from '../src/server/providers/types';
+import { GenerationOutputError, ProviderTerminalError } from '../src/server/providers/types';
 import type {
   CostEstimate, GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration,
 } from '../src/server/providers/types';
@@ -135,11 +135,41 @@ describe('invalid provider output', () => {
 });
 
 describe('provider-confirmed no-charge failures', () => {
+  it.each(['submit', 'poll', 'collect'] as const)('releases a terminal validation failure from %s', async (operation) => {
+    const { db, job } = setup();
+    const request: GenerationRequest = { kind: 'bible', input: { logline: 'fail', targetSeconds: 60 } };
+    const terminalError = new ProviderTerminalError('provider validation failed', true);
+    const provider: GenerationProvider = {
+      name: 'mock',
+      estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
+      submit: async (submittedRequest, options) => {
+        if (operation === 'submit') throw terminalError;
+        return { provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId, request: submittedRequest } as SubmittedGeneration;
+      },
+      poll: async () => {
+        if (operation === 'poll') throw terminalError;
+        return { state: 'completed' };
+      },
+      collect: async (value) => {
+        if (operation === 'collect') throw terminalError;
+        return result(value);
+      },
+    };
+
+    await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('provider validation failed');
+
+    expect(getSpendSummary(db)).toMatchObject({ reservedUsdMicros: 0, settledUsdMicros: 0 });
+    expect(getSpendSummary(db).lineItems.find((entry) => entry.state === 'released')).toMatchObject({
+      reason: 'provider confirmed no charge after terminal validation error',
+    });
+    expect(getJob(db, job.id)).toMatchObject({ status: 'failed', items: [{ state: 'failed' }] });
+  });
+
   it.each([
-    ['true', true, 0, 'provider_confirmed_no_charge'],
-    ['false', false, 10, null],
-    ['absent', undefined, 10, null],
-  ] as const)('handles confirmedNoCharge %s safely', async (_label, confirmedNoCharge, reservedUsdMicros, releaseReason) => {
+    ['true', true, 'released', 0, 'provider confirmed no charge after terminal validation error'],
+    ['false', false, 'settled', 10, 'provider charge unknown after terminal error; settled at reserved amount'],
+    ['absent', undefined, 'settled', 10, 'provider charge unknown after terminal error; settled at reserved amount'],
+  ] as const)('handles confirmedNoCharge %s safely', async (_label, confirmedNoCharge, terminalState, settledUsdMicros, reason) => {
     const { db, job } = setup();
     const request: GenerationRequest = { kind: 'bible', input: { logline: 'fail', targetSeconds: 60 } };
     const provider: GenerationProvider = {
@@ -155,7 +185,7 @@ describe('provider-confirmed no-charge failures', () => {
     await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('provider failed');
 
     const summary = getSpendSummary(db);
-    expect(summary.reservedUsdMicros).toBe(reservedUsdMicros);
-    expect(summary.lineItems.find((entry) => entry.state === 'released')?.reason ?? null).toBe(releaseReason);
+    expect(summary).toMatchObject({ reservedUsdMicros: 0, settledUsdMicros });
+    expect(summary.lineItems.find((entry) => entry.state === terminalState)).toMatchObject({ reason });
   });
 });

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type Database from 'better-sqlite3';
 import { z } from 'zod';
 
 const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), status: vi.fn(), result: vi.fn(), config: vi.fn() }));
@@ -9,11 +10,21 @@ import { GenerationOutputError } from '../src/server/providers/types.js';
 import { PROMPT_SCHEMAS } from '../src/server/providers/fal/prompts.js';
 import { Bible, Script, ShotList } from '../src/shared/schema/index.js';
 import { FalKeyMissingError, resetFalClientForTests } from '../src/server/providers/fal/client.js';
+import { migrate, openDatabase } from '../src/server/db/index.js';
+import { createJob } from '../src/server/jobs/store.js';
+import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
+import { createApp } from '../src/server/index.js';
 
 const bible = { premise: 'A secret changes everything.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const request = { kind: 'bible' as const, input: { logline: 'A secret changes everything.', targetSeconds: 45 } };
+const databases: Database.Database[] = [];
+const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
 
 beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
+afterEach(async () => {
+  while (servers.length) await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
+  while (databases.length) databases.pop()!.close();
+});
 
 describe('fal llm provider', () => {
   it('submits the exact router policy and collects a schema-valid document', async () => {
@@ -22,11 +33,86 @@ describe('fal llm provider', () => {
     result.mockResolvedValue({ requestId: 'req-1', data: { output: '```json\n' + JSON.stringify(bible) + '\n```', usage: { cost: 0.0000011 } } });
     const provider = new FalLlmProvider();
     const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
-    expect(submit).toHaveBeenCalledWith('openrouter/router', { input: expect.objectContaining({ model: 'openai/gpt-oss-20b', temperature: 0.5, max_tokens: 2400, reasoning: false, enable_web_search: false, enable_safety_checker: true }) });
+    expect(submit).toHaveBeenCalledWith('openrouter/router', { input: expect.objectContaining({ model: 'openai/gpt-oss-20b', temperature: 0.5, max_tokens: 2400, reasoning: true, enable_web_search: false, enable_safety_checker: true }) });
     const collected = await provider.collect(submitted, await provider.poll(submitted));
     expect(collected.kind).toBe('bible');
     expect(collected.actualUsdMicros).toBe(2);
   });
+  it.each(['submit', 'status', 'result'] as const)('classifies a 422 from %s as a terminal no-charge validation error', async (operation) => {
+    const validationError = Object.assign(new Error('Unprocessable Entity'), {
+      name: 'ValidationError',
+      status: 422,
+      body: { detail: [{ loc: ['body'], msg: 'Reasoning is mandatory for this endpoint and cannot be disabled.', type: 'input_value_error' }] },
+    });
+    submit.mockResolvedValue({ request_id: 'req-422' });
+    status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValue({ requestId: 'req-422', data: { output: JSON.stringify(bible), usage: { cost: 0 } } });
+    if (operation === 'submit') submit.mockRejectedValue(validationError);
+    if (operation === 'status') status.mockRejectedValue(validationError);
+    if (operation === 'result') result.mockRejectedValue(validationError);
+    const provider = new FalLlmProvider();
+
+    const error = operation === 'submit'
+      ? await provider.submit(request, { reservationId: 'reservation-422' }).catch((value) => value)
+      : operation === 'status'
+        ? await provider.poll(await provider.submit(request, { reservationId: 'reservation-422' })).catch((value) => value)
+        : await provider.collect(await provider.submit(request, { reservationId: 'reservation-422' }), { state: 'completed' }).catch((value) => value);
+
+    expect(error).toMatchObject({
+      name: 'ProviderTerminalError',
+      message: 'fal rejected the request: Reasoning is mandatory for this endpoint and cannot be disabled.',
+      confirmedNoCharge: true,
+    });
+  });
+
+  it('reconciles the paid-run stuck state through the job and spend api', async () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    databases.push(db);
+    db.prepare("INSERT INTO projects (id, title, logline, provider_mode, target_seconds, created_at, updated_at) VALUES ('p1', 'Project', 'Logline', 'fal', 45, 'now', 'now')").run();
+    const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'fal', input: request, progressTotal: 1 });
+    const provider = new FalLlmProvider();
+    const registry = new JobRegistry();
+    registerGenerationHandler(registry, 'generate', provider);
+    const worker = new JobWorker(db, registry);
+    submit.mockResolvedValue({ request_id: 'req-stuck' });
+    status.mockRejectedValueOnce(new Error('temporary network failure')).mockResolvedValueOnce({ status: 'COMPLETED' });
+    result.mockRejectedValue(Object.assign(new Error('Unprocessable Entity'), {
+      name: 'ValidationError',
+      status: 422,
+      body: { detail: [{ loc: ['body'], msg: 'Reasoning is mandatory for this endpoint and cannot be disabled.', type: 'input_value_error' }] },
+    }));
+    const server = createApp({ db }).listen(0);
+    servers.push(server);
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+    await worker.runOnce();
+    const stuck = await fetch(`${url}/api/jobs/${job.id}`).then((response) => response.json());
+    expect(stuck).toMatchObject({ status: 'recovering', items: [{ state: 'submitted', providerRequestId: 'req-stuck' }], reservedUsdMicros: 10_000 });
+
+    db.prepare("UPDATE jobs SET next_attempt_at = '0000-01-01T00:00:00.000Z' WHERE id = ?").run(job.id);
+    await worker.runOnce();
+    const failed = await fetch(`${url}/api/jobs/${job.id}`).then((response) => response.json());
+    const spend = await fetch(`${url}/api/spend`).then((response) => response.json());
+    expect(failed).toMatchObject({
+      status: 'failed',
+      error: {
+        code: 'reconciled',
+        action: 'release',
+        message: 'fal rejected the request: Reasoning is mandatory for this endpoint and cannot be disabled.',
+      },
+      items: [{ state: 'failed', error: { code: 'reconciled', action: 'release' } }],
+      reservedUsdMicros: 0,
+    });
+    expect(spend).toMatchObject({
+      settledUsdMicros: 0,
+      reservedUsdMicros: 0,
+      lineItems: expect.arrayContaining([
+        expect.objectContaining({ state: 'released', reason: 'provider confirmed no charge after terminal validation error' }),
+      ]),
+    });
+  });
+
   it('repairs through a second request and rejects trailing prose and extra keys', async () => {
     submit.mockResolvedValueOnce({ request_id: 'bad' }).mockResolvedValueOnce({ request_id: 'fixed' }); status.mockResolvedValue({ status: 'COMPLETED' });
     result.mockResolvedValueOnce({ data: { output: '{"wrong":true}', usage: { cost: 0.01 } } }).mockResolvedValueOnce({ data: { output: JSON.stringify(bible), usage: { cost: 0.01 } } });

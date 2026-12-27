@@ -1,6 +1,6 @@
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
-import { GenerationOutputError } from '../types.js';
+import { GenerationOutputError, ProviderTerminalError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
 import { getFalClient } from './client.js';
 import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
@@ -67,6 +67,29 @@ function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, re
   return parsed;
 }
 
+function falErrorMessage(error: unknown): string {
+  if (error && typeof error === 'object' && 'body' in error) {
+    const detail = (error as { body?: { detail?: unknown } }).body?.detail;
+    if (Array.isArray(detail)) {
+      const messages = detail.flatMap((item) => item && typeof item === 'object' && 'msg' in item && typeof item.msg === 'string' ? [item.msg] : []);
+      if (messages.length) return messages.join('; ');
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function falCall<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: unknown }).status : undefined;
+    if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      throw new ProviderTerminalError(`fal rejected the request: ${falErrorMessage(error)}`, status === 422);
+    }
+    throw error;
+  }
+}
+
 function actualCost(data: FalResult['data']): number {
   const cost = data?.usage?.cost;
   if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) throw new FalUsageCostError();
@@ -87,14 +110,14 @@ export class FalLlmProvider implements GenerationProvider {
     if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
     const client = getFalClient();
     const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
-    const response = await client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: false, enable_web_search: false, enable_safety_checker: true } as never }) as unknown as { request_id: string };
+    const response = await falCall(() => client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never })) as unknown as { request_id: string };
     const requestId = response.request_id;
     if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
     return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
-    const response = await getFalClient().queue.status(ENDPOINT, { requestId: submitted.requestId, logs: true }) as unknown as FalStatus;
+    const response = await falCall(() => getFalClient().queue.status(ENDPOINT, { requestId: submitted.requestId, logs: true })) as unknown as FalStatus;
     if (response.status === 'COMPLETED') return { state: 'completed', progress: 1, logs: response.logs?.map((log) => log.message ?? String(log)) };
     if (response.status === 'IN_QUEUE') return { state: 'queued', logs: response.logs?.map((log) => log.message ?? String(log)) };
     if (response.status === 'IN_PROGRESS') return { state: 'running', logs: response.logs?.map((log) => log.message ?? String(log)) };
@@ -103,7 +126,7 @@ export class FalLlmProvider implements GenerationProvider {
 
   async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
     if (status.state !== 'completed') throw new Error(status.error ?? 'fal generation is not complete');
-    const result = await getFalClient().queue.result(ENDPOINT, { requestId: submitted.requestId }) as unknown as FalResult;
+    const result = await falCall(() => getFalClient().queue.result(ENDPOINT, { requestId: submitted.requestId })) as unknown as FalResult;
     const data = result.data;
     if (!data || data.partial === true) throw new FalEnvelopeError('fal returned a partial or missing result');
     if (data.error != null) throw new FalEnvelopeError(`fal returned an error: ${data.error}`);

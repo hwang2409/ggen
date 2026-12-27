@@ -324,11 +324,12 @@ export function markProviderTerminalFailure(
 ): GenerationAttempt {
   return immediate(db, () => {
     const attempt = getAttempt(db, attemptId);
-    if (confirmedNoCharge) release(db, attempt.reservationId, 'provider_confirmed_no_charge', { confirmedNoCharge: true });
-    const projectedError = confirmedNoCharge ? normalizeError(error) : needsReconcileError(attempt.itemKey);
-    const updated = transition(db, attemptId, 'submitted', 'failed', { error: projectedError });
-    finalizeJob(db, attempt.jobId);
-    return updated;
+    const reservation = activeReservationsForJob(db, attempt.jobId).find((item) => item.reservationId === attempt.reservationId);
+    if (!reservation) throw new Error(`attempt ${attempt.id} has no active reservation`);
+    transition(db, attemptId, ['submitting', 'submitted'], 'failed', { error: normalizeError(error) });
+    return reconcileAttempt(db, attemptId, confirmedNoCharge
+      ? { action: 'release', reason: 'provider confirmed no charge after terminal validation error' }
+      : { action: 'settle', actualUsdMicros: reservation.estimateUsdMicros, reason: 'provider charge unknown after terminal error; settled at reserved amount' });
   });
 }
 
@@ -467,11 +468,13 @@ export function reconcileAttempt(
     } else {
       settleManually(db, attempt.reservationId, input.actualUsdMicros, attempt.providerRequestId, reason);
     }
+    const priorError = attempt.error as { message?: unknown } | null;
     const reconciled = transition(db, attempt.id, attempt.state, 'failed', {
       error: {
         code: 'reconciled',
         action: input.action,
         reason,
+        message: typeof priorError?.message === 'string' ? priorError.message : reason,
         ...(input.action === 'settle' ? { actualUsdMicros: input.actualUsdMicros } : {}),
       },
     });
