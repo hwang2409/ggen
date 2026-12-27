@@ -46,11 +46,12 @@ export default function App() {
     reload();
   }, [reload]);
 
-  const create = async (input: NewProjectInput) => {
-    const project = await createProject(input);
+  // a new project (from the form or the concept bench): load it so the route can find it, then open its story
+  const opened = async (project: Project) => {
     setLoad({ status: 'ready', ...await fetchProjects() });
     navigate(stagePath(project.id, 'story'));
   };
+  const create = async (input: NewProjectInput) => opened(await createProject(input));
 
   const update = async (projectId: string, input: UpdateProjectRequest) => {
     const project = await updateProject(projectId, input);
@@ -60,7 +61,7 @@ export default function App() {
   if (route.screen === 'start') {
     return (
       <Shell spend={spend}>
-        <StartScreen load={load} onRetry={reload} onCreate={create} onUpdate={update} plannedCapUsdMicros={spend?.plannedCapUsdMicros ?? null} />
+        <StartScreen load={load} onRetry={reload} onCreate={create} onUpdate={update} onOpened={opened} plannedCapUsdMicros={spend?.plannedCapUsdMicros ?? null} />
       </Shell>
     );
   }

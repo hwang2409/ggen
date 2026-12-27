@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Bible, Document, NewProject, Script, ShotList, type CreateProjectRequest } from '../src/shared/schema';
+import { PromoteConceptResponse } from '../src/shared/schema/concepts';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
 const minimumCreateProjectRequest: CreateProjectRequest = { logline: 'x' };
@@ -51,5 +52,15 @@ describe('shared schemas', () => {
     const base={id:crypto.randomUUID(),projectId:crypto.randomUUID(),version:1,status:'draft',sourceDocumentId:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
     expect(() => Document.parse({...base,kind:'bible',content:{not:'a bible'}})).toThrow();
     expect(Document.parse({...base,kind:'script',content:sampleScript}).kind).toBe('script');
+  });
+
+  it('requires a promotion response to carry a whole project', () => {
+    const at = '2026-01-01T00:00:00.000Z';
+    const id = '00000000-0000-4000-8000-000000000001';
+    const concept = { id, logline: 'x', tropes: [], hookSentence: null, castCount: null, locationCount: null, targetSeconds: 45, status: 'promoted', promotedProjectId: id,
+      createdAt: at, updatedAt: at, estimatedFirstEpisodeUsdMicros: null, estimateBasis: null };
+    const project = { id, title: 'x', logline: 'x', tropes: [], providerMode: 'mock', targetSeconds: 45, status: 'active', createdAt: at, updatedAt: at };
+    expect(PromoteConceptResponse.safeParse({ concept, project }).success).toBe(true);
+    expect(PromoteConceptResponse.safeParse({ concept, project: { id } }).success, 'a partial project is refused').toBe(false);
   });
 });
