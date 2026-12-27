@@ -29,10 +29,10 @@ describe('database migrations', () => {
     expect((db.prepare('PRAGMA table_info(shots)').all() as {name:string}[]).map(({name}) => name)).toContain('created_at');
     expect((db.prepare('PRAGMA table_info(shots)').all() as {name:string}[]).map(({name}) => name)).toContain('updated_at');
     expect((db.prepare('PRAGMA table_info(spend_entries)').all() as {name:string}[]).map(({name}) => name)).toEqual([
-      'id','job_id','state','model','operation','estimated_usd_micros','actual_usd_micros','provider_request_id','created_at','updated_at',
+      'id','job_id','state','model','operation','estimated_usd_micros','actual_usd_micros','provider_request_id','created_at','updated_at','reservation_id','reason',
     ]);
     migrate(db);
-    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(1);
+    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(2);
     expect(db.pragma('journal_mode',{simple:true})).toBe('wal');
     expect(db.pragma('foreign_keys',{simple:true})).toBe(1);
     expect(db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, default_provider FROM settings WHERE id=1').get()).toEqual({planned_cap_usd_micros:22_000_000,hard_cap_usd_micros:25_000_000,default_provider:'mock'});
