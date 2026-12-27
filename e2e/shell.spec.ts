@@ -59,3 +59,15 @@ test.describe('tablet 900 px', () => {
     await expect(page).toHaveScreenshot('shell-story-900.png', { fullPage: true });
   });
 });
+
+test('story rail buttons are separate 44 px targets', async ({ page }) => {
+  await open(page, `/projects/${ninetyDaysId}/story`);
+  await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
+  const boxes = await page.locator('nav[aria-label="Story outline"] button').evaluateAll((buttons) =>
+    buttons.map((b) => b.getBoundingClientRect()).filter((r) => r.height > 0).map((r) => ({ top: r.top, bottom: r.bottom, width: r.width, height: r.height })));
+  expect(boxes.length).toBeGreaterThan(5);
+  for (const box of boxes) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  // one column: each button's box ends before the next begins, so no two hit areas share a pixel
+  const sorted = [...boxes].sort((a, b) => a.top - b.top);
+  sorted.slice(1).forEach((box, i) => expect(box.top).toBeGreaterThanOrEqual(sorted[i].bottom));
+});

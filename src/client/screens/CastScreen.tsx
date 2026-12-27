@@ -9,7 +9,8 @@ import { Frame } from '../ui/Frame';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { StatusMarker } from '../ui/StatusMarker';
 import { Chip } from '../ui/Tag';
-import { chargeNote, estimateLabel, messageOf, paidLocked, useElapsed, useWorkshopData } from './workshop/useWorkshop';
+import { useMutations } from './workshop/useMutations';
+import { chargeNote, estimateLabel, paidLocked, useElapsed, useWorkshopData } from './workshop/useWorkshop';
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
 
@@ -18,8 +19,9 @@ type Props = { project: Project; spend: SpendSummary; api: WorkshopApi };
 /** Cast & look: the look strip from the approved bible, then one contact-sheet card per character reference. */
 export function CastScreen({ project, spend, api }: Props) {
   const { load, retry, refresh } = useWorkshopData(api, project);
-  const [pending, setPending] = useState<Record<string, number>>({});
-  const [failures, setFailures] = useState<Record<string, string>>({});
+  // per character: start time while generating, -1 while approving
+  const { run, pending, refreshAlert } = useMutations<number>(refresh);
+  const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
 
   if (load.status === 'loading') {
@@ -69,29 +71,22 @@ export function CastScreen({ project, spend, api }: Props) {
   const primaryId = cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
 
-  const generate = async (character: Character) => {
-    setPending((p) => ({ ...p, [character.id]: Date.now() }));
+  const generate = async (character: Character, version: number) => {
     setFailures((f) => without(f, character.id));
-    try {
-      await api.generateReference(project, character.id);
-      setSelected((f) => without(f, character.id));
-      await refresh();
-    } catch (error) {
-      setFailures((f) => ({ ...f, [character.id]: `${messageOf(error)}. ${chargeNote(estimate)}` }));
-    } finally {
-      setPending((f) => without(f, character.id));
-    }
+    const out = await run(character.id, Date.now(), {
+      write: () => api.generateReference(project, character.id),
+      committed: () => setSelected((s) => without(s, character.id)),
+      written: () => `${character.name} reference v${version} was generated`,
+    });
+    if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `Reference v${version} was not generated.`, detail: `${out.error}. ${chargeNote(estimate)}` } }));
   };
   const approve = async (character: Character, asset: Asset) => {
-    setPending((p) => ({ ...p, [character.id]: -1 }));
-    try {
-      await api.approveReference(character.id, asset.id);
-      await refresh();
-    } catch (error) {
-      setFailures((f) => ({ ...f, [character.id]: `${messageOf(error)}. Nothing was charged.` }));
-    } finally {
-      setPending((f) => without(f, character.id));
-    }
+    setFailures((f) => without(f, character.id));
+    const out = await run(character.id, -1, {
+      write: () => api.approveReference(character.id, asset.id),
+      written: () => `${character.name} reference v${asset.version} was approved`,
+    });
+    if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
   };
 
   return (
@@ -126,13 +121,15 @@ export function CastScreen({ project, spend, api }: Props) {
           </div>
         )}
 
+        {refreshAlert()}
+
         <div className="cast-grid">
           {cards.map(({ character, info, versions, shown, awaiting }) => (
             <CastCard key={character.id} character={character} info={info} versions={versions} shown={shown} awaiting={awaiting}
               primary={primaryId === character.id} startedAt={pending[character.id]} failure={failures[character.id]}
               estimate={estimate} locked={locked} url={api.referenceUrl}
               onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
-              onGenerate={() => void generate(character)} onApprove={(asset) => void approve(character, asset)} />
+              onGenerate={() => void generate(character, versions.length + 1)} onApprove={(asset) => void approve(character, asset)} />
           ))}
         </div>
 
@@ -161,7 +158,7 @@ type CardProps = {
   primary: boolean;
   /** Set while a call runs: start time for a generation, -1 for an approval. */
   startedAt?: number;
-  failure?: string;
+  failure?: { title: string; detail: string };
   estimate: number;
   locked: boolean;
   url: (asset: Asset) => string;
@@ -223,7 +220,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
       </div>
       {failure && (
         <div className="mx-5 mb-4 flex gap-2 items-start text-12 text-red-text" role="alert">
-          <CrossIcon className="i size-3 mt-0.5" /><span><span className="font-medium">Reference v{nextVersion} was not generated.</span> {failure}</span>
+          <CrossIcon className="i size-3 mt-0.5" /><span><span className="font-medium">{failure.title}</span> {failure.detail}</span>
         </div>
       )}
       <div className="foot">

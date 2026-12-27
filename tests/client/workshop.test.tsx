@@ -176,6 +176,26 @@ describe('story workshop', () => {
     expect(await screen.findByRole('heading', { name: 'Cast references' }, slow)).toBeInTheDocument();
   });
 
+  it('asks before browser back/forward with unsaved edits, and cancel keeps the route and the edit', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    const story = `/projects/${ninetyDaysId}/story`;
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 02 action' }), { target: { value: 'She signs without reading.' } });
+    // what the back button does: the URL moves first, then popstate fires
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(confirm).toHaveBeenCalledWith('Leave without saving your edits to the episode script v2? They are not stored anywhere yet.');
+    expect(window.location.pathname).toBe(story);
+    expect(screen.getByRole('textbox', { name: 'Beat 02 action' })).toHaveValue('She signs without reading.');
+
+    confirm.mockReturnValue(true);
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(await screen.findByRole('link', { name: /Ninety Days a Wife/ }, slow)).toBeInTheDocument();
+  });
+
   it('saves with one server write; stale marking is left to the server', async () => {
     const api = await renderAt('/projects/ninety-days/story');
     await doc();

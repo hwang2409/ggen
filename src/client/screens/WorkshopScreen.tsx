@@ -10,7 +10,8 @@ import { SideSheet } from '../ui/SideSheet';
 import { StatusMarker } from '../ui/StatusMarker';
 import { Chip, initials, Tag } from '../ui/Tag';
 import { BibleDoc, fieldId, ScriptDoc, sectionId, ShotListDoc } from './workshop/editors';
-import { chargeNote, estimateLabel, messageOf, paidLocked, useElapsed, useWorkshopData } from './workshop/useWorkshop';
+import { chargeNote, estimateLabel, paidLocked, useElapsed, useWorkshopData } from './workshop/useWorkshop';
+import { useMutations, type Mutation } from './workshop/useMutations';
 import { clean, validate, type Issues } from './workshop/validate';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
@@ -47,8 +48,7 @@ export function WorkshopScreen({ project, spend, api }: Props) {
   return <Workshop project={project} spend={spend} api={api} data={load.data} refresh={refresh} />;
 }
 
-/** `failure` replaces the action's failure when this phase fails after an earlier phase already wrote something. */
-type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number; failure?: Omit<Failure, 'detail' | 'kind'> };
+type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number };
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
 function Workshop({ project, spend, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
@@ -58,11 +58,12 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
   const [drafts, setDrafts] = useState<Record<string, ContentOf<DocumentKind>>>({});
   const [touched, setTouched] = useState<Set<string>>(new Set());
   const [attempted, setAttempted] = useState(false);
-  const [busy, setBusy] = useState<Busy | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
+  const mutation = useMutations<Busy>(refresh);
+  const busy = mutation.pending.document ?? null;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
 
   useEffect(() => {
@@ -111,69 +112,63 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
     first?.focus({ preventScroll: true });
     return false;
   };
-  /** Runs one action; `phase` moves the busy state on (approve, then write the next document) so a failure names the right step. */
-  const run = async (first: Busy, work: (phase: (b: Busy) => void) => Promise<void>, fail: Omit<Failure, 'detail' | 'kind'>) => {
-    let current = first;
-    const phase = (b: Busy) => { current = b; setBusy(b); };
-    phase(first);
+  /** Every document write goes through `mutation`, one at a time; a failed write keeps the draft and says nothing changed. */
+  const write = <T,>(tag: Omit<Busy, 'startedAt'>, writing: Mutation<T>) => {
     setFailure(null);
     setConfirmRegen(false);
-    try {
-      await work(phase);
-    } catch (error) {
-      const wrote = current.action === 'generate';
-      if (current.failure) return setFailure({ ...current.failure, kind: current.kind, detail: `${messageOf(error)}.` });
-      setFailure({ ...fail, kind: current.kind, title: wrote ? `The ${names[current.kind].noun} was not written.` : fail.title,
-        detail: `${messageOf(error)}.${wrote ? ` ${chargeNote(estimate)}` : ''}`,
-        ...(wrote && current.kind !== first.kind ? { retry: () => void generate(current.kind), estimate: estimateLabel(estimate) } : {}) });
-    } finally {
-      setBusy(null);
+    return mutation.run('document', { ...tag, startedAt: Date.now() }, writing);
+  };
+
+  const generate = async (k: DocumentKind) => {
+    const current = latest(data.documents, k);
+    const out = await write({ action: 'generate', kind: k }, {
+      write: () => api.generateDocument(project, k),
+      committed: () => resetEdits(k, current?.id),
+      written: () => `${names[k].title} v${(current?.version ?? 0) + 1} was written`,
+    });
+    if (out.status === 'failed') {
+      setFailure({ kind: k, title: `The ${names[k].noun} was not written.`, detail: `${out.error}. ${chargeNote(estimate)}`,
+        retry: () => void generate(k), retryLabel: 'Try again', estimate: estimateLabel(estimate) });
     }
   };
-  const generate = (k: DocumentKind) => run({ action: 'generate', kind: k, startedAt: Date.now() }, async () => {
-    await api.generateDocument(project, k);
-    resetEdits(k, latest(data.documents, k)?.id);
-    await refresh();
-  }, { title: '', retry: () => generate(k), retryLabel: 'Try again', estimate: estimateLabel(estimate) });
 
-  const save = () => {
+  const saveAs = (k: DocumentKind, from: Document, edited: ContentOf<DocumentKind>, action: Busy['action']) => write({ action, kind: k }, {
+    write: () => api.saveDocument(project.id, { kind: k, content: clean(k, edited), sourceDocumentId: from.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]),
+    committed: () => resetEdits(k, from.id),
+    written: (saved) => `Saved as v${saved.version}`,
+  });
+
+  const save = async () => {
     if (!doc || !content || !checkValid()) return;
-    const input = { kind, content: clean(kind, content), sourceDocumentId: doc.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1];
-    void run({ action: 'save', kind, startedAt: Date.now() }, async () => {
-      await api.saveDocument(project.id, input);
-      resetEdits(kind, doc.id);
-      await refresh();
-    }, { title: `${names[kind].title} was not saved.`, retry: save, retryLabel: 'Try again' });
+    const out = await saveAs(kind, doc, content, 'save');
+    if (out.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not saved.`, detail: `${out.error}.`, retry: () => void save(), retryLabel: 'Try again' });
   };
 
-  const approve = () => {
+  const approve = async () => {
     if (!doc || !content || !checkValid()) return;
-    void run({ action: 'approve', kind, startedAt: Date.now() }, async (phase) => {
-      if (dirty) {
-        const saved = await api.saveDocument(project.id, { kind, content: clean(kind, content), sourceDocumentId: doc.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]);
-        resetEdits(kind, doc.id);
-        // the edits are stored now: a later failure must say so, and its retry only approves, never saves again
-        phase({ action: 'approve', kind, startedAt: Date.now(), failure: { title: `Saved as v${saved.version}, but not approved.`, retry: () => void approveSaved(saved), retryLabel: `Approve v${saved.version}` } });
-        await refresh();
-        await api.setDocumentStatus(saved.id, 'approved');
-      } else {
-        await api.setDocumentStatus(doc.id, 'approved');
-      }
-      const fresh = await refresh();
-      const next = downstreamOf[kind];
-      if (next && !latest(fresh.documents, next) && !locked) {
-        select(next);
-        phase({ action: 'generate', kind: next, startedAt: Date.now() });
-        await api.generateDocument(project, next);
-        await refresh();
-      }
-    }, { title: `${names[kind].title} was not approved.`, retry: approve, retryLabel: 'Try again' });
+    if (!dirty) return approveVersion(doc, false);
+    const saved = await saveAs(kind, doc, content, 'approve');
+    if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
+    // the edits are stored now: approve that version, and a later failure retries only the approval
+    if (saved.status === 'written') await approveVersion(saved.result, true);
   };
 
-  const approveSaved = (saved: Document) => run({ action: 'approve', kind: saved.kind, startedAt: Date.now() }, async () => {
-    await api.setDocumentStatus(saved.id, 'approved');
-    await refresh();
-  }, { title: `${names[saved.kind].title} v${saved.version} was not approved.`, retry: () => void approveSaved(saved), retryLabel: `Approve v${saved.version}` });
+  const approveVersion = async (target: Document, savedNow: boolean) => {
+    const k = target.kind;
+    const out = await write({ action: 'approve', kind: k }, {
+      write: () => api.setDocumentStatus(target.id, 'approved'),
+      written: () => `${names[k].title} v${target.version} was approved`,
+    });
+    if (out.status === 'failed') {
+      return setFailure({ kind: k, title: savedNow ? `Saved as v${target.version}, but not approved.` : `${names[k].title} was not approved.`,
+        detail: `${out.error}.`, retry: () => void approveVersion(target, savedNow), retryLabel: savedNow ? `Approve v${target.version}` : 'Try again' });
+    }
+    const next = downstreamOf[k];
+    if (out.status === 'written' && out.data && next && !latest(out.data.documents, next) && !locked) {
+      select(next);
+      await generate(next);
+    }
+  };
 
   const regenerate = () => {
     if (dirty && !confirmRegen) return setConfirmRegen(true);
@@ -188,14 +183,14 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
 
   const primary = () => {
     if (!doc || !latestDoc) return null;
-    if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy)} onClick={save}>Restore as v{latestDoc.version + 1}</Button>;
+    if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy)} onClick={() => void save()}>Restore as v{latestDoc.version + 1}</Button>;
     if (doc.status === 'approved' && !dirty) {
       if (next) return <Button variant="primary" onClick={() => select(next)}>Open {names[next].noun}<ArrowRightIcon /></Button>;
       return <Link href={stagePath(project.id, 'cast')} className="btn primary no-underline">Cast references<ArrowRightIcon /></Link>;
     }
     const writes = nextMissing && !locked;
     const label = doc.status === 'stale' && !dirty ? `Keep v${doc.version} and approve` : writes ? `Approve & write ${names[next!].noun}` : `Approve ${names[kind].noun}`;
-    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy)} onClick={approve} estimate={writes ? estimateLabel(estimate) : undefined}>{label}</Button>;
+    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy)} onClick={() => void approve()} estimate={writes ? estimateLabel(estimate) : undefined}>{label}</Button>;
   };
 
   const status = (d: Document | undefined) => {
@@ -256,7 +251,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
             <>
               <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || !upstreamReady || locked} estimate={estimateLabel(estimate)}
                 title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{locked && <LockIcon />}Regenerate</Button>
-              <Button onClick={save} disabled={!dirty || Boolean(busy)} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
+              <Button onClick={() => void save()} disabled={!dirty || Boolean(busy)} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
             </>
           )}
           {primary()}
@@ -280,6 +275,8 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
             <span className="text-12 text-fg-3 num ml-auto">{standInLabel} · {elapsed} elapsed · {estimateLabel(estimate)}</span>
           </div>
         )}
+
+        {mutation.refreshAlert('w-[720px] max-w-full')}
 
         {failureHere && (
           <div className="banner err w-[720px] max-w-full" role="alert">

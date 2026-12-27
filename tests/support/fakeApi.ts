@@ -6,8 +6,8 @@ import { ninetyDays } from './ninetyDays';
 
 type Store = { projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[] };
 export type FakeApi = Store & {
-  /** Fail the next request whose path matches, as an unreachable server would. */
-  failNext(path: RegExp): void;
+  /** Fail the next request whose "METHOD /path" matches, as an unreachable server would. */
+  failNext(request: RegExp): void;
   requests: string[];
 };
 
@@ -21,7 +21,7 @@ export function installFakeApi({ seed = true }: { seed?: boolean } = {}): FakeAp
     characters: seed ? sample.characters : [],
     assets: seed ? sample.references : [],
     requests: [],
-    failNext(path) { failures.push(path); },
+    failNext(request) { failures.push(request); },
   };
   const failures: RegExp[] = [];
   let ids = 1000;
@@ -92,7 +92,7 @@ export function installFakeApi({ seed = true }: { seed?: boolean } = {}): FakeAp
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     api.requests.push(`${method} ${input}`);
-    const failure = failures.findIndex((f) => f.test(input));
+    const failure = failures.findIndex((f) => f.test(`${method} ${input}`));
     if (failure >= 0) {
       failures.splice(failure, 1);
       throw new TypeError('Failed to fetch');
