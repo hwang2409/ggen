@@ -33,18 +33,22 @@ describe('database migrations', () => {
     db.close();
   });
 
-  it('creates the exact eight data tables and is idempotent', () => {
+  it('creates the exact nine data tables and is idempotent', () => {
     const {db}=setup();
-    const expected=['assets','characters','documents','jobs','projects','settings','shots','spend_entries'];
+    const expected=['assets','characters','documents','generation_attempts','jobs','projects','settings','shots','spend_entries'];
     const tables=(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations' ORDER BY name").all() as {name:string}[]).map(({name}) => name);
     expect(tables).toEqual(expected);
     expect((db.prepare('PRAGMA table_info(shots)').all() as {name:string}[]).map(({name}) => name)).toContain('created_at');
     expect((db.prepare('PRAGMA table_info(shots)').all() as {name:string}[]).map(({name}) => name)).toContain('updated_at');
     expect((db.prepare('PRAGMA table_info(spend_entries)').all() as {name:string}[]).map(({name}) => name)).toEqual([
-      'id','job_id','state','model','operation','estimated_usd_micros','actual_usd_micros','provider_request_id','created_at','updated_at',
+      'id','job_id','state','model','operation','estimated_usd_micros','actual_usd_micros','provider_request_id','created_at','updated_at','reservation_id','reason',
+    ]);
+    expect((db.prepare('PRAGMA table_info(jobs)').all() as {name:string}[]).map(({name}) => name)).toEqual(expect.arrayContaining(['cancel_requested_at', 'next_attempt_at']));
+    expect((db.prepare('PRAGMA table_info(generation_attempts)').all() as {name:string}[]).map(({name}) => name)).toEqual([
+      'id','job_id','item_key','attempt','reservation_id','state','provider','provider_request_id','result_json','error_json','created_at','updated_at',
     ]);
     migrate(db);
-    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(2);
+    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(4);
     expect(db.pragma('journal_mode',{simple:true})).toBe('wal');
     expect(db.pragma('foreign_keys',{simple:true})).toBe(1);
     expect(db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, default_provider FROM settings WHERE id=1').get()).toEqual({planned_cap_usd_micros:22_000_000,hard_cap_usd_micros:25_000_000,default_provider:'mock'});

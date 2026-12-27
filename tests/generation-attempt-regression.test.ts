@@ -1,0 +1,319 @@
+import { afterEach, expect, it } from 'vitest';
+import type Database from 'better-sqlite3';
+import type { GenerationProvider, GenerationRequest, GenerationResult, SubmittedGeneration } from '../src/server/providers/types';
+import { openDatabase, migrate } from '../src/server/db';
+import { createJob, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs/store';
+import { runGeneration } from '../src/server/jobs/generation';
+import { getSpendSummary } from '../src/server/spend';
+import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker';
+import { jobAttempts } from '../src/server/jobs/attempts';
+
+let db: Database.Database | undefined;
+afterEach(() => db?.close());
+
+it('restarts a submitted request without submitting it twice', async () => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
+  const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 1 });
+  const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
+  let submitCount = 0;
+  let pollCount = 0;
+  const provider: GenerationProvider = {
+    name: 'mock',
+    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+    submit: async (_request, options) => {
+      submitCount += 1;
+      return { provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId };
+    },
+    poll: async () => {
+      pollCount += 1;
+      if (pollCount === 1) throw new Error('simulated process stop after submit');
+      return { state: 'completed' };
+    },
+    collect: async (submitted: SubmittedGeneration) => ({
+      kind: 'bible', content: {}, actualUsdMicros: 8, model: 'fake', providerRequestId: submitted.requestId,
+    } as GenerationResult),
+  };
+
+  await expect(runGeneration(db, job.id, provider, request, { timeoutMs: 50 })).rejects.toThrow('simulated process stop after submit');
+  await expect(runGeneration(db, job.id, provider, request, { timeoutMs: 50 })).resolves.toMatchObject({ providerRequestId: 'request-1' });
+  expect(submitCount, 'restart must poll the saved request instead of creating another paid call').toBe(1);
+});
+
+it('keeps cancellation durable while submitted batch work recovers', async () => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
+  const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 2 });
+  const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
+  let submitCount = 0;
+  let pollCount = 0;
+  const provider: GenerationProvider = {
+    name: 'mock',
+    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+    submit: async (submittedRequest, options) => {
+      submitCount += 1;
+      return { provider: 'mock', requestId: `request-${submitCount}`, kind: submittedRequest.kind, reservationId: options.reservationId };
+    },
+    poll: async () => {
+      pollCount += 1;
+      if (pollCount === 1) {
+        requestCancellation(db!, job.id);
+        throw new Error('simulated restart after cancellation');
+      }
+      return { state: 'completed' };
+    },
+    collect: async (submitted: SubmittedGeneration) => ({
+      kind: 'bible', content: {}, actualUsdMicros: 8, model: 'fake', providerRequestId: submitted.requestId,
+    } as GenerationResult),
+  };
+  const items = [{ itemKey: 'submitted', request }, { itemKey: 'untouched', request }];
+
+  await expect(runGeneration(db, job.id, provider, items, { timeoutMs: 50 })).rejects.toThrow('simulated restart after cancellation');
+  expect(recoverStaleJobs(db, new Date(Date.now() + 1_000))).toMatchObject({ polling: 1 });
+  await expect(runGeneration(db, job.id, provider, items, { timeoutMs: 50 })).resolves.toHaveProperty('submitted');
+
+  expect(submitCount, 'restart must not submit an item released by cancellation').toBe(1);
+  expect(db.prepare("SELECT item_key, count(*) AS count, max(state) AS state FROM generation_attempts GROUP BY item_key ORDER BY item_key").all()).toEqual([
+    { item_key: 'submitted', count: 1, state: 'settled' },
+    { item_key: 'untouched', count: 1, state: 'released' },
+  ]);
+  expect(db.prepare("SELECT reserved_usd_micros FROM jobs WHERE id = ?").get(job.id)).toEqual({ reserved_usd_micros: 0 });
+  expect(getSpendSummary(db).reservedUsdMicros).toBe(0);
+});
+
+it('releases untouched batch reservations when a sibling fails terminally', async () => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
+  const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
+  const items = [{ itemKey: 'failed', request }, { itemKey: 'untouched', request }];
+  const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: items.length });
+  let submitCount = 0;
+  const provider: GenerationProvider = {
+    name: 'mock',
+    estimate: () => ({ usdMicros: 11_000_000, model: 'fake', operation: 'bible' }),
+    submit: async (submittedRequest, options) => {
+      submitCount += 1;
+      return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId };
+    },
+    poll: async () => ({ state: 'failed', error: 'provider reported failure' }),
+    collect: async () => { throw new Error('collect must not run'); },
+  };
+  const registry = new JobRegistry();
+  registerGenerationHandler(registry, 'generation', provider);
+
+  expect(await new JobWorker(db, registry).runOnce()).toBe(true);
+
+  expect(getJob(db, job.id)).toMatchObject({
+    status: 'failed',
+    reservedUsdMicros: 11_000_000,
+    items: [
+      { itemKey: 'failed', state: 'failed', providerRequestId: 'request-1' },
+      { itemKey: 'untouched', state: 'released', providerRequestId: null },
+    ],
+  });
+  expect(getSpendSummary(db).reservedUsdMicros, 'only the attempt that may have been charged may retain its reservation').toBe(11_000_000);
+  expect(db.prepare("SELECT reason FROM spend_entries WHERE state = 'released'").get()).toEqual({ reason: 'job_terminal' });
+  expect(requestCancellation(db, job.id)).toMatchObject({ status: 'failed', reservedUsdMicros: 11_000_000 });
+  expect(db.prepare("SELECT count(*) AS count FROM spend_entries WHERE state = 'released'").get()).toEqual({ count: 1 });
+  expect(submitCount).toBe(1);
+});
+
+function seededRandom(seed: number): () => number {
+  let state = seed || 1;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 0x1_0000_0000;
+  };
+}
+
+function assertGenerationInvariants(
+  database: Database.Database,
+  jobId: string,
+  submitsByReservation: Map<string, number>,
+  seed: number,
+): void {
+  const label = `seed ${seed}`;
+  for (const [reservationId, count] of submitsByReservation) {
+    expect(count, `${label}: reservation ${reservationId} was submitted more than once`).toBe(1);
+  }
+  const submittedByItem = new Map<string, ReturnType<typeof jobAttempts>>();
+  for (const attempt of jobAttempts(database, jobId)) {
+    if (!submitsByReservation.has(attempt.reservationId)) continue;
+    const attempts = submittedByItem.get(attempt.itemKey) ?? [];
+    attempts.push(attempt);
+    submittedByItem.set(attempt.itemKey, attempts);
+  }
+  for (const attempts of submittedByItem.values()) {
+    attempts.sort((left, right) => left.attempt - right.attempt);
+    for (const previous of attempts.slice(0, -1)) {
+      expect(previous.state, `${label}: item ${previous.itemKey} was resubmitted before its earlier attempt was released`).toBe('released');
+    }
+  }
+
+  const expected = database.prepare(`
+    SELECT COALESCE(SUM(spend.estimated_usd_micros), 0) AS value
+    FROM generation_attempts attempt
+    JOIN spend_entries spend ON spend.id = attempt.reservation_id
+    WHERE attempt.job_id = ?
+      AND attempt.state IN ('reserved', 'submitting', 'submitted', 'collected', 'ambiguous', 'failed')
+      AND NOT EXISTS (
+        SELECT 1 FROM spend_entries terminal
+        WHERE terminal.reservation_id = spend.id AND terminal.state IN ('released', 'settled')
+      )
+  `).get(jobId) as { value: number };
+  const summary = getSpendSummary(database);
+  expect(summary.reservedUsdMicros, `${label}: ledger reservations must match active attempts`).toBe(expected.value);
+  expect(summary.settledUsdMicros + summary.reservedUsdMicros, `${label}: spend exceeded the planned cap`).toBeLessThanOrEqual(22_000_000);
+
+  const current = getJob(database, jobId)!;
+  if (['complete', 'failed', 'cancelled'].includes(current.status)) {
+    expect(jobAttempts(database, jobId).filter((attempt) => attempt.state === 'reserved'), `${label}: terminal job retained an untouched reservation`).toEqual([]);
+    const live = jobAttempts(database, jobId).filter((attempt) => ['submitting', 'submitted', 'collected'].includes(attempt.state));
+    if (live.length) {
+      expect(current.error, `${label}: terminal job retained live work without reconciliation`).toMatchObject({ code: 'needs_reconcile' });
+      expect(live.every((attempt) => attempt.providerRequestId !== null), `${label}: reconcile work must expose its request id`).toBe(true);
+    }
+  }
+
+  const duplicateSettlement = database.prepare(`
+    SELECT reservation_id FROM spend_entries
+    WHERE state = 'settled'
+    GROUP BY reservation_id HAVING COUNT(*) > 1
+  `).get();
+  expect(duplicateSettlement, `${label}: a reservation settled more than once`).toBeUndefined();
+}
+
+it('preserves job and ledger invariants across 300 seeded failure sequences', async () => {
+  for (let seed = 1; seed <= 300; seed += 1) {
+    const random = seededRandom(seed);
+    const database = openDatabase(':memory:');
+    try {
+      migrate(database);
+      database.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
+      const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
+      const itemCount = 1 + Math.floor(random() * 4);
+      const items = Array.from({ length: itemCount }, (_, index) => ({ itemKey: `item-${index}`, request }));
+      const job = createJob(database, { projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: itemCount });
+      const submitsByReservation = new Map<string, number>();
+      const pollCalls = new Map<string, number>();
+      const collectCalls = new Map<string, number>();
+      const firstPollOutcome = new Map<string, number>();
+      const firstCollectFails = new Map<string, boolean>();
+      let requestNumber = 0;
+      const provider: GenerationProvider = {
+        name: 'mock',
+        estimate: () => ({ usdMicros: 5_000_000, model: 'fake', operation: 'bible' }),
+        submit: async (submittedRequest, options) => {
+          submitsByReservation.set(options.reservationId, (submitsByReservation.get(options.reservationId) ?? 0) + 1);
+          requestNumber += 1;
+          if (random() < 0.08) throw new Error('submit outcome unknown');
+          const requestId = `request-${requestNumber}`;
+          firstPollOutcome.set(requestId, Math.floor(random() * 5));
+          firstCollectFails.set(requestId, random() < 0.2);
+          return { provider: 'mock', requestId, kind: submittedRequest.kind, reservationId: options.reservationId };
+        },
+        poll: async (submitted) => {
+          const calls = (pollCalls.get(submitted.requestId) ?? 0) + 1;
+          pollCalls.set(submitted.requestId, calls);
+          if (calls > 1) return { state: 'completed' };
+          const outcome = firstPollOutcome.get(submitted.requestId) ?? 4;
+          if (outcome === 0) throw new Error('transient poll failure');
+          if (outcome === 1) return new Promise(() => undefined);
+          if (outcome === 2) return { state: 'failed', error: 'provider terminal failure' };
+          return { state: 'completed' };
+        },
+        collect: async (submitted) => {
+          const calls = (collectCalls.get(submitted.requestId) ?? 0) + 1;
+          collectCalls.set(submitted.requestId, calls);
+          if (calls === 1 && firstCollectFails.get(submitted.requestId)) throw new Error('transient collect failure');
+          return {
+            kind: 'bible', content: {}, actualUsdMicros: 4_000_000, model: 'fake', providerRequestId: submitted.requestId,
+          } as GenerationResult;
+        },
+      };
+      const registry = new JobRegistry();
+      registry.register('generation', async () => runGeneration(database, job.id, provider, items, { timeoutMs: 2 }));
+
+      if (random() < 0.12) requestCancellation(database, job.id);
+      assertGenerationInvariants(database, job.id, submitsByReservation, seed);
+      for (let step = 0; step < 10; step += 1) {
+        if (random() < 0.18) requestCancellation(database, job.id);
+        if (random() < 0.25) recoverStaleJobs(database, new Date(Date.now() + 1_000));
+        database.prepare("UPDATE jobs SET next_attempt_at = '1970-01-01T00:00:00.000Z' WHERE id = ? AND status IN ('recovering', 'cancel_requested')").run(job.id);
+        await new JobWorker(database, registry).runOnce();
+        assertGenerationInvariants(database, job.id, submitsByReservation, seed);
+        if (['complete', 'failed', 'cancelled'].includes(getJob(database, job.id)!.status)) break;
+      }
+      assertGenerationInvariants(database, job.id, submitsByReservation, seed);
+      expect(['complete', 'failed', 'cancelled'], `seed ${seed}: sequence did not reach a terminal outcome`).toContain(getJob(database, job.id)!.status);
+    } catch (error) {
+      throw new Error(`generation invariant failure at seed ${seed}`, { cause: error });
+    } finally {
+      database.close();
+    }
+  }
+});
+
+it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
+  'derives a safe job outcome after %s failure and a worker restart',
+  async (failurePoint) => {
+    db = openDatabase(':memory:');
+    migrate(db);
+    db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
+    const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
+    const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: request, progressTotal: 1 });
+    let submitCount = 0;
+    let pollCount = 0;
+    let collectCount = 0;
+    const provider: GenerationProvider = {
+      name: 'mock',
+      estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+      submit: async (submittedRequest, options) => {
+        submitCount += 1;
+        return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId };
+      },
+      poll: async () => {
+        pollCount += 1;
+        if (pollCount === 1 && failurePoint === 'poll') throw new Error('temporary poll failure');
+        if (pollCount === 1 && failurePoint === 'timeout') return new Promise(() => undefined);
+        if (failurePoint === 'provider-terminal') return { state: 'failed', error: 'provider reported failure' };
+        return { state: 'completed' };
+      },
+      collect: async (submitted: SubmittedGeneration) => {
+        collectCount += 1;
+        if (collectCount === 1 && failurePoint === 'collect') throw new Error('temporary collect failure');
+        return { kind: 'bible', content: {}, actualUsdMicros: 8, model: 'fake', providerRequestId: submitted.requestId } as GenerationResult;
+      },
+    };
+    const registry = new JobRegistry();
+    registerGenerationHandler(registry, 'generation', provider, { timeoutMs: 10 });
+
+    expect(await new JobWorker(db, registry).runOnce()).toBe(true);
+    const afterFailure = getJob(db, job.id)!;
+    expect(afterFailure.status, 'submitted work must remain claimable after a transient provider error').toBe(
+      failurePoint === 'provider-terminal' ? 'failed' : 'recovering',
+    );
+    expect(afterFailure.items).toEqual([
+      expect.objectContaining({ itemKey: 'default', providerRequestId: 'request-1' }),
+    ]);
+    expect(afterFailure.error).toMatchObject(failurePoint === 'provider-terminal'
+      ? { code: 'needs_reconcile' }
+      : { message: expect.stringContaining(failurePoint === 'timeout' ? 'timeout' : 'temporary') });
+
+    db.prepare("UPDATE jobs SET next_attempt_at = '1970-01-01T00:00:00.000Z' WHERE id = ?").run(job.id);
+    expect(await new JobWorker(db, registry).runOnce()).toBe(failurePoint !== 'provider-terminal');
+
+    const final = getJob(db, job.id)!;
+    expect(final.status).toBe(failurePoint === 'provider-terminal' ? 'failed' : 'complete');
+    expect(submitCount, 'a restart must poll the saved provider request instead of submitting again').toBe(1);
+    expect(getSpendSummary(db)).toMatchObject(failurePoint === 'provider-terminal'
+      ? { settledUsdMicros: 0, reservedUsdMicros: 10 }
+      : { settledUsdMicros: 8, reservedUsdMicros: 0 });
+    expect(db.prepare("SELECT count(*) AS count FROM spend_entries WHERE state = 'released'").get()).toEqual({ count: 0 });
+  },
+);
