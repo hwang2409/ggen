@@ -107,11 +107,14 @@ describe('fal image provider', () => {
     const { db, project, storage } = setup();
     const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
     const provider = new FalImageProvider(storage);
-    await provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: [{ assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }], visualRules } }, { reservationId: 'reservation-1' });
+    const request = { kind: 'keyframe' as const, input: { shot, referenceAssets: [{ assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }], visualRules } };
+    const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
+    expect(submitted.request).toEqual(request);
     expect(fal.storage.upload).toHaveBeenCalledTimes(1);
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(pngBytes), { status: 200, headers: { 'content-type': 'image/png' } })));
-    const status = await provider.poll({ provider: 'fal', requestId: 'req_image_01', kind: 'keyframe', reservationId: 'reservation-1' });
-    const result = await provider.collect({ provider: 'fal', requestId: 'req_image_01', kind: 'keyframe', reservationId: 'reservation-1' }, status);
+    const persisted = JSON.parse(JSON.stringify(submitted));
+    const status = await provider.poll(persisted);
+    const result = await provider.collect(persisted, status);
     expect(result.kind).toBe('keyframe');
     if (result.kind === 'keyframe') {
       expect(result.file).toMatchObject({ mime: 'image/png', width: 720, height: 1280 });
@@ -168,7 +171,7 @@ describe('fal image provider', () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     const provider = new FalImageProvider(storage);
-    const submitted = { provider: 'fal' as const, requestId: 'req_image_01', kind: 'characterReference' as const, reservationId: 'reservation-1' };
+    const submitted = { provider: 'fal' as const, requestId: 'req_image_01', kind: 'characterReference' as const, reservationId: 'reservation-1', request: { kind: 'characterReference' as const, input: { character, visualRules } } };
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toThrow('unsafe');
     expect(globalThis.fetch).not.toHaveBeenCalled();
     db.close();
@@ -222,7 +225,7 @@ describe('fal image provider', () => {
     const { db, storage } = setup();
     fal.queue.result.mockResolvedValueOnce({ data: { images: [] } } as never);
     const provider = new FalImageProvider(storage);
-    const submitted = { provider: 'fal' as const, requestId: 'req_image_01', kind: 'characterReference' as const, reservationId: 'reservation-1' };
+    const submitted = { provider: 'fal' as const, requestId: 'req_image_01', kind: 'characterReference' as const, reservationId: 'reservation-1', request: { kind: 'characterReference' as const, input: { character, visualRules } } };
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toThrow('no image');
     fal.queue.status.mockResolvedValueOnce({ status: 'FAILED', error: 'bad input' } as never);
     const failed = await provider.poll(submitted);

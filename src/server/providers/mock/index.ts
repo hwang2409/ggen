@@ -97,13 +97,13 @@ export class MockProvider implements GenerationProvider {
   private readonly pending = new Map<string, Pending>();
   private readonly rootPromise = mkdtemp(path.join(os.tmpdir(), 'microdrama-mock-'));
 
-  estimate(request: GenerationRequest) { return { usdMicros: 0, model: MODEL, operation: request.kind }; }
+  estimate(request: GenerationRequest) { return { usdMicros: 0, model: MODEL, operation: request.kind, repair: 'repair' in request.input && Boolean(request.input.repair) }; }
 
   async submit(request: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId) throw new Error('mock generation requires an active reservation');
     const requestId = randomUUID();
     this.pending.set(requestId, { request });
-    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId };
+    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
