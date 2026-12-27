@@ -347,17 +347,55 @@ describe('one shot from the board', () => {
     expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
   });
 
-  it('opens the normal workshop for a stale shot that the latest shot list no longer has', async () => {
-    // the shot row stays, marked stale, after a new shot list drops its ordinal
+  type Api = ReturnType<typeof installFakeApi>;
+  const latestList = (api: Api) => api.documents.filter((d) => d.kind === 'shot_list').sort((a, b) => b.version - a.version)[0] as Extract<Api['documents'][number], { kind: 'shot_list' }>;
+  // the focus follows the URL and the latest shot list on every render: on load, and after a write refreshes the data
+  it.each<{ name: string; id: string; seed?: (api: Api) => void; act?: () => Promise<void>; focused: boolean }>([
+    { name: 'a shot the latest list has, on load', id: shotId(8), focused: true },
+    { name: 'an unknown shot id, on load', id: 'no-such-shot', focused: false },
+    {
+      // the shot row stays, marked stale, after a new shot list drops its ordinal
+      name: 'a stale shot row the latest list dropped, on load', id: shotId(8), focused: false,
+      seed: (api) => { const list = latestList(api); list.content = { ...list.content, shots: list.content.shots.filter((s) => s.ordinal !== 8) }; },
+    },
+    {
+      // an approved 24 s script makes the mock writer return six shots, so the regenerated v2 has no shot 08
+      name: 'a regeneration that drops the shot, while open', id: shotId(8), focused: false,
+      seed: (api) => {
+        const script = api.documents.filter((d) => d.kind === 'script').sort((a, b) => b.version - a.version)[0] as Extract<Api['documents'][number], { kind: 'script' }>;
+        Object.assign(script, { status: 'approved', content: { ...script.content, targetSeconds: 24 } });
+      },
+      act: async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Regenerate/ }));
+        expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+      },
+    },
+    {
+      name: 'a saved new version that keeps the shot, while open', id: shotId(8), focused: true,
+      act: async () => {
+        fireEvent.change(screen.getByRole('textbox', { name: 'Shot 08 action' }), { target: { value: 'The ledger, open at her name.' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+        expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+      },
+    },
+  ])('$name', async ({ id, seed, act, focused }) => {
     const api = installFakeApi({ production: 'board' });
-    const list = api.documents.filter((d) => d.kind === 'shot_list').sort((a, b) => b.version - a.version)[0] as Extract<(typeof api.documents)[number], { kind: 'shot_list' }>;
-    list.content = { ...list.content, shots: list.content.shots.filter((s) => s.ordinal !== 8) };
-    await renderAt(story, api);
+    seed?.(api);
+    await renderAt(`/projects/${ninetyDaysId}/story?shot=${id}`, api);
     await doc();
-    expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
-    expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toBeInTheDocument();
+    await act?.();
+    if (focused) {
+      expect(screen.getByRole('link', { name: 'Back to shot 08' })).toBeInTheDocument();
+      expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
+      expect(window.location.search).toBe(`?shot=${id}`);
+    } else {
+      // the normal workshop: no way back to a shot, every shot open, and a reload opens the same
+      expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+      expect(window.location.search).toBe('');
+      fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+      expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toBeInTheDocument();
+    }
   });
 
   it('saves as before, and a failed save opens the collapsed shot with the issue', async () => {

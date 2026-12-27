@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Project } from '../../../shared';
-import type { EstimateResponse } from '../../../shared';
-import type { WorkshopApi, WorkshopData } from '../../data/workshop';
+import type { Document, EstimateResponse, Project, Shot } from '../../../shared';
+import { latest, type WorkshopApi, type WorkshopData } from '../../data/workshop';
+import { replaceUrl, useSearchParam } from '../../route';
 import { usd } from '../../ui/SpendMeter';
 
 export type WorkshopLoad = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: WorkshopData };
@@ -55,3 +55,25 @@ export const blockedBy = (estimate: EstimateResponse) =>
 /** What a failed call cost, in words: a $0 call (mock, or a job that was never queued) never charges; a paid call may have been charged until the ledger settles it. */
 export const chargeNote = (micros: number) =>
   micros === 0 ? 'Nothing was charged.' : `It may have been charged up to ${usd(micros)}; the ledger settles it.`;
+
+/** The shot `id` focuses: its board row, only while the latest shot list still has its ordinal. */
+export const focusedShot = (id: string | null, data: WorkshopData): Shot | null => {
+  const shot = data.shots.find((s) => s.id === id);
+  const list = latest(data.documents, 'shot_list') as Extract<Document, { kind: 'shot_list' }> | undefined;
+  return shot && list?.content.shots.some((s) => s.ordinal === shot.ordinal) ? shot : null;
+};
+
+/**
+ * `?shot=<id>` (the inspector's "Edit in shot list") focuses that one shot, derived on every render from the URL and
+ * the current data, so a load, refresh, save, or regeneration that drops the shot also drops the focus. A shot id
+ * with nothing to focus leaves the URL, so a reload opens the normal workshop too.
+ */
+export function useFocusedShot(data: WorkshopData): Shot | null {
+  const id = useSearchParam('shot');
+  const shot = focusedShot(id, data);
+  const stale = id !== null && !shot;
+  useEffect(() => {
+    if (stale) replaceUrl(window.location.pathname);
+  }, [stale]);
+  return shot;
+}

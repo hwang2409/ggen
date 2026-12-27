@@ -75,6 +75,12 @@ export function navigate(path: string): void {
 export function replaceUrl(url: string): void {
   window.history.replaceState(null, '', url);
   shownUrl = here();
+  notify();
+}
+
+/** One query parameter of the URL the screens show (`?shot=`), kept current through navigate, replaceUrl, and back/forward. */
+export function useSearchParam(name: string): string | null {
+  return new URLSearchParams(useSyncExternalStore(subscribe, () => shownUrl).split('?')[1] ?? '').get(name);
 }
 
 export function useRoute(): Route {
