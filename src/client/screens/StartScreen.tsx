@@ -1,28 +1,38 @@
-import { useRef, useState, type FormEvent } from 'react';
-import type { Project, ProviderMode } from '../../shared';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { Project, ProjectSummary, ProviderMode, UpdateProjectRequest } from '../../shared';
 import { exampleLogline, falFirstPassUsdMicros, tropeOptions, type NewProjectInput } from '../data/fixtures';
-import { Link, stagePath } from '../route';
+import { Link, stagePath, stages } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Field } from '../ui/Field';
 import { Frame } from '../ui/Frame';
 import { CheckIcon, CrossIcon } from '../ui/icons';
 import { ModeBadge } from '../ui/ModeBadge';
+import { StatusMarker } from '../ui/StatusMarker';
 import { usd } from '../ui/SpendMeter';
 
-export type ProjectsLoad = { status: 'loading' } | { status: 'ready'; projects: Project[] } | { status: 'error'; message: string };
+/** `summaries` is null when the progress read failed: rows then list without progress. */
+export type ProjectsLoad = { status: 'loading' } | { status: 'ready'; projects: Project[]; summaries: ProjectSummary[] | null } | { status: 'error'; message: string };
 
 type Props = {
   load: ProjectsLoad;
   onRetry: () => void;
   onCreate: (input: NewProjectInput) => Promise<void>;
-  /** Shown under the list: the planned and hard stops from the spend ledger. */
+  /** Rename (`title`) or archive and restore (`status`); rejects with a readable message. */
+  onUpdate: (projectId: string, input: UpdateProjectRequest) => Promise<void>;
   /** Null until the ledger answers. */
-  spendLine: { spentUsdMicros: number; plannedCapUsdMicros: number; hardCapUsdMicros: number } | null;
+  plannedCapUsdMicros: number | null;
 };
 
-export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
+type Filter = 'active' | 'archived';
+const isArchived = (project: Project) => project.status === 'archived';
+
+export function StartScreen({ load, onRetry, onCreate, onUpdate, plannedCapUsdMicros }: Props) {
   const [logline, setLogline] = useState('');
+  const [filter, setFilter] = useState<Filter>('active');
+  const projects = load.status === 'ready' ? load.projects : [];
+  const archivedCount = projects.filter(isArchived).length;
+  const counts = { active: projects.length - archivedCount, archived: archivedCount };
   return (
     <main className="flex-1 px-16 pt-14 pb-16 max-[1180px]:px-8 max-[1180px]:pt-12">
       <div className="mx-auto max-w-[1312px] grid grid-cols-[minmax(0,528px)_minmax(0,640px)] justify-between gap-x-16 gap-y-14 max-[1180px]:grid-cols-1 max-[1180px]:max-w-[640px]">
@@ -31,29 +41,37 @@ export function StartScreen({ load, onRetry, onCreate, spendLine }: Props) {
             <h1 className="serif text-44 font-normal tracking-[-0.02em]">Logline in.<br />Episode out.</h1>
             <p className="text-fg-2 text-16 max-w-[440px]">Write the hook, approve each frame, and watch a 9:16 episode — one shot at a time, with every cent on the meter.</p>
           </div>
-          <NewProjectForm logline={logline} setLogline={setLogline} onCreate={onCreate} plannedCapUsdMicros={spendLine?.plannedCapUsdMicros ?? null}
+          <NewProjectForm logline={logline} setLogline={setLogline} onCreate={onCreate} plannedCapUsdMicros={plannedCapUsdMicros}
             offerExample={!(load.status === 'ready' && load.projects.length === 0)} />
         </div>
         <section aria-labelledby="projects-h" className="flex flex-col gap-2">
-          <div className="flex justify-between items-baseline pb-3 mb-2 border-b border-line">
-            <h2 id="projects-h" className="text-13 font-medium text-fg-2">
-              Projects {load.status === 'ready' && load.projects.length > 0 && <span className="num text-fg-3">{load.projects.length}</span>}
-            </h2>
-            {load.status === 'ready' && load.projects.length > 0 && <span className="text-12 text-fg-3">newest first</span>}
+          <div className="flex justify-between items-center gap-4 min-h-11 pb-3 mb-2 border-b border-line">
+            <h2 id="projects-h" className="text-13 font-medium text-fg-2">Projects</h2>
+            {projects.length > 0 && (
+              <div role="group" aria-label="Show projects" className="flex gap-2">
+                {(['active', 'archived'] as const).map((value) => (
+                  <button key={value} type="button" className="toggle" aria-pressed={filter === value} onClick={() => setFilter(value)}>
+                    {value === 'active' ? 'Active' : 'Archived'} <span className="num text-fg-3">{counts[value]}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-          <ProjectList load={load} onRetry={onRetry} onUseExample={() => setLogline(exampleLogline)} />
-          {spendLine && load.status === 'ready' && load.projects.length > 0 && (
-            <p className="mt-2 px-4 py-4 border-t border-line text-12 text-fg-3 num">
-              Spend tonight <span className="text-fg-2">{usd(spendLine.spentUsdMicros)}</span> of {usd(spendLine.plannedCapUsdMicros, { whole: true })} planned · hard stop {usd(spendLine.hardCapUsdMicros, { whole: true })}
-            </p>
-          )}
+          <ProjectList load={load} filter={filter} setFilter={setFilter} onRetry={onRetry} onUpdate={onUpdate} onUseExample={() => setLogline(exampleLogline)} />
         </section>
       </div>
     </main>
   );
 }
 
-function ProjectList({ load, onRetry, onUseExample }: { load: ProjectsLoad; onRetry: () => void; onUseExample: () => void }) {
+type ListProps = { load: ProjectsLoad; filter: Filter; setFilter: (filter: Filter) => void; onRetry: () => void; onUpdate: Props['onUpdate']; onUseExample: () => void };
+
+function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample }: ListProps) {
+  // the last archive, so it can be undone from the list after its row leaves
+  const [archived, setArchived] = useState<Project>();
+  const [undoError, setUndoError] = useState<string>();
+  const undoRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (archived) undoRef.current?.focus(); }, [archived]);
   if (load.status === 'loading') return <p className="px-4 py-6 text-fg-3 inline-flex items-center gap-2" role="status"><span className="spin" aria-hidden="true" />Loading projects…</p>;
   if (load.status === 'error') {
     return (
@@ -79,30 +97,147 @@ function ProjectList({ load, onRetry, onUseExample }: { load: ProjectsLoad; onRe
       </EmptyState>
     );
   }
+  const shown = load.projects.filter((project) => isArchived(project) === (filter === 'archived'));
+  const undo = archived && filter === 'active' && (
+    <div role="status" className="flex items-center gap-3 px-4 min-h-11 text-13 text-fg-2 border border-line rounded-sm">
+      <span className={undoError ? 'flex-1 min-w-0 text-red-text' : 'flex-1 min-w-0 ellip'}>
+        {undoError ? `${undoError}. It is still archived.` : `Archived “${archived.title}”. Nothing was deleted.`}
+      </span>
+      <Button ref={undoRef} variant="text" size="sm" onClick={() => onUpdate(archived.id, { status: 'active' }).then(
+        () => { setArchived(undefined); setUndoError(undefined); },
+        (cause: unknown) => setUndoError(cause instanceof Error ? cause.message : String(cause)))}>Undo</Button>
+    </div>
+  );
+  if (shown.length === 0) {
+    return (
+      <>
+        {undo}
+        {filter === 'active' ? (
+          <EmptyState title="No active projects">
+            <p className="text-fg-3 max-w-[420px] -mt-4">Every project is archived. Start a new one from a logline, or restore an archived one.</p>
+            <Button size="sm" onClick={() => setFilter('archived')}>Show archived</Button>
+          </EmptyState>
+        ) : (
+          <EmptyState title="No archived projects">
+            <p className="text-fg-3 max-w-[420px] -mt-4">Archive a concept you are not pursuing to take it off the active list. Nothing is deleted, and you can restore it here.</p>
+            <Button size="sm" onClick={() => setFilter('active')}>Show active</Button>
+          </EmptyState>
+        )}
+      </>
+    );
+  }
+  const summaryOf = (id: string) => load.summaries?.find((s) => s.projectId === id);
   return (
-    <ul className="m-0 p-0 list-none flex flex-col gap-2">
-      {load.projects.map((project) => <li key={project.id}><ProjectLink project={project} /></li>)}
-    </ul>
+    <>
+      {undo}
+      <ul className="m-0 p-0 list-none flex flex-col gap-2">
+        {shown.map((project) => (
+          <li key={project.id}>
+            <ProjectRow project={project} summary={summaryOf(project.id)} onUpdate={onUpdate}
+              onArchived={() => { setArchived(project); setUndoError(undefined); }} />
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 
-function ProjectLink({ project }: { project: Project }) {
+type RowProps = { project: Project; summary: ProjectSummary | undefined; onUpdate: Props['onUpdate']; onArchived: () => void };
+
+/** One project: a link into its furthest stage, plus rename and archive (or restore) beside it. */
+function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
+  const [mode, setMode] = useState<'view' | 'rename' | 'archive'>('view');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const renameRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (mode === 'archive') confirmRef.current?.focus(); }, [mode]);
+  const archived = isArchived(project);
+
+  const run = async (input: UpdateProjectRequest, after: () => void) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await onUpdate(project.id, input);
+      after();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const back = () => { setMode('view'); setError(undefined); requestAnimationFrame(() => renameRef.current?.focus()); };
+
+  if (mode === 'rename') return <RenameForm project={project} busy={busy} error={error} onCancel={back} onSave={(title) => run({ title }, back)} />;
+
+  const stageIndex = summary ? stages.findIndex((s) => s.key === summary.stage) : -1;
   return (
-    <Link href={stagePath(project.id, 'story')} className="flex gap-4 p-4 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
-      <Frame width={45} />
-      <div className="flex flex-col gap-1 flex-1 min-w-0">
-        <div className="flex justify-between gap-3 items-baseline">
-          <span className="serif text-20 ellip">{project.title}</span>
-          <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
-        </div>
-        <span className="ellip text-13 text-fg-3">{project.logline}</span>
-        <div className="flex items-center gap-3 mt-1.5">
-          <span className="text-12 text-fg-3 num">{project.targetSeconds} s target</span>
-          <span className="flex-1" />
-          <ModeBadge mode={project.providerMode} />
+    <div>
+      <div className="flex gap-2">
+        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="flex gap-4 p-4 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
+          <Frame width={45} />
+          <div className="flex flex-col gap-1 flex-1 min-w-0">
+            <div className="flex justify-between gap-3 items-baseline">
+              <span className="serif text-20 ellip">{project.title}</span>
+              <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
+            </div>
+            <span className="ellip text-13 text-fg-3">{project.logline}</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
+              {summary && (
+                <span className="text-12 text-fg-2 num">
+                  <span className="text-fg-3">{stageIndex + 1}</span> {stages[stageIndex].label}<span className="text-fg-3"> · {summary.stageLabel}</span>
+                </span>
+              )}
+              {summary && summary.needsReview > 0 && <StatusMarker tone="draft">{`${summary.needsReview} to review`}</StatusMarker>}
+              {summary && summary.stale > 0 && <StatusMarker tone="stale">{`${summary.stale} stale`}</StatusMarker>}
+              <span className="flex-1" />
+              <span className="text-12 text-fg-3 num">{project.targetSeconds} s</span>
+              <ModeBadge mode={project.providerMode} />
+            </div>
+          </div>
+        </Link>
+        <div className="flex flex-col justify-center gap-4 flex-none">
+          <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${project.title}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
+          {archived
+            ? <Button variant="text" size="sm" busy={busy} aria-label={`Restore ${project.title}`} onClick={() => void run({ status: 'active' }, () => undefined)}>Restore</Button>
+            : <Button variant="text" size="sm" aria-label={`Archive ${project.title}`} aria-expanded={mode === 'archive'} onClick={() => { setMode(mode === 'archive' ? 'view' : 'archive'); setError(undefined); }}>Archive</Button>}
         </div>
       </div>
-    </Link>
+      {mode === 'archive' && (
+        <div role="group" aria-label={`Archive ${project.title}?`} className="flex flex-wrap items-center gap-3 mx-4 mb-4 pt-3 border-t border-line">
+          <span className="flex-1 min-w-[240px] text-13 text-fg-2">Archive this project? It leaves the active list. Nothing is deleted, and you can restore it.</span>
+          <Button ref={confirmRef} size="sm" busy={busy} onClick={() => void run({ status: 'archived' }, onArchived)}>Archive</Button>
+          <Button variant="text" size="sm" disabled={busy} onClick={back}>Cancel</Button>
+        </div>
+      )}
+      {error && <p className="ferr mx-4 mb-3" role="alert"><CrossIcon /><span>{error}. Nothing changed.</span></p>}
+    </div>
+  );
+}
+
+function RenameForm({ project, busy, error, onCancel, onSave }: { project: Project; busy: boolean; error?: string; onCancel: () => void; onSave: (title: string) => void }) {
+  const [title, setTitle] = useState(project.title);
+  const [empty, setEmpty] = useState(false);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!title.trim()) { setEmpty(true); return; }
+    if (title.trim() === project.title) { onCancel(); return; }
+    onSave(title.trim());
+  };
+  return (
+    <form noValidate onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel(); }} className="flex gap-4 p-4">
+      <Frame width={45} />
+      <div className="flex flex-col gap-3 flex-1 min-w-0">
+        <Field label="Project title" error={empty ? 'Give the project a title.' : error && `${error}. The old title is kept.`}>
+          {(control) => <input {...control} autoFocus className="input" maxLength={200} value={title} onChange={(event) => { setTitle(event.target.value); setEmpty(false); }} />}
+        </Field>
+        <span className="ellip text-13 text-fg-3">{project.logline}</span>
+        <div className="flex gap-2">
+          <Button type="submit" size="sm" busy={busy}>Save title</Button>
+          <Button variant="text" size="sm" disabled={busy} onClick={onCancel}>Cancel</Button>
+        </div>
+      </div>
+    </form>
   );
 }
 
