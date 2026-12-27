@@ -29,6 +29,22 @@ async function setup() {
   return {db,assetsRoot,request,close};
 }
 
+describe('generation routes', () => {
+  it('estimates mock generation with typed request and blocks missing prerequisites', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).json());
+      const estimate=await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'bible',target:{scope:'project'}})});
+      expect(estimate.status).toBe(200);
+      expect(await estimate.json()).toMatchObject({kind:'bible',provider:'mock',calls:1,maxReservationUsdMicros:0,wouldExceedCap:false});
+      const blocked=await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'script',target:{scope:'project'}})});
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toMatchObject({error:'blocked',blockedReason:'an approved bible is required'});
+      expect((await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'clip',target:{scope:'project'}})})).status).toBe(400);
+    } finally { await app.close(); }
+  });
+});
+
 describe('slice 1 routes', () => {
   it('creates, reads, lists, and updates a project with shared response shapes', async () => {
     const app=await setup();
