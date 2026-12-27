@@ -2,11 +2,11 @@
 // This module keeps only the board's view of a job; the transport shapes live in src/shared.
 import {
   AssembleResponse, Bible, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
-  type Asset, type BibleInput, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
+  type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
   type ShotListInput,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
-import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listDocuments, listJobs } from './api';
+import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs } from './api';
 
 export { ApiError } from './api';
 
@@ -59,7 +59,10 @@ export type Production = {
   /** The newest shot list; board cards exist only once it is approved. */
   shotList: ShotListDocument | null;
   shots: BoardShot[];
+  /** Every asset of the project, cast references included. */
   assets: Asset[];
+  /** Cast rows: which reference each one has approved, and whether it went stale. */
+  characters: Character[];
   jobs: Job[];
   /** Present whenever there are shots: `load` refuses shots without a readable bible. */
   bible: BibleInput | null;
@@ -192,9 +195,10 @@ export function createProductionApi(projectId: string): ProductionApi {
   const p = id(projectId);
   return {
     async load() {
-      const [rawShots, assets, documents, jobs, spend] = await Promise.all([
+      const [rawShots, assets, characters, documents, jobs, spend] = await Promise.all([
         call(`/projects/${p}/shots`, ListShotsResponse),
         listAssets(projectId),
+        listCharacters(projectId),
         listDocuments(projectId),
         listJobs(projectId),
         call('/spend', SpendSummaryResponse),
@@ -216,7 +220,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       }));
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {
-        shotList, bible, scriptTitle, entries, spend: spendView(spend), shots, assets,
+        shotList, bible, scriptTitle, entries, spend: spendView(spend), shots, assets, characters,
         jobs: jobs.map(jobView).filter((j): j is Job => j !== null),
       };
     },

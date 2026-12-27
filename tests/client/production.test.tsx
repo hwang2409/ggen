@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
-import { ninetyDaysId } from '../support/ninetyDays';
+import { ninetyDaysId, uid } from '../support/ninetyDays';
 import { episodeId, shotId, type ProductionVariant, type SpendVariant } from '../support/ninetyDaysProduction';
 
 // The board and review read the fake /api server (tests/support/fakeApi.ts), which estimates, reserves, and enqueues
@@ -306,6 +306,42 @@ describe('production board', () => {
     fireEvent.error(player);
     expect(within(inspector()).getByText('Clip v1 did not load, so the keyframe shows.')).toBeInTheDocument();
     expect(within(inspector()).getByRole('img', { name: /^Shot 03 keyframe/ })).toBeInTheDocument();
+  });
+
+  it('lines up each cast member’s approved reference and name beside the keyframe, and names a missing one', async () => {
+    await open(`${board}?shot=${shotId(2)}`);
+    const panel = await screen.findByRole('complementary');
+    expect(within(panel).queryByRole('img', { name: 'Mara Quell reference v3' }), 'Mara’s approved reference sits beside the keyframe').toHaveAttribute('src', `/api/assets/${uid(12)}`);
+    expect(within(panel).queryByText('No approved reference'), 'Julian has no approved reference, and the inspector says so').toBeInTheDocument();
+    const rows = within(panel).getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual(['Mara Quellv3 · paid', 'Julian VanceNo approved reference']);
+    expect(within(rows[1]).queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  it('says when a reference went stale or the keyframe was drawn from another version, and keeps mock provenance', async () => {
+    await open(`${board}?shot=${shotId(3)}`, 'board', 'normal', (api) => {
+      Object.assign(api.assets.find((a) => a.id === uid(12))!, { provider: 'mock' });
+      // shot 03's keyframe was drawn from Mara's v2; v3 is approved now
+      Object.assign(api.assets.find((a) => a.shotId === shotId(3) && a.kind === 'keyframe')!, { metadata: { referenceAssetIds: [uid(11)] } });
+    });
+    const panel = await screen.findByRole('complementary');
+    expect(within(panel).queryByText('Keyframe drew from v2'), 'the keyframe used Mara’s v2, not the approved v3').toBeInTheDocument();
+    expect(within(panel).queryByText('v3 · mock'), 'a mock reference keeps its provenance').toBeInTheDocument();
+    cleanup();
+    await open(`${board}?shot=${shotId(3)}`, 'board', 'normal', (api) => { Object.assign(api.characters.find((c) => c.slug === 'mara')!, { staleAt: '2026-12-28T08:45:00.000Z' }); });
+    expect(within(await screen.findByRole('complementary')).queryByText('Reference v3 is stale'), 'a stale reference is named').toBeInTheDocument();
+  });
+
+  it('opens a clip on the keyframe it was animated from, not on a newer approved keyframe', async () => {
+    const api = await open(`${board}?shot=${shotId(7)}`, 'board', 'normal', (fake) => {
+      const [v2, v1] = fake.assets.filter((a) => a.shotId === shotId(7) && a.kind === 'keyframe').sort((a, b) => b.version - a.version);
+      const clip = { ...v1, id: uid(479), kind: 'clip' as const, mime: 'video/mp4', metadata: { sourceAssetId: v1.id }, createdAt: '2026-12-28T08:05:00.000Z' };
+      fake.assets.push(clip);
+      Object.assign(fake.shots.find((s) => s.id === shotId(7))!, { approvedKeyframeAssetId: v2.id, approvedClipAssetId: clip.id });
+    });
+    const player = await within(await screen.findByRole('complementary')).findByLabelText('Shot 07 clip v1');
+    const v1 = api.assets.find((a) => a.shotId === shotId(7) && a.kind === 'keyframe' && a.version === 1)!;
+    expect(player.getAttribute('poster')).toBe(`/api/assets/${v1.id}`);
   });
 
   it('explains an empty board and points at the shot list', async () => {

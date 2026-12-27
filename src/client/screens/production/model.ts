@@ -1,4 +1,4 @@
-import type { Asset, BibleInput, ProviderMode } from '../../../shared';
+import type { Asset, BibleInput, Character, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { isActive, type BoardShot, type Job, type JobItem, type Production } from '../../data/production';
 import { spendLevel, usd } from '../../ui/SpendMeter';
@@ -120,3 +120,25 @@ export const modelLabel = (model: string | null) => model === null ? '—' : ({
   'mock/keyframe': 'mock card',
   ffmpeg: 'ffmpeg',
 }[model] ?? model);
+
+/** One cast member of a shot beside the reference the keyframe must match. `issue` names why the compare is not clean. */
+export type CastReference = { slug: string; name: string; reference: Asset | null; issue: string | null };
+
+/**
+ * The shot's cast in shot order, each with its approved reference. A missing or stale reference, or a keyframe drawn from
+ * another reference version (its `metadata.referenceAssetIds`, recorded in cast order), is named rather than hidden.
+ */
+export function castReferences(castSlugs: string[], keyframe: Asset | null, characters: Character[], assets: Asset[], bible: BibleInput): CastReference[] {
+  const used = (keyframe?.metadata as { referenceAssetIds?: unknown } | null)?.referenceAssetIds;
+  return castSlugs.map((slug, index) => {
+    const character = characters.find((c) => c.slug === slug);
+    const name = character?.name ?? bible.characters.find((c) => c.slug === slug)?.name ?? slug;
+    const reference = assets.find((a) => a.id === character?.approvedAssetId) ?? null;
+    const drawnFrom = Array.isArray(used) ? assets.find((a) => a.id === used[index]) : undefined;
+    const issue = !reference ? 'No approved reference'
+      : character!.staleAt !== null || reference.staleAt !== null ? `Reference v${reference.version} is stale`
+      : Array.isArray(used) && used[index] !== reference.id ? `Keyframe drew from ${drawnFrom ? `v${drawnFrom.version}` : 'another version'}`
+      : null;
+    return { slug, name, reference, issue };
+  });
+}
