@@ -1,0 +1,216 @@
+import { z } from 'zod';
+
+const text = (max = 2_000) => z.string().trim().min(1).max(max);
+const optionalText = (max = 2_000) => text(max).optional();
+const nullableText = (max = 2_000) => text(max).nullable();
+const timestamp = z.string().datetime();
+
+export const Id = z.string().refine((value) => z.string().uuid().safeParse(value).success || /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value), 'expected a UUID or ULID');
+export const ProviderMode = z.enum(['mock', 'fal']);
+export type ProviderMode = z.infer<typeof ProviderMode>;
+
+export const Project = z.object({
+  id: Id,
+  title: text(200),
+  logline: text(),
+  genre: optionalText(200),
+  tropes: z.array(text(200)).max(50).default([]),
+  providerMode: ProviderMode,
+  targetSeconds: z.number().int().positive().max(600),
+  status: text(100),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+}).strict();
+export type Project = z.infer<typeof Project>;
+
+export const NewProject = z.object({
+  logline: text(),
+  genre: optionalText(200),
+  tropes: z.array(text(200)).max(50).optional(),
+  targetSeconds: z.number().int().positive().max(600).default(45),
+  providerMode: ProviderMode.default('mock'),
+}).strict();
+export type NewProjectInput = z.infer<typeof NewProject>;
+
+export const UpdateProject = z.object({
+  title: optionalText(200),
+  logline: optionalText(),
+  providerMode: ProviderMode.optional(),
+  targetSeconds: z.number().int().positive().max(600).optional(),
+  status: optionalText(100),
+  genre: optionalText(200),
+  tropes: z.array(text(200)).max(50).optional(),
+}).strict().refine((value) => Object.keys(value).length > 0, 'at least one field is required');
+export type UpdateProjectInput = z.infer<typeof UpdateProject>;
+
+const Tagged = z.object({ text: text(), tag: text(100) }).strict();
+export const Bible = z.object({
+  premise: text(),
+  genre: text(200),
+  tropes: z.array(text(200)).max(50),
+  visualRules: z.object({
+    aspect: z.literal('9:16'),
+    palette: z.array(text(200)).min(1).max(20),
+    lensLighting: z.array(text(200)).min(1).max(20),
+  }).strict(),
+  characters: z.array(z.object({
+    slug: text(100),
+    name: text(200),
+    role: text(200),
+    description: text(),
+    wardrobe: text(),
+    identityRules: z.array(text()).min(1).max(30),
+  }).strict()).min(1).max(30),
+  relationships: z.array(text()).max(100),
+  locations: z.array(z.object({ slug: text(100), name: text(200), description: text() }).strict()).min(1).max(50),
+  promises: z.array(text()).max(100),
+  continuityNotes: z.array(text()).max(100),
+}).strict();
+export type BibleInput = z.infer<typeof Bible>;
+
+export const Script = z.object({
+  title: text(200),
+  targetSeconds: z.number().int().positive().max(600),
+  hook: Tagged,
+  beats: z.array(z.object({
+    visual: text(),
+    dialogue: optionalText(),
+    caption: optionalText(),
+  }).strict()).min(1).max(100),
+  cliffhanger: Tagged,
+}).strict();
+export type ScriptInput = z.infer<typeof Script>;
+
+export const ShotList = z.object({
+  shots: z.array(z.object({
+    ordinal: z.number().int().positive(),
+    durationSeconds: z.number().min(2).max(5),
+    castSlugs: z.array(text(100)).max(30),
+    locationSlug: text(100),
+    framing: text(500),
+    action: text(),
+    dialogue: optionalText(),
+    subtitle: optionalText(),
+    continuityNotes: text(),
+    imagePrompt: text(),
+    motionPrompt: text(),
+  }).strict()).min(6).max(12),
+}).strict();
+export type ShotListInput = z.infer<typeof ShotList>;
+
+export const DocumentKind = z.enum(['bible', 'script', 'shot_list']);
+export type DocumentKind = z.infer<typeof DocumentKind>;
+export const DocumentStatus = z.enum(['draft', 'approved', 'stale']);
+export type DocumentStatus = z.infer<typeof DocumentStatus>;
+
+const DocumentBase = z.object({
+  id: Id,
+  projectId: Id,
+  version: z.number().int().positive(),
+  status: DocumentStatus,
+  sourceDocumentId: Id.nullable(),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+}).strict();
+export const Document = z.discriminatedUnion('kind', [
+  DocumentBase.extend({ kind: z.literal('bible'), content: Bible }).strict(),
+  DocumentBase.extend({ kind: z.literal('script'), content: Script }).strict(),
+  DocumentBase.extend({ kind: z.literal('shot_list'), content: ShotList }).strict(),
+]);
+export type Document = z.infer<typeof Document>;
+
+export const CreateDocument = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('bible'), content: Bible, sourceDocumentId: Id.nullable().optional() }).strict(),
+  z.object({ kind: z.literal('script'), content: Script, sourceDocumentId: Id.nullable().optional() }).strict(),
+  z.object({ kind: z.literal('shot_list'), content: ShotList, sourceDocumentId: Id.nullable().optional() }).strict(),
+]);
+export type CreateDocumentInput = z.infer<typeof CreateDocument>;
+export const UpdateDocumentStatus = z.object({ status: DocumentStatus }).strict();
+export type UpdateDocumentStatusInput = z.infer<typeof UpdateDocumentStatus>;
+
+export const Character = z.object({
+  id: Id,
+  projectId: Id,
+  slug: text(100),
+  name: text(200),
+  description: z.unknown(),
+  approvedAssetId: Id.nullable(),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+}).strict();
+export type Character = z.infer<typeof Character>;
+
+export const Shot = z.object({
+  id: Id,
+  projectId: Id,
+  ordinal: z.number().int().positive(),
+  durationSeconds: z.number().positive(),
+  content: z.unknown(),
+  approvedKeyframeAssetId: Id.nullable(),
+  approvedClipAssetId: Id.nullable(),
+  staleAt: timestamp.nullable(),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+}).strict();
+export type Shot = z.infer<typeof Shot>;
+
+export const AssetKind = z.enum(['character_ref', 'keyframe', 'clip', 'episode', 'subtitle']);
+export type AssetKind = z.infer<typeof AssetKind>;
+export const Asset = z.object({
+  id: Id,
+  projectId: Id,
+  characterId: Id.nullable(),
+  shotId: Id.nullable(),
+  kind: AssetKind,
+  version: z.number().int().positive(),
+  provider: text(200),
+  model: nullableText(500),
+  sourceUrl: z.string().url().nullable(),
+  mime: text(200),
+  width: z.number().int().positive().nullable(),
+  height: z.number().int().positive().nullable(),
+  durationSeconds: z.number().positive().nullable(),
+  prompt: nullableText(),
+  seed: z.number().int().nullable(),
+  costUsdMicros: z.number().int(),
+  metadata: z.unknown(),
+  createdAt: timestamp,
+}).strict();
+export type Asset = z.infer<typeof Asset>;
+
+export const AssetQuery = z.object({ kind: AssetKind.optional() }).strict();
+export type AssetQueryInput = z.infer<typeof AssetQuery>;
+
+export const ApiProject = Project;
+export const CreateProjectRequest = NewProject;
+export const CreateProjectResponse = Project;
+export const ListProjectsResponse = z.array(Project);
+export const GetProjectResponse = Project;
+export const UpdateProjectRequest = UpdateProject;
+export const UpdateProjectResponse = Project;
+export const ListDocumentsResponse = z.array(Document);
+export const CreateDocumentRequest = CreateDocument;
+export const CreateDocumentResponse = Document;
+export const UpdateDocumentStatusRequest = UpdateDocumentStatus;
+export const UpdateDocumentStatusResponse = Document;
+export const ListCharactersResponse = z.array(Character);
+export const ListShotsResponse = z.array(Shot);
+export const ListAssetsResponse = z.array(Asset);
+export const GetAssetResponse = Asset;
+
+export type CreateProjectRequest = z.input<typeof CreateProjectRequest>;
+export type CreateProjectResponse = z.infer<typeof CreateProjectResponse>;
+export type ListProjectsResponse = z.infer<typeof ListProjectsResponse>;
+export type GetProjectResponse = z.infer<typeof GetProjectResponse>;
+export type UpdateProjectRequest = z.infer<typeof UpdateProjectRequest>;
+export type UpdateProjectResponse = z.infer<typeof UpdateProjectResponse>;
+export type ListDocumentsResponse = z.infer<typeof ListDocumentsResponse>;
+export type CreateDocumentRequest = z.infer<typeof CreateDocumentRequest>;
+export type CreateDocumentResponse = z.infer<typeof CreateDocumentResponse>;
+export type UpdateDocumentStatusRequest = z.infer<typeof UpdateDocumentStatusRequest>;
+export type UpdateDocumentStatusResponse = z.infer<typeof UpdateDocumentStatusResponse>;
+export type ListCharactersResponse = z.infer<typeof ListCharactersResponse>;
+export type ListShotsResponse = z.infer<typeof ListShotsResponse>;
+export type ListAssetsResponse = z.infer<typeof ListAssetsResponse>;
+export type GetAssetResponse = z.infer<typeof GetAssetResponse>;
+export type DocumentInput = Document;

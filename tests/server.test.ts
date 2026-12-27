@@ -30,6 +30,17 @@ describe('bootstrap server', () => {
   });
 
   it('checks ffmpeg and ffprobe and reports missing tools', () => {
-    expect(() => checkMediaTools({ ffmpeg: 'not-a-real-ffmpeg', ffprobe: 'not-a-real-ffprobe' })).toThrow('brew install ffmpeg');
+    expect(() => checkMediaTools({ ffmpeg: 'not-a-real-ffmpeg', ffprobe: 'not-a-real-ffprobe' })).toThrow('missing ffmpeg');
+  });
+
+  it('does not replace an existing FAL_KEY', () => {
+    process.env.FAL_KEY = 'existing';
+    process.env.FAL_AI_KEY = 'other';
+    configureFalKey();
+    expect(process.env.FAL_KEY).toBe('existing');
+  });
+
+  it('names ffprobe when ffmpeg exists but ffprobe is missing', () => {
+    expect(() => checkMediaTools({ ffmpeg: 'true', ffprobe: 'not-a-real-ffprobe' })).toThrow('missing ffprobe');
   });
 });
