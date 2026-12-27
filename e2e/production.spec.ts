@@ -78,10 +78,15 @@ test.describe('tablet 900 px', () => {
     await open(page, review, 'episode');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Signature');
     expect(await reviewOrder(page)).toEqual(['title', 'player', 'delivery', 'provenance']);
+    // the whole player, its controls included, ends above where delivery and provenance begin
     const box = async (name: string) => (await page.getByRole('region', { name }).boundingBox())!;
-    const [player, delivery, provenance] = [await box('Player'), await box('Episode'), await box('Provenance')];
-    expect(player.x).toBeLessThan(delivery.x); // the player leads the row; delivery and provenance sit beside it
-    expect(delivery.y + delivery.height).toBeLessThanOrEqual(provenance.y);
+    const controls = (await page.locator('.player-controls').boundingBox())!;
+    const play = (await page.getByRole('button', { name: 'Play (Space)' }).boundingBox())!;
+    const [delivery, provenance] = [await box('Episode'), await box('Provenance')];
+    for (const meta of [delivery, provenance]) {
+      expect(controls.y + controls.height, 'player controls end above the metadata').toBeLessThanOrEqual(meta.y);
+      expect(play.y + play.height, 'play button ends above the metadata').toBeLessThanOrEqual(meta.y);
+    }
     await expect(page.getByRole('button', { name: 'Play (Space)' })).toBeInViewport({ ratio: 1 });
     // provenance waits behind its summary and opens on demand
     await expect(page.getByRole('table')).toBeHidden();

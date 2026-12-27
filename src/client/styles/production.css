@@ -124,11 +124,11 @@
 .tag { min-width: fit-content; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border-radius: var(--r-1); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .04em; flex: none; }
 .tag.hook { border: 1px solid var(--red); color: var(--red-text); }
 .tag.cliff { background: var(--red); color: var(--ink); }
-/* 900: the title across the top, then the player; delivery beside it and provenance folded under its summary */
+/* 900: the title, then the whole player with its controls and the strip; delivery and provenance (folded) share the row under them */
 @media (max-width: 1279px) {
-  .review { grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: auto auto 1fr auto; grid-template-areas: "head head" "player side" "player prov" "strip strip"; }
+  .review { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "head head" "player player" "strip strip" "side prov"; }
   .review-head { padding: 24px 24px 0; }
-  .review-left { padding: 24px 24px 0; }
+  .review-left { padding: 24px; }
   .review-right { padding: 24px; }
   .strip { padding: 20px 24px 28px; }
 }
