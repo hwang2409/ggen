@@ -1,0 +1,108 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createAssetStorage } from '../src/server/assets/storage.js';
+import { migrate, openDatabase } from '../src/server/db/index.js';
+import { createProjectRepository } from '../src/server/db/repositories/index.js';
+import { createApp, createDefaultWorker } from '../src/server/index.js';
+
+const cleanup: string[] = [];
+afterEach(async () => { await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+
+const run = (command: string, args: string[]): Promise<void> => new Promise((resolve, reject) => {
+  const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+  child.on('error', reject);
+  child.on('close', (code) => code === 0 ? resolve() : reject(new Error(`${command} exited ${code}: ${stderr.slice(-1000)}`)));
+});
+
+const post = (base: string, projectId: string, body: unknown = {}) => fetch(`${base}/api/projects/${projectId}/assemble`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+describe('POST /api/projects/:id/assemble', () => {
+  it('validates, deduplicates, and completes a zero-cost assembly job while paid work is disabled', { timeout: 120_000 }, async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ggen-assemble-route-'));
+    cleanup.push(directory);
+    const db = openDatabase(join(directory, 'db.sqlite'));
+    migrate(db);
+    const project = createProjectRepository(db).create({ logline: 'A hidden heir returns.', providerMode: 'mock', targetSeconds: 12 });
+    const timestamp = new Date().toISOString();
+    const shotIds = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const [index, shotId] of shotIds.entries()) {
+      db.prepare(`INSERT INTO shots
+        (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
+        VALUES (?, ?, ?, 2, ?, NULL, NULL, NULL, ?, ?)`)
+        .run(shotId, project.id, index + 1, JSON.stringify({ subtitle: `shot ${index + 1}` }), timestamp, timestamp);
+    }
+
+    const assetsRoot = join(directory, 'assets');
+    const storage = createAssetStorage(db, assetsRoot);
+    const app = createApp({ db, assetsRoot });
+    const server = app.listen(0);
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      expect((await post(base, project.id, { unexpected: true })).status).toBe(400);
+      expect((await post(base, crypto.randomUUID())).status).toBe(404);
+
+      const missingResponse = await post(base, project.id);
+      expect(missingResponse.status).toBe(409);
+      expect(await missingResponse.json()).toEqual({
+        error: 'missing approved clips for shots: 1, 2',
+        missingShotOrdinals: [1, 2],
+      });
+      expect((db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'assemble'").get() as { count: number }).count).toBe(0);
+
+      for (const [index, shotId] of shotIds.entries()) {
+        const clipPath = join(directory, `clip-${index + 1}.mp4`);
+        await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=c=${index ? 'blue' : 'red'}:s=64x64:r=10`, '-t', '2', '-an', clipPath]);
+        const clip = await storage.put(await readFile(clipPath), {
+          projectId: project.id,
+          shotId,
+          kind: 'clip',
+          provider: 'mock',
+          model: 'fixture',
+          mime: 'video/mp4',
+          durationSeconds: 2,
+        });
+        db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clip.id, shotId);
+      }
+      db.prepare('UPDATE settings SET paid_disabled = 1 WHERE id = 1').run();
+
+      const [firstResponse, secondResponse] = await Promise.all([post(base, project.id), post(base, project.id)]);
+      expect([firstResponse.status, secondResponse.status]).toEqual([202, 202]);
+      const [{ job: first }, { job: second }] = await Promise.all([firstResponse.json(), secondResponse.json()]);
+      expect(first).toMatchObject({ type: 'assemble', provider: 'local', status: 'queued', phase: 'queued', progressCurrent: 0, progressTotal: 2 });
+      expect(second.id).toBe(first.id);
+      expect((db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'assemble'").get() as { count: number }).count).toBe(1);
+
+      const worker = createDefaultWorker(db, assetsRoot);
+      expect(await worker.runOnce()).toBe(true);
+      const jobResponse = await fetch(`${base}/api/jobs/${first.id}`);
+      expect(jobResponse.status).toBe(200);
+      const job = await jobResponse.json();
+      expect(job).toMatchObject({ status: 'complete', phase: 'complete', progressCurrent: 2, progressTotal: 2 });
+      expect(job.result).toEqual({ episodeAssetId: expect.any(String), subtitleAssetId: expect.any(String) });
+
+      const [episodeResponse, subtitleResponse] = await Promise.all([
+        fetch(`${base}/api/assets/${job.result.episodeAssetId}`),
+        fetch(`${base}/api/assets/${job.result.subtitleAssetId}`),
+      ]);
+      expect(episodeResponse.status).toBe(200);
+      expect(episodeResponse.headers.get('content-type')).toContain('video/mp4');
+      expect((await episodeResponse.arrayBuffer()).byteLength).toBeGreaterThan(0);
+      expect(subtitleResponse.status).toBe(200);
+      expect(subtitleResponse.headers.get('content-type')).toContain('application/x-subrip');
+      expect(await subtitleResponse.text()).toContain('shot 1');
+      expect((db.prepare('SELECT count(*) AS count FROM spend_entries').get() as { count: number }).count).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db.close();
+    }
+  });
+});
