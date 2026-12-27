@@ -128,11 +128,12 @@ function totals(db: Database.Database): { settled: number; reserved: number } {
 
 function insertReservation(db: Database.Database, input: ReserveInput): Reservation {
   const reservationId = randomUUID();
+  const timestamp = now();
   db.prepare(`
     INSERT INTO spend_entries
-      (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, reservation_id, reason)
-    VALUES (?, ?, 'reserved', ?, ?, ?, NULL, NULL, ?, NULL, NULL)
-  `).run(reservationId, input.jobId, input.model, input.operation, input.estimateUsdMicros, now());
+      (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
+    VALUES (?, ?, 'reserved', ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL)
+  `).run(reservationId, input.jobId, input.model, input.operation, input.estimateUsdMicros, timestamp, timestamp);
   return { reservationId, ...input };
 }
 
@@ -194,9 +195,9 @@ export function markSubmitted(db: Database.Database, reservationId: string, prov
     const timestamp = now();
     db.prepare(`
       INSERT INTO spend_entries
-        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, reservation_id, reason)
-      VALUES (?, ?, 'submitted', ?, ?, 0, NULL, ?, ?, ?, NULL)
-    `).run(randomUUID(), reservation.jobId, reservation.model, reservation.operation, providerRequestId, timestamp, reservationId);
+        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
+      VALUES (?, ?, 'submitted', ?, ?, 0, NULL, ?, ?, ?, ?, NULL)
+    `).run(randomUUID(), reservation.jobId, reservation.model, reservation.operation, providerRequestId, timestamp, timestamp, reservationId);
     db.prepare('UPDATE jobs SET provider_request_id = ?, heartbeat_at = ?, updated_at = ? WHERE id = ?').run(providerRequestId, timestamp, timestamp, reservation.jobId);
   });
 }
@@ -216,9 +217,9 @@ export function settle(db: Database.Database, reservationId: string, actualUsdMi
     const createdAt = now();
     db.prepare(`
       INSERT INTO spend_entries
-        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, reservation_id, reason)
-      VALUES (?, ?, 'settled', ?, ?, ?, ?, ?, ?, ?, NULL)
-    `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.estimateUsdMicros, actualUsdMicros, providerRequestId, createdAt, reservationId);
+        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
+      VALUES (?, ?, 'settled', ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+    `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.estimateUsdMicros, actualUsdMicros, providerRequestId, createdAt, createdAt, reservationId);
     if (actualUsdMicros > reservation.estimateUsdMicros) db.prepare('UPDATE settings SET paid_disabled = 1 WHERE id = 1').run();
     return mapLineItem(db.prepare('SELECT * FROM spend_entries WHERE id = ?').get(id) as EntryRow);
   });
@@ -236,9 +237,9 @@ export function release(db: Database.Database, reservationId: string, reason: st
     const createdAt = now();
     db.prepare(`
       INSERT INTO spend_entries
-        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, reservation_id, reason)
-      VALUES (?, ?, 'released', ?, ?, ?, NULL, NULL, ?, ?, ?)
-    `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.estimateUsdMicros, createdAt, reservationId, reason);
+        (id, job_id, state, model, operation, estimated_usd_micros, actual_usd_micros, provider_request_id, created_at, updated_at, reservation_id, reason)
+      VALUES (?, ?, 'released', ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+    `).run(id, reservation.jobId, reservation.model, reservation.operation, reservation.estimateUsdMicros, createdAt, createdAt, reservationId, reason);
     return mapLineItem(db.prepare('SELECT * FROM spend_entries WHERE id = ?').get(id) as EntryRow);
   });
 }

@@ -1,0 +1,8 @@
+import type Database from 'better-sqlite3';
+import type { Character } from '../../../shared/schema';
+
+type CharacterRow = { id:string; project_id:string; slug:string; name:string; description_json:string; approved_asset_id:string|null; created_at:string; updated_at:string };
+const mapCharacter = (row: CharacterRow): Character => ({ id:row.id, projectId:row.project_id, slug:row.slug, name:row.name, description:JSON.parse(row.description_json), approvedAssetId:row.approved_asset_id, createdAt:row.created_at, updatedAt:row.updated_at });
+export function createCharacterRepository(db: Database.Database) {
+  return { list: (projectId:string) => (db.prepare('SELECT * FROM characters WHERE project_id = ? ORDER BY created_at').all(projectId) as CharacterRow[]).map(mapCharacter) };
+}

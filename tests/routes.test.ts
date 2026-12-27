@@ -1,0 +1,121 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApp } from '../src/server';
+import { createAssetStorage } from '../src/server/assets/storage';
+import { openDatabase } from '../src/server/db';
+import {
+  CreateDocumentResponse, CreateProjectResponse, ListAssetsResponse, ListCharactersResponse,
+  ListDocumentsResponse, ListProjectsResponse, ListShotsResponse, UpdateDocumentStatusResponse,
+  UpdateProjectResponse,
+} from '../src/shared/schema';
+import { sampleBible } from '../src/shared/schema/fixtures';
+
+const cleanup:string[]=[];
+afterEach(async () => { await Promise.all(cleanup.splice(0).map((entry) => fsp.rm(entry,{recursive:true,force:true}))); });
+async function setup() {
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'ggen-routes-'));
+  cleanup.push(directory);
+  const db=openDatabase(path.join(directory,'db.sqlite'));
+  const assetsRoot=path.join(directory,'assets');
+  const server=createApp({db,assetsRoot}).listen(0);
+  await new Promise<void>((resolve) => server.once('listening',resolve));
+  const base=`http://127.0.0.1:${(server.address() as {port:number}).port}/api`;
+  const request=(route:string,init?:RequestInit) => fetch(`${base}${route}`,{...init,headers:{'content-type':'application/json',...init?.headers}});
+  const close=async() => { await new Promise<void>((resolve,reject) => (server as Server).close((error) => error ? reject(error) : resolve())); db.close(); };
+  return {db,assetsRoot,request,close};
+}
+
+describe('slice 1 routes', () => {
+  it('creates, reads, lists, and updates a project with shared response shapes', async () => {
+    const app=await setup();
+    try {
+      const createdResponse=await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'A bride learns the groom is her enemy.',genre:'romance',tropes:['hidden identity']})});
+      expect(createdResponse.status).toBe(201);
+      const created=CreateProjectResponse.parse(await createdResponse.json());
+      expect(created).toMatchObject({title:'A bride learns the groom is her enemy.',genre:'romance',tropes:['hidden identity'],providerMode:'mock',targetSeconds:45});
+      const list=ListProjectsResponse.parse(await (await app.request('/projects')).json());
+      expect(list).toEqual([created]);
+      const read=CreateProjectResponse.parse(await (await app.request(`/projects/${created.id}`)).json());
+      expect(read).toEqual(created);
+      const updatedResponse=await app.request(`/projects/${created.id}`,{method:'PATCH',body:JSON.stringify({title:'Enemy Groom',targetSeconds:60})});
+      expect(updatedResponse.status).toBe(200);
+      expect(UpdateProjectResponse.parse(await updatedResponse.json())).toMatchObject({title:'Enemy Groom',targetSeconds:60,genre:'romance',tropes:['hidden identity']});
+    } finally { await app.close(); }
+  });
+
+  it('validates request boundaries and never turns valid project creation into a 500', async () => {
+    const app=await setup();
+    try {
+      expect((await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).status).toBe(201);
+      expect((await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x',extra:true})})).status).toBe(400);
+      const created=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'y'})})).json());
+      expect((await app.request(`/projects/${created.id}`,{method:'PATCH',body:JSON.stringify({unknown:true})})).status).toBe(400);
+    } finally { await app.close(); }
+  });
+
+  it('creates, lists, and changes document status using typed content', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).json());
+      const response=await app.request(`/projects/${project.id}/documents`,{method:'POST',body:JSON.stringify({kind:'bible',content:sampleBible})});
+      expect(response.status).toBe(201);
+      const document=CreateDocumentResponse.parse(await response.json());
+      expect(document.version).toBe(1);
+      const secondResponse=await app.request(`/projects/${project.id}/documents`,{method:'POST',body:JSON.stringify({kind:'bible',content:{...sampleBible,premise:'A second premise.'}})});
+      const second=CreateDocumentResponse.parse(await secondResponse.json());
+      expect(second.version).toBe(2);
+      const listed=ListDocumentsResponse.parse(await (await app.request(`/projects/${project.id}/documents?kind=bible`)).json());
+      expect(listed.map(({version}) => version)).toEqual([1,2]);
+      expect(listed[0].content).toEqual(sampleBible);
+      const statusResponse=await app.request(`/documents/${document.id}/status`,{method:'PATCH',body:JSON.stringify({status:'approved'})});
+      expect(UpdateDocumentStatusResponse.parse(await statusResponse.json()).status).toBe('approved');
+      expect((await app.request(`/projects/${project.id}/documents`,{method:'POST',body:JSON.stringify({kind:'bible',content:{not:'bible'}})})).status).toBe(400);
+    } finally { await app.close(); }
+  });
+
+  it('returns 404 for every unknown project-scoped read', async () => {
+    const app=await setup();
+    try {
+      const id=crypto.randomUUID();
+      for (const route of [`/projects/${id}/documents`,`/projects/${id}/characters`,`/projects/${id}/shots`,`/projects/${id}/assets`]) {
+        expect((await app.request(route)).status,route).toBe(404);
+      }
+    } finally { await app.close(); }
+  });
+
+  it('returns character, shot, and asset lists that parse with shared schemas', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).json());
+      expect(ListCharactersResponse.parse(await (await app.request(`/projects/${project.id}/characters`)).json())).toEqual([]);
+      expect(ListShotsResponse.parse(await (await app.request(`/projects/${project.id}/shots`)).json())).toEqual([]);
+      const storage=createAssetStorage(app.db,app.assetsRoot);
+      const asset=await storage.put(Buffer.from('0123456789'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+      const listed=ListAssetsResponse.parse(await (await app.request(`/projects/${project.id}/assets?kind=episode`)).json());
+      expect(listed.map(({id}) => id)).toEqual([asset.id]);
+      expect((await app.request(`/projects/${project.id}/assets?kind=nope`)).status).toBe(400);
+    } finally { await app.close(); }
+  });
+
+  it('serves one byte range and rejects malformed or unsatisfiable ranges as json', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).json());
+      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('0123456789'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+      const partial=await app.request(`/assets/${asset.id}`,{headers:{range:'bytes=2-4'}});
+      expect(partial.status).toBe(206);
+      expect(partial.headers.get('content-range')).toBe('bytes 2-4/10');
+      expect(await partial.text()).toBe('234');
+      for (const value of ['bytes=abc','items=0-1','bytes=0-1,3-4','bytes=99-100']) {
+        const response=await app.request(`/assets/${asset.id}`,{headers:{range:value}});
+        expect(response.status,value).toBe(416);
+        expect(response.headers.get('content-range'),value).toBe('bytes */10');
+        expect(response.headers.get('content-type'),value).toContain('application/json');
+      }
+    } finally { await app.close(); }
+  });
+});

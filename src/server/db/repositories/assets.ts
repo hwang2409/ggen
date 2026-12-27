@@ -1,0 +1,36 @@
+import type Database from 'better-sqlite3';
+import type { Asset, AssetKind } from '../../../shared/schema';
+
+export type AssetInsert = {
+  projectId:string; characterId?:string; shotId?:string; kind:AssetKind; provider:string; model?:string;
+  sourceUrl?:string; mime:string; width?:number; height?:number; durationSeconds?:number; prompt?:string;
+  seed?:number; costUsdMicros?:number; metadata?:unknown;
+};
+type AssetRow = { id:string; project_id:string; character_id:string|null; shot_id:string|null; kind:AssetKind; version:number; provider:string; model:string|null; local_path:string; source_url:string|null; mime_type:string; width:number|null; height:number|null; duration_seconds:number|null; prompt:string|null; seed:number|null; cost_usd_micros:number; metadata_json:string|null; created_at:string };
+export const mapAsset = (row:AssetRow):Asset => ({ id:row.id, projectId:row.project_id, characterId:row.character_id, shotId:row.shot_id, kind:row.kind, version:row.version, provider:row.provider, model:row.model, sourceUrl:row.source_url, mime:row.mime_type, width:row.width, height:row.height, durationSeconds:row.duration_seconds, prompt:row.prompt, seed:row.seed, costUsdMicros:row.cost_usd_micros, metadata:row.metadata_json ? JSON.parse(row.metadata_json) : {}, createdAt:row.created_at });
+
+export function createAssetRepository(db:Database.Database) {
+  const row = (id:string) => db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as AssetRow | undefined;
+  const get = (id:string) => { const value=row(id); return value && mapAsset(value); };
+  const insertNext = db.transaction((input:AssetInsert, id:string, publish:(version:number)=>string):Asset => {
+    const identity = [input.projectId, input.kind, input.characterId ?? null, input.shotId ?? null];
+    const { version } = db.prepare(`SELECT coalesce(max(version), 0) + 1 AS version FROM assets
+      WHERE project_id = ? AND kind = ? AND character_id IS ? AND shot_id IS ?`).get(...identity) as {version:number};
+    const localPath=publish(version);
+    db.prepare(`INSERT INTO assets
+      (id, project_id, character_id, shot_id, kind, version, provider, model, local_path, source_url, mime_type,
+       width, height, duration_seconds, prompt, seed, cost_usd_micros, metadata_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id,input.projectId,input.characterId??null,input.shotId??null,input.kind,version,input.provider,input.model??null,localPath,input.sourceUrl??null,input.mime,input.width??null,input.height??null,input.durationSeconds??null,input.prompt??null,input.seed??null,input.costUsdMicros??0,JSON.stringify(input.metadata??{}),new Date().toISOString());
+    return get(id)!;
+  });
+  return {
+    row,
+    get,
+    insertNext,
+    list(projectId:string, kind?:AssetKind):Asset[] {
+      const rows=kind ? db.prepare('SELECT * FROM assets WHERE project_id = ? AND kind = ? ORDER BY created_at').all(projectId,kind) : db.prepare('SELECT * FROM assets WHERE project_id = ? ORDER BY created_at').all(projectId);
+      return (rows as AssetRow[]).map(mapAsset);
+    },
+  };
+}

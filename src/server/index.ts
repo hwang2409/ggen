@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import express, { type Express } from 'express';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { openDatabase, migrate } from './db/index';
@@ -26,17 +27,60 @@ export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe
   }
 }
 
-export function createApp(options: { db?: ReturnType<typeof openDatabase> } = {}): Express {
+type ByteRange = { start:number; end:number };
+function parseRange(value:string,size:number):ByteRange|undefined {
+  const match=/^bytes=(\d*)-(\d*)$/.exec(value);
+  if (!match || (!match[1] && !match[2])) return undefined;
+  if (!match[1]) {
+    const length=Number(match[2]);
+    if (!Number.isSafeInteger(length) || length <= 0) return undefined;
+    return {start:Math.max(0,size-length),end:size-1};
+  }
+  const start=Number(match[1]);
+  const requestedEnd=match[2] ? Number(match[2]) : size-1;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(requestedEnd) || start >= size || requestedEnd < start) return undefined;
+  return {start,end:Math.min(requestedEnd,size-1)};
+}
+
+export function createApp(options: { db?: ReturnType<typeof openDatabase>; assetsRoot?:string } = {}): Express {
   const app = express();
   const db = options.db ?? openDatabase();
   migrate(db);
-  const assets = createAssetStorage(db);
+  const assets = createAssetStorage(db,options.assetsRoot);
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
   app.use('/api', apiRouter(db));
   app.use('/api', jobsRouter(db));
   app.use('/api', spendRouter(db));
-  app.get('/api/assets/:id', (req, res) => { try { const asset = assets.row(req.params.id); if (!asset) return res.status(404).json({ error: 'not found' }); const file = assets.pathForTrustedAsset(req.params.id); res.type(asset.mime_type).sendFile(file); } catch { res.status(404).json({ error: 'not found' }); } });
+  app.get('/api/assets/:id', (request, response) => {
+    try {
+      const asset=assets.get(request.params.id);
+      if (!asset) return response.status(404).json({error:'not found'});
+      const file=assets.pathForTrustedAsset(request.params.id);
+      const size=fs.statSync(file).size;
+      const requested=request.headers.range;
+      const range=requested ? parseRange(requested,size) : undefined;
+      if (requested && !range) {
+        response.set('Content-Range',`bytes */${size}`);
+        return response.status(416).json({error:'range not satisfiable'});
+      }
+      response.type(asset.mime).set('Accept-Ranges','bytes');
+      if (range) {
+        response.status(206).set({
+          'Content-Range':`bytes ${range.start}-${range.end}/${size}`,
+          'Content-Length':String(range.end-range.start+1),
+        });
+      } else response.set('Content-Length',String(size));
+      const stream=fs.createReadStream(file,range);
+      stream.on('error',(error) => {
+        if (response.headersSent) response.destroy(error);
+        else response.status(500).json({error:'asset read failed'});
+      });
+      stream.pipe(response);
+    } catch {
+      if (!response.headersSent) response.status(404).json({error:'not found'});
+    }
+  });
   return app;
 }
 

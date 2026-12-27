@@ -1,10 +1,88 @@
-/* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unused-vars */
-import fs from 'node:fs'; import fsp from 'node:fs/promises'; import path from 'node:path'; import { randomUUID } from 'node:crypto'; import { Readable } from 'node:stream'; import type Database from 'better-sqlite3';
-const allowed=new Set(['image/png','image/jpeg','image/webp','image/svg+xml','video/mp4','text/plain','application/x-subrip']);
-const ext=(mime:string)=>({ 'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/svg+xml':'svg','video/mp4':'mp4','text/plain':'srt','application/x-subrip':'srt'}[mime]??'bin');
-export function createAssetStorage(db:Database.Database, root=process.env.GGEN_ASSETS_ROOT??'assets', maxSize=100*1024*1024){
- const put=async(input:Buffer|NodeJS.ReadableStream, meta:{projectId:string;kind:string;mime:string;provider:string;model?:string;[key:string]:unknown})=>{if(!allowed.has(meta.mime))throw new Error('unsupported mime type'); const id=randomUUID(); const v=(db.prepare('SELECT COALESCE(MAX(version),0)+1 version FROM assets WHERE project_id=? AND kind=?').get(meta.projectId,meta.kind) as {version:number}).version; const dir=path.join(root,meta.projectId,meta.kind,id); await fsp.mkdir(dir,{recursive:true}); const final=path.join(dir,`v${v}.${ext(meta.mime)}`), temp=`${final}.tmp-${randomUUID()}`; try { const out=fs.createWriteStream(temp,{flags:'wx'}); let size=0; await new Promise<void>((resolve,reject)=>{ const stream=input instanceof Buffer ? (async()=>{size=input.length;if(size>maxSize){reject(new Error('asset too large'));return} out.end(input,()=>resolve())})() : (()=>{const stream=Readable.from(input as NodeJS.ReadableStream);stream.on('data',(chunk:Buffer)=>{size+=chunk.length;if(size>maxSize){stream.destroy(new Error('asset too large'));return}});stream.on('error',reject);out.on('error',reject);out.on('finish',resolve);stream.pipe(out)})(); }); const fh=await fsp.open(temp,'r'); await fh.sync(); await fh.close(); await fsp.rename(temp,final); const now=new Date().toISOString(); db.prepare('INSERT INTO assets (id,project_id,kind,version,provider,model,local_path,mime_type,width,height,duration_seconds,prompt,seed,cost_usd_micros,metadata_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,meta.projectId,meta.kind,v,meta.provider,meta.model??null,path.relative(root,final),meta.mime,meta.width??null,meta.height??null,meta.durationSeconds??null,meta.prompt??null,meta.seed??null,meta.costUsdMicros??0,JSON.stringify(meta.metadata??{}),now); return {id,version:v,path:final}; } catch(e){await fsp.rm(temp,{force:true}); throw e;} };
- const row=(id:string)=>db.prepare('SELECT * FROM assets WHERE id=?').get(id) as any;
- const pathForTrustedAsset=(id:string)=>{if(id.includes('/')||id.includes('\\'))throw new Error('invalid asset id'); const asset=row(id);if(!asset)throw new Error('asset not found');const resolved=path.resolve(root,asset.local_path);if(resolved!==path.resolve(root)&&!resolved.startsWith(path.resolve(root)+path.sep))throw new Error('asset path escapes root');return resolved};
- return {put,open:(id:string)=>fs.createReadStream(pathForTrustedAsset(id)),pathForTrustedAsset,row};
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type Database from 'better-sqlite3';
+import { AssetKind, Id, type Asset } from '../../shared/schema';
+import { createAssetRepository, type AssetInsert } from '../db/repositories';
+
+const allowed = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml', 'video/mp4', 'text/plain', 'application/x-subrip']);
+const extension = (mime:string) => ({
+  'image/png':'png', 'image/jpeg':'jpg', 'image/webp':'webp', 'image/svg+xml':'svg',
+  'video/mp4':'mp4', 'text/plain':'srt', 'application/x-subrip':'srt',
+}[mime]);
+export type PutAssetMetadata = Omit<AssetInsert, 'kind'> & { kind: Asset['kind'] };
+
+function validateIdentity(meta:PutAssetMetadata) {
+  AssetKind.parse(meta.kind);
+  Id.parse(meta.projectId);
+  if (meta.characterId) Id.parse(meta.characterId);
+  if (meta.shotId) Id.parse(meta.shotId);
+  if (meta.kind === 'character_ref' && (!meta.characterId || meta.shotId)) throw new Error('character_ref requires only characterId');
+  if ((meta.kind === 'keyframe' || meta.kind === 'clip') && (!meta.shotId || meta.characterId)) throw new Error(`${meta.kind} requires only shotId`);
+  if ((meta.kind === 'episode' || meta.kind === 'subtitle') && (meta.characterId || meta.shotId)) throw new Error(`${meta.kind} is project-scoped`);
+}
+
+export function createAssetStorage(db:Database.Database, root=process.env.GGEN_ASSETS_ROOT ?? 'assets', maxSize=100*1024*1024) {
+  const repository=createAssetRepository(db);
+  fs.mkdirSync(root,{recursive:true});
+  const realRoot=fs.realpathSync(root);
+
+  const put=async(input:Buffer|NodeJS.ReadableStream, meta:PutAssetMetadata) => {
+    if (!allowed.has(meta.mime)) throw new Error('unsupported mime type');
+    validateIdentity(meta);
+    const id=randomUUID();
+    const directory=path.join(realRoot,meta.projectId,meta.kind,id);
+    await fsp.mkdir(directory,{recursive:true});
+    const temp=path.join(directory,`.upload-${randomUUID()}.tmp`);
+    let published:string|undefined;
+    try {
+      let size=0;
+      const limit=new Transform({
+        transform(chunk:Buffer, _encoding, callback) {
+          size+=chunk.length;
+          callback(size > maxSize ? new Error('asset too large') : null, chunk);
+        },
+      });
+      await pipeline(input instanceof Buffer ? Readable.from(input) : Readable.from(input), limit, fs.createWriteStream(temp,{flags:'wx'}));
+      const handle=await fsp.open(temp,'r');
+      try { await handle.sync(); } finally { await handle.close(); }
+      return repository.insertNext(meta,id,(version) => {
+        const final=path.join(directory,`v${version}.${extension(meta.mime)}`);
+        fs.renameSync(temp,final);
+        published=final;
+        return path.relative(realRoot,final);
+      });
+    } catch (error) {
+      await fsp.rm(temp,{force:true});
+      if (published) await fsp.rm(published,{force:true});
+      throw error;
+    }
+  };
+
+  const pathForTrustedAsset=(id:string) => {
+    Id.parse(decodeURIComponent(id));
+    const asset=repository.row(id);
+    if (!asset) throw new Error('asset not found');
+    const candidate=path.resolve(realRoot,asset.local_path);
+    if (candidate === realRoot || !candidate.startsWith(`${realRoot}${path.sep}`)) throw new Error('asset path escapes root');
+    const relative=path.relative(realRoot,candidate);
+    let current=realRoot;
+    for (const part of relative.split(path.sep)) {
+      current=path.join(current,part);
+      if (fs.lstatSync(current).isSymbolicLink()) throw new Error('asset path contains symlink');
+    }
+    const realCandidate=fs.realpathSync(candidate);
+    if (!realCandidate.startsWith(`${realRoot}${path.sep}`)) throw new Error('asset path escapes root');
+    return realCandidate;
+  };
+
+  return {
+    put,
+    open:(id:string) => fs.createReadStream(pathForTrustedAsset(id)),
+    pathForTrustedAsset,
+    get:repository.get,
+  };
 }
