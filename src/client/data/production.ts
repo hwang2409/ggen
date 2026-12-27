@@ -124,11 +124,14 @@ const pipelineKinds: Record<string, GenerationKind> = {
 };
 
 /** The board kind of a server job type: `generate:<kind>`, `pipeline`, or `assemble`; null for anything else. */
-function jobType(job: ServerJob): JobType | null {
-  if (job.type === 'assemble') return 'assemble';
+export function generationJobKind(job: Pick<ServerJob, 'type' | 'input'>): GenerationKind | null {
   if (job.type.startsWith('generate:')) return generationKind.safeParse(job.type.slice('generate:'.length)).data ?? null;
   if (job.type === 'pipeline') return pipelineKinds[String((job.input as { action?: unknown } | null)?.action)] ?? null;
   return null;
+}
+
+function jobType(job: ServerJob): JobType | null {
+  return job.type === 'assemble' ? 'assemble' : generationJobKind(job);
 }
 
 const errorField = (error: unknown, key: string) => {

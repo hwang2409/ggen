@@ -9,6 +9,7 @@ import { openDatabase, migrate } from '../src/server/db';
 import { createAssetRepository, createProjectRepository, createShotRepository } from '../src/server/db/repositories';
 import { assemble, probe } from '../src/server/media/assembly';
 import { assembleEpisode, EpisodeAssemblyError } from '../src/server/media/episode';
+import type { Asset } from '../src/shared/schema';
 
 const cleanup: string[] = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
@@ -31,6 +32,8 @@ const shot = (ordinal:number, approvedClipAssetId:string|null) => ({
 const deps = (shots:ReturnType<typeof shot>[]) => ({
   shots: { list: () => shots }, projects: { get: () => undefined }, assets: { get: () => undefined },
   storage: { pathForTrustedAsset: () => { throw new Error('must not resolve'); }, putGroup: async () => { throw new Error('must not publish'); } },
+  isAssetSourceCurrent: () => true,
+  markAssetsStale: () => undefined,
 });
 
 const listFiles = (root: string): string[] => fs.existsSync(root)
@@ -44,14 +47,14 @@ const decodeFrame = (path: string, seconds: number) => run('ffmpeg', [
 describe('assembleEpisode validation', () => {
   it('reports all missing approved clip ordinals before creating output', async () => {
     await expect(assembleEpisode(deps([shot(3, null), shot(1, null), shot(2, 'clip')]), 'project')).rejects.toMatchObject({
-      name: 'EpisodeAssemblyError', missingShotOrdinals: [1, 3],
+      name: 'EpisodeAssemblyError', missingShotOrdinals: [1, 2, 3],
     } satisfies Partial<EpisodeAssemblyError>);
   });
 
   it('refuses a missing approved clip asset before resolving a path', async () => {
     const missing = shot(1, 'clip');
     const value = deps([missing]);
-    await expect(assembleEpisode(value, 'project')).rejects.toThrow('approved clip asset not found for shot 1');
+    await expect(assembleEpisode(value, 'project')).rejects.toThrow('missing approved clips for shots: 1');
   });
 
   it('assembles immutable episode versions with real sqlite, storage, and ffmpeg', { timeout: 120_000 }, async () => {
@@ -74,7 +77,7 @@ describe('assembleEpisode validation', () => {
         );
       }
 
-      const clipAssets = [];
+      const clipAssets: Asset[] = [];
       for (const [index, duration] of durations.entries()) {
         const clipPath = join(directory, `source-${index + 1}.mp4`);
         await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=c=${['blue', 'green', 'red'][index]}:s=64x64:r=10`, '-t', String(duration), '-an', clipPath]);
@@ -90,7 +93,20 @@ describe('assembleEpisode validation', () => {
         shots: createShotRepository(db),
         assets: createAssetRepository(db),
         storage,
+        isAssetSourceCurrent: () => true,
+        markAssetsStale: (ids: string[]) => {
+          const mark = db.prepare("UPDATE assets SET stale_at = datetime('now') WHERE id = ?");
+          for (const id of ids) mark.run(id);
+        },
       };
+      await expect(assembleEpisode({ ...episodeDeps, assemble: async (...args: Parameters<typeof assemble>) => {
+        const result = await assemble(...args);
+        db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clipAssets[1].id, shotIds[0]);
+        return result;
+      } }, project.id)).rejects.toMatchObject({ missingShotOrdinals: [1] });
+      expect(createAssetRepository(db).list(project.id, 'episode')).toHaveLength(0);
+      db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clipAssets[0].id, shotIds[0]);
+
       const progress: Array<{ phase: 'assembling'; current: number; total: number }> = [];
       const first = await assembleEpisode(episodeDeps, project.id, { onProgress: (value) => progress.push(value) });
       expect(progress).toEqual([0, 1, 2, 3].map((current) => ({ phase: 'assembling', current, total: 3 })));
