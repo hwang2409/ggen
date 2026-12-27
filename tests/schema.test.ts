@@ -19,6 +19,7 @@ describe('shared schemas', () => {
   it('rejects shot counts outside 6-12', () => {
     expect(() => ShotList.parse({shots:[]})).toThrow();
     expect(() => ShotList.parse({shots:Array.from({length:20},() => sampleShotList.shots[0])})).toThrow();
+    expect(() => ShotList.parse({shots:[{...sampleShotList.shots[0], durationSeconds: 3.5}]})).toThrow();
   });
 
   it('rejects missing hook or cliffhanger', () => {
