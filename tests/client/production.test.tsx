@@ -237,7 +237,7 @@ describe('production board', () => {
     expect(within(panel).queryAllByRole('textbox')).toHaveLength(0);
     const text = within(panel).getByRole('region', { name: 'Subtitle and prompts' });
     expect(text).toHaveTextContent('Motion promptslow push-in, minimal movement');
-    expect(within(text).getByRole('link', { name: 'Edit in shot list' })).toHaveAttribute('href', `/projects/${ninetyDaysId}/story`);
+    expect(within(text).getByRole('link', { name: 'Edit in shot list' })).toHaveAttribute('href', `/projects/${ninetyDaysId}/story?shot=${shotId(7)}`);
   });
 
   it('refuses a /spend answer without its reservations instead of showing a wrong meter', async () => {
