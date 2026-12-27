@@ -547,5 +547,40 @@ describe('first 3 seconds checkpoint', () => {
     expect(screen.getByRole('link', { name: 'Back to shot 01' })).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: 'Shot 08 action' })).toBeNull();
   });
+  it('marks mock-written documents as sample text, and fal ones not', async () => {
+    const sample = /mock writer · sample text/;
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    expect(screen.queryByText(sample)).toBeNull();
+    cleanup();
+    const api = installFakeApi();
+    api.projects[0].providerMode = 'mock';
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    expect(screen.getByText(sample)).toBeInTheDocument();
+  });
+  it('shows every stage tab in every state: reached ones link, the rest are disabled with the reason, and an approval opens them', async () => {
+    const api = installFakeApi();
+    let reached: 'cast' | 'board' = 'cast';
+    const handle = api.handle;
+    api.handle = ((method: string, path: string, body: unknown) => path === '/api/projects/summaries'
+      ? Promise.resolve(handle(method, path, body)).then(async (r) => Response.json((await r.json() as object[]).map((s) => ({ ...s, stage: reached }))))
+      : handle(method, path, body)) as typeof api.handle;
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    const stages = screen.getByRole('navigation', { name: 'Stages' });
+    expect(within(stages).getByRole('link', { name: /cast/ })).toHaveAttribute('href', `/projects/${ninetyDaysId}/cast`);
+    const production = within(stages).getByRole('link', { name: /production/ });
+    expect(production).toHaveAttribute('aria-disabled', 'true');
+    expect(production).not.toHaveAttribute('href');
+    expect(production).toHaveAccessibleDescription('after the shot list is approved');
+    expect(within(stages).getByRole('link', { name: /review/ })).toHaveAccessibleDescription('after every clip is approved');
+
+    reached = 'board';
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    await waitFor(() => expect(within(stages).getByRole('link', { name: /production/ })).toHaveAttribute('href', `/projects/${ninetyDaysId}/board`), slow);
+    expect(within(stages).getByRole('link', { name: /review/ })).toHaveAttribute('aria-disabled', 'true');
+  });
 });
 

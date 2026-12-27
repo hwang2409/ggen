@@ -24,7 +24,6 @@
 .shot-card[data-failed] { border-color: #6b2a24; }
 .shot-card .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .shot-card .head { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--fg-3); white-space: nowrap; }
-.shot-card .ord { font-size: 13px; font-weight: 600; color: var(--fg); }
 .shot-card .sub { font-family: var(--font-serif); font-size: 15px; line-height: 20px; color: var(--fg); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .shot-card .note { font-size: 12px; line-height: 16px; color: var(--fg-3); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .shot-card .foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; }

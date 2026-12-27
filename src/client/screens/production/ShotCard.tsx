@@ -57,8 +57,7 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, on
       <ShotFrame view={view} total={total} width={96} />
       <span className="meta">
         <span className="head">
-          <span className="ord num">{pad2(shot.ordinal)}</span>
-          <span className="num">{seconds(shot.durationSeconds)}</span>
+          {/* the frame's overlay already shows the shot number and length */}
           <span>{shot.content.framing}</span>
           <span className="ml-auto"><CastChips slugs={shot.content.castSlugs} cast={cast} /></span>
         </span>

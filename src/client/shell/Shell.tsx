@@ -2,14 +2,20 @@ import type { ReactNode } from 'react';
 import type { Project } from '../../shared';
 import type { SpendSummary } from '../data/fixtures';
 import { Link, stagePath, stages, type StageKey } from '../route';
+
+const prerequisite: Partial<Record<StageKey, string>> = {
+  cast: 'after the bible is approved',
+  board: 'after the shot list is approved',
+  review: 'after every clip is approved',
+};
 import { ModeBadge } from '../ui/ModeBadge';
 import { SpendMeter } from '../ui/SpendMeter';
 
 type Props = {
   /** Null until the ledger answers. */
   spend: SpendSummary | null;
-  /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. */
-  project?: { project: Project; stage: StageKey };
+  /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. `reached` is the furthest stage with work to show (null: unknown, all open). */
+  project?: { project: Project; stage: StageKey; reached: StageKey | null };
   children: ReactNode;
 };
 
@@ -30,11 +36,19 @@ export function Shell({ spend, project, children }: Props) {
               <span className="s num">{project.project.targetSeconds} s target</span>
             </div>
             <nav className="stages" aria-label="Stages">
-              {stages.map((stage, index) => (
-                <Link key={stage.key} className="stage" href={stagePath(project.project.id, stage.key)} aria-current={stage.key === project.stage ? 'page' : undefined}>
-                  <span className="n" aria-hidden="true">{index + 1}</span><span className="label">{stage.label}</span>
-                </Link>
-              ))}
+              {stages.map((stage, index) => {
+                const inner = <><span className="n" aria-hidden="true">{index + 1}</span><span className="label">{stage.label}</span></>;
+                const reached = project.reached === null || index <= stages.findIndex((s) => s.key === project.reached);
+                if (reached || stage.key === project.stage) {
+                  return <Link key={stage.key} className="stage" href={stagePath(project.project.id, stage.key)} aria-current={stage.key === project.stage ? 'page' : undefined}>{inner}</Link>;
+                }
+                // focusable, so keyboard and touch users can read why it is closed
+                return (
+                  <span key={stage.key} className="stage" role="link" aria-disabled="true" tabIndex={0} aria-describedby={`stage-why-${stage.key}`}>
+                    {inner}<span id={`stage-why-${stage.key}`} className="why" aria-hidden="true">{prerequisite[stage.key]}</span>
+                  </span>
+                );
+              })}
             </nav>
           </>
         )}
