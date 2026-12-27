@@ -23,6 +23,8 @@ export type SpendLineItem = z.infer<typeof SpendLineItem>;
 export const SpendSummaryResponse = z.object({
   settledUsdMicros: micros,
   reservedUsdMicros: micros,
+  unattributedSettledUsdMicros: micros.optional(),
+  unattributedReservedUsdMicros: micros.optional(),
   availableToPlannedUsdMicros: micros,
   availableToHardUsdMicros: micros,
   paidDisabled: z.boolean(),
@@ -51,6 +53,8 @@ export type ProjectSpendResponse = z.infer<typeof ProjectSpendResponse>;
 export const FinishEstimateStage = z.object({
   stage: ProjectSpendStage,
   itemCount: z.number().int().nonnegative(),
+  inFlightItemCount: z.number().int().nonnegative(),
+  inFlightReservationUsdMicros: micros,
   maxReservationUsdMicros: micros.nullable(),
   model: z.string().nullable(),
   unavailableReason: z.string().nullable(),

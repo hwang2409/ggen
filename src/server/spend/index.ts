@@ -33,6 +33,8 @@ export type SpendLineItem = {
 export type SpendSummary = {
   settledUsdMicros: number;
   reservedUsdMicros: number;
+  unattributedSettledUsdMicros: number;
+  unattributedReservedUsdMicros: number;
   availableToPlannedUsdMicros: number;
   availableToHardUsdMicros: number;
   paidDisabled: boolean;
@@ -330,7 +332,7 @@ function stageFor(action: unknown, operation: string): ProjectSpendStage {
 export function getProjectSpend(db: Database.Database, projectId: string): ProjectSpendResponse {
   const rows = db.prepare(`
     SELECT e.*, j.input_json FROM spend_entries e
-    JOIN jobs j ON j.id = e.job_id
+    LEFT JOIN jobs j ON j.id = e.job_id
     WHERE j.project_id = ? AND (
       e.state = 'settled' OR (e.state = 'reserved' AND NOT EXISTS (
         SELECT 1 FROM spend_entries terminal
@@ -357,13 +359,34 @@ export function getProjectSpend(db: Database.Database, projectId: string): Proje
   };
 }
 
+function unattributedTotals(db: Database.Database): { settled: number; reserved: number } {
+  const settled = db.prepare(`
+    SELECT COALESCE(SUM(e.actual_usd_micros), 0) value
+    FROM spend_entries e LEFT JOIN jobs j ON j.id = e.job_id
+    WHERE j.id IS NULL AND e.state = 'settled'
+  `).get() as { value: number };
+  const reserved = db.prepare(`
+    SELECT COALESCE(SUM(e.estimated_usd_micros), 0) value
+    FROM spend_entries e LEFT JOIN jobs j ON j.id = e.job_id
+    WHERE j.id IS NULL AND e.state = 'reserved'
+      AND NOT EXISTS (
+        SELECT 1 FROM spend_entries terminal
+        WHERE terminal.reservation_id = e.id AND terminal.state IN ('settled', 'released')
+      )
+  `).get() as { value: number };
+  return { settled: settled.value, reserved: reserved.value };
+}
+
 export function getSpendSummary(db: Database.Database): SpendSummary {
   const config = settings(db);
   const current = totals(db);
+  const unattributed = unattributedTotals(db);
   const rows = db.prepare('SELECT * FROM spend_entries ORDER BY created_at, id').all() as EntryRow[];
   return {
     settledUsdMicros: current.settled,
     reservedUsdMicros: current.reserved,
+    unattributedSettledUsdMicros: unattributed.settled,
+    unattributedReservedUsdMicros: unattributed.reserved,
     availableToPlannedUsdMicros: Math.max(0, config.planned_cap_usd_micros - current.settled - current.reserved),
     availableToHardUsdMicros: Math.max(0, config.hard_cap_usd_micros - current.settled - current.reserved),
     paidDisabled: Boolean(config.paid_disabled),

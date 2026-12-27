@@ -2,8 +2,8 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  CreateDocument, GenerateRequest, NewProject, UpdateDocumentStatus,
-  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ScriptInput, type Shot,
+  CreateDocument, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
 import { mockBible, mockScript, mockShotList } from './mockContent';
@@ -226,6 +226,18 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
     settleJob(job);
   };
 
+  // Start-screen progress is a fixed fixture. Repository SQL rules are covered by project-summaries.test.ts.
+  const summary = (projectId: string): ProjectSummary => {
+    const fixture = production === 'board'
+      ? { stage: 'board' as const, stageLabel: '5/10 clips', needsReview: 3, stale: 1, shots: 10, keyframesApproved: 9, clipsApproved: 5, episodeReady: false }
+      : production === 'ready'
+        ? { stage: 'review' as const, stageLabel: '10/10 clips', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: false }
+        : production === 'episode'
+          ? { stage: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
+          : { stage: 'cast' as const, stageLabel: 'bible approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
+    return { projectId, ...fixture };
+  };
+
   const handle = (method: string, path: string, body: unknown): Response => {
     let m: RegExpExecArray | null;
     if (path === '/api/projects' && method === 'GET') return json(200, [...api.projects].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
@@ -236,6 +248,16 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
       const project: Project = { id: id(), title: input.data.logline, status: 'active', createdAt: at, updatedAt: at, ...input.data, tropes: input.data.tropes ?? [] };
       api.projects.push(project);
       return json(201, project);
+    }
+    if (path === '/api/projects/summaries' && method === 'GET') return json(200, api.projects.map((p) => summary(p.id)));
+    if ((m = /^\/api\/projects\/([^/]+)$/.exec(path)) && method === 'PATCH') {
+      const index = api.projects.findIndex((p) => p.id === m![1]);
+      if (index < 0) return json(404, { error: 'not found' });
+      const input = UpdateProject.safeParse(body);
+      if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+      // a new object: the seeded sample project is shared by every fake server
+      api.projects[index] = { ...api.projects[index], ...input.data, updatedAt: now() };
+      return json(200, api.projects[index]);
     }
     if (path === '/api/spend' && method === 'GET') return json(200, api.spend);
     if ((m = /^\/api\/projects\/([^/]+)\/(spend|finish-estimate)$/.exec(path)) && method === 'GET') {
