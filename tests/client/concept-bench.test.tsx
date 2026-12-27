@@ -133,6 +133,20 @@ describe('concept bench', () => {
     expect(await screen.findByText(/No archived concepts/)).toBeInTheDocument();
   });
 
+  it('says plainly when a restore would overfill the bench and changes nothing', async () => {
+    const api = await openBench(installFakeApi({ concepts: true }));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    const [first] = api.concepts;
+    fireEvent.click(screen.getByRole('button', { name: `Archive ${first.logline}` }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    // another tab filled the bench meanwhile
+    api.concepts.push(...[0, 1, 2].map((i) => ({ ...api.concepts[1], id: `00000000-0000-4000-8000-00000000d00${i}` })));
+    fireEvent.click(screen.getByRole('button', { name: /Archived 1/ }));
+    fireEvent.click(screen.getByRole('button', { name: `Restore ${first.logline}` }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Restore did not go through. The bench holds 5 active loglines. Archive one first. Nothing changed.');
+    expect(api.concepts[0].status).toBe('archived');
+  });
+
   it('has no generate or variant action anywhere on the bench', async () => {
     await openBench(installFakeApi({ concepts: true }));
     await waitFor(() => expect(rows()).toHaveLength(3));

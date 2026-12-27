@@ -6,6 +6,7 @@ import {
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
+import { deriveProjectTitle } from '../../src/server/db/repositories/projectTitle';
 import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 import { assembleJob, ninetyDaysProduction, ninetyDaysSpend, type ProductionVariant, type SpendVariant } from './ninetyDaysProduction';
@@ -245,7 +246,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     if (path === '/api/concepts' && method === 'POST') {
       const input = CreateConceptsRequest.safeParse(body);
       if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
-      if (activeConcepts() + input.data.concepts.length > 5) return json(409, { error: 'at most 5 active concepts' });
+      if (activeConcepts() + input.data.concepts.length > 5) return json(409, { error: 'at most 5 active concepts are allowed' });
       const at = now();
       const made = input.data.concepts.map((draft): Concept => withEstimate({
         id: id(), logline: draft.logline, tropes: draft.tropes, hookSentence: draft.hookSentence ?? null, castCount: draft.castCount ?? null,
@@ -262,7 +263,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
       const current = api.concepts[index];
       if (current.status === 'promoted') return json(409, { error: 'promoted concepts cannot be edited' });
-      if (input.data.status === 'active' && current.status !== 'active' && activeConcepts() >= 5) return json(409, { error: 'at most 5 active concepts' });
+      if (input.data.status === 'active' && current.status !== 'active' && activeConcepts() >= 5) return json(409, { error: 'at most 5 active concepts are allowed' });
       api.concepts[index] = withEstimate({ ...current, ...input.data, updatedAt: now() });
       return json(200, api.concepts[index]);
     }
@@ -273,7 +274,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (concept.status !== 'active') return json(409, { error: 'only active concepts can be promoted' });
       const at = now();
       const project: Project = {
-        id: id(), title: concept.logline.slice(0, 200), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock',
+        id: id(), title: deriveProjectTitle(concept.logline), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock',
         targetSeconds: concept.targetSeconds, status: 'active', createdAt: at, updatedAt: at,
       };
       api.projects.push(project);

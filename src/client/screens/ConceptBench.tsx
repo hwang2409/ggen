@@ -174,6 +174,12 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
   };
 
   const archivedCount = lists?.archived.length ?? 0;
+  const errorBanner = error && (
+    <div className="banner err" role="alert">
+      <CrossIcon className="i size-[18px] text-red-text" />
+      <span className="flex-1 text-13 text-fg-2">{error}</span>
+    </div>
+  );
   const benchEmpty = active.length === 0 && drafts.length === 0;
 
   return (
@@ -189,7 +195,7 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
             {lists && (active.length > 0 || archivedCount > 0) && (
               <div role="group" aria-label="Show concepts" className="flex gap-2">
                 {(['active', 'archived'] as const).map((value) => (
-                  <button key={value} type="button" className="toggle" aria-pressed={filter === value} onClick={() => setFilter(value)}>
+                  <button key={value} type="button" className="toggle" aria-pressed={filter === value} onClick={() => { setFilter(value); setError(undefined); }}>
                     {value === 'active' ? 'Active' : 'Archived'} <span className="num text-fg-3">{value === 'active' ? active.length : archivedCount}</span>
                   </button>
                 ))}
@@ -220,6 +226,7 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
                     aria-label={`Restore ${concept.logline}`} onClick={() => setStatus(concept, 'active')}>Restore</Button>
                 )} />
                 {room <= 0 && <p className="text-12 text-fg-3">{fullBench} to restore another.</p>}
+                {errorBanner}
               </div>
             )
         )}
@@ -281,12 +288,7 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
             )}
 
             {note && <p className="text-12 text-fg-3" role="status">{note}</p>}
-            {error && (
-              <div className="banner err" role="alert">
-                <CrossIcon className="i size-[18px] text-red-text" />
-                <span className="flex-1 text-13 text-fg-2">{error}</span>
-              </div>
-            )}
+            {errorBanner}
 
             <div className="flex flex-wrap items-center gap-x-6 gap-y-4">
               <Button disabled={writing || room <= 0} onClick={addDraft}>Add logline</Button>
