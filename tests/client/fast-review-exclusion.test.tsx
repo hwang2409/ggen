@@ -31,6 +31,8 @@ type Row = {
   /** The item at which the failure case stops (1-based), and the retry's label. */
   failAt: number;
   retry: string;
+  /** The batch button once item 1 is approved. */
+  rest: string;
 };
 
 const rows: Row[] = [
@@ -51,6 +53,7 @@ const rows: Row[] = [
     approveElsewhere: (api) => { celeste(api).approvedAssetId = '00000000-0000-4000-8000-000000009997'; },
     failAt: 2,
     retry: 'Approve 1 remaining',
+    rest: 'Approve 1 mock reference',
   },
   {
     screen: 'board',
@@ -76,6 +79,7 @@ const rows: Row[] = [
     approveElsewhere: (api) => { shot3(api).approvedKeyframeAssetId = keyframeOf(api, shotId(3), 1).id; },
     failAt: 4,
     retry: 'Approve 6 remaining',
+    rest: 'Approve 8 mock keyframes',
   },
 ];
 
@@ -146,5 +150,27 @@ describe.each(rows)('mock fast review on $screen', (row) => {
     const before = api.requests.length;
     fireEvent.click(within(alert).getByRole('button', { name: row.retry }));
     await waitFor(() => expect(api.writes(before)).toEqual(routes.slice(row.failAt - 1).map((r) => `PATCH ${r}`)), slow);
+  });
+
+  it('sends nothing more once its screen is left, and a return finds the screen unlocked', async () => {
+    const api = row.server();
+    const [first] = row.routes(api);
+    const { sent, release } = holdFirst(first);
+    fireEvent.click(await open(row));
+    await waitFor(() => expect(sent).toEqual([first]), slow);
+    // the back button: the URL moves first, then popstate fires
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await screen.findByRole('link', { name: /Ninety Days a Wife/ }, slow);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(sent, 'the abandoned batch sends no later item').toEqual([first]);
+
+    window.history.pushState(null, '', row.path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    const rest = await screen.findByRole('button', { name: row.rest }, slow);
+    expect(rest, 'a fresh owner is not locked by the old batch').toBeEnabled();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(sent).toEqual([first]);
   });
 });

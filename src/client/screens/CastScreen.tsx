@@ -65,7 +65,7 @@ export function CastScreen({ project, api }: Props) {
   };
   // each item is checked against a fresh read first, so the batch never approves over a newer choice
   const review = useFastReview((noun: 'reference', items) => run(BATCH, -1, {
-    write: () => approveEach(noun, items, async () => readyRefsOf(castCards(await refresh(), selected), project, api)),
+    write: (signal) => approveEach(noun, items, async () => readyRefsOf(castCards(await refresh(), selected), project, api), signal),
     written: (r) => `Approved ${r.approved} of ${r.total} references`,
   }), pending[BATCH] !== undefined);
 

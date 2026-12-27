@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '../../data/production';
 import { Button } from '../../ui/Button';
 import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
@@ -15,6 +15,16 @@ export type Outcome<T> = { status: 'busy' } | { status: 'failed'; failure: Write
 export const BATCH = 'batch-approve';
 /** The one exclusion rule of both write owners (`useWrites`, `useMutations`): one write per key, and nothing beside a running batch. */
 export const refused = (running: ReadonlySet<string>, key: string) => running.has(key) || running.has(BATCH);
+/** A write owner's lifetime: its signal aborts when the screen unmounts, so a write it started (a batch) sends nothing more. */
+export function useLifetime() {
+  const lifetime = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
+  return lifetime;
+}
 
 /**
  * The one owner of production writes (generate, retry, use this version, assemble, prompt edits, cancel, batch approval).
@@ -24,12 +34,13 @@ export const refused = (running: ReadonlySet<string>, key: string) => running.ha
  */
 export function useWrites(reload: () => Promise<unknown>) {
   const running = useRef(new Set<string>());
+  const lifetime = useLifetime();
   const [pending, setPending] = useState<string[]>([]);
   const [failure, setFailure] = useState<WriteFailure | null>(null);
   const [unrefreshed, setUnrefreshed] = useState<{ title: string; detail: string } | null>(null);
   const [reloading, setReloading] = useState(false);
 
-  const run = async <T,>(key: string, write: () => Promise<T>, written: (result: T) => string): Promise<Outcome<T>> => {
+  const run = async <T,>(key: string, write: (signal: AbortSignal) => Promise<T>, written: (result: T) => string): Promise<Outcome<T>> => {
     if (refused(running.current, key)) return { status: 'busy' };
     running.current.add(key);
     setPending((keys) => [...keys, key]);
@@ -37,7 +48,7 @@ export function useWrites(reload: () => Promise<unknown>) {
     try {
       let result: T;
       try {
-        result = await write();
+        result = await write(lifetime.current.signal);
       } catch (error) {
         const failed = { message: messageOf(error), ...(error instanceof ApiError && { status: error.status }) };
         setFailure(failed);
@@ -93,13 +104,15 @@ export const approveLabel = (n: number, noun: string) => `Approve ${plural(n, no
 /**
  * Mock fast review: one approval route call at a time. Before each call it reads what is approvable now (`latest`) and skips
  * an item no longer offered with the same version, so a choice made any other way since the batch began is never overwritten.
- * The first refusal stops the rest, so nothing runs behind an error. Never throws.
+ * The first refusal stops the rest, so nothing runs behind an error; so does `signal` (the screen closed). Never throws.
  */
-export async function approveEach(noun: string, items: Approval[], latest: () => Promise<Approval[]>): Promise<ApprovalReport> {
+export async function approveEach(noun: string, items: Approval[], latest: () => Promise<Approval[]>, signal: AbortSignal): Promise<ApprovalReport> {
   let approved = 0;
   for (const [index, item] of items.entries()) {
     try {
+      signal.throwIfAborted();
       if (!(await latest()).some((i) => i.id === item.id && i.assetId === item.assetId)) continue;
+      signal.throwIfAborted();
       await item.approve();
       approved += 1;
     } catch (error) {

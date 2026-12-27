@@ -96,7 +96,7 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, r
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
     // each item is checked against a fresh read first (`ready` of the reloaded production), so the batch never approves over a newer choice
     approveAll: (noun: string, items: Approval[], ready: (data: Production) => Approval[]) =>
-      run(BATCH, () => approveEach(noun, items, async () => ready(await reload())), (r) => `Approved ${r.approved} of ${r.total} ${noun}s`),
+      run(BATCH, (signal) => approveEach(noun, items, async () => ready(await reload()), signal), (r) => `Approved ${r.approved} of ${r.total} ${noun}s`),
   };
 }
 type BoardWrites = ReturnType<typeof boardWrites>;

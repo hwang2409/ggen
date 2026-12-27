@@ -2,14 +2,15 @@ import { useRef, useState } from 'react';
 import type { WorkshopData } from '../../data/workshop';
 import { Button } from '../../ui/Button';
 import { AlertIcon } from '../../ui/icons';
-import { refused } from '../production/useWrites';
+import { refused, useLifetime } from '../production/useWrites';
 import { messageOf } from './useWorkshop';
 
 /** `failed`: the write did not commit, so nothing changed. `written`: it committed; `data` is null when the reload after it failed. */
 export type Outcome<T> = { status: 'busy' } | { status: 'failed'; error: string } | { status: 'written'; result: T; data: WorkshopData | null };
 
 export type Mutation<T> = {
-  write: () => Promise<T>;
+  /** `signal` aborts when the screen unmounts. */
+  write: (signal: AbortSignal) => Promise<T>;
   /** Runs once the write has committed, before the reload: clear drafts here, never earlier. */
   committed?: (result: T) => void;
   /** What the committed write did, from its own result: "Saved as v3". */
@@ -23,6 +24,7 @@ export type Mutation<T> = {
  */
 export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
   const running = useRef(new Set<string>());
+  const lifetime = useLifetime();
   const [pending, setPending] = useState<Record<string, P>>({});
   const [unrefreshed, setUnrefreshed] = useState<{ title: string; detail: string } | null>(null);
   const [reloading, setReloading] = useState(false);
@@ -46,7 +48,7 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
     try {
       let result: T;
       try {
-        result = await write();
+        result = await write(lifetime.current.signal);
       } catch (error) {
         return { status: 'failed', error: messageOf(error) };
       }
