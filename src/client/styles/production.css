@@ -78,21 +78,35 @@
 
 /* ---------- episode review: the screening room ---------- */
 .review-empty { flex: 1; padding: 56px 64px; background: var(--ink-0); }
-.review { flex: 1; display: grid; grid-template-columns: 360px minmax(0, 1fr) 380px; grid-template-rows: 1fr auto; background: var(--ink-0); }
-.review-left { padding: 32px; display: flex; flex-direction: column; gap: 24px; }
+/* wide: title and delivery on the left, the player in the middle, provenance open on the right, the strip below */
+.review { flex: 1; display: grid; grid-template-columns: 360px minmax(0, 1fr) 380px; grid-template-rows: auto 1fr auto;
+  grid-template-areas: "head player prov" "side player prov" "strip strip strip"; background: var(--ink-0); }
+.review-head { grid-area: head; padding: 32px 32px 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.review-head h1 { line-height: 1.15; overflow-wrap: anywhere; }
+.review-logline { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; max-width: 65ch; }
+.review-left { grid-area: side; padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 20px; }
+.review-downloads { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -8px; }
 .review-facts { margin: 0; display: flex; flex-direction: column; }
 .review-facts div { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
 .review-facts dt { color: var(--fg-2); } .review-facts dd { margin: 0; color: var(--fg); }
-.review-center { padding: 24px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.review-center { grid-area: player; padding: 24px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .player { position: relative; height: clamp(480px, calc(100dvh - var(--topbar-h) - 220px - 48px), 1280px); aspect-ratio: 9 / 16; border-radius: var(--r-2); overflow: hidden; background: var(--ink-2); }
 .player video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; cursor: pointer; }
 .player-controls > * { white-space: nowrap; }
 .player-controls { display: flex; align-items: center; gap: 12px; width: min(100%, calc(clamp(480px, calc(100dvh - var(--topbar-h) - 220px - 48px), 1280px) * 9 / 16)); }
-.review-right { padding: 32px; display: flex; flex-direction: column; gap: 16px; }
-.ptable.prov td:nth-child(3), .ptable.prov th:nth-child(3) { padding-left: 12px; }
+.review-right { grid-area: prov; padding: 32px; min-width: 0; }
+.review-right summary { display: flex; align-items: center; gap: 6px; min-height: var(--target); list-style: none; cursor: pointer; border-radius: var(--r-1); }
+.review-right summary::-webkit-details-marker { display: none; }
+.review-right summary h2 { margin: 0; }
+.review-right summary > span { margin-left: auto; }
+.review-right summary .chev { color: var(--fg-3); transform: rotate(-90deg); }
+.review-right details[open] summary .chev { transform: none; }
+@media (hover: hover) and (pointer: fine) { .review-right summary:hover .chev { color: var(--fg); } }
+.review-right details[open] summary { margin-bottom: 4px; }
+.ptable.prov td:is(:nth-child(2), :nth-child(3)), .ptable.prov th:is(:nth-child(2), :nth-child(3)) { padding-left: 12px; }
 .ptable.prov tr[aria-current] td { background: var(--ink-2); }
 .ptable.prov tr.total td { color: var(--fg); }
-.strip { grid-column: 1 / -1; padding: 20px 32px 28px; border-top: 1px solid var(--line); background: var(--ink); display: flex; flex-direction: column; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
+.strip { grid-area: strip; padding: 20px 32px 28px; border-top: 1px solid var(--line); background: var(--ink); display: flex; flex-direction: column; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
 /* --track is the width at which the shortest shot is still a 44 px target; a narrower strip scrolls inside itself */
 .strip > * { min-width: var(--track); }
 .ruler { position: relative; height: 16px; font-size: 12px; line-height: 16px; color: var(--fg-3); }
@@ -110,12 +124,13 @@
 .tag { min-width: fit-content; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border-radius: var(--r-1); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .04em; flex: none; }
 .tag.hook { border: 1px solid var(--red); color: var(--red-text); }
 .tag.cliff { background: var(--red); color: var(--ink); }
+/* 900: the title across the top, then the player; delivery beside it and provenance folded under its summary */
 @media (max-width: 1279px) {
-  .review { grid-template-columns: minmax(0, 1fr) 360px; }
-  .review-left { grid-column: 1 / -1; grid-row: 3; }
-  .review-center { grid-column: 1; grid-row: 1; }
-  .review-right { grid-column: 2; grid-row: 1; padding: 24px; }
-  .strip { grid-row: 2; padding: 20px 24px 28px; }
+  .review { grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: auto auto 1fr auto; grid-template-areas: "head head" "player side" "player prov" "strip strip"; }
+  .review-head { padding: 24px 24px 0; }
+  .review-left { padding: 24px 24px 0; }
+  .review-right { padding: 24px; }
+  .strip { padding: 20px 24px 28px; }
 }
 /* under 900 px only the review screen renders (authoring keeps a 900 px body): the player is bounded by width as well as height */
 @media (max-width: 899px) {
@@ -123,16 +138,17 @@
   .player { height: auto; width: var(--player-w); }
   .player-controls { width: var(--player-w); }
 }
-/* phone: the player, sized to the screen, then the strip, provenance, and the episode facts in one column */
+/* phone: the player, sized to the screen, then the strip, the title, delivery, and provenance in one column */
 @media (max-width: 699px) {
-  .review { grid-template-columns: minmax(0, 1fr); }
-  .review-center { grid-row: 1; padding: 16px; --player-w: min(100%, calc((100dvh - var(--topbar-h) - 88px) * 9 / 16)); }
+  .review { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "player" "strip" "head" "side" "prov"; }
+  .review-center { padding: 16px; --player-w: min(100%, calc((100dvh - var(--topbar-h) - 88px) * 9 / 16)); }
   .player-controls { gap: 8px; }
-  .strip { grid-row: 2; padding: 16px 16px 20px; }
+  .strip { padding: 16px 16px 20px; }
   .strip-foot .hint { display: none; }
   .strip-foot .tag.cliff { margin-left: auto; }
-  .review-right { grid-column: 1; grid-row: 3; padding: 24px 16px; }
-  .review-left { grid-row: 4; padding: 24px 16px 32px; border-top: 1px solid var(--line); }
+  .review-head { padding: 24px 16px 0; }
+  .review-left { padding: 24px 16px 0; }
+  .review-right { padding: 24px 16px 32px; }
 }
 }
 

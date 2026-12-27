@@ -63,6 +63,8 @@ export type Production = {
   jobs: Job[];
   /** Present whenever there are shots: `load` refuses shots without a readable bible. */
   bible: BibleInput | null;
+  /** The episode's own title, from the approved script (else the newest); null before there is a readable script. */
+  scriptTitle: string | null;
   spend: SpendSummary;
   entries: SpendEntry[];
 };
@@ -195,6 +197,8 @@ export function createProductionApi(projectId: string): ProductionApi {
       // the approved bible is what the shots were built from; a newer draft does not change the board
       const bibleDocument = newest(documents.filter((d) => d.status === 'approved'), 'bible') ?? newest(documents, 'bible');
       const bible = bibleDocument ? Bible.safeParse(bibleDocument.content).data ?? null : null;
+      const scriptDocument = newest(documents.filter((d) => d.status === 'approved'), 'script') ?? newest(documents, 'script');
+      const scriptTitle = scriptDocument?.kind === 'script' ? scriptDocument.content.title : null;
       const shots = rawShots.map((shot) => {
         const content = shotContent.safeParse(shot.content);
         if (!content.success) throw new Error(`Shot ${shot.ordinal} has content the board cannot read`);
@@ -206,7 +210,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       }));
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {
-        shotList, bible, entries, spend: spendView(spend), shots, assets,
+        shotList, bible, scriptTitle, entries, spend: spendView(spend), shots, assets,
         jobs: jobs.map(jobView).filter((j): j is Job => j !== null),
       };
     },
