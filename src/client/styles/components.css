@@ -122,6 +122,7 @@ body:has(.app:is([data-stage="review"], [data-stage="board"])) { min-width: 0; }
   .btn.text:hover:not(:disabled) { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
 }
 .btn:disabled { color: var(--gray); border-color: var(--line); }
+.btn.text:disabled { border-color: transparent; } /* a text action stays borderless while another write runs */
 .btn.primary:disabled { background: var(--ink-3); border-color: transparent; }
 .btn.primary:disabled .est { color: var(--gray); border-color: #3e3e3e; }
 .spin { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; flex: none; animation: spin 700ms linear infinite; }
@@ -169,10 +170,12 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .seg label:has(:checked) { background: var(--paper); color: var(--ink); font-weight: 600; }
 .seg label:has(:focus-visible) { box-shadow: var(--focus); }
 .radio { flex: 1; border: 1px solid var(--line-strong); border-radius: var(--r-2); padding: 12px 14px; display: flex; gap: 12px; align-items: flex-start; cursor: pointer; transition: background-color var(--dur-1) ease, border-color var(--dur-1) ease; }
-.radio .o { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--fg-3); flex: none; margin-top: 2px; position: relative; }
+.radio .o, .pick .o { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--fg-3); flex: none; margin-top: 2px; position: relative; }
 .radio:has(:checked) { border-color: var(--fg-2); background: var(--ink-2); }
-.radio:has(:checked) .o { border-color: var(--lime); } .radio:has(:checked) .o::after { content: ""; position: absolute; inset: 3px; background: var(--lime); border-radius: 50%; }
-.radio:has(:focus-visible) { box-shadow: var(--focus); }
+.radio:has(:checked) .o, .pick:has(:checked) .o { border-color: var(--lime); } .radio:has(:checked) .o::after, .pick:has(:checked) .o::after { content: ""; position: absolute; inset: 3px; background: var(--lime); border-radius: 50%; }
+.radio:has(:focus-visible), .pick:has(:focus-visible) { box-shadow: var(--focus); }
+/* a bare radio (the concept bench's promote pick): the 44 px target is the label */
+.pick { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: var(--r-2); cursor: pointer; flex: none; } .pick .o { margin-top: 0; }
 .radio .t { font-size: 14px; font-weight: 500; } .radio .d2 { font-size: 12px; line-height: 16px; color: var(--fg-3); margin-top: 2px; }
 
 /* ---------- 9:16 frames ---------- */
