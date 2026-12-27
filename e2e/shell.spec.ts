@@ -52,6 +52,7 @@ test.describe('tablet 900 px', () => {
   });
   test('project shell', async ({ page }) => {
     await open(page, '/projects/ninety-days/story');
+    await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
     await expect(page).toHaveScreenshot('shell-story-900.png', { fullPage: true });
   });
 });
