@@ -224,12 +224,13 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
             ? <p className="text-fg-3">No archived concepts. Archive a logline you are not pursuing; nothing is deleted.</p>
             : (
               <div className="flex flex-col gap-3">
+                {/* above the list: with many archived rows, a note below it would sit off screen */}
+                {room <= 0 && <p className="text-12 text-fg-3">{fullBench} to restore another.</p>}
+                {errorBanner}
                 <ConceptList concepts={lists.archived} renderStart={() => null} renderActions={(concept) => (
                   <Button variant="text" size="sm" busy={busy === `active:${concept.id}`} disabled={writing || room <= 0}
                     aria-label={`Restore ${concept.logline}`} onClick={() => setStatus(concept, 'active')}>Restore</Button>
                 )} />
-                {room <= 0 && <p className="text-12 text-fg-3">{fullBench} to restore another.</p>}
-                {errorBanner}
               </div>
             )
         )}
