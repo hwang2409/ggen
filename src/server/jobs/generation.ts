@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { GenerationOutputError } from '../providers/types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../providers/types.js';
 import { assertActiveReservation } from '../spend/index.js';
 import {
@@ -64,28 +65,6 @@ async function beforeDeadline<T>(promise: Promise<T>, deadline: number, provider
   }
 }
 
-type GenerationOutputFailure = {
-  actualUsdMicros: number;
-  providerRequestId: string;
-  model: string;
-  message: string;
-  repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean };
-};
-
-function isGenerationOutputError(error: unknown): error is Error & GenerationOutputFailure {
-  if (!(error instanceof Error)) return false;
-  let prototype: object | null = error;
-  let typed = false;
-  while (prototype) {
-    if (prototype.constructor?.name === 'GenerationOutputError') typed = true;
-    prototype = Object.getPrototypeOf(prototype) as object | null;
-  }
-  if (!typed) return false;
-  const value = error as Error & Partial<GenerationOutputFailure>;
-  return Number.isSafeInteger(value.actualUsdMicros) && (value.actualUsdMicros ?? -1) >= 0
-    && typeof value.providerRequestId === 'string' && typeof value.model === 'string';
-}
-
 function validateResult(result: GenerationResult, providerRequestId: string): void {
   if (!Number.isSafeInteger(result.actualUsdMicros) || result.actualUsdMicros < 0) {
     throw new TypeError('provider result actualUsdMicros must be a nonnegative safe integer');
@@ -149,7 +128,7 @@ async function collectAttempt(
     return markCollected(db, attempt.id, result);
   } catch (error) {
     const current = getAttempt(db, attempt.id);
-    if (current.state === 'submitted' && isGenerationOutputError(error)) {
+    if (current.state === 'submitted' && error instanceof GenerationOutputError) {
       commitOutputFailureSettlement(db, attempt.id, error);
     } else if (current.state === 'submitted') {
       saveAttemptError(db, attempt.id, error);

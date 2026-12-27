@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
+import { GenerationOutputError } from '../src/server/providers/types';
 import type { GenerationProvider, GenerationRequest, GenerationResult, SubmittedGeneration } from '../src/server/providers/types';
 import { openDatabase, migrate } from '../src/server/db';
 import { createJob, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs/store';
@@ -21,10 +22,10 @@ it('restarts a submitted request without submitting it twice', async () => {
   let pollCount = 0;
   const provider: GenerationProvider = {
     name: 'mock',
-    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
     submit: async (_request, options) => {
       submitCount += 1;
-      return { provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId };
+      return { provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId, request };
     },
     poll: async () => {
       pollCount += 1;
@@ -51,10 +52,10 @@ it('keeps cancellation durable while submitted batch work recovers', async () =>
   let pollCount = 0;
   const provider: GenerationProvider = {
     name: 'mock',
-    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
     submit: async (submittedRequest, options) => {
       submitCount += 1;
-      return { provider: 'mock', requestId: `request-${submitCount}`, kind: submittedRequest.kind, reservationId: options.reservationId };
+      return { provider: 'mock', requestId: `request-${submitCount}`, kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
     },
     poll: async () => {
       pollCount += 1;
@@ -93,10 +94,10 @@ it('releases untouched batch reservations when a sibling fails terminally', asyn
   let submitCount = 0;
   const provider: GenerationProvider = {
     name: 'mock',
-    estimate: () => ({ usdMicros: 11_000_000, model: 'fake', operation: 'bible' }),
+    estimate: () => ({ usdMicros: 11_000_000, model: 'fake', operation: 'bible', repair: false }),
     submit: async (submittedRequest, options) => {
       submitCount += 1;
-      return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId };
+      return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
     },
     poll: async () => ({ state: 'failed', error: 'provider reported failure' }),
     collect: async () => { throw new Error('collect must not run'); },
@@ -189,6 +190,8 @@ function assertGenerationInvariants(
 }
 
 it('preserves job and ledger invariants across 300 seeded failure sequences', async () => {
+  let outputFailureCount = 0;
+  let reconciliationCount = 0;
   for (let seed = 1; seed <= 300; seed += 1) {
     const random = seededRandom(seed);
     const database = openDatabase(':memory:');
@@ -203,19 +206,19 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
       const pollCalls = new Map<string, number>();
       const collectCalls = new Map<string, number>();
       const firstPollOutcome = new Map<string, number>();
-      const firstCollectFails = new Map<string, boolean>();
+      const firstCollectOutcome = new Map<string, number>();
       let requestNumber = 0;
       const provider: GenerationProvider = {
         name: 'mock',
-        estimate: () => ({ usdMicros: 5_000_000, model: 'fake', operation: 'bible' }),
+        estimate: () => ({ usdMicros: 5_000_000, model: 'fake', operation: 'bible', repair: false }),
         submit: async (submittedRequest, options) => {
           submitsByReservation.set(options.reservationId, (submitsByReservation.get(options.reservationId) ?? 0) + 1);
           requestNumber += 1;
           if (random() < 0.08) throw new Error('submit outcome unknown');
           const requestId = `request-${requestNumber}`;
           firstPollOutcome.set(requestId, Math.floor(random() * 6));
-          firstCollectFails.set(requestId, random() < 0.2);
-          return { provider: 'mock', requestId, kind: submittedRequest.kind, reservationId: options.reservationId };
+          firstCollectOutcome.set(requestId, Math.floor(random() * 5));
+          return { provider: 'mock', requestId, kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
         },
         poll: async (submitted) => {
           const calls = (pollCalls.get(submitted.requestId) ?? 0) + 1;
@@ -231,7 +234,14 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
         collect: async (submitted) => {
           const calls = (collectCalls.get(submitted.requestId) ?? 0) + 1;
           collectCalls.set(submitted.requestId, calls);
-          if (calls === 1 && firstCollectFails.get(submitted.requestId)) throw new Error('transient collect failure');
+          const outcome = firstCollectOutcome.get(submitted.requestId);
+          if (calls === 1 && outcome === 0) throw new Error('transient collect failure');
+          if (calls === 1 && outcome === 1) {
+            outputFailureCount += 1;
+            throw new GenerationOutputError(4_000_000, submitted.requestId, 'fake', {
+              invalidOutput: '{}', issues: ['invalid output'], repairAllowed: true,
+            });
+          }
           return {
             kind: 'bible', content: {}, actualUsdMicros: 4_000_000, model: 'fake', providerRequestId: submitted.requestId,
           } as GenerationResult;
@@ -256,6 +266,7 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
             : { action: 'settle' as const, actualUsdMicros: 4_000_000, reason: `seed ${seed} manual settlement` };
           reconcileAttempt(database, reconcilable.id, input);
           reconcileAttempt(database, reconcilable.id, input);
+          reconciliationCount += 1;
         }
         assertGenerationInvariants(database, job.id, submitsByReservation, seed);
         if (['complete', 'failed', 'cancelled'].includes(getJob(database, job.id)!.status)) break;
@@ -268,6 +279,8 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
       database.close();
     }
   }
+  expect(outputFailureCount, 'seeded sequences must exercise charged invalid output').toBeGreaterThan(0);
+  expect(reconciliationCount, 'seeded sequences must exercise manual reconciliation').toBeGreaterThan(0);
 });
 
 it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
@@ -283,10 +296,10 @@ it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
     let collectCount = 0;
     const provider: GenerationProvider = {
       name: 'mock',
-      estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+      estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
       submit: async (submittedRequest, options) => {
         submitCount += 1;
-        return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId };
+        return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
       },
       poll: async () => {
         pollCount += 1;

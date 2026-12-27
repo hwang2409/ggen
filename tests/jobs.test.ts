@@ -43,7 +43,7 @@ class FakeProvider implements GenerationProvider {
   pollGate: Promise<void> | undefined;
 
   estimate(input: GenerationRequest) {
-    return { usdMicros: 10, model: 'fake', operation: input.kind } as const;
+    return { usdMicros: 10, model: 'fake', operation: input.kind, repair: false } as const;
   }
 
   async submit(input: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
@@ -51,7 +51,7 @@ class FakeProvider implements GenerationProvider {
     this.submitCount += 1;
     if (this.submitGate) await this.submitGate;
     if (this.submitError) throw this.submitError;
-    return { provider: this.name, requestId: `request-${this.submitCount}`, kind: input.kind, reservationId: options.reservationId };
+    return { provider: this.name, requestId: `request-${this.submitCount}`, kind: input.kind, reservationId: options.reservationId, request: input };
   }
 
   async poll(): Promise<GenerationStatus> {

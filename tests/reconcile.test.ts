@@ -19,7 +19,7 @@ async function setupFailedAttempt() {
   const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'mock', input: request, progressTotal: 1 });
   const provider: GenerationProvider = {
     name: 'mock',
-    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
     submit: async (submittedRequest, options) => ({
       provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId, request: submittedRequest,
     } as SubmittedGeneration),
