@@ -1,7 +1,7 @@
 import type { BibleInput, ShotListInput } from '../../../shared/schema/index.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
 import { getFalClient } from './client.js';
-import { downloadFalImage, uploadTrustedAsset } from './media.js';
+import { downloadFalImage, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 
 export const FAL_IMAGE_PRICES = {
@@ -59,6 +59,7 @@ export class FalImageProvider implements GenerationProvider {
     if (request.kind === 'keyframe') {
       if (request.input.referenceAssets.length < request.input.shot.castSlugs.length) throw new Error('keyframe requires at least one reference per cast member');
       if (request.input.referenceAssets.length < 1 || request.input.referenceAssets.length > 10) throw new Error('keyframe requires 1 to 10 reference assets');
+      request.input.referenceAssets.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
       input.image_urls = await Promise.all(request.input.referenceAssets.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
     }
     const submitted = await fal.queue.submit(endpoint, { input: input as never });
