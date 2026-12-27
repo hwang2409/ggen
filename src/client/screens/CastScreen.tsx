@@ -1,19 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, Character, EstimateResponse, Project } from '../../shared';
 import { assetUrl } from '../data/api';
-import { approvedOf, latest, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
+import { approvedOf, latest, type JobState, type RunningJob, type WorkshopApi, type WorkshopData } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Frame } from '../ui/Frame';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { StatusMarker } from '../ui/StatusMarker';
-import { approveEach, approveLabel, useFastReview, type Approval } from './production/useWrites';
+import { approveEach, approveLabel, BATCH, useFastReview, type Approval } from './production/useWrites';
 import { Chip } from '../ui/Tag';
 import { useMutations } from './workshop/useMutations';
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
+
+/** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */
+const castCards = (data: WorkshopData, selected: Record<string, string>) => data.characters.map((character) => {
+  const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);
+  const shown = versions.find((v) => v.id === selected[character.id]) ?? versions.find((v) => v.id === character.approvedAssetId) ?? versions.at(-1);
+  return { character, versions, shown, awaiting: Boolean(shown && shown.id !== character.approvedAssetId) };
+});
+/** Mock fast review: characters with a shown reference and none approved; an approved reference is never replaced. */
+const readyRefsOf = (cards: ReturnType<typeof castCards>, project: Project, api: WorkshopApi): Approval[] => project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
+  shown && !character.approvedAssetId ? [{ id: character.id, label: character.name, assetId: shown.id, approve: () => api.approveReference(character.id, shown.id) }] : []);
 
 type Props = { project: Project; api: WorkshopApi };
 
@@ -53,7 +63,11 @@ export function CastScreen({ project, api }: Props) {
     });
     if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
   };
-  const review = useFastReview((noun: 'reference', items) => run('approve-all', -1, { write: () => approveEach(noun, items), written: (r) => `Approved ${r.approved} of ${r.total} references` }));
+  // each item is checked against a fresh read first, so the batch never approves over a newer choice
+  const review = useFastReview((noun: 'reference', items) => run(BATCH, -1, {
+    write: () => approveEach(noun, items, async () => readyRefsOf(castCards(await refresh(), selected), project, api)),
+    written: (r) => `Approved ${r.approved} of ${r.total} references`,
+  }), pending[BATCH] !== undefined);
 
   // reference jobs still running from before a reload: show them and follow each to the end, without queuing another
   const resumed = useRef(false);
@@ -104,16 +118,9 @@ export function CastScreen({ project, api }: Props) {
     );
   }
 
-  const cards = data.characters.map((character) => {
-    const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);
-    const info = bible.characters.find((c) => c.slug === character.slug);
-    const shown = versions.find((v) => v.id === selected[character.id]) ?? versions.find((v) => v.id === character.approvedAssetId) ?? versions.at(-1);
-    return { character, info, versions, shown, awaiting: Boolean(shown && shown.id !== character.approvedAssetId) };
-  });
+  const cards = castCards(data, selected).map((card) => ({ ...card, info: bible.characters.find((c) => c.slug === card.character.slug) }));
   const approvedCount = cards.filter((c) => c.character.approvedAssetId).length;
-  // mock fast review: characters with a ready reference and none approved; an approved reference is never replaced
-  const readyRefs: Approval[] = project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
-    shown && !character.approvedAssetId && pending[character.id] === undefined ? [{ id: character.id, label: character.name, approve: () => api.approveReference(character.id, shown.id) }] : []);
+  const readyRefs = readyRefsOf(cards, project, api).filter((r) => pending[r.id] === undefined);
   // one filled primary per view: the batch approval when it is offered, else the first card waiting for approval, or the way on once every reference is approved
   const primaryId = readyRefs.length > 0 ? undefined : cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;

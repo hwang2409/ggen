@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { WorkshopData } from '../../data/workshop';
 import { Button } from '../../ui/Button';
 import { AlertIcon } from '../../ui/icons';
+import { refused } from '../production/useWrites';
 import { messageOf } from './useWorkshop';
 
 /** `failed`: the write did not commit, so nothing changed. `written`: it committed; `data` is null when the reload after it failed. */
@@ -16,7 +17,7 @@ export type Mutation<T> = {
 };
 
 /**
- * The one owner of screen writes. Each write runs once per key at a time, then the screen reloads. A failed write
+ * The one owner of screen writes. Each write runs once per key at a time, and nothing beside a running batch (`refused`); then the screen reloads. A failed write
  * changes nothing; a failed reload after a committed write is reported as such, and its retry only reloads.
  * `pending` holds the caller's tag per running key, for busy states.
  */
@@ -39,7 +40,7 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
   };
 
   const run = async <T,>(key: string, tag: P, { write, committed, written }: Mutation<T>): Promise<Outcome<T>> => {
-    if (running.current.has(key)) return { status: 'busy' };
+    if (refused(running.current, key)) return { status: 'busy' };
     running.current.add(key);
     setPending((p) => ({ ...p, [key]: tag }));
     try {

@@ -13,7 +13,7 @@ import { JobRow } from './JobRow';
 import { batchPlans, castChips, estimateLabel, modelLabel, pad2, paidLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
 import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
-import { approveEach, approveLabel, useFastReview, useWrites, type Approval } from './useWrites';
+import { approveEach, approveLabel, BATCH, useFastReview, useWrites, type Approval } from './useWrites';
 
 type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSummary) => void };
 
@@ -58,14 +58,14 @@ export function BoardScreen({ project, api, onSpend }: Props) {
       </main>
     );
   }
-  return <Board project={project} data={load.data} api={api} selected={selected} onSelect={setSelected} onClose={close} writes={boardWrites(api, writes)} />;
+  return <Board project={project} data={load.data} api={api} selected={selected} onSelect={setSelected} onClose={close} writes={boardWrites(api, writes, reload)} />;
 }
 
 /** Every board write goes through the one owner; keys make a double click a no-op. */
-function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>) {
-  const { run, busy, failure, setFailure, refreshAlert } = writes;
+function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, reload: () => Promise<Production>) {
+  const { run, busy, isPending, failure, setFailure, refreshAlert } = writes;
   return {
-    busy, failure, refreshAlert,
+    busy, batching: isPending(BATCH), failure, refreshAlert,
     // estimate first, as the generate route expects; one request per shot or one `missing` batch.
     // A failure after some requests started is reported with what did start; nothing is retried behind the user's back.
     generate: async (requests: ShotGenerateRequest[]) => {
@@ -94,7 +94,9 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>) {
       return run(`version:${shotId}:${kind}`, () => api.useVersion(shotId, kind, asset.id), () => `Now using ${kind} v${asset.version}`);
     },
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
-    approveAll: (noun: string, items: Approval[]) => run('approve', () => approveEach(noun, items), (r) => `Approved ${r.approved} of ${r.total} ${noun}s`),
+    // each item is checked against a fresh read first (`ready` of the reloaded production), so the batch never approves over a newer choice
+    approveAll: (noun: string, items: Approval[], ready: (data: Production) => Approval[]) =>
+      run(BATCH, () => approveEach(noun, items, async () => ready(await reload())), (r) => `Approved ${r.approved} of ${r.total} ${noun}s`),
   };
 }
 type BoardWrites = ReturnType<typeof boardWrites>;
@@ -102,7 +104,7 @@ type BoardWrites = ReturnType<typeof boardWrites>;
 function readyApprovals(views: ShotView[], provider: ProviderMode, api: ProductionApi): Record<'keyframe' | 'clip', Approval[]> {
   const of = (kind: 'keyframe' | 'clip'): Approval[] => provider !== 'mock' ? [] : views.flatMap((v) => {
     const asset = kind === 'keyframe' ? (v.shot.approvedKeyframeAssetId ? null : v.keyframe) : (v.shot.approvedClipAssetId ? null : v.pendingClip);
-    return asset && !v.active ? [{ id: v.shot.id, label: `Shot ${pad2(v.shot.ordinal)}`, approve: () => api.useVersion(v.shot.id, kind, asset.id) }] : [];
+    return asset && !v.active ? [{ id: v.shot.id, label: `Shot ${pad2(v.shot.ordinal)}`, assetId: asset.id, approve: () => api.useVersion(v.shot.id, kind, asset.id) }] : [];
   });
   return { keyframe: of('keyframe'), clip: of('clip') };
 }
@@ -146,9 +148,9 @@ const isOverlaid = () => window.matchMedia?.(overlayQuery).matches ?? false;
 function Board({ project, data, api, selected, onSelect, onClose, writes }: BoardProps) {
   const overlaid = useSyncExternalStore(subscribeOverlay, isOverlaid);
   const { busy, failure } = writes;
-  const review = useFastReview((noun: 'keyframe' | 'clip', items) => writes.approveAll(noun, items));
-  const start = writes.generate;
   const provider = project.providerMode;
+  const review = useFastReview((noun: 'keyframe' | 'clip', items) => writes.approveAll(noun, items, (d) => readyApprovals(shotViews(d), provider, api)[noun]), writes.batching);
+  const start = writes.generate;
   const views = shotViews(data);
   const running = data.jobs.filter(isActive);
   const now = useNow(running.length > 0);
@@ -275,7 +277,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
             </div>
           )}
-          {running.map((job) => <JobRow key={job.id} job={job} views={views} now={now} onCancelQueued={() => void writes.cancelQueued(job.id)} />)}
+          {running.map((job) => <JobRow key={job.id} job={job} views={views} now={now} locked={writes.batching} onCancelQueued={() => void writes.cancelQueued(job.id)} />)}
           {partialBatch && (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />

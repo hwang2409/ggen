@@ -129,7 +129,7 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, st
                 <span className="text-fg-3 ellip">{modelLabel(asset.model)}{asset.seed !== null && ` · seed ${asset.seed}`}</span>
                 <span className="text-fg-3">{cost(asset.costUsdMicros)}</span>
                 {inUse ? <StatusMarker tone="approved">in use</StatusMarker>
-                  : <Button variant="text" size="sm" className="-mr-2" onClick={() => actions.useVersion(asset)} aria-label={`Use ${asset.kind} v${asset.version}`}>Use this version</Button>}
+                  : <Button variant="text" size="sm" className="-mr-2" disabled={busy} onClick={() => actions.useVersion(asset)} aria-label={`Use ${asset.kind} v${asset.version}`}>Use this version</Button>}
               </div>
             );
           })}
