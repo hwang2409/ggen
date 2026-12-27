@@ -5,6 +5,7 @@ import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi } from '../support/fakeApi';
 import { ninetyDaysId } from '../support/ninetyDays';
+import { shotId } from '../support/ninetyDaysProduction';
 
 // Each test gets a fresh app module and a fresh fake server, so nothing carries over between tests.
 // The fake server stands in for /api, generation jobs included: each job poll moves it one step (queued, running, done).
@@ -301,4 +302,146 @@ describe('mock project from logline to approved cast', () => {
     // every version and reference came from a server job, one POST each
     expect(api.writes().filter((r) => r.endsWith('/generate'))).toHaveLength(5);
   }, 20_000);
+});
+
+describe('one shot from the board', () => {
+  const story = `/projects/${ninetyDaysId}/story?shot=${shotId(8)}`;
+  const board = `/projects/${ninetyDaysId}/board?shot=${shotId(8)}`;
+  const shot = (n: string) => screen.getByRole('group', { name: `Shot ${n}` });
+
+  it('opens the shot list at that shot from its inspector, collapses the others, and goes back to its inspector', async () => {
+    await renderAt(board, installFakeApi({ production: 'board' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'Edit in shot list' }, slow));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    expect(window.location.pathname + window.location.search).toBe(story);
+    // shot 08 is open, prompts included, and has focus; the other nine are one line each
+    expect(within(shot('08')).getByRole('textbox', { name: 'Shot 08 action' })).toBeInTheDocument();
+    expect(within(shot('08')).getByText('Image and motion prompts').closest('details')).toHaveAttribute('open');
+    expect(shot('08')).toHaveFocus();
+    expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
+    expect(within(shot('03')).getByRole('button')).toHaveTextContent('Pen over the signature line; a drop of ink.4 s');
+
+    fireEvent.click(screen.getByRole('link', { name: 'Back to shot 08' }));
+    expect(await screen.findByRole('heading', { name: 'Shot 08' }, slow)).toHaveFocus();
+    expect(window.location.pathname + window.location.search).toBe(board);
+  });
+
+  it('keeps the focus on a reload, opens other shots on demand, and leaves it from the outline', async () => {
+    await renderAt(story, installFakeApi({ production: 'board' }));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    expect(shot('08')).toHaveFocus();
+    fireEvent.click(within(shot('03')).getByRole('button'));
+    expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toHaveFocus();
+    expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 10 shots' }));
+    expect(screen.getByRole('textbox', { name: 'Shot 05 action' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to shot 08' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse other shots' }));
+    expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    expect(window.location.search).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    expect(screen.getByRole('textbox', { name: 'Shot 05 action' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
+  });
+
+  type Api = ReturnType<typeof installFakeApi>;
+  const latestList = (api: Api) => api.documents.filter((d) => d.kind === 'shot_list').sort((a, b) => b.version - a.version)[0] as Extract<Api['documents'][number], { kind: 'shot_list' }>;
+  // the focus follows the URL and the latest shot list on every render: on load, and after a write refreshes the data
+  it.each<{ name: string; id: string; seed?: (api: Api) => void; act?: () => Promise<void>; focused: boolean }>([
+    { name: 'a shot the latest list has, on load', id: shotId(8), focused: true },
+    { name: 'an unknown shot id, on load', id: 'no-such-shot', focused: false },
+    {
+      // the shot row stays, marked stale, after a new shot list drops its ordinal
+      name: 'a stale shot row the latest list dropped, on load', id: shotId(8), focused: false,
+      seed: (api) => { const list = latestList(api); list.content = { ...list.content, shots: list.content.shots.filter((s) => s.ordinal !== 8) }; },
+    },
+    {
+      // an approved 24 s script makes the mock writer return six shots, so the regenerated v2 has no shot 08
+      name: 'a regeneration that drops the shot, while open', id: shotId(8), focused: false,
+      seed: (api) => {
+        const script = api.documents.filter((d) => d.kind === 'script').sort((a, b) => b.version - a.version)[0] as Extract<Api['documents'][number], { kind: 'script' }>;
+        Object.assign(script, { status: 'approved', content: { ...script.content, targetSeconds: 24 } });
+      },
+      act: async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Regenerate/ }));
+        expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+      },
+    },
+    {
+      name: 'a saved new version that keeps the shot, while open', id: shotId(8), focused: true,
+      act: async () => {
+        fireEvent.change(screen.getByRole('textbox', { name: 'Shot 08 action' }), { target: { value: 'The ledger, open at her name.' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+        expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+      },
+    },
+  ])('$name', async ({ id, seed, act, focused }) => {
+    const api = installFakeApi({ production: 'board' });
+    seed?.(api);
+    await renderAt(`/projects/${ninetyDaysId}/story?shot=${id}`, api);
+    await doc();
+    await act?.();
+    if (focused) {
+      expect(screen.getByRole('link', { name: 'Back to shot 08' })).toBeInTheDocument();
+      expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
+      expect(window.location.search).toBe(`?shot=${id}`);
+    } else {
+      // the normal workshop: no way back to a shot, every shot open, and a reload opens the same
+      expect(screen.queryByRole('link', { name: /Back to shot/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+      expect(window.location.search).toBe('');
+      fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+      expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toBeInTheDocument();
+    }
+  });
+
+  it('saves as before, and a failed save opens the collapsed shot with the issue', async () => {
+    const api = await renderAt(story, installFakeApi({ production: 'board' }));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 10 shots' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 03 action' }), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse other shots' }));
+    expect(screen.queryByRole('textbox', { name: 'Shot 03 action' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toHaveFocus();
+    expect(api.writes()).toEqual([]);
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 03 action' }), { target: { value: 'Pen over the line.' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 08 action' }), { target: { value: 'The ledger, open at her name.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+    expect(api.writes()).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
+    expect(api.documents.find((d) => d.kind === 'shot_list' && d.version === 2)?.content).toMatchObject({ shots: expect.arrayContaining([expect.objectContaining({ ordinal: 8, action: 'The ledger, open at her name.' })]) });
+    // still one shot in view, with the way back
+    expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Back to shot 08' })).toBeInTheDocument();
+  });
+
+  it('asks before leaving unsaved shot edits, by the back link or the browser, and cancel keeps the shot in the URL', async () => {
+    await renderAt(story, installFakeApi({ production: 'board' }));
+    await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 08 action' }), { target: { value: 'The ledger, open at her name.' } });
+    const warning = 'Leave without saving your edits to the shot list v1? They are not stored anywhere yet.';
+
+    fireEvent.click(screen.getByRole('link', { name: 'Back to shot 08' }));
+    expect(confirm).toHaveBeenLastCalledWith(warning);
+    expect(window.location.pathname + window.location.search).toBe(story);
+
+    // the browser's back button, to the board this link came from: the URL moves first, then popstate fires
+    window.history.pushState(null, '', board);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(window.location.pathname + window.location.search).toBe(story);
+    expect(screen.getByRole('textbox', { name: 'Shot 08 action' })).toHaveValue('The ledger, open at her name.');
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('link', { name: 'Back to shot 08' }));
+    expect(await screen.findByRole('heading', { name: 'Shot 08' }, slow)).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search).toBe(board);
+  });
 });
