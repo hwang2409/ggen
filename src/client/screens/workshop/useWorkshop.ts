@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Project } from '../../../shared';
-import type { SpendSummary } from '../../data/fixtures';
+import type { EstimateResponse } from '../../../shared';
 import type { WorkshopApi, WorkshopData } from '../../data/workshop';
-import { spendLevel, usd } from '../../ui/SpendMeter';
+import { usd } from '../../ui/SpendMeter';
 
 export type WorkshopLoad = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: WorkshopData };
 
@@ -44,12 +44,14 @@ export function useElapsed(since: number | undefined): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** Price shown inside a generate button: exact upper bound for fal, `$0` for mock. */
-export const estimateLabel = (micros: number) => (micros === 0 ? '$0' : usd(micros));
+/** Price shown inside a generate button, from the server's estimate: `$0.00 mock`, or the upper bound for fal (none while blocked, since the server priced no call). */
+export const estimateLabel = (estimate: EstimateResponse) =>
+  estimate.provider === 'mock' ? `${usd(estimate.maxReservationUsdMicros)} mock` : estimate.calls ? `up to ${usd(estimate.maxReservationUsdMicros)}` : undefined;
 
-/** Paid generation turns off at the planned stop; mock never locks. */
-export const paidLocked = (project: Project, spend: SpendSummary) => project.providerMode === 'fal' && spendLevel(spend) === 'stop';
+/** Why the server would refuse to queue this call, or null when it would take it. There is no bypass. */
+export const blockedBy = (estimate: EstimateResponse) =>
+  estimate.blockedReason ?? (estimate.wouldExceedCap ? `up to ${usd(estimate.maxReservationUsdMicros)} would pass the spend cap` : null);
 
-/** What a failed call cost, in words: a $0 call (mock, or the stand-in) never charges; a paid call may have been charged until the ledger settles it. */
+/** What a failed call cost, in words: a $0 call (mock, or a job that was never queued) never charges; a paid call may have been charged until the ledger settles it. */
 export const chargeNote = (micros: number) =>
   micros === 0 ? 'Nothing was charged.' : `It may have been charged up to ${usd(micros)}; the ledger settles it.`;
