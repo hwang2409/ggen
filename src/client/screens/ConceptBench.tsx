@@ -101,6 +101,9 @@ export function ConceptBench({ drafts, setDrafts, onBack, onOpened }: Props) {
       await refresh();
     } catch (cause) {
       setError(failed(cause));
+      // another tab may have changed the bench (the usual cause of a 409): show what the server holds now,
+      // but keep the current view if that read fails too
+      await fetchLists().then((lists) => setLoad({ status: 'ready', lists }), () => undefined);
     } finally {
       setBusy(undefined);
     }

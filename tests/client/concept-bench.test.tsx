@@ -83,6 +83,8 @@ describe('concept bench', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save logline' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('The loglines were not saved. The bench holds 5 active loglines. Archive one first. Your text is kept.');
     expect(screen.getByRole('textbox', { name: 'Logline' })).toHaveValue(nurse);
+    // the rows the other tab added show up, so the bench matches the server
+    await waitFor(() => expect(rows()).toHaveLength(5));
   });
 
   it('promotes exactly one selected concept into a mock project and leaves the others active', async () => {
