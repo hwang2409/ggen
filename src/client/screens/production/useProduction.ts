@@ -14,15 +14,19 @@ export const pollMs = 1500;
 export function useProduction(api: ProductionApi, onSpend: (spend: SpendSummary) => void) {
   const [load, setLoad] = useState<ProductionLoad>({ status: 'loading' });
 
+  /** Reads the production once; throws on failure and keeps what is on screen. The write owner uses this. */
+  const reload = useCallback(async () => {
+    const data = await api.load();
+    setLoad({ status: 'ready', data });
+    onSpend(data.spend);
+    return data;
+  }, [api, onSpend]);
+
   const refresh = useCallback(async () => {
-    try {
-      const data = await api.load();
-      setLoad({ status: 'ready', data });
-      onSpend(data.spend);
-    } catch (error) {
+    try { await reload(); } catch (error) {
       setLoad({ status: 'error', message: error instanceof Error ? error.message : String(error) });
     }
-  }, [api, onSpend]);
+  }, [reload]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
@@ -33,7 +37,7 @@ export function useProduction(api: ProductionApi, onSpend: (spend: SpendSummary)
     return () => clearTimeout(timer);
   }, [running, load, refresh]);
 
-  return { load, refresh, retry: () => { setLoad({ status: 'loading' }); void refresh(); } };
+  return { load, reload, retry: () => { setLoad({ status: 'loading' }); void refresh(); } };
 }
 
 /** Re-renders every second while `on`, for elapsed clocks between polls. */

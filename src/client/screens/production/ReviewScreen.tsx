@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Asset, Project } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
@@ -11,6 +11,7 @@ import { usd } from '../../ui/SpendMeter';
 import { modelLabel, pad2, seconds, shotViews, timecode, type ShotView } from './model';
 import { shotTag } from './ShotCard';
 import { useProduction } from './useProduction';
+import { useWrites, type WriteFailure } from './useWrites';
 
 type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSummary) => void };
 
@@ -18,14 +19,11 @@ const newest = (assets: Asset[], kind: Asset['kind']) => assets.filter((a) => a.
 
 /** Episode review: watch the assembled 9:16 cut, see what each shot cost, and jump back to any shot. */
 export function ReviewScreen({ project, api, onSpend }: Props) {
-  const { load, refresh, retry } = useProduction(api, onSpend);
-  const [rebuilding, setRebuilding] = useState(false);
-  const rebuild = async () => {
-    setRebuilding(true);
-    await api.assemble(); // returns the running job if one exists, so a double click starts nothing new
-    await refresh();
-    setRebuilding(false);
-  };
+  const { load, reload, retry } = useProduction(api, onSpend);
+  const writes = useWrites(reload);
+  // the route returns the running assembly when one exists; the owner's key stops a double click before it
+  const rebuild = () => void writes.run('assemble', () => api.assemble(), () => 'Rebuild started');
+  const rebuilding = writes.isPending('assemble');
 
   if (load.status === 'loading') return <main className="review-empty"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the episode…</p></main>;
   if (load.status === 'error') {
@@ -59,12 +57,28 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
       </main>
     );
   }
-  return <Review project={project} data={data} views={views} episode={episode} assembling={Boolean(assembling) || rebuilding} onRebuild={rebuild} />;
+  return <Review project={project} data={data} views={views} episode={episode} assembling={Boolean(assembling) || rebuilding} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
 }
 
-type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; assembling: boolean; onRebuild: () => void };
+type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; assembling: boolean; onRebuild: () => void; notice: ReactNode };
 
-function Review({ project, data, views, episode, assembling, onRebuild }: ReviewProps) {
+/** A refused rebuild: 409 names the shots without a clip and opens the first; anything else is shown as is. */
+function RebuildFailure({ failure, views, project }: { failure: WriteFailure; views: ShotView[]; project: Project }) {
+  const noClip = views.filter((v) => !v.clip);
+  const missing = failure.status === 409 && noClip.length > 0;
+  return (
+    <div className="banner err" role="alert">
+      <CrossIcon className="i size-[18px] text-red-text" />
+      <div className="flex-1 flex flex-col gap-0.5">
+        <span className="what num">{missing ? `Shot ${noClip.map((v) => pad2(v.shot.ordinal)).join(', ')} ${noClip.length === 1 ? 'has' : 'have'} no clip, so the edit was not rebuilt.` : 'The edit was not rebuilt.'}</span>
+        <span className="text-13 text-fg-2">{missing ? 'Nothing changed. Give it a clip in production, then rebuild.' : `${failure.message.replace(/\.$/, '')}. Nothing changed.`}</span>
+      </div>
+      {missing && <Link href={`${stagePath(project.id, 'board')}?shot=${noClip[0].shot.id}`} className="btn sm no-underline">Open shot {pad2(noClip[0].shot.ordinal)}</Link>}
+    </div>
+  );
+}
+
+function Review({ project, data, views, episode, assembling, onRebuild, notice }: ReviewProps) {
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
   const starts = cut.reduce<number[]>((acc, v, i) => [...acc, i === 0 ? 0 : acc[i - 1] + cut[i - 1].shot.durationSeconds], []);
@@ -138,6 +152,7 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
           <div><dt>Subtitles</dt><dd>burned in + .srt</dd></div>
           <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
         </dl>
+        {notice}
         <Button estimate="$0" busy={assembling} onClick={onRebuild}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>
         <div className="flex gap-2 -mx-2">
           <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
@@ -152,7 +167,7 @@ function Review({ project, data, views, episode, assembling, onRebuild }: Review
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} onClick={toggle} />
         </div>
         <div className="player-controls">
-          <Button size="sm" className="icon w-8 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
+          <Button className="size-11 shrink-0 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
           <span className="num text-13"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(total)}</span></span>
           {subtitles && <a className="btn text sm ml-auto" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
           <span className={`text-12 text-fg-3 inline-flex items-center gap-1.5${subtitles ? '' : ' ml-auto'}`}><SpeakerIcon />no audio</span>

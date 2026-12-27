@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import type { Asset, Project, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { ApiError, estimateUsdMicros, isActive, type Estimate, type GenerateRequest, type Production, type ProductionApi } from '../../data/production';
+import { estimateUsdMicros, isActive, type Estimate, type GenerateRequest, type Production, type ProductionApi, type ShotEdit } from '../../data/production';
 import { Link, stagePath } from '../../route';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
@@ -13,6 +13,7 @@ import { JobRow } from './JobRow';
 import { batchPlans, castChips, estimateLabel, modelLabel, pad2, paidLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
 import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
+import { useWrites } from './useWrites';
 
 type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSummary) => void };
 
@@ -20,25 +21,20 @@ type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSumma
 const shotFromUrl = () => new URLSearchParams(window.location.search).get('shot');
 
 export function BoardScreen({ project, api, onSpend }: Props) {
-  const { load, refresh, retry } = useProduction(api, onSpend);
+  const { load, reload, retry } = useProduction(api, onSpend);
   const [selected, setSelected] = useState<string | null>(shotFromUrl);
-  const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState<{ message: string; missingClips: boolean } | null>(null);
+  const writes = useWrites(reload);
 
-  const run = useCallback(async (action: () => Promise<unknown>) => {
-    setBusy(true);
-    setActionError(null);
-    try { await action(); } catch (error) {
-      setActionError({ message: error instanceof Error ? error.message : String(error), missingClips: error instanceof ApiError && error.status === 409 });
-    }
-    await refresh();
-    setBusy(false);
-  }, [refresh]);
-
+  // focus returns to the shot's card once the inspector is gone, in the same commit (no frame callback to outlive the screen)
+  const returnTo = useRef<string | null>(null);
   const close = useCallback(() => {
-    const id = selected;
+    returnTo.current = selected;
     setSelected(null);
-    if (id) requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-shot="${id}"]`)?.focus());
+  }, [selected]);
+  useEffect(() => {
+    if (selected !== null || !returnTo.current) return;
+    document.querySelector<HTMLElement>(`[data-shot="${returnTo.current}"]`)?.focus();
+    returnTo.current = null;
   }, [selected]);
 
   if (load.status !== 'ready') {
@@ -62,24 +58,47 @@ export function BoardScreen({ project, api, onSpend }: Props) {
       </main>
     );
   }
-  // every start asks the spend module for its estimate first, as the generate route expects; one request per shot or one `missing` batch
-  // a failure after some requests started reports what did start; nothing is retried behind the user's back
-  const start = (requests: GenerateRequest[]) => run(async () => {
-    let started = 0;
-    for (const request of requests) {
-      try {
-        const estimate = await api.estimate(request);
-        if (estimate.blockedReason) throw new Error(`${estimate.blockedReason} Nothing was reserved.`);
-        await api.generate(request);
-        started += 1;
-      } catch (error) {
-        if (started === 0) throw error;
-        throw new Error(`Started ${started} of ${requests.length}. The rest did not start: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  });
-  return <Board project={project} data={load.data} api={api} selected={selected} onSelect={setSelected} onClose={close} busy={busy} run={run} start={start} actionError={actionError} />;
+  return <Board project={project} data={load.data} api={api} selected={selected} onSelect={setSelected} onClose={close} writes={boardWrites(api, writes)} />;
 }
+
+/** Every board write goes through the one owner; keys make a double click a no-op. */
+function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>) {
+  const { run, busy, failure, setFailure, refreshAlert } = writes;
+  return {
+    busy, failure, refreshAlert,
+    // estimate first, as the generate route expects; one request per shot or one `missing` batch.
+    // A failure after some requests started is reported with what did start; nothing is retried behind the user's back.
+    generate: async (requests: GenerateRequest[]) => {
+      const outcome = await run('generate', async () => {
+        let started = 0;
+        for (const request of requests) {
+          try {
+            const estimate = await api.estimate(request);
+            if (estimate.blockedReason) throw new Error(`${estimate.blockedReason} Nothing was reserved.`);
+            await api.generate(request);
+            started += 1;
+          } catch (error) {
+            if (started === 0) throw error;
+            return { started, error: error instanceof Error ? error.message : String(error) };
+          }
+        }
+        return { started, error: null };
+      }, ({ started }) => `Started ${started} ${started === 1 ? 'job' : 'jobs'}`);
+      if (outcome.status === 'written' && outcome.result.error) {
+        setFailure({ message: `Started ${outcome.result.started} of ${requests.length}. The rest did not start: ${outcome.result.error}` });
+      }
+    },
+    assemble: () => run('assemble', () => api.assemble(), () => 'Assembly started'),
+    useVersion: (shotId: string, asset: Asset) => {
+      const kind = asset.kind === 'clip' ? 'clip' : 'keyframe';
+      return run(`version:${shotId}:${kind}`, () => api.useVersion(shotId, kind, asset.id), () => `Now using ${kind} v${asset.version}`);
+    },
+    // keyed per field, so two drafts saved together (inspector closing) both go out once
+    update: (shotId: string, edit: ShotEdit) => run(`shot:${shotId}:${Object.keys(edit).sort().join(',')}`, () => api.updateShot(shotId, edit), () => 'Saved'),
+    cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
+  };
+}
+type BoardWrites = ReturnType<typeof boardWrites>;
 
 function BoardHeader({ summary, children }: { summary: string; children?: ReactNode }) {
   return (
@@ -95,10 +114,22 @@ function BoardHeader({ summary, children }: { summary: string; children?: ReactN
 
 type BoardProps = {
   project: Project; data: Production; api: ProductionApi; selected: string | null; onSelect: (id: string) => void; onClose: () => void;
-  busy: boolean; run: (action: () => Promise<unknown>) => Promise<void>; start: (requests: GenerateRequest[]) => Promise<void>; actionError: { message: string; missingClips: boolean } | null;
+  writes: BoardWrites;
 };
 
-function Board({ project, data, api, selected, onSelect, onClose, busy, run, start, actionError }: BoardProps) {
+// below 1280 px the inspector covers the board (production.css); the covered board leaves the tab order
+const overlayQuery = '(max-width: 1279px)';
+const subscribeOverlay = (change: () => void) => {
+  const query = window.matchMedia?.(overlayQuery);
+  query?.addEventListener('change', change);
+  return () => query?.removeEventListener('change', change);
+};
+const isOverlaid = () => window.matchMedia?.(overlayQuery).matches ?? false;
+
+function Board({ project, data, api, selected, onSelect, onClose, writes }: BoardProps) {
+  const overlaid = useSyncExternalStore(subscribeOverlay, isOverlaid);
+  const { busy, failure } = writes;
+  const start = writes.generate;
   const provider = project.providerMode;
   const views = shotViews(data);
   const running = data.jobs.filter(isActive);
@@ -162,7 +193,7 @@ function Board({ project, data, api, selected, onSelect, onClose, busy, run, sta
     : missing === 0 ? 'assemble' : null;
 
   // $0 and allowed at the stop; the route refuses (409) while a shot has no clip, and the board names which
-  const assemble = () => run(() => api.assemble());
+  const assemble = () => void writes.assemble();
 
   const summary = [
     `${views.length} shots`,
@@ -173,15 +204,15 @@ function Board({ project, data, api, selected, onSelect, onClose, busy, run, sta
   ].filter(Boolean).join(' · ');
 
   const actions = (view: ShotView) => ({
-    generate: (type: 'keyframes' | 'clips') => start([{ kind: type === 'clips' ? 'clip' : 'keyframe', target: { scope: 'shot', shotId: view.shot.id } }]),
+    generate: (type: 'keyframes' | 'clips') => void start([{ kind: type === 'clips' ? 'clip' : 'keyframe', target: { scope: 'shot', shotId: view.shot.id } }]),
     estimate: (type: 'keyframes' | 'clips') => api.estimate({ kind: type === 'clips' ? 'clip' : 'keyframe', target: { scope: 'shot', shotId: view.shot.id } }),
-    useVersion: (asset: Asset) => run(() => api.useVersion(view.shot.id, asset.kind === 'clip' ? 'clip' : 'keyframe', asset.id)),
-    update: (edit: Parameters<ProductionApi['updateShot']>[1]) => run(() => api.updateShot(view.shot.id, edit)),
+    useVersion: (asset: Asset) => void writes.useVersion(view.shot.id, asset),
+    update: (edit: ShotEdit) => void writes.update(view.shot.id, edit),
   });
 
   return (
     <div className="board-layout" data-inspector={open ? true : undefined}>
-      <main className="board">
+      <main className="board" inert={Boolean(open) && overlaid}>
         <BoardHeader summary={summary}>
           {batch ? (
             <Button busy>{batch.type === 'clips' ? `Generating ${batch.progressTotal} ${batch.progressTotal === 1 ? 'clip' : 'clips'}` : `Redrawing ${batch.progressTotal} keyframes`}</Button>
@@ -197,7 +228,8 @@ function Board({ project, data, api, selected, onSelect, onClose, busy, run, sta
         </BoardHeader>
 
         <div className="board-body">
-          {actionError?.missingClips && noClip.length > 0 ? (
+          {writes.refreshAlert}
+          {failure?.status === 409 && noClip.length > 0 ? (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5">
@@ -206,14 +238,14 @@ function Board({ project, data, api, selected, onSelect, onClose, busy, run, sta
               </div>
               <Button size="sm" onClick={() => onSelect(noClip[0].shot.id)}>Open shot {pad2(noClip[0].shot.ordinal)}</Button>
             </div>
-          ) : actionError && !actionError.missingClips && (
+          ) : failure && failure.status !== 409 && (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
-              <div className="flex-1 flex flex-col gap-0.5"><span className="what">That did not start.</span><span className="text-13 text-fg-2">{actionError.message}</span></div>
+              <div className="flex-1 flex flex-col gap-0.5"><span className="what">That did not start.</span><span className="text-13 text-fg-2">{failure.message}</span></div>
               <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
             </div>
           )}
-          {running.map((job) => <JobRow key={job.id} job={job} views={views} now={now} onCancelQueued={() => run(() => api.cancelQueued(job.id))} />)}
+          {running.map((job) => <JobRow key={job.id} job={job} views={views} now={now} onCancelQueued={() => void writes.cancelQueued(job.id)} />)}
           {partialBatch && (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
@@ -261,7 +293,7 @@ function Board({ project, data, api, selected, onSelect, onClose, busy, run, sta
 
       {open && (
         <>
-          <button type="button" className="scrim" aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
+          <button type="button" className="scrim" data-backdrop aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
           <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible} busy={busy} onClose={onClose} actions={actions(open)} />
         </>
       )}
