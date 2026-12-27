@@ -48,6 +48,8 @@ describe('media assembly', () => {
     ], [{ text: 'hello', durationSeconds: expectedDuration }], outDir);
     expect(result.probe).toMatchObject({ width: 720, height: 1280, codec: 'h264', hasAudio: true, audioCodec: 'aac' });
     expect(result.probe.duration).toBeCloseTo(expectedDuration, 1);
+    expect(result.probe.formatDuration).toBeCloseTo(expectedDuration, 1);
+    expect(result.probe.audioDuration).toBeCloseTo(expectedDuration, 1);
     expect(await probe(result.videoPath)).toEqual(result.probe);
     expect(await access(join(dir, 'MARKER')).then(() => true, () => false)).toBe(false);
   });
@@ -66,6 +68,8 @@ describe('media assembly', () => {
       const result = await assemble([{ path: clip, durationSeconds: 0.4 }], subtitles, outDir);
       expect(result.probe).toMatchObject({ width: 720, height: 1280, codec: 'h264', hasAudio: true, audioCodec: 'aac' });
       expect(result.probe.duration).toBeCloseTo(0.4, 1);
+      expect(result.probe.formatDuration).toBeCloseTo(0.4, 1);
+      expect(result.probe.audioDuration).toBeCloseTo(0.4, 1);
       await expect(access(result.srtPath)).resolves.toBeUndefined();
       await expect(readFile(result.srtPath, 'utf8')).resolves.toBe('');
     }
