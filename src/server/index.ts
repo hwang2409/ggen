@@ -9,7 +9,8 @@ import { apiRouter } from './routes/api';
 import { createAssetStorage } from './assets/storage';
 import { jobsRouter } from './routes/jobs';
 import { spendRouter } from './routes/spend';
-import { JobRegistry, JobWorker } from './jobs/index';
+import { assembleRouter } from './routes/assemble';
+import { JobRegistry, JobWorker, registerAssemblyHandler, registerGenerationHandler } from './jobs/index';
 import { createStageRegistry, registerStageHandlers, type GenerationRuntime, type ProviderRegistry } from './generation/stages';
 import { MockProvider } from './providers/mock/index';
 import { createProjectRepository } from './db/repositories/projects';
@@ -65,6 +66,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.use('/api', apiRouter(db,generation));
   app.use('/api', jobsRouter(db));
   app.use('/api', spendRouter(db));
+  app.use('/api', assembleRouter(db));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);
@@ -101,9 +103,18 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   return app;
 }
 
-export function createDefaultWorker(db: ReturnType<typeof openDatabase>, generation = createGenerationRuntime(createAssetStorage(db))): JobWorker {
+export function createDefaultWorker(
+  db: ReturnType<typeof openDatabase>,
+  generationOrAssetsRoot: GenerationRuntime | string = createGenerationRuntime(createAssetStorage(db)),
+): JobWorker {
+  const assetsRoot = typeof generationOrAssetsRoot === 'string' ? generationOrAssetsRoot : undefined;
+  const generation = typeof generationOrAssetsRoot === 'string'
+    ? createGenerationRuntime(createAssetStorage(db, generationOrAssetsRoot))
+    : generationOrAssetsRoot;
   const registry = new JobRegistry();
   registerStageHandlers(registry,generation);
+  registerGenerationHandler(registry, 'mock-generate', new MockProvider());
+  registerAssemblyHandler(registry, assetsRoot);
   return new JobWorker(db, registry);
 }
 

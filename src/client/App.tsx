@@ -1,23 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createFixtureStudio, fixtureVariantFromUrl, type NewProjectInput } from './data/fixtures';
+import { createProject, listProjects } from './data/api';
+import { spendFromUrl, type NewProjectInput } from './data/fixtures';
 import { Link, navigate, stagePath, useRoute } from './route';
 import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
 
 export default function App() {
-  // slices 6/7 swap this fixture studio for API hooks with the same shape
-  const [studio] = useState(() => createFixtureStudio(fixtureVariantFromUrl()));
+  // shortcut: spend is fixed until the ledger route lands (slice 3)
+  const [spend] = useState(spendFromUrl);
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 
   const reload = useCallback(() => {
     setLoad({ status: 'loading' });
-    studio.listProjects().then(
+    listProjects().then(
       (projects) => setLoad({ status: 'ready', projects }),
       (error: unknown) => setLoad({ status: 'error', message: error instanceof Error ? error.message : String(error) }),
     );
-  }, [studio]);
+  }, []);
   // load once per mount; StrictMode's second effect run would otherwise send a second request that hides the first one's error
   const loaded = useRef(false);
   useEffect(() => {
@@ -27,12 +28,11 @@ export default function App() {
   }, [reload]);
 
   const create = async (input: NewProjectInput) => {
-    const project = await studio.createProject(input);
-    setLoad({ status: 'ready', projects: await studio.listProjects() });
+    const project = await createProject(input);
+    setLoad({ status: 'ready', projects: await listProjects() });
     navigate(stagePath(project.id, 'story'));
   };
 
-  const { spend } = studio;
   if (route.screen === 'start') {
     return (
       <Shell spend={spend}>
@@ -43,7 +43,7 @@ export default function App() {
   }
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
-    return <Shell spend={spend} project={{ project, stage: route.screen }}><StageScreen project={project} stage={route.screen} /></Shell>;
+    return <Shell spend={spend} project={{ project, stage: route.screen }}><StageScreen project={project} stage={route.screen} spend={spend} /></Shell>;
   }
   return (
     <Shell spend={spend}>

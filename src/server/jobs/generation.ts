@@ -115,6 +115,7 @@ async function collectAttempt(
     requestId: attempt.providerRequestId,
     kind: request.kind,
     reservationId: attempt.reservationId,
+    request,
   };
   try {
     let status: GenerationStatus;

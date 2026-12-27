@@ -19,7 +19,7 @@ afterEach(async () => { await Promise.all(cleanup.splice(0).map((entry) => fsp.r
 
 class PricedMockProvider extends MockProvider {
   override estimate(request:GenerationRequest) {
-    return {usdMicros:15,model:'priced-mock',operation:request.kind};
+    return {usdMicros:15,model:'priced-mock',operation:request.kind,repair:'repair' in request.input && request.input.repair !== undefined};
   }
 }
 

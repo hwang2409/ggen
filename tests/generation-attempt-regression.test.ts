@@ -21,10 +21,10 @@ it('restarts a submitted request without submitting it twice', async () => {
   let pollCount = 0;
   const provider: GenerationProvider = {
     name: 'mock',
-    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
     submit: async (_request, options) => {
       submitCount += 1;
-      return { provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId };
+      return { provider: 'mock', requestId: 'request-1', kind: 'bible', reservationId: options.reservationId, request };
     },
     poll: async () => {
       pollCount += 1;
@@ -51,10 +51,10 @@ it('keeps cancellation durable while submitted batch work recovers', async () =>
   let pollCount = 0;
   const provider: GenerationProvider = {
     name: 'mock',
-    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
     submit: async (submittedRequest, options) => {
       submitCount += 1;
-      return { provider: 'mock', requestId: `request-${submitCount}`, kind: submittedRequest.kind, reservationId: options.reservationId };
+      return { provider: 'mock', requestId: `request-${submitCount}`, kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
     },
     poll: async () => {
       pollCount += 1;
@@ -93,10 +93,10 @@ it('releases untouched batch reservations when a sibling fails terminally', asyn
   let submitCount = 0;
   const provider: GenerationProvider = {
     name: 'mock',
-    estimate: () => ({ usdMicros: 11_000_000, model: 'fake', operation: 'bible' }),
+    estimate: () => ({ usdMicros: 11_000_000, model: 'fake', operation: 'bible', repair: false }),
     submit: async (submittedRequest, options) => {
       submitCount += 1;
-      return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId };
+      return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
     },
     poll: async () => ({ state: 'failed', error: 'provider reported failure' }),
     collect: async () => { throw new Error('collect must not run'); },
@@ -207,7 +207,7 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
       let requestNumber = 0;
       const provider: GenerationProvider = {
         name: 'mock',
-        estimate: () => ({ usdMicros: 5_000_000, model: 'fake', operation: 'bible' }),
+        estimate: () => ({ usdMicros: 5_000_000, model: 'fake', operation: 'bible', repair: false }),
         submit: async (submittedRequest, options) => {
           submitsByReservation.set(options.reservationId, (submitsByReservation.get(options.reservationId) ?? 0) + 1);
           requestNumber += 1;
@@ -215,7 +215,7 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
           const requestId = `request-${requestNumber}`;
           firstPollOutcome.set(requestId, Math.floor(random() * 5));
           firstCollectFails.set(requestId, random() < 0.2);
-          return { provider: 'mock', requestId, kind: submittedRequest.kind, reservationId: options.reservationId };
+          return { provider: 'mock', requestId, kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
         },
         poll: async (submitted) => {
           const calls = (pollCalls.get(submitted.requestId) ?? 0) + 1;
@@ -284,10 +284,10 @@ it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
     let collectCount = 0;
     const provider: GenerationProvider = {
       name: 'mock',
-      estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible' }),
+      estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
       submit: async (submittedRequest, options) => {
         submitCount += 1;
-        return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId };
+        return { provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest };
       },
       poll: async () => {
         pollCount += 1;
