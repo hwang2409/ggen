@@ -10,8 +10,11 @@ import { createAssetStorage } from './assets/storage';
 import { jobsRouter } from './routes/jobs';
 import { spendRouter } from './routes/spend';
 import { assembleRouter } from './routes/assemble';
+import { pipelineRouter } from './routes/pipeline';
 import { JobRegistry, JobWorker, registerAssemblyHandler, registerGenerationHandler } from './jobs/index';
 import { MockProvider } from './providers/mock/index';
+import { FalProvider } from './providers/fal/index';
+import { registerPipelineHandler } from './pipeline/orchestrator';
 import { createProjectRepository } from './db/repositories/projects';
 
 dotenv.config();
@@ -61,6 +64,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.use('/api', jobsRouter(db));
   app.use('/api', spendRouter(db));
   app.use('/api', assembleRouter(db));
+  app.use('/api', pipelineRouter(db));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);
@@ -99,7 +103,11 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
 
 export function createDefaultWorker(db: ReturnType<typeof openDatabase>, assetsRoot?: string): JobWorker {
   const registry = new JobRegistry();
-  registerGenerationHandler(registry, 'mock-generate', new MockProvider());
+  const storage = createAssetStorage(db, assetsRoot);
+  const mock = new MockProvider();
+  const fal = new FalProvider(storage);
+  registerGenerationHandler(registry, 'mock-generate', mock);
+  registerPipelineHandler(registry, { providers: { mock, fal }, storage });
   registerAssemblyHandler(registry, assetsRoot);
   return new JobWorker(db, registry);
 }
