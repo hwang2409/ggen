@@ -60,17 +60,19 @@ const shots = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: inde
 
 describe('prompt schema contract', () => {
   it('matches the zod document key tree', () => {
-    const keyTree = (schema: any): any => {
-      const shape = schema.shape ?? (typeof schema._def.shape === 'function' ? schema._def.shape() : schema._def.shape);
+    const keyTree = (schema: unknown): Record<string, unknown> => {
+      const value = schema as { shape?: Record<string, unknown>; _def: { shape: Record<string, unknown> | (() => Record<string, unknown>); } };
+      const shape = value.shape ?? (typeof value._def.shape === 'function' ? value._def.shape() : value._def.shape);
       return Object.keys(shape).reduce((tree, key) => {
-      const field = shape[key];
-      if (field._def.typeName === 'ZodObject' || field._def.type === 'object') return { ...tree, [key]: keyTree(field) };
-      if ((field._def.typeName === 'ZodArray' || field._def.type === 'array') && (field._def.type?._def?.typeName === 'ZodObject' || field._def.element?._def?.type === 'object')) return { ...tree, [key]: keyTree(field._def.element) };
+      const field = shape[key] as { _def?: { typeName?: string; type?: string; element?: unknown } };
+      if (field._def?.typeName === 'ZodObject' || field._def?.type === 'object') return { ...tree, [key]: keyTree(shape[key]) };
+      if ((field._def?.typeName === 'ZodArray' || field._def?.type === 'array') && (field._def.element as { _def?: { type?: string; typeName?: string } } | undefined)?._def?.type === 'object') return { ...tree, [key]: keyTree(field._def.element) };
       return { ...tree, [key]: true };
       }, {});
     };
     for (const [kind, schema] of Object.entries({ bible: Bible, script: Script, shotList: ShotList })) {
-      expect(Object.keys((PROMPT_SCHEMAS as any)[kind].properties)).toEqual(Object.keys(keyTree(schema)));
+      const promptSchema = PROMPT_SCHEMAS[kind as keyof typeof PROMPT_SCHEMAS];
+      expect(Object.keys(promptSchema.properties)).toEqual(Object.keys(keyTree(schema)));
     }
   });
 });
