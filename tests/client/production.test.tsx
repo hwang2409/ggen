@@ -105,7 +105,8 @@ describe('production board', () => {
     // the confirm is a native popover; jsdom does not toggle it, so read it through the button's popovertarget
     const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
     expect(confirm).toHaveTextContent('1 call · flux-3 klein · 1K');
-    expect(confirm).toHaveTextContent('104.0 s$0.01');
+    // the prices come from the estimate call, which answers before anything can start
+    await waitFor(() => expect(confirm).toHaveTextContent('104.0 s$0.01'));
     fireEvent.click(within(confirm).getByRole('button', { name: 'Reserve up to $0.01 and start', hidden: true }));
     expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Redo 1 keyframe');
   });
