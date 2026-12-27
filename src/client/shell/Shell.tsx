@@ -6,7 +6,8 @@ import { ModeBadge } from '../ui/ModeBadge';
 import { SpendMeter } from '../ui/SpendMeter';
 
 type Props = {
-  spend: SpendSummary;
+  /** Null until the ledger answers. */
+  spend: SpendSummary | null;
   /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. */
   project?: { project: Project; stage: StageKey };
   children: ReactNode;
@@ -38,7 +39,7 @@ export function Shell({ spend, project, children }: Props) {
         )}
         <div className="right">
           {project && <ModeBadge mode={project.project.providerMode} />}
-          <SpendMeter spend={spend} />
+          {spend ? <SpendMeter spend={spend} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
         </div>
       </header>
       {children}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { NewProjectInput, Project } from '../shared';
-import { createFixtureStudio, fixtureVariantFromUrl } from './data/fixtures';
-import { createProductionFixture, productionVariantFromUrl, type ProductionApi } from './data/production';
+import { createFixtureStudio, fixtureVariantFromUrl, type SpendSummary } from './data/fixtures';
+import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
+import { createProductionStandIn, standInOptionsFromUrl } from './data/productionStandIn';
 import { Link, navigate, stagePath, useRoute } from './route';
 import { BoardScreen } from './screens/production/BoardScreen';
 import { ReviewScreen } from './screens/production/ReviewScreen';
@@ -12,12 +13,18 @@ import { Shell } from './shell/Shell';
 export default function App() {
   // slices 6/7 swap this fixture studio for API hooks with the same shape
   const [studio] = useState(() => createFixtureStudio(fixtureVariantFromUrl()));
-  // the board and review poll production; the meter shows what they last read
-  const [spend, setSpend] = useState(studio.spend);
+  // the meter reads the server ledger once here; the board and review replace it with every poll
+  const [spend, setSpend] = useState<SpendSummary | null>(null);
+  const spendLoaded = useRef(false);
+  useEffect(() => {
+    if (spendLoaded.current) return;
+    spendLoaded.current = true;
+    loadSpend().then(setSpend, () => undefined); // the meter stays in its loading state; the board names any server error
+  }, []);
+  // one API (and its in-memory stand-in work) per project for the life of the page
   const [productions] = useState(() => new Map<string, ProductionApi>());
-  // shortcut: only the sample project has shots in the fixture; phase 2 scopes the API by project id instead
-  const productionFor = (project: Project) => productions.get(project.id) ?? productions.set(project.id,
-    createProductionFixture(project.id === 'ninety-days' ? productionVariantFromUrl() : 'empty', studio.spend, project)).get(project.id)!;
+  const productionFor = (project: Project) => productions.get(project.id)
+    ?? productions.set(project.id, createProductionApi(project.id, createProductionStandIn(standInOptionsFromUrl()))).get(project.id)!;
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 
@@ -46,7 +53,7 @@ export default function App() {
     return (
       <Shell spend={spend}>
         <StartScreen load={load} onRetry={reload} onCreate={create}
-          spendLine={{ spentUsdMicros: spend.settledUsdMicros + spend.reservedUsdMicros, plannedCapUsdMicros: spend.plannedCapUsdMicros, hardCapUsdMicros: spend.hardCapUsdMicros }} />
+          spendLine={{ spentUsdMicros: (spend ?? studio.spend).settledUsdMicros + (spend ?? studio.spend).reservedUsdMicros, plannedCapUsdMicros: (spend ?? studio.spend).plannedCapUsdMicros, hardCapUsdMicros: (spend ?? studio.spend).hardCapUsdMicros }} />
       </Shell>
     );
   }
