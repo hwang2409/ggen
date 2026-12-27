@@ -73,6 +73,11 @@ const reviewOrder = (page: Page) => page.evaluate(() => {
   const all = [...document.querySelectorAll('main *')];
   return Object.entries(parts).sort(([, a], [, b]) => all.indexOf(document.querySelector(a)!) - all.indexOf(document.querySelector(b)!)).map(([name]) => name);
 });
+/** Ruler labels that repeat a time or come within 4 px of the next one; none is the clean scale. */
+const crowdedTicks = (page: Page) => page.locator('.ruler span').evaluateAll((spans) => {
+  const boxes = spans.map((span) => ({ text: span.textContent, ...span.getBoundingClientRect().toJSON() as DOMRect })).sort((a, b) => a.left - b.left);
+  return boxes.filter((box, i) => i > 0 && (box.text === boxes[i - 1].text || box.left - boxes[i - 1].right < 4)).map((box) => box.text);
+});
 const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
 test('episode review', async ({ page }) => {
@@ -84,7 +89,26 @@ test('episode review', async ({ page }) => {
   // wide, provenance stays open beside the player
   await expect(page.getByRole('table')).toContainText('Total');
   expect(await overflow(page)).toBe(0);
+  expect(await crowdedTicks(page)).toEqual([]);
+  // every shot fits at 1440: no fade, nothing waits past the edge
+  await expect(page.locator('.strip-track')).not.toHaveAttribute('data-more');
   await expect(page).toHaveScreenshot('review.png');
+});
+
+test('the shot strip seeks the player from the keyboard and opens the shot under the playhead', async ({ page }) => {
+  await open(page, review, 'episode');
+  const segment = page.getByRole('button', { name: /^Shot 07, 0:26.0 to 0:31.0/ });
+  await segment.focus();
+  await page.keyboard.press('Enter');
+  const player = page.getByRole('region', { name: 'Player' });
+  await expect(player.getByText('0:26.0')).toBeVisible();
+  await expect(segment).toHaveAttribute('aria-current', 'true');
+  await expect(page).toHaveURL(review);
+  // a pointer click seeks to the shot's exact start, same as a key press: shot 02 starts at 4 s
+  await page.getByRole('button', { name: /^Shot 02,/ }).click();
+  await expect(player.getByText('0:04.0')).toBeVisible();
+  await page.getByRole('link', { name: 'Open shot 02 in production' }).click();
+  await expect(page.getByRole('heading', { name: 'Shot 02' })).toBeVisible();
 });
 
 test('provenance follows a live resize until the user folds or opens it', async ({ page }) => {
@@ -130,6 +154,7 @@ test.describe('tablet 900 px', () => {
     await expect(page.getByRole('table')).toBeHidden();
     await expect(page.getByRole('button', { name: 'Play (Space)' })).toBeVisible();
     expect(await overflow(page)).toBe(0);
+    expect(await crowdedTicks(page)).toEqual([]);
     await summary.blur();
     // opening the summary scrolled the page; a full-page capture from there would paint the sticky topbar mid-page
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -172,8 +197,10 @@ test.describe('phone 390 px', () => {
     await play.click({ trial: true });
     await expect(page.getByRole('button', { name: /^Spend / })).toBeInViewport({ ratio: 1 });
 
-    // the shot strip scrolls inside itself; the page never widens
-    const strip = page.getByRole('region', { name: 'Shot strip' });
+    // the shot strip's track scrolls inside itself, and its right edge fades while more shots wait there; the page never widens
+    const strip = page.getByRole('region', { name: 'Shot strip' }).locator('.strip-track');
+    await expect(strip).toHaveAttribute('data-more', 'true');
+    await expect(strip).toBeInViewport();
     const scrolled = await strip.evaluate((el) => {
       const overflow = el.scrollWidth > el.clientWidth;
       el.scrollLeft = el.scrollWidth;
@@ -183,6 +210,22 @@ test.describe('phone 390 px', () => {
     expect(scrolled.left).toBeGreaterThan(0);
     expect(scrolled.page).toBeLessThanOrEqual(390);
     await expect(page.getByRole('button', { name: /^Shot 10,/ })).toBeInViewport();
+    await expect(strip).not.toHaveAttribute('data-more');
+    expect(await crowdedTicks(page)).toEqual([]);
+    // the way into the active shot is a full-width row under the track, with where it sits in the cut
+    const openShot = page.getByRole('link', { name: 'Open shot 01 in production' });
+    await openShot.scrollIntoViewIfNeeded();
+    await expect(openShot).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('region', { name: 'Shot strip' })).toContainText('Shot 01 · 1 of 10');
+    // playback keeps the active shot in the track's view: back at the start, stepping to the last shot scrolls to it
+    await strip.evaluate((el) => { el.scrollLeft = 0; });
+    await expect(page.getByRole('button', { name: /^Shot 10,/ })).not.toBeInViewport();
+    await page.locator('body').click({ position: { x: 5, y: 300 } });
+    for (let i = 0; i < 9; i += 1) await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('button', { name: /^Shot 10,/ })).toHaveAttribute('aria-current', 'true');
+    const last = (await page.getByRole('button', { name: /^Shot 10,/ }).boundingBox())!;
+    expect(last.x).toBeGreaterThanOrEqual(0);
+    expect(last.x + last.width).toBeLessThanOrEqual(390);
 
     // provenance is still one tap away and fits the phone
     await page.locator('summary', { hasText: 'Provenance' }).click();
