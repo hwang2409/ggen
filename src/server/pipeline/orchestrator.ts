@@ -95,7 +95,9 @@ function validateKeyframeGate(db: Database.Database, projectId: string, shot: Sh
     const character = bySlug.get(slug);
     const current = character?.approved_asset_id
       && db.prepare("SELECT 1 FROM assets WHERE id = ? AND kind = 'character_ref' AND stale_at IS NULL").get(character.approved_asset_id);
-    if (!current) throw new Error(`shot ${shot.ordinal} needs an approved current reference for ${slug}`);
+    // the name, not the slug: this text reaches the board as the estimate's blockedReason
+    const name = character ? (JSON.parse(character.description_json) as { name?: string }).name ?? slug : slug;
+    if (!current) throw new Error(`shot ${shot.ordinal} needs an approved current reference for ${name}`);
   }
 }
 

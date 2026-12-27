@@ -200,6 +200,21 @@ describe('generic generation routes',() => {
     } finally { await app.close(); }
   });
 
+  it('names the cast member by name when keyframes wait on a character reference',async() => {
+    const app=await setup();
+    try {
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      for (const kind of ['bible','script','shot_list'] as const) {
+        await generate(app,project.id,{kind,target:{scope:'project'}});
+        await approveLatestDocument(app,project.id,kind);
+      }
+      const [lead]=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{slug:string;name:string}>;
+      expect(lead.name).not.toBe(lead.slug);
+      const estimate=EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,{kind:'keyframe',target:{scope:'missing'}})).json());
+      expect(estimate.blockedReason).toBe(`an approved character reference is required for ${lead.name}`);
+    } finally { await app.close(); }
+  },30_000);
+
   it('sums per-item prices and flags the cap before enqueueing',async() => {
     const app=await setup(new PricedMockProvider());
     try {

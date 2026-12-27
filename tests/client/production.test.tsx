@@ -145,6 +145,43 @@ describe('production board', () => {
     expect(api.jobs.at(-1)!.items.map((i) => i.itemKey)).toEqual([shotId(6), shotId(7)]);
   });
 
+  it('starts the missing-keyframes batch in mock mode and every keyframe lands on its card', async () => {
+    const api = await open(board, 'board', 'normal', (server) => {
+      server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+      withoutKeyframe(server);
+      server.assets = server.assets.filter((a) => a.shotId !== shotId(7));
+      Object.assign(server.shots.find((s) => s.id === shotId(7))!, { approvedKeyframeAssetId: null, approvedClipAssetId: null });
+      allAnimatable(server);
+    });
+    const bulk = await screen.findByRole('button', { name: /Generate 2 missing keyframes/ });
+    const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
+    expect(confirm).toHaveTextContent('2 calls · mock · $0');
+    await startFrom(confirm, 'Start 2 mock keyframes');
+    await screen.findByRole('region', { name: 'Running job' });
+    expect(api.jobs.at(-1)!.items.map((i) => i.itemKey)).toEqual([shotId(6), shotId(7)]);
+    api.finishJobs();
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument(), poll);
+    for (const n of ['06', '07']) expect(card(n)).not.toHaveAccessibleName(/no keyframe/);
+  });
+
+  it('says keyframes wait on an approved cast reference, locks the batch, and points at cast', async () => {
+    const api = await open(board, 'board', 'normal', (server) => {
+      server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+      withoutKeyframe(server);
+      server.blockedReason = 'an approved character reference is required for Sora';
+    });
+    const banner = await screen.findByText('Keyframes wait on the cast.');
+    expect(banner.closest('.banner')).toHaveTextContent('an approved character reference is required for Sora');
+    expect(screen.getByRole('link', { name: /Open cast & look/ })).toHaveAttribute('href', `/projects/${ninetyDaysId}/cast`);
+    expect(screen.getByRole('link', { name: /Open cast & look/ })).toHaveClass('primary');
+    const bulk = screen.getByRole('button', { name: /Generate 1 missing keyframe/ });
+    expect(bulk).toBeDisabled();
+    // the confirm names the reason too, for a click that lands before the estimate answered
+    const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
+    expect(within(confirm).getByRole('alert', { hidden: true })).toHaveTextContent('an approved character reference is required for Sora');
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
+  });
+
   it('marks a stale shot as source changed and keeps its old keyframe on the card', async () => {
     await open(board);
     await screen.findByRole('list', { name: 'Shots in timeline order' });
