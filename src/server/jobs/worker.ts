@@ -102,7 +102,9 @@ export class JobWorker {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
       this.active = this.runOnce();
-      this.active.finally(() => this.schedule(this.options.intervalMs ?? 250));
+      void this.active
+        .catch((error) => console.error('job worker iteration failed', error))
+        .finally(() => this.schedule(this.options.intervalMs ?? 250));
     }, delay);
   }
 }
