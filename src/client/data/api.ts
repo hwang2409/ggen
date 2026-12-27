@@ -3,8 +3,8 @@
 import type { ZodType } from 'zod';
 import {
   Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
-  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListShotsResponse, UpdateDocumentStatusResponse,
-  type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest,
+  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
+  type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest, type UpdateProjectRequest,
 } from '../../shared';
 
 /** A refused request: the route's status and its readable text. */
@@ -34,6 +34,9 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
 export const id = (value: string) => encodeURIComponent(value);
 
 export const listProjects = () => call('/projects', ListProjectsResponse);
+export const listProjectSummaries = () => call('/projects/summaries', ListProjectSummariesResponse);
+/** Renames (`title`) or archives and restores (`status: 'archived' | 'active'`) a project; nothing is deleted. */
+export const updateProject = (projectId: string, input: UpdateProjectRequest) => call(`/projects/${id(projectId)}`, UpdateProjectResponse, { method: 'PATCH', body: input });
 export const createProject = (input: CreateProjectRequest) => call('/projects', CreateProjectResponse, { method: 'POST', body: input });
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
