@@ -84,6 +84,21 @@ export function jobAttempts(db: Database.Database, jobId: string): GenerationAtt
   return (db.prepare('SELECT * FROM generation_attempts WHERE job_id = ? ORDER BY item_key, attempt').all(jobId) as AttemptRow[]).map(mapAttempt);
 }
 
+export function isCancellationRequested(db: Database.Database, jobId: string): boolean {
+  const job = db.prepare('SELECT cancel_requested_at FROM jobs WHERE id = ?').get(jobId) as { cancel_requested_at: string | null } | undefined;
+  if (!job) throw new Error(`job ${jobId} not found`);
+  return job.cancel_requested_at !== null;
+}
+
+export function mayStartAttempt(db: Database.Database, jobId: string, itemKey: string): boolean {
+  if (isCancellationRequested(db, jobId)) return false;
+  const existing = latestAttempt(db, jobId, itemKey);
+  if (!existing) return true;
+  if (existing.state !== 'released') return false;
+  const release = db.prepare("SELECT reason FROM spend_entries WHERE reservation_id = ? AND state = 'released'").get(existing.reservationId) as { reason: string | null } | undefined;
+  return release?.reason !== 'job cancelled before provider submission';
+}
+
 export function ensureAttempts(
   db: Database.Database,
   jobId: string,
@@ -95,8 +110,9 @@ export function ensureAttempts(
     const missing: Array<(typeof items)[number] & { attempt: number }> = [];
     for (const item of items) {
       const existing = latestAttempt(db, jobId, item.itemKey);
-      if (existing && existing.state !== 'released') found.set(item.itemKey, existing);
-      else missing.push({ ...item, attempt: (existing?.attempt ?? 0) + 1 });
+      const mayStart = mayStartAttempt(db, jobId, item.itemKey);
+      if (existing && (existing.state !== 'released' || !mayStart)) found.set(item.itemKey, existing);
+      else if (mayStart) missing.push({ ...item, attempt: (existing?.attempt ?? 0) + 1 });
     }
     const reservations = reserveBatch(db, missing.map(({ estimate }) => ({
       jobId,

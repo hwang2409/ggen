@@ -7,6 +7,7 @@ import {
   getAttempt,
   latestAttempt,
   markAttemptError,
+  isCancellationRequested,
   markCollected,
   markSubmitted,
   markSubmitting,
@@ -71,8 +72,7 @@ function validateResult(result: GenerationResult, providerRequestId: string): vo
 }
 
 function cancelled(db: Database.Database, jobId: string): boolean {
-  const status = getJob(db, jobId)?.status;
-  return status === 'cancel_requested' || status === 'cancelled';
+  return isCancellationRequested(db, jobId);
 }
 
 async function submitAttempt(
@@ -200,9 +200,14 @@ export async function runGeneration(
   const results: Record<string, GenerationResult> = {};
   for (const item of items) {
     const attempt = latestAttempt(db, jobId, item.itemKey);
-    if (!attempt) throw new Error(`generation attempt for item ${item.itemKey} was not created`);
+    const cancellationRequested = cancelled(db, jobId);
+    if (!attempt || (cancellationRequested && (attempt.state === 'reserved' || attempt.state === 'released'))) {
+      releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
+      if (!Array.isArray(request)) throw new GenerationCancelledError();
+      break;
+    }
     results[item.itemKey] = await runAttempt(db, attempt, provider, item.request, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    if (cancelled(db, jobId)) {
+    if (cancellationRequested) {
       releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
       break;
     }

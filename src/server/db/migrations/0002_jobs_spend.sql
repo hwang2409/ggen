@@ -1,5 +1,6 @@
 ALTER TABLE spend_entries ADD COLUMN reservation_id TEXT;
 ALTER TABLE spend_entries ADD COLUMN reason TEXT;
+ALTER TABLE jobs ADD COLUMN cancel_requested_at TEXT;
 ALTER TABLE settings ADD COLUMN paid_disabled INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE generation_attempts (

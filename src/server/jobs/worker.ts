@@ -34,6 +34,54 @@ function itemResults(job: Job): ItemResults {
   return { items: {} };
 }
 
+function createContext(db: Database.Database, job: Job): JobContext {
+  return {
+    db,
+    heartbeat: (phase) => {
+      const timestamp = new Date().toISOString();
+      db.prepare('UPDATE jobs SET heartbeat_at = ?, updated_at = ?, phase = COALESCE(?, phase) WHERE id = ?').run(timestamp, timestamp, phase ?? null, job.id);
+    },
+    saveItemResult: (itemId, result) => {
+      const current = getJob(db, job.id);
+      if (!current) throw new Error(`job ${job.id} not found`);
+      const stored = itemResults(current);
+      stored.items[itemId] = result;
+      updateJob(db, job.id, { result: stored, progressCurrent: Object.keys(stored.items).length });
+    },
+    completedItemIds: () => new Set(Object.keys(itemResults(getJob(db, job.id) ?? job).items)),
+    isCancellationRequested: () => getJob(db, job.id)?.cancelRequestedAt !== null,
+  };
+}
+
+function finalizeSuccess(db: Database.Database, jobId: string, result: unknown): void {
+  const current = getJob(db, jobId);
+  if (!current) throw new Error(`job ${jobId} not found`);
+  updateJob(db, jobId, current.cancelRequestedAt
+    ? { status: 'cancelled', phase: 'failed', result, error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
+    : { status: 'complete', phase: 'complete', result, error: null, progressCurrent: current.progressTotal, reservedUsdMicros: 0 });
+}
+
+function finalizeFailure(db: Database.Database, jobId: string, error: unknown): void {
+  const current = getJob(db, jobId);
+  if (!current || current.status === 'cancelled') return;
+  const preserved = current.error && typeof current.error === 'object' && 'code' in current.error ? current.error : undefined;
+  updateJob(db, jobId, current.cancelRequestedAt && !preserved
+    ? { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled' } }
+    : {
+        status: 'failed',
+        phase: 'failed',
+        error: preserved ?? { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error) },
+      });
+}
+
+async function executeJob(db: Database.Database, job: Job, handler: JobHandler): Promise<void> {
+  try {
+    finalizeSuccess(db, job.id, await handler(getJob(db, job.id)!, createContext(db, job)));
+  } catch (error) {
+    finalizeFailure(db, job.id, error);
+  }
+}
+
 export class JobWorker {
   private timer: NodeJS.Timeout | undefined;
   private active: Promise<boolean> | undefined;
@@ -66,40 +114,7 @@ export class JobWorker {
       updateJob(this.db, job.id, { status: 'failed', phase: 'failed', error: { message: `no handler registered for ${job.type}` } });
       return true;
     }
-    const context: JobContext = {
-      db: this.db,
-      heartbeat: (phase) => {
-        const timestamp = new Date().toISOString();
-        this.db.prepare('UPDATE jobs SET heartbeat_at = ?, updated_at = ?, phase = COALESCE(?, phase) WHERE id = ?').run(timestamp, timestamp, phase ?? null, job.id);
-      },
-      saveItemResult: (itemId, result) => {
-        const current = getJob(this.db, job.id);
-        if (!current) throw new Error(`job ${job.id} not found`);
-        const stored = itemResults(current);
-        stored.items[itemId] = result;
-        updateJob(this.db, job.id, { result: stored, progressCurrent: Object.keys(stored.items).length });
-      },
-      completedItemIds: () => new Set(Object.keys(itemResults(getJob(this.db, job.id) ?? job).items)),
-      isCancellationRequested: () => getJob(this.db, job.id)?.status === 'cancel_requested',
-    };
-    try {
-      const result = await handler(getJob(this.db, job.id)!, context);
-      const cancelled = getJob(this.db, job.id)?.status === 'cancel_requested';
-      updateJob(this.db, job.id, cancelled
-        ? { status: 'cancelled', phase: 'failed', result, error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
-        : { status: 'complete', phase: 'complete', result, error: null, progressCurrent: getJob(this.db, job.id)?.progressTotal ?? 1, reservedUsdMicros: 0 });
-    } catch (error) {
-      const current = getJob(this.db, job.id);
-      if (current?.status !== 'cancelled') {
-        updateJob(this.db, job.id, {
-          status: 'failed',
-          phase: 'failed',
-          error: current?.error && typeof current.error === 'object' && 'code' in current.error
-            ? current.error
-            : { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error) },
-        });
-      }
-    }
+    await executeJob(this.db, job, handler);
     return true;
   }
 

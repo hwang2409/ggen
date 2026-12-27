@@ -261,7 +261,10 @@ describe('generation attempts', () => {
     }
 
     await expect(running).rejects.toThrow('ambiguous');
+    expect(recoverStaleJobs(db, new Date(Date.now() + 1_000))).toEqual({ polling: 0, requeued: 0, needsReconcile: 0 });
+    await expect(runGeneration(db, queued.id, provider, request)).rejects.toThrow('ambiguous');
     expect(attempt(db, queued.id).state).toBe('ambiguous');
+    expect(provider.submitCount).toBe(1);
     expect(getSpendSummary(db).reservedUsdMicros).toBe(10);
   });
 
@@ -277,12 +280,17 @@ describe('generation attempts', () => {
     await reaches(entered.promise);
     try {
       expect(requestCancellation(db, queued.id)).toMatchObject({ status: 'cancel_requested' });
+      provider.pollError = new Error('simulated restart');
     } finally {
       gate.resolve();
     }
 
-    await expect(running).resolves.toMatchObject({ actualUsdMicros: 8 });
+    await expect(running).rejects.toThrow('simulated restart');
+    expect(recoverStaleJobs(db, new Date(Date.now() + 1_000))).toEqual({ polling: 1, requeued: 0, needsReconcile: 0 });
+    provider.pollError = undefined;
+    await expect(runGeneration(db, queued.id, provider, request)).resolves.toMatchObject({ actualUsdMicros: 8 });
     expect(attempt(db, queued.id).state).toBe('settled');
+    expect(provider.submitCount).toBe(1);
     expect(getSpendSummary(db)).toMatchObject({ settledUsdMicros: 8, reservedUsdMicros: 0 });
   });
 
@@ -296,6 +304,7 @@ describe('generation attempts', () => {
     expect(attempt(db, queued.id).state).toBe('collected');
 
     expect(requestCancellation(db, queued.id)).toMatchObject({ status: 'cancel_requested' });
+    expect(recoverStaleJobs(db, new Date(Date.now() + 1_000))).toEqual({ polling: 1, requeued: 0, needsReconcile: 0 });
     await expect(runGeneration(db, queued.id, provider, request)).resolves.toMatchObject({ actualUsdMicros: 8 });
     expect(provider.submitCount).toBe(1);
     expect(getSpendSummary(db).settledUsdMicros).toBe(8);
@@ -309,6 +318,7 @@ describe('generation attempts', () => {
     updateJob(db, queued.id, { status: 'complete', phase: 'complete' });
 
     expect(requestCancellation(db, queued.id)).toMatchObject({ status: 'complete' });
+    expect(recoverStaleJobs(db, new Date(Date.now() + 1_000))).toEqual({ polling: 0, requeued: 0, needsReconcile: 0 });
     expect(provider.submitCount).toBe(1);
     expect(getSpendSummary(db).settledUsdMicros).toBe(8);
   });
@@ -319,10 +329,13 @@ describe('generation attempts', () => {
     requestCancellation(db, queued.id);
     const provider = new FakeProvider();
 
-    await expect(runGeneration(db, queued.id, provider, [{ itemKey: 'a', request }, { itemKey: 'b', request }])).rejects.toThrow('cancelled');
+    await expect(runGeneration(db, queued.id, provider, [{ itemKey: 'a', request }, { itemKey: 'b', request }])).resolves.toEqual({});
+    recoverStaleJobs(db, new Date(Date.now() + 1_000));
+    await expect(runGeneration(db, queued.id, provider, [{ itemKey: 'a', request }, { itemKey: 'b', request }])).resolves.toEqual({});
 
     expect(provider.submitCount).toBe(0);
-    expect(db.prepare("SELECT count(*) AS count FROM generation_attempts WHERE state = 'released'").get()).toEqual({ count: 2 });
+    expect(db.prepare('SELECT count(*) AS count FROM generation_attempts').get()).toEqual({ count: 0 });
+    expect(getJob(db, queued.id)?.cancelRequestedAt).not.toBeNull();
     expect(getSpendSummary(db).reservedUsdMicros).toBe(0);
   });
 

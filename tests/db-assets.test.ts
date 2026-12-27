@@ -31,6 +31,7 @@ describe('database migrations', () => {
     expect((db.prepare('PRAGMA table_info(spend_entries)').all() as {name:string}[]).map(({name}) => name)).toEqual([
       'id','job_id','state','model','operation','estimated_usd_micros','actual_usd_micros','provider_request_id','created_at','updated_at','reservation_id','reason',
     ]);
+    expect((db.prepare('PRAGMA table_info(jobs)').all() as {name:string}[]).map(({name}) => name)).toContain('cancel_requested_at');
     expect((db.prepare('PRAGMA table_info(generation_attempts)').all() as {name:string}[]).map(({name}) => name)).toEqual([
       'id','job_id','item_key','attempt','reservation_id','state','provider','provider_request_id','result_json','error_json','created_at','updated_at',
     ]);
