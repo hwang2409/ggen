@@ -48,6 +48,7 @@ export type GenerationStatus = {
   progress?: number;
   logs?: string[];
   error?: string;
+  confirmedNoCharge?: boolean;
 };
 
 export type ResultMeta = {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { CostEstimate, GenerationResult } from '../providers/types.js';
-import { activeReservationsForJob, markSubmitted as markSpendSubmitted, release, reserveBatch, settle } from '../spend/index.js';
+import type { CostEstimate, GenerationResult, SubmittedGeneration } from '../providers/types.js';
+import { activeReservationsForJob, markSubmitted as markSpendSubmitted, release, reserveBatch, settle, settleManually } from '../spend/index.js';
 
 export type AttemptState = 'reserved' | 'submitting' | 'submitted' | 'collected' | 'settled' | 'released' | 'ambiguous' | 'failed';
 
@@ -14,6 +14,7 @@ export type GenerationAttempt = {
   state: AttemptState;
   provider: string;
   providerRequestId: string | null;
+  submitted: SubmittedGeneration | null;
   result: GenerationResult | null;
   error: unknown;
   createdAt: string;
@@ -29,6 +30,7 @@ type AttemptRow = {
   state: AttemptState;
   provider: string;
   provider_request_id: string | null;
+  submitted_json: string | null;
   result_json: string | null;
   error_json: string | null;
   created_at: string;
@@ -62,6 +64,7 @@ function mapAttempt(row: AttemptRow): GenerationAttempt {
     state: row.state,
     provider: row.provider,
     providerRequestId: row.provider_request_id,
+    submitted: parse<SubmittedGeneration>(row.submitted_json),
     result: parse<GenerationResult>(row.result_json),
     error: parse(row.error_json),
     createdAt: row.created_at,
@@ -156,14 +159,16 @@ export function ensureAttempts(
       estimateUsdMicros: estimate.usdMicros,
       model: estimate.model,
       operation: estimate.operation,
+      kind: estimate.operation,
+      repair: 'repair' in estimate && estimate.repair === true,
     })));
     missing.forEach((item, index) => {
       const timestamp = now();
       const id = randomUUID();
       db.prepare(`
         INSERT INTO generation_attempts
-          (id, job_id, item_key, attempt, reservation_id, state, provider, provider_request_id, result_json, error_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 'reserved', ?, NULL, NULL, NULL, ?, ?)
+          (id, job_id, item_key, attempt, reservation_id, state, provider, provider_request_id, submitted_json, result_json, error_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'reserved', ?, NULL, NULL, NULL, NULL, ?, ?)
       `).run(id, jobId, item.itemKey, item.attempt, reservations[index].reservationId, provider, timestamp, timestamp);
       found.set(item.itemKey, getAttempt(db, id));
     });
@@ -177,19 +182,20 @@ function transition(
   attemptId: string,
   from: AttemptState | AttemptState[],
   to: AttemptState,
-  update: { providerRequestId?: string | null; result?: GenerationResult | null; error?: unknown } = {},
+  update: { providerRequestId?: string | null; submitted?: SubmittedGeneration | null; result?: GenerationResult | null; error?: unknown } = {},
 ): GenerationAttempt {
   const allowed = Array.isArray(from) ? from : [from];
   const placeholders = allowed.map(() => '?').join(',');
   const current = getAttempt(db, attemptId);
   const providerRequestId = update.providerRequestId === undefined ? current.providerRequestId : update.providerRequestId;
+  const submitted = update.submitted === undefined ? current.submitted : update.submitted;
   const result = update.result === undefined ? current.result : update.result;
   const error = update.error === undefined ? current.error : update.error;
   const changed = db.prepare(`
     UPDATE generation_attempts
-    SET state = ?, provider_request_id = ?, result_json = ?, error_json = ?, updated_at = ?
+    SET state = ?, provider_request_id = ?, submitted_json = ?, result_json = ?, error_json = ?, updated_at = ?
     WHERE id = ? AND state IN (${placeholders})
-  `).run(to, providerRequestId, result === null ? null : JSON.stringify(result), error === null ? null : JSON.stringify(error), now(), attemptId, ...allowed);
+  `).run(to, providerRequestId, submitted === null ? null : JSON.stringify(submitted), result === null ? null : JSON.stringify(result), error === null ? null : JSON.stringify(error), now(), attemptId, ...allowed);
   if (!changed.changes) throw new Error(`attempt ${attemptId} cannot transition from ${current.state} to ${to}`);
   return getAttempt(db, attemptId);
 }
@@ -198,12 +204,15 @@ export function markSubmitting(db: Database.Database, attemptId: string): Genera
   return immediate(db, () => transition(db, attemptId, 'reserved', 'submitting', { error: null }));
 }
 
-export function markSubmitted(db: Database.Database, attemptId: string, providerRequestId: string): GenerationAttempt {
+export function markSubmitted(db: Database.Database, attemptId: string, submitted: SubmittedGeneration): GenerationAttempt {
   return immediate(db, () => {
     const attempt = getAttempt(db, attemptId);
     if (attempt.state !== 'submitting') throw new Error(`attempt ${attempt.id} cannot persist a submission from ${attempt.state}`);
-    markSpendSubmitted(db, attempt.reservationId, providerRequestId);
-    return transition(db, attemptId, 'submitting', 'submitted', { providerRequestId, error: null });
+    if (submitted.reservationId !== attempt.reservationId || submitted.provider !== attempt.provider) {
+      throw new Error(`provider submission does not match attempt ${attempt.id}`);
+    }
+    markSpendSubmitted(db, attempt.reservationId, submitted.requestId);
+    return transition(db, attemptId, 'submitting', 'submitted', { providerRequestId: submitted.requestId, submitted, error: null });
   });
 }
 
@@ -228,7 +237,7 @@ export function markProviderTerminalFailure(
 ): GenerationAttempt {
   return immediate(db, () => {
     const attempt = getAttempt(db, attemptId);
-    if (confirmedNoCharge) release(db, attempt.reservationId, 'provider confirmed terminal failure without charge', { confirmedNoCharge: true });
+    if (confirmedNoCharge) release(db, attempt.reservationId, 'provider_confirmed_no_charge', { confirmedNoCharge: true });
     const projectedError = confirmedNoCharge ? normalizeError(error) : needsReconcileError(attempt.itemKey);
     const updated = transition(db, attemptId, 'submitted', 'failed', { error: projectedError });
     projectJob(db, attempt.jobId, projectedError);
@@ -277,6 +286,71 @@ export function markSubmittingAmbiguous(db: Database.Database, jobId: string): n
     for (const attempt of attempts) transition(db, attempt.id, 'submitting', 'ambiguous', { error: needsReconcileError(attempt.itemKey) });
     if (attempts.length) projectJob(db, jobId, needsReconcileError(attempts[0].itemKey));
     return attempts.length;
+  });
+}
+
+export type ReconcileAttemptInput =
+  | { action: 'release'; reason: string }
+  | { action: 'settle'; actualUsdMicros: number; reason: string };
+
+export class AttemptReconcileConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AttemptReconcileConflictError';
+  }
+}
+
+type TerminalSpendRow = {
+  state: 'released' | 'settled';
+  actual_usd_micros: number | null;
+  reason: string | null;
+};
+
+function matchingReconciliation(terminal: TerminalSpendRow, input: ReconcileAttemptInput): boolean {
+  const state = input.action === 'release' ? 'released' : 'settled';
+  if (terminal.state !== state || terminal.reason !== input.reason.trim()) return false;
+  return input.action === 'release' || terminal.actual_usd_micros === input.actualUsdMicros;
+}
+
+export function reconcileAttempt(
+  db: Database.Database,
+  attemptId: string,
+  input: ReconcileAttemptInput,
+): GenerationAttempt {
+  if (!input.reason.trim()) throw new TypeError('reconciliation reason is required');
+  if (input.action === 'settle' && (!Number.isSafeInteger(input.actualUsdMicros) || input.actualUsdMicros < 0)) {
+    throw new TypeError('actualUsdMicros must be a non-negative integer');
+  }
+  return immediate(db, () => {
+    const attempt = getAttempt(db, attemptId);
+    const terminal = db.prepare(`
+      SELECT state, actual_usd_micros, reason FROM spend_entries
+      WHERE reservation_id = ? AND state IN ('released', 'settled')
+      ORDER BY created_at, id LIMIT 1
+    `).get(attempt.reservationId) as TerminalSpendRow | undefined;
+    if (terminal) {
+      if (!matchingReconciliation(terminal, input)) throw new AttemptReconcileConflictError(`attempt ${attemptId} was already reconciled differently`);
+      return attempt;
+    }
+    if (attempt.state !== 'ambiguous' && attempt.state !== 'failed') {
+      throw new AttemptReconcileConflictError(`attempt ${attemptId} in state ${attempt.state} cannot be reconciled`);
+    }
+    const reason = input.reason.trim();
+    if (input.action === 'release') {
+      release(db, attempt.reservationId, reason, { confirmedNoCharge: true });
+    } else {
+      settleManually(db, attempt.reservationId, input.actualUsdMicros, attempt.providerRequestId, reason);
+    }
+    const reconciled = transition(db, attempt.id, attempt.state, 'failed', {
+      error: {
+        code: 'reconciled',
+        action: input.action,
+        reason,
+        ...(input.action === 'settle' ? { actualUsdMicros: input.actualUsdMicros } : {}),
+      },
+    });
+    projectJob(db, attempt.jobId, reconciled.error);
+    return reconciled;
   });
 }
 
