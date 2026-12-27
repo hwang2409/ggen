@@ -3,13 +3,16 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  AssetQuery, CreateDocument, DocumentKind, NewProject, UpdateDocumentStatus, UpdateProject,
+  AssetQuery, CreateDocument, DocumentKind, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
 } from '../../shared/schema';
 import {
   createAssetRepository, createCharacterRepository, createDocumentRepository,
   createProjectRepository, createShotRepository,
 } from '../db/repositories';
+import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
+import type { GenerationRuntime } from '../generation/stages.js';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
+import { CapExceededError } from '../spend/index.js';
 
 type HttpError = Error & { status?:number; issues?:unknown };
 const parse = <T>(value:unknown, schema:ZodType<T>):T => {
@@ -22,14 +25,13 @@ const parse = <T>(value:unknown, schema:ZodType<T>):T => {
 };
 const notFound=(response:Response) => response.status(404).json({error:'not found'});
 
-export function apiRouter(db:Database.Database) {
+export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const router=Router();
   const projects=createProjectRepository(db);
   const documents=createDocumentRepository(db);
   const characters=createCharacterRepository(db);
   const shots=createShotRepository(db);
   const assets=createAssetRepository(db);
-
   router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
   router.get('/projects',(_request,response) => response.json(projects.list()));
   router.get('/projects/:id',(request,response) => {
@@ -84,6 +86,24 @@ export function apiRouter(db:Database.Database) {
     if (!projects.exists(request.params.id)) return notFound(response);
     const {kind}=parse(request.query,AssetQuery);
     return response.json(assets.list(request.params.id,kind));
+  });
+  router.post('/projects/:id/estimate',(request,response) => {
+    const result = estimateGeneration(db, generation, request.params.id, parse(request.body, GenerateRequest));
+    return result ? response.json(result) : notFound(response);
+  });
+  router.post('/projects/:id/generate',(request,response) => {
+    try {
+      const result = enqueueGeneration(db, generation, request.params.id, parse(request.body, GenerateRequest));
+      return result ? response.status(202).json({ jobId: result.job.id, estimate: result.estimate }) : notFound(response);
+    } catch (error) {
+      if (error instanceof GenerationBlockedError) {
+        return response.status(409).json({ error: 'blocked', blockedReason: error.blockedReason });
+      }
+      if (error instanceof CapExceededError) {
+        return response.status(409).json({ error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
+      }
+      throw error;
+    }
   });
   router.use((error:HttpError,_request:Request,response:Response,next:NextFunction) => {
     void next;

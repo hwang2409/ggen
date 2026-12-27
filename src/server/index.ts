@@ -11,6 +11,7 @@ import { jobsRouter } from './routes/jobs';
 import { spendRouter } from './routes/spend';
 import { assembleRouter } from './routes/assemble';
 import { JobRegistry, JobWorker, registerAssemblyHandler, registerGenerationHandler } from './jobs/index';
+import { createStageRegistry, registerStageHandlers, type GenerationRuntime, type ProviderRegistry } from './generation/stages';
 import { MockProvider } from './providers/mock/index';
 import { createProjectRepository } from './db/repositories/projects';
 
@@ -49,15 +50,20 @@ function parseRange(value:string,size:number):ByteRange|undefined {
   return {start,end:Math.min(requestedEnd,size-1)};
 }
 
-export function createApp(options: { db?: ReturnType<typeof openDatabase>; assetsRoot?:string } = {}): Express {
+export function createGenerationRuntime(storage:ReturnType<typeof createAssetStorage>, providers:ProviderRegistry = {mock:new MockProvider()}):GenerationRuntime {
+  return {storage,providers,stages:createStageRegistry(storage)};
+}
+
+export function createApp(options: { db?: ReturnType<typeof openDatabase>; assetsRoot?:string; generation?:GenerationRuntime } = {}): Express {
   const app = express();
   const db = options.db ?? openDatabase();
   migrate(db);
-  const assets = createAssetStorage(db,options.assetsRoot);
+  const assets = options.generation?.storage ?? createAssetStorage(db,options.assetsRoot);
+  const generation = options.generation ?? createGenerationRuntime(assets);
   const projects = createProjectRepository(db);
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
-  app.use('/api', apiRouter(db));
+  app.use('/api', apiRouter(db,generation));
   app.use('/api', jobsRouter(db));
   app.use('/api', spendRouter(db));
   app.use('/api', assembleRouter(db));
@@ -97,8 +103,16 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   return app;
 }
 
-export function createDefaultWorker(db: ReturnType<typeof openDatabase>, assetsRoot?: string): JobWorker {
+export function createDefaultWorker(
+  db: ReturnType<typeof openDatabase>,
+  generationOrAssetsRoot: GenerationRuntime | string = createGenerationRuntime(createAssetStorage(db)),
+): JobWorker {
+  const assetsRoot = typeof generationOrAssetsRoot === 'string' ? generationOrAssetsRoot : undefined;
+  const generation = typeof generationOrAssetsRoot === 'string'
+    ? createGenerationRuntime(createAssetStorage(db, generationOrAssetsRoot))
+    : generationOrAssetsRoot;
   const registry = new JobRegistry();
+  registerStageHandlers(registry,generation);
   registerGenerationHandler(registry, 'mock-generate', new MockProvider());
   registerAssemblyHandler(registry, assetsRoot);
   return new JobWorker(db, registry);
@@ -111,8 +125,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const start = async () => {
     const db = openDatabase();
     migrate(db);
-    const app = createApp({ db });
-    const worker = createDefaultWorker(db);
+    const generation = createGenerationRuntime(createAssetStorage(db));
+    const app = createApp({ db, generation });
+    const worker = createDefaultWorker(db,generation);
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
     const server = app.listen(port, () => console.log(`microdrama studio: http://localhost:${port}`));
