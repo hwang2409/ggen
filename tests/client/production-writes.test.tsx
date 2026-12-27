@@ -29,9 +29,19 @@ const fixture = (variant: ProductionVariant, before?: (server: FakeApi) => void)
   };
   return spied;
 };
-const board = (api: ProductionApi, path = `/projects/${ninetyDaysId}/board`) => {
+const board = (api: ProductionApi, path = `/projects/${ninetyDaysId}/board`, providerMode = project.providerMode) => {
   window.history.replaceState(null, '', path);
-  return render(<BoardScreen project={project} api={api} onSpend={() => undefined} />);
+  return render(<BoardScreen project={{ ...project, providerMode }} api={api} onSpend={() => undefined} />);
+};
+const board_ = `/projects/${ninetyDaysId}/board`;
+/** Keyframes drawn for every shot and none approved, no clips; shot 01 keeps its approved v1 under a newer v2 it never chose. */
+const keyframesReady = (server: FakeApi) => {
+  server.assets = server.assets.filter((a) => a.kind !== 'clip');
+  for (const shot of server.shots) Object.assign(shot, { approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null });
+  const first = server.shots[0];
+  const v1 = server.assets.find((a) => a.shotId === first.id && a.kind === 'keyframe')!;
+  first.approvedKeyframeAssetId = v1.id;
+  server.assets.push({ ...v1, id: '00000000-0000-4000-8000-000000009997', version: 2, createdAt: '2026-12-28T08:45:00.000Z' });
 };
 
 describe('production writes', () => {
@@ -99,5 +109,68 @@ describe('production writes', () => {
     const alert = await screen.findByRole('alert');
     expect(api.assemble).toHaveBeenCalledTimes(1);
     expect(alert).toHaveTextContent('The edit was not rebuilt.1 shot has no approved clip. Nothing changed.');
+  });
+
+  describe('mock fast review', () => {
+    it('approves each ready keyframe through its own route, never one the user approved, then hands the board on', async () => {
+      const api = fixture('board', keyframesReady);
+      board(api, board_, 'mock');
+      const batch = await screen.findByRole('button', { name: 'Approve 9 mock keyframes' });
+      expect(batch).toHaveClass('primary');
+      fireEvent.click(batch);
+      fireEvent.click(batch);
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 9 mock keyframes. Every earlier version is kept.');
+      expect(vi.mocked(api.useVersion).mock.calls.map(([shot, kind]) => [shot, kind])).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => [shotId(n), 'keyframe']));
+      expect(screen.queryByRole('button', { name: /mock keyframe/ })).not.toBeInTheDocument();
+      // the next step is the one primary now
+      expect(await screen.findByRole('button', { name: /^Generate 9 missing clips/ })).toHaveClass('primary');
+    });
+
+    it('stops at the first refusal, reports approved N of M with the cause, and retries only the rest', async () => {
+      const api = fixture('board', (server) => {
+        keyframesReady(server);
+        server.failNext(new RegExp(`PATCH .*${shotId(5)}/approved-keyframe`));
+      });
+      board(api, board_, 'mock');
+      fireEvent.click(await screen.findByRole('button', { name: 'Approve 9 mock keyframes' }));
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Approved 3 of 9 mock keyframes.');
+      expect(alert).toHaveTextContent('Shot 05 was not approved:');
+      expect(api.useVersion).toHaveBeenCalledTimes(4);
+      expect(screen.getByRole('button', { name: 'Approve 6 mock keyframes' })).toBeInTheDocument();
+      vi.mocked(api.useVersion).mockClear();
+      fireEvent.click(within(alert).getByRole('button', { name: 'Approve 6 remaining' }));
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 6 mock keyframes.');
+      expect(vi.mocked(api.useVersion).mock.calls.map(([shot]) => shot)).toEqual([5, 6, 7, 8, 9, 10].map(shotId));
+    });
+
+    it('approves ready clips once every keyframe is approved, and assembly becomes the primary', async () => {
+      const api = fixture('ready', (server) => { for (const shot of server.shots) shot.approvedClipAssetId = null; });
+      board(api, board_, 'mock');
+      const batch = await screen.findByRole('button', { name: 'Approve 10 mock clips' });
+      expect(batch).toHaveClass('primary');
+      expect(screen.getByRole('button', { name: /^Assemble/ })).not.toHaveClass('primary');
+      fireEvent.click(batch);
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 10 mock clips.');
+      expect(api.useVersion).toHaveBeenCalledTimes(10);
+      expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveClass('primary');
+    });
+
+    it('stays secondary when another step is the primary', async () => {
+      // shots 01–05 have approved keyframes and clips; 06–08 lack a clip, so generating clips leads; shot 09 has a ready keyframe
+      const api = fixture('board');
+      board(api, board_, 'mock');
+      const batch = await screen.findByRole('button', { name: 'Approve 1 mock keyframe' });
+      expect(batch).not.toHaveClass('primary');
+      expect(screen.getAllByRole('button').filter((b) => b.classList.contains('primary'))).toHaveLength(1);
+    });
+
+    it('never offers batch approval in fal mode', async () => {
+      const api = fixture('board', keyframesReady);
+      board(api);
+      await screen.findByText(/^10 shots/);
+      expect(screen.queryByRole('button', { name: /mock/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Approve/ })).not.toBeInTheDocument();
+    });
   });
 });
