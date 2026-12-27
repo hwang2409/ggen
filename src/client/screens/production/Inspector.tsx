@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Asset, BibleInput, EstimateResponse, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
@@ -85,7 +85,7 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, st
         )}
 
         <div className="flex gap-4 items-start">
-          <ShotFrame view={view} total={total} width={160} mark={keyframe ? `keyframe v${keyframe.version}` : undefined} />
+          <ShotMedia view={view} total={total} />
           <dl className="inspector-facts">
             <div><dt>Keyframe</dt><dd>{keyframe
               ? <StatusMarker tone={view.keyframeApproved ? 'approved' : 'draft'}>{`v${keyframe.version} ${view.keyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
@@ -170,4 +170,58 @@ function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view
       {lock ? <LockIcon /> : retry && <RefreshIcon />}{label}
     </Button>
   );
+}
+
+const mediaWidth = 160;
+
+/**
+ * The shot's frame: the keyframe still, or its clip once one exists. The clip shown is the one under review, else the one in
+ * use, so picking a version in the history plays that version. Without a playable clip the still stays and says why.
+ */
+function ShotMedia({ view, total }: { view: ShotView; total: number }) {
+  const { shot, keyframe } = view;
+  // null until the user picks: then a shot whose keyframe is settled opens on its clip, and one with a keyframe to review on the still
+  const [picked, setPicked] = useState<'keyframe' | 'clip' | null>(null);
+  const [broken, setBroken] = useState<string | null>(null);
+  const candidate = view.pendingClip ?? view.clip;
+  const playable = candidate && candidate.id !== broken ? candidate : null;
+  const showClip = playable !== null && (picked ?? (view.keyframeApproved ? 'clip' : 'keyframe')) === 'clip';
+  const note = playable ? null : candidate ? `Clip v${candidate.version} did not load, so the keyframe shows.` : missingClip(view);
+  // the clip opens on the keyframe it was animated from, so nothing jumps when the video loads
+  const poster = view.keyframes.find((a) => a.id === shot.approvedKeyframeAssetId) ?? keyframe;
+  // ←/→ seek inside the player; they must not also step to the next shot
+  const keepArrows = (event: KeyboardEvent) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') event.stopPropagation(); };
+  return (
+    <div className="inspector-media" style={{ width: mediaWidth }}>
+      {playable && (
+        <div className="seg" role="radiogroup" aria-label="Show">
+          {(['keyframe', 'clip'] as const).map((kind) => (
+            <label key={kind}>
+              <input className="sr-only" type="radio" name={`${shot.id}-media`} value={kind} checked={showClip === (kind === 'clip')} onChange={() => setPicked(kind)} />
+              {kind === 'clip' ? 'Clip' : 'Keyframe'}
+            </label>
+          ))}
+        </div>
+      )}
+      {showClip ? (
+        <div className="frame">
+          <video key={playable.id} src={assetUrl(playable)} poster={poster ? assetUrl(poster) : undefined} controls preload="metadata" playsInline
+            aria-label={`Shot ${pad2(shot.ordinal)} clip v${playable.version}`} onError={() => setBroken(playable.id)} onKeyDown={keepArrows} />
+          <span className="mk">clip v{playable.version}</span>
+        </div>
+      ) : (
+        <ShotFrame view={view} total={total} width={mediaWidth} mark={keyframe ? `keyframe v${keyframe.version}` : undefined} />
+      )}
+      {note && <p className="text-12 text-fg-3">{note}</p>}
+    </div>
+  );
+}
+
+/** Why a shot has no clip to play, in the order its steps run. */
+function missingClip({ active, failure, keyframe, keyframeApproved }: ShotView): string {
+  if (active?.job.type === 'clip') return `Clip ${active.item.status}. The keyframe shows until it lands.`;
+  if (failure?.job.type === 'clip') return 'The clip failed, so the keyframe shows. Retry it below.';
+  if (!keyframe) return 'No clip yet. Draw a keyframe first.';
+  if (!keyframeApproved) return 'No clip yet. Approve the keyframe, then animate it.';
+  return 'No clip yet. Animate the approved keyframe to make one.';
 }

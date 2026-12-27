@@ -104,7 +104,7 @@ type BoardWrites = ReturnType<typeof boardWrites>;
 function readyApprovals(views: ShotView[], provider: ProviderMode, api: ProductionApi): Record<'keyframe' | 'clip', Approval[]> {
   const of = (kind: 'keyframe' | 'clip'): Approval[] => provider !== 'mock' ? [] : views.flatMap((v) => {
     const asset = kind === 'keyframe' ? (v.shot.approvedKeyframeAssetId ? null : v.keyframe) : (v.shot.approvedClipAssetId ? null : v.pendingClip);
-    return asset && !v.active ? [{ id: v.shot.id, label: `Shot ${pad2(v.shot.ordinal)}`, assetId: asset.id, approve: () => api.useVersion(v.shot.id, kind, asset.id) }] : [];
+    return asset && !v.active ? [{ id: v.shot.id, label: `Shot ${pad2(v.shot.ordinal)}`, assetId: asset.id, approve: () => api.useVersion(v.shot.id, kind, asset.id, null) }] : [];
   });
   return { keyframe: of('keyframe'), clip: of('clip') };
 }
