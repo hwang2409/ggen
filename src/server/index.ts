@@ -7,6 +7,10 @@ import { createServer as createViteServer } from 'vite';
 import { openDatabase, migrate } from './db/index';
 import { apiRouter } from './routes/api';
 import { createAssetStorage } from './assets/storage';
+import { jobsRouter } from './routes/jobs';
+import { spendRouter } from './routes/spend';
+import { JobRegistry, JobWorker, registerGenerationHandler } from './jobs/index';
+import { MockProvider } from './providers/mock/index';
 import { createProjectRepository } from './db/repositories/projects';
 
 dotenv.config();
@@ -53,6 +57,8 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
   app.use('/api', apiRouter(db));
+  app.use('/api', jobsRouter(db));
+  app.use('/api', spendRouter(db));
   app.get('/api/assets/:id', (request, response) => {
     try {
       const asset=assets.get(request.params.id);
@@ -89,15 +95,32 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   return app;
 }
 
+export function createDefaultWorker(db: ReturnType<typeof openDatabase>): JobWorker {
+  const registry = new JobRegistry();
+  registerGenerationHandler(registry, 'mock-generate', new MockProvider());
+  return new JobWorker(db, registry);
+}
+
 const port = Number(process.env.PORT || 5173);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   checkMediaTools();
   const start = async () => {
-    const app = createApp();
+    const db = openDatabase();
+    migrate(db);
+    const app = createApp({ db });
+    const worker = createDefaultWorker(db);
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
-    app.listen(port, () => console.log(`microdrama studio: http://localhost:${port}`));
+    const server = app.listen(port, () => console.log(`microdrama studio: http://localhost:${port}`));
+    worker.start();
+    const shutdown = async () => {
+      await worker.stop();
+      await vite.close();
+      server.close(() => db.close());
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
   };
   start().catch((error) => { console.error(error); process.exitCode = 1; });
 }
