@@ -107,6 +107,14 @@ function readyApprovals(views: ShotView[], provider: ProviderMode, api: Producti
   return { keyframe: of('keyframe'), clip: of('clip') };
 }
 
+/** The mock batch approvals offered now, keyframes first; with `primary`, the first one offered is the board's next step. */
+function ApproveActions({ ready, primary, disabled, onApprove }: { ready: Record<'keyframe' | 'clip', Approval[]>; primary: boolean; disabled: boolean; onApprove: (noun: 'keyframe' | 'clip') => void }) {
+  const offered = (['keyframe', 'clip'] as const).filter((noun) => ready[noun].length > 0);
+  return offered.map((noun, i) => (
+    <Button key={noun} variant={primary && i === 0 ? 'primary' : 'secondary'} disabled={disabled} onClick={() => onApprove(noun)}>{approveLabel(ready[noun].length, noun)}</Button>
+  ));
+}
+
 const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'clip';
 
 function BoardHeader({ summary, children }: { summary: string; children?: ReactNode }) {
@@ -206,9 +214,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     : partialBatch && !retryLock ? 'retry'
     : missingKeyframes.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'keyframes'
     : missingClips.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'clips'
-    : missing === 0 ? 'assemble'
-    : ready.keyframe.length > 0 ? 'approve-keyframe'
-    : ready.clip.length > 0 ? 'approve-clip' : null;
+    : missing === 0 ? 'assemble' : 'approve';
 
   // $0 and allowed at the stop; the route refuses (409) while a shot has no clip, and the board names which
   const assemble = () => void writes.assemble();
@@ -244,9 +250,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingClips, (v) => Boolean(v.clip))} onStart={start} />}
             </>
           )}
-          {(['keyframe', 'clip'] as const).map((noun) => ready[noun].length > 0 && (
-            <Button key={noun} variant={primary === `approve-${noun}` ? 'primary' : 'secondary'} disabled={busy} onClick={() => void review.approve(noun, ready[noun])}>{approveLabel(ready[noun].length, noun)}</Button>
-          ))}
+          <ApproveActions ready={ready} primary={primary === 'approve'} disabled={busy} onApprove={(noun) => void review.approve(noun, ready[noun])} />
           <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch)} busy={Boolean(assembling)} onClick={assemble}>
             {assembling ? 'Assembling' : 'Assemble'}
           </Button>
