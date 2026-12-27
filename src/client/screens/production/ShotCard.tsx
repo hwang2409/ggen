@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
@@ -49,8 +50,9 @@ type Props = { view: ShotView; total: number; cast: CastChip[]; provider: Provid
 export function ShotCard({ view, total, cast, provider, spend, now, selected, onOpen }: Props) {
   const { shot } = view;
   const status = cardStatus(view, provider, spend, now);
+  const noteId = useId();
   return (
-    <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen}
+    <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={noteId}
       aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}`}>
       <ShotFrame view={view} total={total} width={96} />
       <span className="meta">
@@ -61,7 +63,8 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, on
           <span className="ml-auto"><CastChips slugs={shot.content.castSlugs} cast={cast} /></span>
         </span>
         <span className="sub">{shot.content.subtitle ?? shot.content.action}</span>
-        <span className="note ellip">{shot.content.continuityNotes}</span>
+        {/* two lines on the card; the full note is the card's description and the hover title */}
+        <span className="note" id={noteId} title={shot.content.continuityNotes}>{shot.content.continuityNotes}</span>
         <span className="foot">
           <StatusMarker tone={status.left.tone}>{status.left.text}</StatusMarker>
           {status.right && <span className="next num">{status.right.lock && <LockIcon className="i size-3.5" />}{status.right.text}</span>}
