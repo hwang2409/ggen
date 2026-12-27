@@ -1,0 +1,47 @@
+import { z } from 'zod';
+
+const Kind = z.enum(['bible', 'script', 'shot_list', 'character_ref', 'keyframe', 'clip']);
+const Target = z.discriminatedUnion('scope', [
+  z.object({ scope: z.literal('project') }).strict(),
+  z.object({ scope: z.literal('character'), characterId: z.string().min(1) }).strict(),
+  z.object({ scope: z.literal('shot'), shotId: z.string().min(1) }).strict(),
+  z.object({ scope: z.literal('missing') }).strict(),
+]);
+
+export const GenerateRequest = z.object({ kind: Kind, target: Target }).strict().superRefine((value, context) => {
+  const valid = value.kind === 'bible' || value.kind === 'script' || value.kind === 'shot_list'
+    ? value.target.scope === 'project'
+    : value.kind === 'character_ref'
+      ? value.target.scope === 'character' || value.target.scope === 'missing'
+      : value.target.scope === 'shot' || value.target.scope === 'missing';
+  if (!valid) context.addIssue({ code: 'custom', path: ['target', 'scope'], message: `invalid target for ${value.kind}` });
+});
+export type GenerateRequest = z.infer<typeof GenerateRequest>;
+export type GenerationKind = z.infer<typeof Kind>;
+export type GenerationTarget = z.infer<typeof Target>;
+
+const Spend = z.object({
+  settledUsdMicros: z.number().int().nonnegative(),
+  reservedUsdMicros: z.number().int().nonnegative(),
+  availableToPlannedUsdMicros: z.number().int(),
+  availableToHardUsdMicros: z.number().int(),
+}).strict();
+
+export const EstimateResponse = z.object({
+  kind: Kind,
+  provider: z.enum(['mock', 'fal']),
+  model: z.string().min(1),
+  calls: z.number().int().nonnegative(),
+  perCallUsdMicros: z.array(z.number().int().nonnegative()),
+  maxReservationUsdMicros: z.number().int().nonnegative(),
+  spend: Spend,
+  wouldExceedCap: z.boolean(),
+  blockedReason: z.string().min(1).optional(),
+}).strict();
+export type EstimateResponse = z.infer<typeof EstimateResponse>;
+
+export const GenerateResponse = z.object({ jobId: z.string().min(1), estimate: EstimateResponse }).strict();
+export type GenerateResponse = z.infer<typeof GenerateResponse>;
+
+export const GenerationBlockedResponse = z.object({ error: z.string(), blockedReason: z.string() }).strict();
+export type GenerationBlockedResponse = z.infer<typeof GenerationBlockedResponse>;
