@@ -3,16 +3,16 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  AssetQuery, CreateDocument, DocumentKind, EstimateResponse, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  AssetQuery, CreateDocument, DocumentKind, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
 } from '../../shared/schema';
 import {
   createAssetRepository, createCharacterRepository, createDocumentRepository,
   createProjectRepository, createShotRepository,
 } from '../db/repositories';
+import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { createJob } from '../jobs/index.js';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
-import { getSpendSummary } from '../spend/index.js';
+import { CapExceededError } from '../spend/index.js';
 
 type HttpError = Error & { status?:number; issues?:unknown };
 const parse = <T>(value:unknown, schema:ZodType<T>):T => {
@@ -32,35 +32,6 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const characters=createCharacterRepository(db);
   const shots=createShotRepository(db);
   const assets=createAssetRepository(db);
-  const estimate = (projectId: string, input: ReturnType<typeof GenerateRequest.parse>) => {
-    const project = projects.get(projectId);
-    if (!project) return null;
-    const stage = generation.stages.get(input.kind);
-    const provider = generation.providers[project.providerMode];
-    const blockedReason = !stage
-      ? 'generation stage not available'
-      : !provider
-        ? `${project.providerMode} provider not available`
-        : stage.prerequisites(db, project, input.target);
-    const requests = stage && provider && !blockedReason ? stage.buildRequests(db, project, input.target) : [];
-    const prices = requests.map(({request: generationRequest}) => provider!.estimate(generationRequest));
-    const perCallUsdMicros = prices.map(({usdMicros}) => usdMicros);
-    const spend = getSpendSummary(db);
-    const maxReservationUsdMicros = perCallUsdMicros.reduce((sum, value) => sum + value, 0);
-    return EstimateResponse.parse({
-      kind: input.kind,
-      provider: project.providerMode,
-      model: prices[0]?.model ?? provider?.name ?? project.providerMode,
-      calls: requests.length,
-      perCallUsdMicros,
-      maxReservationUsdMicros,
-      spend: { settledUsdMicros: spend.settledUsdMicros, reservedUsdMicros: spend.reservedUsdMicros,
-        availableToPlannedUsdMicros: spend.availableToPlannedUsdMicros, availableToHardUsdMicros: spend.availableToHardUsdMicros },
-      wouldExceedCap: maxReservationUsdMicros > Math.min(spend.availableToPlannedUsdMicros, spend.availableToHardUsdMicros),
-      ...(blockedReason ? { blockedReason } : {}),
-    });
-  };
-
   router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
   router.get('/projects',(_request,response) => response.json(projects.list()));
   router.get('/projects/:id',(request,response) => {
@@ -117,24 +88,22 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     return response.json(assets.list(request.params.id,kind));
   });
   router.post('/projects/:id/estimate',(request,response) => {
-    const input = parse(request.body, GenerateRequest);
-    const result = estimate(request.params.id, input);
+    const result = estimateGeneration(db, generation, request.params.id, parse(request.body, GenerateRequest));
     return result ? response.json(result) : notFound(response);
   });
   router.post('/projects/:id/generate',(request,response) => {
-    const input = parse(request.body, GenerateRequest);
-    const result = estimate(request.params.id, input);
-    if (!result) return notFound(response);
-    if (result.blockedReason) return response.status(409).json({ error: 'blocked', blockedReason: result.blockedReason });
-    if (result.wouldExceedCap) return response.status(409).json({ error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
-    const job = createJob(db, {
-      type: `generate:${input.kind}`,
-      projectId: request.params.id,
-      provider: result.provider,
-      input,
-      progressTotal: result.calls,
-    });
-    return response.status(202).json({ jobId: job.id, estimate: result });
+    try {
+      const result = enqueueGeneration(db, generation, request.params.id, parse(request.body, GenerateRequest));
+      return result ? response.status(202).json({ jobId: result.job.id, estimate: result.estimate }) : notFound(response);
+    } catch (error) {
+      if (error instanceof GenerationBlockedError) {
+        return response.status(409).json({ error: 'blocked', blockedReason: error.blockedReason });
+      }
+      if (error instanceof CapExceededError) {
+        return response.status(409).json({ error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
+      }
+      throw error;
+    }
   });
   router.use((error:HttpError,_request:Request,response:Response,next:NextFunction) => {
     void next;

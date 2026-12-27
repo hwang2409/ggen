@@ -14,6 +14,13 @@ export type JobContext = {
 
 export type JobHandler = (job: Job, context: JobContext) => Promise<unknown>;
 
+export class RecoverableHandlerError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'RecoverableHandlerError';
+  }
+}
+
 export class JobRegistry {
   private readonly handlers = new Map<string, JobHandler>();
 
@@ -27,12 +34,15 @@ export class JobRegistry {
   }
 }
 
-type ItemResults = { items: Record<string, unknown> };
+type ItemResults = { items: Record<string, unknown>; savedItemIds: string[] };
 
 function itemResults(job: Job): ItemResults {
   const value = job.result;
-  if (value && typeof value === 'object' && 'items' in value) return value as ItemResults;
-  return { items: {} };
+  if (value && typeof value === 'object' && 'items' in value) {
+    const stored=value as {items:Record<string,unknown>;savedItemIds?:string[]};
+    return {items:stored.items,savedItemIds:stored.savedItemIds ?? []};
+  }
+  return { items: {}, savedItemIds: [] };
 }
 
 function createContext(db: Database.Database, job: Job): JobContext {
@@ -47,9 +57,10 @@ function createContext(db: Database.Database, job: Job): JobContext {
       if (!current) throw new Error(`job ${job.id} not found`);
       const stored = itemResults(current);
       stored.items[itemId] = result;
-      updateJob(db, job.id, { result: stored, progressCurrent: Object.keys(stored.items).length });
+      stored.savedItemIds = [...new Set([...stored.savedItemIds, itemId])];
+      updateJob(db, job.id, { result: stored, progressCurrent: stored.savedItemIds.length });
     },
-    completedItemIds: () => new Set(Object.keys(itemResults(getJob(db, job.id) ?? job).items)),
+    completedItemIds: () => new Set(itemResults(getJob(db, job.id) ?? job).savedItemIds),
     isCancellationRequested: () => getJob(db, job.id)?.cancelRequestedAt !== null,
   };
 }
@@ -61,7 +72,11 @@ function finalizeSuccess(db: Database.Database, jobId: string, result: unknown):
 function finalizeFailure(db: Database.Database, jobId: string, error: unknown): void {
   const current = getJob(db, jobId);
   if (!current) return;
-  finalizeJob(db, jobId, { failure: error, nextAttemptAt: new Date(Date.now() + 1_000).toISOString() });
+  finalizeJob(db, jobId, {
+    failure: error,
+    recoverable: error instanceof RecoverableHandlerError,
+    nextAttemptAt: new Date(Date.now() + 1_000).toISOString(),
+  });
 }
 
 async function executeJob(db: Database.Database, job: Job, handler: JobHandler): Promise<void> {
@@ -121,6 +136,8 @@ export class JobWorker {
 
 export function registerGenerationHandler(registry: JobRegistry, type: string, provider: GenerationProvider, options: { timeoutMs?: number } = {}): void {
   registry.register(type, async (job, context) => {
-    await runGeneration(context.db, job.id, provider, job.input as GenerationRequest, options);
+    const result = await runGeneration(context.db, job.id, provider, job.input as GenerationRequest, options);
+    context.saveItemResult('default', result);
+    return { items: { default: result }, savedItemIds: ['default'] };
   });
 }

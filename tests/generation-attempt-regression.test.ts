@@ -5,7 +5,7 @@ import { openDatabase, migrate } from '../src/server/db';
 import { createJob, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs/store';
 import { runGeneration } from '../src/server/jobs/generation';
 import { getSpendSummary } from '../src/server/spend';
-import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker';
+import { JobRegistry, JobWorker, RecoverableHandlerError, registerGenerationHandler } from '../src/server/jobs/worker';
 import { jobAttempts } from '../src/server/jobs/attempts';
 
 let db: Database.Database | undefined;
@@ -236,8 +236,20 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
           } as GenerationResult;
         },
       };
+      let persistenceFailurePending=random() < 0.3;
+      const persistenceFailureIndex=Math.floor(random()*itemCount);
       const registry = new JobRegistry();
-      registry.register('generation', async () => runGeneration(database, job.id, provider, items, { timeoutMs: 2 }));
+      registry.register('generation', async (_job, context) => {
+        const results=await runGeneration(database, job.id, provider, items, { timeoutMs: 2 });
+        for (const [index,[itemKey,result]] of Object.entries(results).entries()) {
+          if (persistenceFailurePending && index === persistenceFailureIndex) {
+            persistenceFailurePending=false;
+            throw new RecoverableHandlerError('simulated persistence failure after settlement');
+          }
+          context.saveItemResult(itemKey,result);
+        }
+        return {items:results,savedItemIds:Object.keys(results)};
+      });
 
       if (random() < 0.12) requestCancellation(database, job.id);
       assertGenerationInvariants(database, job.id, submitsByReservation, seed);

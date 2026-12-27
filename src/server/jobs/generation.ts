@@ -217,10 +217,11 @@ export async function runGeneration(
   if (!items.length || new Set(items.map((item) => item.itemKey)).size !== items.length) {
     throw new TypeError('generation item keys must be nonempty and unique');
   }
-  const estimates = await Promise.all(items.map(async (item) => ({
-    itemKey: item.itemKey,
-    estimate: await provider.estimate(item.request),
-  })));
+  const missing = items.filter((item) => {
+    const attempt = latestAttempt(db, jobId, item.itemKey);
+    return !attempt || attempt.state === 'released';
+  });
+  const estimates = missing.map((item) => ({ itemKey: item.itemKey, estimate: provider.estimate(item.request) }));
   ensureAttempts(db, jobId, provider.name, estimates);
 
   const results = await runItems(db, jobId, provider, items, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);

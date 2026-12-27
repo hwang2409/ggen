@@ -3,12 +3,12 @@ import type Database from 'better-sqlite3';
 import type {
   BibleInput, Character, GenerationKind, GenerationTarget, Project, Shot, ShotListInput,
 } from '../../shared/schema/index.js';
-import { GenerateRequest as GenerateRequestSchema } from '../../shared/schema/index.js';
+import type { GenerationJobInput } from './enqueue.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import { createCharacterRepository, createDocumentRepository, createProjectRepository, createShotRepository } from '../db/repositories/index.js';
 import { runGeneration, type GenerationBatchItem } from '../jobs/generation.js';
 import { getJob } from '../jobs/store.js';
-import type { JobRegistry } from '../jobs/worker.js';
+import { RecoverableHandlerError, type JobRegistry } from '../jobs/worker.js';
 import type { GenerationProvider, GenerationResult } from '../providers/types.js';
 
 export type AssetStorage = ReturnType<typeof createAssetStorage>;
@@ -241,28 +241,30 @@ export function createStageRegistry(storage: AssetStorage): StageRegistry {
 export function registerStageHandlers(registry: JobRegistry, runtime: GenerationRuntime): void {
   for (const kind of ['bible', 'script', 'shot_list', 'character_ref', 'keyframe', 'clip'] as const) {
     registry.register(`generate:${kind}`, async (job, context) => {
-      const input = GenerateRequestSchema.parse(job.input);
+      const input = job.input as GenerationJobInput;
       if (input.kind !== kind) throw new Error(`job type generate:${kind} cannot run ${input.kind}`);
       const stage = runtime.stages.get(kind);
       if (!stage) throw new Error(`generation stage ${kind} is not available`);
       const provider = runtime.providers[job.provider as Project['providerMode']];
       if (!provider) throw new Error(`${job.provider} provider not available`);
-      const project = projectForJob(context.db, job.projectId);
-      const blockedReason = stage.prerequisites(context.db, project, input.target);
-      if (blockedReason) throw new Error(blockedReason);
-      const items = stage.buildRequests(context.db, project, input.target);
-      const generated = await runGeneration(context.db, job.id, provider, items);
+      projectForJob(context.db, job.projectId);
       const persisted: Record<string, unknown> = {};
-      for (const item of items) {
-        const stored = (getJob(context.db,job.id)?.result as {items?:Record<string,unknown>} | null)?.items?.[item.itemKey];
-        if (stored && typeof stored === 'object' && 'id' in stored) {
+      for (const item of input.items) {
+        const current=getJob(context.db,job.id);
+        const stored = (current?.result as {items?:Record<string,unknown>} | null)?.items?.[item.itemKey];
+        if (context.completedItemIds().has(item.itemKey)) {
           persisted[item.itemKey] = stored;
           continue;
         }
-        persisted[item.itemKey] = await stage.persist(context.db, runtime.storage, item, generated[item.itemKey]);
+        const result = await runGeneration(context.db, job.id, provider, item.request, { itemKey: item.itemKey });
+        try {
+          persisted[item.itemKey] = await stage.persist(context.db, runtime.storage, item, result);
+        } catch (error) {
+          throw new RecoverableHandlerError(`could not persist settled generation item ${item.itemKey}`, { cause: error });
+        }
         context.saveItemResult(item.itemKey, persisted[item.itemKey]);
       }
-      return { items: persisted };
+      return { items: persisted, savedItemIds: Object.keys(persisted) };
     });
   }
 }

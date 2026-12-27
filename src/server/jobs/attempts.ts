@@ -95,6 +95,8 @@ export function deriveJobOutcome(
   cancelRequestedAt: string | null,
   failure?: unknown,
   completed = false,
+  savedItemIds: ReadonlySet<string> = new Set(),
+  recoverable = false,
 ): JobOutcome {
   const latest = [...new Map(attempts.map((attempt) => [attempt.itemKey, attempt])).values()];
   const ambiguous = latest.find((attempt) => attempt.state === 'submitting' || attempt.state === 'ambiguous');
@@ -110,10 +112,15 @@ export function deriveJobOutcome(
   const failed = latest.find((attempt) => attempt.state === 'failed');
   if (failed) return { status: 'failed', phase: 'failed', error: failed.error };
   if (latest.length > 0 && latest.every((attempt) => attempt.state === 'settled')) {
-    return cancelRequestedAt
-      ? { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } }
-      : { status: 'complete', phase: 'complete', error: null };
+    if (cancelRequestedAt) {
+      return { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled after submitted work completed' } };
+    }
+    if (latest.every((attempt) => savedItemIds.has(attempt.itemKey))) {
+      return { status: 'complete', phase: 'complete', error: null };
+    }
+    return { status: 'recovering', phase: 'recovering', error: failure === undefined ? null : normalizeError(failure) };
   }
+  if (recoverable) return { status: 'recovering', phase: 'recovering', error: failure === undefined ? null : normalizeError(failure) };
   if (cancelRequestedAt) return { status: 'cancelled', phase: 'failed', error: { code: 'cancelled', message: 'job cancelled' } };
   if (failure !== undefined) return { status: 'failed', phase: 'failed', error: normalizeError(failure) };
   return completed
@@ -124,6 +131,7 @@ export function deriveJobOutcome(
 type FinalizeJobOptions = {
   failure?: unknown;
   completed?: boolean;
+  recoverable?: boolean;
   result?: unknown;
   nextAttemptAt?: string | null;
 };
@@ -138,6 +146,11 @@ type FinalizeJobRow = {
 };
 
 const terminalStatuses = new Set<JobOutcome['status']>(['cancelled', 'complete', 'failed']);
+
+function savedItemIds(resultJson: string | null): Set<string> {
+  const result = parse<{ savedItemIds?: string[] }>(resultJson);
+  return new Set(result?.savedItemIds ?? []);
+}
 
 export function finalizeJob(db: Database.Database, jobId: string, options: FinalizeJobOptions = {}): JobOutcome {
   return immediate(db, () => {
@@ -154,12 +167,18 @@ export function finalizeJob(db: Database.Database, jobId: string, options: Final
           phase: job.status === 'complete' ? 'complete' as const : 'failed' as const,
           error: parse(job.error_json),
         }
-      : deriveJobOutcome(jobAttempts(db, jobId), job.cancel_requested_at, options.failure, options.completed);
+      : deriveJobOutcome(
+          jobAttempts(db, jobId), job.cancel_requested_at, options.failure, options.completed,
+          savedItemIds(job.result_json), options.recoverable,
+        );
 
     if (wasTerminal || terminalStatuses.has(outcome.status) || job.cancel_requested_at) {
       releaseReservedAttempts(db, jobId, 'job_terminal');
       if (!wasTerminal) {
-        outcome = deriveJobOutcome(jobAttempts(db, jobId), job.cancel_requested_at, options.failure, options.completed);
+        outcome = deriveJobOutcome(
+          jobAttempts(db, jobId), job.cancel_requested_at, options.failure, options.completed,
+          savedItemIds(job.result_json), options.recoverable,
+        );
       }
     }
 
