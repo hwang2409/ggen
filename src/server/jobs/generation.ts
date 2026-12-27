@@ -45,7 +45,12 @@ export class GenerationCancelledError extends Error {
 }
 
 export type GenerationBatchItem = { itemKey: string; request: GenerationRequest };
-export type RunGenerationOptions = { timeoutMs?: number; itemKey?: string };
+export type DurableGenerationTransition = 'reserved' | 'submitting' | 'submitted' | 'collected' | 'settled' | 'failed';
+export type RunGenerationOptions = {
+  timeoutMs?: number;
+  itemKey?: string;
+  onDurableTransitionForTest?: (state: DurableGenerationTransition) => void;
+};
 
 const delay = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -83,8 +88,10 @@ async function submitAttempt(
   attempt: GenerationAttempt,
   provider: GenerationProvider,
   request: GenerationRequest,
+  checkpoint?: RunGenerationOptions['onDurableTransitionForTest'],
 ): Promise<GenerationAttempt> {
   markSubmitting(db, attempt.id);
+  checkpoint?.('submitting');
   let submitted: SubmittedGeneration;
   try {
     assertActiveReservation(db, attempt.reservationId);
@@ -94,13 +101,16 @@ async function submitAttempt(
     if (current.state === 'submitting') markAttemptError(db, attempt.id, 'ambiguous', error);
     throw new GenerationNeedsReconcileError(attempt.itemKey);
   }
+  let persisted: GenerationAttempt;
   try {
-    return markSubmitted(db, attempt.id, submitted);
+    persisted = markSubmitted(db, attempt.id, submitted);
   } catch (error) {
     const current = getAttempt(db, attempt.id);
     if (current.state === 'submitting') markAttemptError(db, attempt.id, 'ambiguous', error);
     throw new GenerationNeedsReconcileError(attempt.itemKey);
   }
+  checkpoint?.('submitted');
+  return persisted;
 }
 
 async function collectAttempt(
@@ -108,6 +118,7 @@ async function collectAttempt(
   attempt: GenerationAttempt,
   provider: GenerationProvider,
   timeoutMs: number,
+  checkpoint?: RunGenerationOptions['onDurableTransitionForTest'],
 ): Promise<GenerationAttempt> {
   if (!attempt.providerRequestId || !attempt.submitted) throw new Error(`submitted attempt ${attempt.id} has no persisted provider submission`);
   const deadline = Date.now() + timeoutMs;
@@ -119,17 +130,21 @@ async function collectAttempt(
       if (status.state === 'failed') {
         const error = new Error(status.error ?? 'provider request failed');
         markProviderTerminalFailure(db, attempt.id, error, status.confirmedNoCharge === true);
+        checkpoint?.('failed');
         throw error;
       }
       if (status.state !== 'completed') await delay(Math.min(250, Math.max(1, deadline - Date.now())));
     } while (status.state !== 'completed');
     const result = await beforeDeadline(provider.collect(submitted, status), deadline, attempt.providerRequestId);
     validateResult(result, attempt.providerRequestId);
-    return markCollected(db, attempt.id, result);
+    const collected = markCollected(db, attempt.id, result);
+    checkpoint?.('collected');
+    return collected;
   } catch (error) {
     const current = getAttempt(db, attempt.id);
     if (current.state === 'submitted' && error instanceof GenerationOutputError) {
       commitOutputFailureSettlement(db, attempt.id, error);
+      checkpoint?.('settled');
     } else if (current.state === 'submitted') {
       saveAttemptError(db, attempt.id, error);
     }
@@ -143,6 +158,7 @@ async function runAttempt(
   provider: GenerationProvider,
   request: GenerationRequest,
   timeoutMs: number,
+  checkpoint?: RunGenerationOptions['onDurableTransitionForTest'],
 ): Promise<GenerationResult> {
   if (attempt.state === 'settled' && attempt.result) return attempt.result;
   if (attempt.state === 'submitting') {
@@ -157,10 +173,14 @@ async function runAttempt(
       releaseReservedAttempts(db, attempt.jobId, 'job cancelled before provider submission');
       throw new GenerationCancelledError();
     }
-    attempt = await submitAttempt(db, attempt, provider, request);
+    attempt = await submitAttempt(db, attempt, provider, request, checkpoint);
   }
-  if (attempt.state === 'submitted') attempt = await collectAttempt(db, attempt, provider, timeoutMs);
-  if (attempt.state === 'collected') return commitSettlement(db, attempt.id);
+  if (attempt.state === 'submitted') attempt = await collectAttempt(db, attempt, provider, timeoutMs, checkpoint);
+  if (attempt.state === 'collected') {
+    const result = commitSettlement(db, attempt.id);
+    checkpoint?.('settled');
+    return result;
+  }
   throw new Error(`generation attempt ${attempt.id} stopped in unexpected state ${attempt.state}`);
 }
 
@@ -170,6 +190,7 @@ async function runItems(
   provider: GenerationProvider,
   items: GenerationBatchItem[],
   timeoutMs: number,
+  checkpoint?: RunGenerationOptions['onDurableTransitionForTest'],
 ): Promise<Record<string, GenerationResult>> {
   const results: Record<string, GenerationResult> = {};
   for (const item of items) {
@@ -179,7 +200,7 @@ async function runItems(
       releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
       break;
     }
-    results[item.itemKey] = await runAttempt(db, attempt, provider, item.request, timeoutMs);
+    results[item.itemKey] = await runAttempt(db, attempt, provider, item.request, timeoutMs, checkpoint);
     if (cancellationRequested) {
       releaseReservedAttempts(db, jobId, 'job cancelled before provider submission');
       break;
@@ -221,9 +242,10 @@ export async function runGeneration(
     itemKey: item.itemKey,
     estimate: await provider.estimate(item.request),
   })));
-  ensureAttempts(db, jobId, provider.name, estimates);
+  const attempts = ensureAttempts(db, jobId, provider.name, estimates);
+  if ([...attempts.values()].some((attempt) => attempt.state === 'reserved')) options.onDurableTransitionForTest?.('reserved');
 
-  const results = await runItems(db, jobId, provider, items, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const results = await runItems(db, jobId, provider, items, options.timeoutMs ?? DEFAULT_TIMEOUT_MS, options.onDurableTransitionForTest);
   if (Array.isArray(request)) return results;
   if (!results[items[0].itemKey]) throw new GenerationCancelledError();
   return results[items[0].itemKey];
