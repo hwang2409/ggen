@@ -55,6 +55,23 @@ test('episode review', async ({ page }) => {
   await expect(page).toHaveScreenshot('review.png');
 });
 
+test('provenance follows a live resize until the user folds or opens it', async ({ page }) => {
+  await open(page, review, 'episode');
+  const table = page.getByRole('table');
+  await expect(table).toBeVisible();
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expect(table).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(table).toBeVisible();
+  // once the user folds it, a resize no longer reopens it
+  await page.locator('summary', { hasText: 'Provenance' }).click();
+  await expect(table).toBeHidden();
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('.review-center')).toBeVisible();
+  await expect(table).toBeHidden();
+});
+
 test.describe('tablet 900 px', () => {
   test.use({ viewport: { width: 900, height: 1100 } });
   test('episode review puts the player before delivery and provenance', async ({ page }) => {

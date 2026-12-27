@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import type { Asset, Project } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
@@ -78,6 +78,15 @@ function RebuildFailure({ failure, views, project }: { failure: WriteFailure; vi
   );
 }
 
+// below 1280 px the player leads and provenance waits behind its summary (production.css)
+const narrowQuery = '(max-width: 1279px)';
+const subscribeNarrow = (change: () => void) => {
+  const query = window.matchMedia?.(narrowQuery);
+  query?.addEventListener('change', change);
+  return () => query?.removeEventListener('change', change);
+};
+const isNarrow = () => window.matchMedia?.(narrowQuery).matches ?? false;
+
 function Review({ project, data, views, episode, assembling, onRebuild, notice }: ReviewProps) {
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
@@ -89,8 +98,10 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
-  // provenance sits beside the player on a wide screen; narrower, the player leads and provenance waits behind its summary
-  const [provenanceOpen, setProvenanceOpen] = useState(() => !(window.matchMedia?.('(max-width: 1279px)').matches ?? false));
+  // provenance follows the breakpoint (open beside the player when wide) until the user opens or folds it
+  const narrow = useSyncExternalStore(subscribeNarrow, isNarrow);
+  const [chosenOpen, setChosenOpen] = useState<boolean | null>(null);
+  const provenanceOpen = chosenOpen ?? !narrow;
   const current = Math.max(0, starts.filter((start) => start <= time + 1e-6).length - 1);
 
   const seek = useCallback((t: number) => {
@@ -148,7 +159,8 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
     <main className="review">
       <header className="review-head">
         <h1 className="serif text-32 font-normal tracking-[-0.01em]">{data.scriptTitle ?? 'Episode 1'}</h1>
-        <p className="review-logline text-14 text-fg-2" title={project.logline}>{project.logline}</p>
+        {/* a new project's title is its logline, and the crumb already shows it */}
+        {project.title !== project.logline && <p className="review-logline text-14 text-fg-2" title={project.logline}>{project.logline}</p>}
         {stale ? <StatusMarker tone="stale">source changed · rebuild to include new clips</StatusMarker>
           : <StatusMarker tone="complete">{`episode 1 · assembled ${assembledAt} · edit v${episode.version}`}</StatusMarker>}
       </header>
@@ -203,7 +215,7 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
       </section>
 
       <section className="review-right" aria-labelledby="provenance-h">
-        <details open={provenanceOpen} onToggle={(event) => setProvenanceOpen(event.currentTarget.open)}>
+        <details open={provenanceOpen} onToggle={(event) => { if (event.currentTarget.open !== provenanceOpen) setChosenOpen(event.currentTarget.open); }}>
           <summary>
             <ChevronDownIcon className="i chev" />
             <h2 id="provenance-h" className="text-14 font-medium">Provenance</h2>
