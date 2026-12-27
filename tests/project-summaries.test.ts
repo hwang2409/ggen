@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createApp } from '../src/server';
 import { migrate, openDatabase } from '../src/server/db';
 import { createProjectRepository, createProjectSummaryRepository } from '../src/server/db/repositories';
 import { ProjectSummary } from '../src/shared/schema';
@@ -69,6 +70,18 @@ describe('project summaries', () => {
       expect.objectContaining({ projectId: archived.id, stage: 'story' }),
     ]));
     app.db.close();
+  });
+
+  it('serves summaries from the approved route', async () => {
+    const app = setup();
+    const server = createApp({ db: app.db, assetsRoot: path.join(os.tmpdir(), `ggen-summary-assets-${crypto.randomUUID()}`) }).listen(0);
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/summaries`);
+      expect(response.status).toBe(200);
+      expect(ProjectSummary.array().parse(await response.json())).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
   });
 
   it('counts ready but unapproved outputs and stale source rows', () => {
