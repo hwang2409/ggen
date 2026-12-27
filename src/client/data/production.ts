@@ -122,6 +122,7 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
     plannedCapUsdMicros: spend.paidDisabled ? used : used + spend.availableToPlannedUsdMicros,
     hardCapUsdMicros: used + spend.availableToHardUsdMicros,
     callsByModel: [...calls.values()].filter((row) => row.usdMicros > 0),
+    unattributedUsdMicros: (spend.unattributedSettledUsdMicros ?? 0) + (spend.unattributedReservedUsdMicros ?? 0),
   };
 }
 
