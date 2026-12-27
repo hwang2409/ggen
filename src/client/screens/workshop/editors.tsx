@@ -2,9 +2,9 @@ import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared';
 import { DocField } from '../../ui/DocField';
-import { CrossIcon } from '../../ui/icons';
+import { AlertIcon, CrossIcon } from '../../ui/icons';
 import { Chip, initials, Tag } from '../../ui/Tag';
-import { splitDialogue, subtitleMax, type Issues } from './validate';
+import { splitDialogue, subtitleMax, type CheckLine, type Issues, type Jump } from './validate';
 
 /** DOM id of the control for a validation path, so a failed save can focus it. */
 export const fieldId = (path: string) => `doc-${path.replace(/\./g, '-')}`;
@@ -239,5 +239,34 @@ export function ShotListDoc(props: ShotListProps) {
         })}
       </Section>
     </>
+  );
+}
+
+/** The first-3-seconds checkpoint above the episode and shot list: each line jumps to the field it comes from. Advisory only. */
+export function FirstSeconds({ lines, onJump }: { lines: CheckLine[]; onJump: (jump: Jump) => void }) {
+  return (
+    <section aria-label="First 3 seconds" className="w-[720px] max-w-full border border-line rounded-[var(--r-2)] bg-ink-1 px-2 pt-3 pb-1">
+      <h2 className="sec-h px-2">First 3 seconds<span className="font-normal">advisory, never blocks approval</span></h2>
+      <ul className="grid grid-cols-2 gap-x-2 mt-1">
+        {lines.map((line) => {
+          const body = (
+            <>
+              <span className="text-12 text-fg-3 pt-px">{line.label}</span>
+              <span className={`line-clamp-2 ${line.warning ? 'text-amber' : 'text-fg-2'}`}>
+                {line.warning && <AlertIcon className="i size-3.5 inline -mt-0.5 mr-1.5" />}{line.text}
+              </span>
+            </>
+          );
+          const row = 'w-full min-h-[var(--target)] grid grid-cols-[64px_1fr] gap-3 items-baseline px-2 py-2.5 rounded-[var(--r-2)] text-left text-13';
+          return (
+            <li key={line.label} className={line.label === 'Second 3' ? 'col-span-2' : undefined}>
+              {line.jump
+                ? <button type="button" className={`${row} hover:bg-ink-2 transition-colors`} title={line.text} onClick={() => onJump(line.jump!)}>{body}</button>
+                : <div className={row}>{body}</div>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
