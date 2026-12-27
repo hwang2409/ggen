@@ -30,6 +30,9 @@ describe('mock provider', () => {
     const other = await generate(provider, bibleRequest('A diver finds a second ocean'));
     if (first.kind !== 'bible' || again.kind !== 'bible' || other.kind !== 'bible') throw new Error('expected bible results');
     const firstBible = Bible.parse(first.content);
+    expect(first.actualUsdMicros).toBe(0);
+    expect(first.model).toBe('mock');
+    expect(first.providerRequestId).toBeTruthy();
     expect(firstBible).toEqual(again.content);
     expect(firstBible).not.toEqual(other.content);
 

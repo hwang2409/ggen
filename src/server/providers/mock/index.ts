@@ -15,7 +15,7 @@ import type {
 
 const WIDTH = 720;
 const HEIGHT = 1280;
-const MODEL = 'mock-deterministic-v1';
+const MODEL = 'mock';
 
 type Pending = { request: GenerationRequest; result?: GenerationResult };
 
@@ -120,26 +120,30 @@ export class MockProvider implements GenerationProvider {
   }
 
   private async generate(request: GenerationRequest, providerRequestId: string): Promise<GenerationResult> {
-    if (request.kind === 'bible') return { kind: 'bible', content: makeBible(request.input) };
-    if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible) };
-    if (request.kind === 'shotList') return { kind: 'shotList', content: makeShotList(request.input.bible, request.input.script) };
+    if (request.kind === 'bible') return { kind: 'bible', content: makeBible(request.input), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'shotList') return { kind: 'shotList', content: makeShotList(request.input.bible, request.input.script), actualUsdMicros: 0, model: 'mock', providerRequestId };
     const root = await this.rootPromise;
     const seedText = JSON.stringify(request);
     const requestedSeed = request.kind === 'clip' ? undefined : request.input.seed;
     const seed = requestedSeed ?? number(hash(seedText));
     const accent = ['#d88c72', '#8eb8a5', '#d6b36a', '#9b9bd0'][seed % 4];
     const title = request.kind === 'characterReference' ? request.input.character.name : `shot ${request.input.shot.ordinal}`;
-    const scene = request.kind === 'characterReference' ? 'character reference' : request.input.shot.content;
+    const scene = request.kind === 'characterReference'
+      ? 'character reference'
+      : typeof request.input.shot.content === 'object' && request.input.shot.content !== null && 'action' in request.input.shot.content
+        ? String(request.input.shot.content.action)
+        : 'keyframe scene';
     const svgPath = path.join(root, `${hash(seedText)}.svg`);
     const pngPath = path.join(root, `${hash(seedText)}.png`);
     const svg = svgCard(title, request.kind === 'characterReference' ? 'identity card' : 'keyframe', accent, String(scene));
     await writeFile(svgPath, svg);
     await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
-    if (request.kind !== 'clip') return { kind: request.kind, file: { path: pngPath, mime: 'image/png', width: WIDTH, height: HEIGHT }, actualUsdMicros: 0, model: MODEL, seed, providerRequestId };
+    if (request.kind !== 'clip') return { kind: request.kind, file: { path: pngPath, mime: 'image/png', width: WIDTH, height: HEIGHT }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
     const clipPath = path.join(root, `${hash(seedText)}.mp4`);
     await run(['-y', '-loop', '1', '-i', pngPath, '-t', String(request.input.durationSeconds), '-vf', `zoompan=z='min(zoom+0.0008,1.08)':d=1:s=${WIDTH}x${HEIGHT}:fps=30`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
     await readFile(clipPath);
-    return { kind: 'clip', file: { path: clipPath, mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds: request.input.durationSeconds }, actualUsdMicros: 0, model: MODEL, seed, providerRequestId };
+    return { kind: 'clip', file: { path: clipPath, mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds: request.input.durationSeconds }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
   }
 }
 

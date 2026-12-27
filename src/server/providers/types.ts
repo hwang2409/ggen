@@ -49,10 +49,18 @@ export type GenerationStatus = {
   error?: string;
 };
 
+export type ResultMeta = {
+  actualUsdMicros: number;
+  model: string;
+  providerRequestId: string;
+  seed?: number;
+  sourceUrl?: string;
+};
+
 type DocumentResult =
-  | { kind: 'bible'; content: BibleInput }
-  | { kind: 'script'; content: ScriptInput }
-  | { kind: 'shotList'; content: ShotListInput };
+  | ({ kind: 'bible'; content: BibleInput } & ResultMeta)
+  | ({ kind: 'script'; content: ScriptInput } & ResultMeta)
+  | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta);
 
 type MediaFile = {
   path: string;
@@ -65,12 +73,7 @@ type MediaFile = {
 type MediaResult = {
   kind: 'characterReference' | 'keyframe' | 'clip';
   file: MediaFile;
-  actualUsdMicros: number;
-  model: string;
-  seed: number;
-  providerRequestId: string;
-  sourceUrl?: string;
-};
+} & ResultMeta;
 
 export type GenerationResult = DocumentResult | MediaResult;
 
