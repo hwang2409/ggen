@@ -349,6 +349,7 @@ describe('episode review', () => {
     expect(segment).toHaveAttribute('aria-current', 'true');
     const strip = screen.getByRole('region', { name: 'Shot strip' });
     expect(within(strip).getByText('Shot 07')).toBeInTheDocument();
+    expect(strip).toHaveTextContent('Shot 07 · 7 of 10 · 0:26 to 0:31');
     fireEvent.click(within(strip).getByRole('link', { name: 'Open shot 07 in production' }));
     expect(window.location.pathname + window.location.search).toBe(`${board}?shot=${shotId(7)}`);
     expect(await screen.findByRole('heading', { name: 'Shot 07' }, poll)).toBeInTheDocument();
