@@ -1,0 +1,330 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApp } from '../src/server';
+import { createAssetStorage } from '../src/server/assets/storage';
+import { openDatabase } from '../src/server/db';
+import type { Asset, Character, Document, Shot } from '../src/shared/schema';
+import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
+
+const cleanup: string[] = [];
+afterEach(async () => {
+  await Promise.all(cleanup.splice(0).map((entry) => fsp.rm(entry, { recursive: true, force: true })));
+});
+
+async function setup() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-staleness-'));
+  cleanup.push(directory);
+  const db = openDatabase(path.join(directory, 'db.sqlite'));
+  const assetsRoot = path.join(directory, 'assets');
+  const server = createApp({ db, assetsRoot }).listen(0);
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+  const request = (route: string, init?: RequestInit) => fetch(`${base}${route}`, {
+    ...init,
+    headers: { 'content-type': 'application/json', ...init?.headers },
+  });
+  const close = async () => {
+    await new Promise<void>((resolve, reject) => (server as Server).close((error) => error ? reject(error) : resolve()));
+    db.close();
+  };
+  return { db, assetsRoot, request, close };
+}
+
+const bible = {
+  ...sampleBible,
+  characters: [
+    sampleBible.characters[0],
+    { ...sampleBible.characters[0], slug: 'ben', name: 'Ben', role: 'suspect' },
+  ],
+};
+const shotList = {
+  shots: Array.from({ length: 7 }, (_, index) => ({
+    ...sampleShotList.shots[0],
+    ordinal: index + 1,
+    durationSeconds: index % 2 === 0 ? 3 : 4,
+    castSlugs: [index === 1 ? 'ben' : 'ava'],
+    action: `action ${index + 1}`,
+  })),
+};
+
+type Fixture = Awaited<ReturnType<typeof createFixture>>;
+
+async function createFixture() {
+  const app = await setup();
+  const json = async <T>(route: string, init?: RequestInit) => {
+    const response = await app.request(route, init);
+    expect(response.status, `${init?.method ?? 'GET'} ${route}`).toBeLessThan(300);
+    return await response.json() as T;
+  };
+  const postDocument = (projectId: string, kind: string, content: unknown) => json<Document>(`/projects/${projectId}/documents`, {
+    method: 'POST',
+    body: JSON.stringify({ kind, content }),
+  });
+  const approveDocument = (id: string) => json<Document>(`/documents/${id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'approved' }),
+  });
+  const project = await json<{ id: string }>('/projects', {
+    method: 'POST',
+    body: JSON.stringify({ logline: 'A detective learns the suspect is family.' }),
+  });
+  const firstBible = await postDocument(project.id, 'bible', bible);
+  await approveDocument(firstBible.id);
+  const characters = await json<Character[]>(`/projects/${project.id}/characters`);
+  expect(characters.map(({ slug }) => slug)).toEqual(['ava', 'ben']);
+  const script = await postDocument(project.id, 'script', sampleScript);
+  await approveDocument(script.id);
+  const firstShotList = await postDocument(project.id, 'shot_list', shotList);
+  await approveDocument(firstShotList.id);
+  const shots = await json<Shot[]>(`/projects/${project.id}/shots`);
+  expect(shots).toHaveLength(7);
+  expect(shots.every(({ durationSeconds }) => Number.isInteger(durationSeconds))).toBe(true);
+
+  const storage = createAssetStorage(app.db, app.assetsRoot);
+  const characterRefs = new Map<string, Asset>();
+  for (const character of characters) {
+    const asset = await storage.put(Buffer.from(character.slug), {
+      projectId: project.id,
+      characterId: character.id,
+      kind: 'character_ref',
+      mime: 'image/png',
+      provider: 'mock',
+    });
+    characterRefs.set(character.slug, asset);
+    await json(`/characters/${character.id}/approved-asset`, {
+      method: 'PATCH',
+      body: JSON.stringify({ assetId: asset.id }),
+    });
+  }
+  const keyframes = new Map<number, Asset>();
+  const clips = new Map<number, Asset>();
+  for (const shot of shots) {
+    const keyframe = await storage.put(Buffer.from(`keyframe ${shot.ordinal}`), {
+      projectId: project.id,
+      shotId: shot.id,
+      kind: 'keyframe',
+      mime: 'image/png',
+      provider: 'mock',
+    });
+    const clip = await storage.put(Buffer.from(`clip ${shot.ordinal}`), {
+      projectId: project.id,
+      shotId: shot.id,
+      kind: 'clip',
+      mime: 'video/mp4',
+      provider: 'mock',
+    });
+    keyframes.set(shot.ordinal, keyframe);
+    clips.set(shot.ordinal, clip);
+    await json(`/shots/${shot.id}/approved-keyframe`, {
+      method: 'PATCH',
+      body: JSON.stringify({ assetId: keyframe.id }),
+    });
+    await json(`/shots/${shot.id}/approved-clip`, {
+      method: 'PATCH',
+      body: JSON.stringify({ assetId: clip.id }),
+    });
+  }
+  const episode = await storage.put(Buffer.from('episode'), {
+    projectId: project.id,
+    kind: 'episode',
+    mime: 'video/mp4',
+    provider: 'mock',
+  });
+  app.db.prepare('UPDATE documents SET status = CASE kind WHEN \'bible\' THEN CASE id WHEN ? THEN \'approved\' ELSE \'draft\' END WHEN \'script\' THEN CASE id WHEN ? THEN \'approved\' ELSE \'draft\' END WHEN \'shot_list\' THEN CASE id WHEN ? THEN \'approved\' ELSE \'draft\' END END WHERE project_id = ?')
+    .run(firstBible.id, script.id, firstShotList.id, project.id);
+  app.db.prepare('UPDATE characters SET stale_at = NULL WHERE project_id = ?').run(project.id);
+  app.db.prepare('UPDATE shots SET stale_at = NULL WHERE project_id = ?').run(project.id);
+  app.db.prepare('UPDATE assets SET stale_at = NULL WHERE project_id = ?').run(project.id);
+
+  return {
+    ...app,
+    json,
+    postDocument,
+    approveDocument,
+    project,
+    firstBible,
+    script,
+    firstShotList,
+    characters,
+    shots,
+    characterRefs,
+    keyframes,
+    clips,
+    episode,
+    storage,
+  };
+}
+
+async function staleState(fixture: Fixture) {
+  const documents = await fixture.json<Document[]>(`/projects/${fixture.project.id}/documents`);
+  const characters = await fixture.json<Character[]>(`/projects/${fixture.project.id}/characters`);
+  const shots = await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots`);
+  const assets = await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`);
+  const byAsset = new Map(assets.map((asset) => [asset.id, asset]));
+  const byCharacter = new Map(characters.map((character) => [character.slug, character]));
+  const byShot = new Map(shots.map((shot) => [shot.ordinal, shot]));
+  return {
+    scriptDocument: documents.some(({ kind, status }) => kind === 'script' && status === 'stale'),
+    shotListDocument: documents.some(({ kind, status }) => kind === 'shot_list' && status === 'stale'),
+    avaCharacter: byCharacter.get('ava')?.staleAt !== null,
+    benCharacter: byCharacter.get('ben')?.staleAt !== null,
+    avaRef: byAsset.get(fixture.characterRefs.get('ava')!.id)?.staleAt !== null,
+    benRef: byAsset.get(fixture.characterRefs.get('ben')!.id)?.staleAt !== null,
+    shots: Array.from({ length: 7 }, (_, index) => byShot.get(index + 1)?.staleAt !== null),
+    keyframes: Array.from({ length: 7 }, (_, index) => byAsset.get(fixture.keyframes.get(index + 1)!.id)?.staleAt !== null),
+    clips: Array.from({ length: 7 }, (_, index) => byAsset.get(fixture.clips.get(index + 1)!.id)?.staleAt !== null),
+    episode: byAsset.get(fixture.episode.id)?.staleAt !== null,
+  };
+}
+
+const fresh = {
+  scriptDocument: false,
+  shotListDocument: false,
+  avaCharacter: false,
+  benCharacter: false,
+  avaRef: false,
+  benRef: false,
+  shots: [false, false, false, false, false, false, false],
+  keyframes: [false, false, false, false, false, false, false],
+  clips: [false, false, false, false, false, false, false],
+  episode: false,
+};
+
+describe('approved artifact staleness table', () => {
+  const rows: Array<{
+    name: string;
+    change: (fixture: Fixture) => Promise<void>;
+    expected: typeof fresh;
+  }> = [
+    {
+      name: 'a new draft document changes nothing',
+      change: async (fixture) => {
+        await fixture.postDocument(fixture.project.id, 'bible', { ...bible, premise: 'draft only' });
+      },
+      expected: fresh,
+    },
+    {
+      name: 'bible approval stales dependent documents, changed character refs, every shot output, and the episode',
+      change: async (fixture) => {
+        const document = await fixture.postDocument(fixture.project.id, 'bible', {
+          ...bible,
+          characters: [{ ...bible.characters[0], description: 'changed card' }],
+        });
+        await fixture.approveDocument(document.id);
+      },
+      expected: {
+        scriptDocument: true,
+        shotListDocument: true,
+        avaCharacter: true,
+        benCharacter: true,
+        avaRef: true,
+        benRef: true,
+        shots: [true, true, true, true, true, true, true],
+        keyframes: [true, true, true, true, true, true, true],
+        clips: [true, true, true, true, true, true, true],
+        episode: true,
+      },
+    },
+    {
+      name: 'script approval leaves characters alone and stales the shot list, every shot output, and the episode',
+      change: async (fixture) => {
+        const document = await fixture.postDocument(fixture.project.id, 'script', { ...sampleScript, title: 'Changed script' });
+        await fixture.approveDocument(document.id);
+      },
+      expected: {
+        ...fresh,
+        shotListDocument: true,
+        shots: [true, true, true, true, true, true, true],
+        keyframes: [true, true, true, true, true, true, true],
+        clips: [true, true, true, true, true, true, true],
+        episode: true,
+      },
+    },
+    {
+      name: 'shot list approval stales only changed and removed shot outputs plus the episode',
+      change: async (fixture) => {
+        const document = await fixture.postDocument(fixture.project.id, 'shot_list', {
+          shots: shotList.shots.slice(0, 6).map((shot) => shot.ordinal === 1 ? { ...shot, action: 'changed action' } : shot),
+        });
+        await fixture.approveDocument(document.id);
+      },
+      expected: {
+        ...fresh,
+        shots: [true, false, false, false, false, false, true],
+        keyframes: [true, false, false, false, false, false, true],
+        clips: [true, false, false, false, false, false, true],
+        episode: true,
+      },
+    },
+    {
+      name: 'character reference approval clears itself and stales only cast shot assets plus the episode',
+      change: async (fixture) => {
+        const ava = fixture.characters.find(({ slug }) => slug === 'ava')!;
+        const asset = await fixture.storage.put(Buffer.from('new ava'), { projectId: fixture.project.id, characterId: ava.id, kind: 'character_ref', mime: 'image/png', provider: 'mock' });
+        fixture.db.prepare('UPDATE characters SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), ava.id);
+        fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), asset.id);
+        await fixture.json(`/characters/${ava.id}/approved-asset`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
+        expect((await fixture.json<Character[]>(`/projects/${fixture.project.id}/characters`)).find(({ id }) => id === ava.id)?.staleAt).toBeNull();
+        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
+      },
+      expected: {
+        ...fresh,
+        keyframes: [true, false, true, true, true, true, true],
+        clips: [true, false, true, true, true, true, true],
+        episode: true,
+      },
+    },
+    {
+      name: 'keyframe approval clears itself and stales only that shot clips plus the episode',
+      change: async (fixture) => {
+        const shot = fixture.shots.find(({ ordinal }) => ordinal === 1)!;
+        const asset = await fixture.storage.put(Buffer.from('new keyframe'), { projectId: fixture.project.id, shotId: shot.id, kind: 'keyframe', mime: 'image/png', provider: 'mock' });
+        fixture.db.prepare('UPDATE shots SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), shot.id);
+        fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), asset.id);
+        await fixture.json(`/shots/${shot.id}/approved-keyframe`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
+        expect((await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots`)).find(({ id }) => id === shot.id)?.staleAt).toBeNull();
+        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
+      },
+      expected: { ...fresh, clips: [true, false, false, false, false, false, false], episode: true },
+    },
+    {
+      name: 'clip approval clears itself and stales only the episode',
+      change: async (fixture) => {
+        const shot = fixture.shots.find(({ ordinal }) => ordinal === 1)!;
+        const asset = await fixture.storage.put(Buffer.from('new clip'), { projectId: fixture.project.id, shotId: shot.id, kind: 'clip', mime: 'video/mp4', provider: 'mock' });
+        fixture.db.prepare('UPDATE shots SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), shot.id);
+        fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), asset.id);
+        await fixture.json(`/shots/${shot.id}/approved-clip`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
+        expect((await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots`)).find(({ id }) => id === shot.id)?.staleAt).toBeNull();
+        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
+      },
+      expected: { ...fresh, episode: true },
+    },
+  ];
+
+  for (const row of rows) {
+    it(row.name, async () => {
+      const fixture = await createFixture();
+      try {
+        const countsBefore = {
+          documents: fixture.db.prepare('SELECT count(*) AS count FROM documents').get() as { count: number },
+          characters: fixture.db.prepare('SELECT count(*) AS count FROM characters').get() as { count: number },
+          shots: fixture.db.prepare('SELECT count(*) AS count FROM shots').get() as { count: number },
+          assets: fixture.db.prepare('SELECT count(*) AS count FROM assets').get() as { count: number },
+        };
+        await row.change(fixture);
+        expect(await staleState(fixture), row.name).toEqual(row.expected);
+        expect((fixture.db.prepare('SELECT count(*) AS count FROM documents').get() as { count: number }).count).toBeGreaterThanOrEqual(countsBefore.documents.count);
+        expect((fixture.db.prepare('SELECT count(*) AS count FROM characters').get() as { count: number }).count).toBe(countsBefore.characters.count);
+        expect((fixture.db.prepare('SELECT count(*) AS count FROM shots').get() as { count: number }).count).toBe(countsBefore.shots.count);
+        expect((fixture.db.prepare('SELECT count(*) AS count FROM assets').get() as { count: number }).count).toBeGreaterThanOrEqual(countsBefore.assets.count);
+      } finally {
+        await fixture.close();
+      }
+    }, 20_000);
+  }
+});

@@ -9,7 +9,7 @@ import {
   createAssetRepository, createCharacterRepository, createDocumentRepository,
   createProjectRepository, createShotRepository,
 } from '../db/repositories';
-import { approveDocument, markCharacterReferenceChanged, markShotAssetChanged } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
 
 type HttpError = Error & { status?:number; issues?:unknown };
 const parse = <T>(value:unknown, schema:ZodType<T>):T => {
@@ -51,29 +51,26 @@ export function apiRouter(db:Database.Database) {
   });
   router.patch('/documents/:id/status',(request,response) => {
     const {status}=parse(request.body,UpdateDocumentStatus);
-    const document=approveDocument(db, request.params.id, status);
+    const document=setDocumentStatus(db,request.params.id,status);
     return document ? response.json(document) : notFound(response);
   });
   router.patch('/characters/:id/approved-asset',(request,response) => {
-    const {assetId}=parse(request.body, z.object({assetId: z.string().uuid()}));
-    const character=db.prepare('SELECT * FROM characters WHERE id = ?').get(request.params.id) as {id:string;project_id:string}|undefined;
-    const asset=db.prepare('SELECT * FROM assets WHERE id = ?').get(assetId) as {id:string;project_id:string;character_id:string|null;kind:string}|undefined;
-    if (!character || !asset) return notFound(response);
-    if (asset.project_id !== character.project_id || asset.character_id !== character.id || asset.kind !== 'character_ref') return response.status(400).json({error:'asset does not belong to character'});
-    db.transaction(() => { db.prepare('UPDATE characters SET approved_asset_id = ?, stale_at = NULL, updated_at = ? WHERE id = ?').run(assetId, new Date().toISOString(), character.id); markCharacterReferenceChanged(db, character.id); })();
-    return response.json(characters.list(character.project_id).find((entry) => entry.id === character.id));
+    const {assetId}=parse(request.body,z.object({assetId:z.string().uuid()}).strict());
+    const result=approveCharacterAsset(db,request.params.id,assetId);
+    if (result === 'not_found') return notFound(response);
+    if (result === 'invalid') return response.status(400).json({error:'asset does not belong to character'});
+    const character=db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as {project_id:string};
+    return response.json(characters.list(character.project_id).find((entry) => entry.id === request.params.id));
   });
-  router.patch('/shots/:id/approved-keyframe',(request,response) => updateShotAsset('keyframe', request, response));
-  router.patch('/shots/:id/approved-clip',(request,response) => updateShotAsset('clip', request, response));
-  function updateShotAsset(kind:'keyframe'|'clip', request:Request, response:Response) {
-    const {assetId}=parse(request.body, z.object({assetId: z.string().uuid()}));
-    const shot=db.prepare('SELECT * FROM shots WHERE id = ?').get(request.params.id) as {id:string;project_id:string}|undefined;
-    const asset=db.prepare('SELECT * FROM assets WHERE id = ?').get(assetId) as {id:string;project_id:string;shot_id:string|null;kind:string}|undefined;
-    if (!shot || !asset) return notFound(response);
-    if (asset.project_id !== shot.project_id || asset.shot_id !== shot.id || asset.kind !== kind) return response.status(400).json({error:'asset does not belong to shot'});
-    const column=kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';
-    db.transaction(() => { db.prepare(`UPDATE shots SET ${column} = ?, stale_at = NULL, updated_at = ? WHERE id = ?`).run(assetId, new Date().toISOString(), shot.id); markShotAssetChanged(db, shot.id, kind); })();
-    return response.json(shots.list(shot.project_id).find((entry) => entry.id === shot.id));
+  router.patch('/shots/:id/approved-keyframe',(request,response) => updateShotAsset('keyframe',request,response));
+  router.patch('/shots/:id/approved-clip',(request,response) => updateShotAsset('clip',request,response));
+  function updateShotAsset(kind:'keyframe'|'clip',request:Request<{id:string}>,response:Response) {
+    const {assetId}=parse(request.body,z.object({assetId:z.string().uuid()}).strict());
+    const result=approveShotAsset(db,request.params.id,assetId,kind);
+    if (result === 'not_found') return notFound(response);
+    if (result === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
+    const shot=db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as {project_id:string};
+    return response.json(shots.list(shot.project_id).find((entry) => entry.id === request.params.id));
   }
   router.get('/projects/:id/characters',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);

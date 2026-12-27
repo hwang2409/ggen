@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { CreateDocumentInput, Document, DocumentKind, DocumentStatus } from '../../../shared/schema';
-import { markDownstreamStale } from '../../pipeline/staleness';
 
 type DocumentRow = {
   id: string; project_id: string; kind: DocumentKind; version: number; status: DocumentStatus;
@@ -34,7 +33,6 @@ export function createDocumentRepository(db: Database.Database) {
       (id, project_id, kind, version, status, content_json, source_document_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`)
       .run(id, projectId, input.kind, version, JSON.stringify(input.content), input.sourceDocumentId ?? null, timestamp, timestamp);
-    markDownstreamStale(db, projectId, input.kind);
     return get(id)!;
   });
   return {
