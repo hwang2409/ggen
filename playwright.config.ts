@@ -23,6 +23,6 @@ export default defineConfig({
   ],
   webServer: [
     { command: 'pnpm exec vite --port 4173 --strictPort --host 127.0.0.1', url: 'http://127.0.0.1:4173', reuseExistingServer: !process.env.CI },
-    { command: 'GENERATION_PROVIDER=mock PORT=5174 pnpm dev', url: 'http://127.0.0.1:5174/api/health', reuseExistingServer: !process.env.CI },
+    { command: 'tmp=$(mktemp -d); mkdir -p "$tmp/var" "$tmp/assets"; GGEN_DB_PATH="$tmp/var/microdrama.sqlite" GGEN_ASSETS_ROOT="$tmp/assets" GENERATION_PROVIDER=mock PORT=5174 pnpm dev', url: 'http://127.0.0.1:5174/api/health', reuseExistingServer: !process.env.CI },
   ],
 });
