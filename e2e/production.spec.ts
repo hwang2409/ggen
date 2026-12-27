@@ -4,7 +4,7 @@ import { shotId, type ProductionVariant, type SpendVariant } from '../tests/supp
 import { mockApi } from './api';
 
 const board = `/projects/${ninetyDaysId}/board`;
-// stand-in jobs advance with the clock; pinning it holds every job still for the capture
+// the fake server's jobs move only when a test moves them; the clock is pinned for elapsed times
 const open = async (page: Page, path: string, production: ProductionVariant = 'board', spend: SpendVariant = 'normal') => {
   await mockApi(page, { production, spend });
   await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
@@ -13,10 +13,10 @@ const open = async (page: Page, path: string, production: ProductionVariant = 'b
 };
 
 test('board with a running job', async ({ page }) => {
-  await open(page, `${board}?generate=slow`);
+  await open(page, board);
   await page.getByRole('button', { name: /Generate 3 missing clips/ }).click();
-  await page.getByRole('button', { name: 'Start 3 mock clips' }).click();
-  await expect(page.getByRole('region', { name: 'Running job' })).toContainText('0 of 3');
+  await page.getByRole('button', { name: 'Reserve up to $1.30 and start' }).click();
+  await expect(page.getByRole('region', { name: 'Running job' })).toHaveCount(3);
   await expect(page).toHaveScreenshot('board-running-job.png', { fullPage: true });
 });
 

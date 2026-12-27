@@ -3,8 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, createProductionApi, type ProductionApi } from '../../src/client/data/production';
-import { createProductionStandIn } from '../../src/client/data/productionStandIn';
-import { installFakeApi } from '../support/fakeApi';
+import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId, ninetyDaysProject as project } from '../support/ninetyDays';
 import { shotId, type ProductionVariant } from '../support/ninetyDaysProduction';
 import { BoardScreen } from '../../src/client/screens/production/BoardScreen';
@@ -16,9 +15,10 @@ const start = new Date('2026-12-28T09:00:00Z').getTime();
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(start); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
-const fixture = (variant: ProductionVariant, { fail = false } = {}) => {
-  installFakeApi({ production: variant });
-  const api = createProductionApi(ninetyDaysId, createProductionStandIn({ itemMs: 1_500, fail }));
+const fixture = (variant: ProductionVariant, before?: (server: FakeApi) => void) => {
+  const server = installFakeApi({ production: variant });
+  before?.(server);
+  const api = createProductionApi(ninetyDaysId);
   // spy on every write and on the reload; the API and the fake server behind them stay real
   const spied: ProductionApi = {
     ...api,
@@ -46,17 +46,18 @@ describe('production writes', () => {
   });
 
   it('sends one retry for a double click', async () => {
-    // a stand-in batch whose last clip (shot 08) failed
-    const api = fixture('board', { fail: true });
-    await api.load();
-    await api.generate({ kind: 'clip', target: { scope: 'missing' } });
-    vi.setSystemTime(Date.now() + 10_000);
-    vi.mocked(api.generate).mockClear();
-    board(api);
-    const retry = await screen.findByRole('button', { name: /Retry 1 failed clip/ });
+    // a clip job for shot 08 that the provider rejected
+    const api = fixture('board', (server) => {
+      server.handle('POST', `/api/projects/${ninetyDaysId}/generate`, { kind: 'clip', target: { scope: 'shot', shotId: shotId(8) } });
+      server.failItem(shotId(8), false);
+    });
+    board(api, `/projects/${ninetyDaysId}/board?shot=${shotId(8)}`);
+    const retry = await screen.findByRole('button', { name: /Retry clip/ });
+    await waitFor(() => expect(retry).toBeEnabled()); // priced by the estimate route first
+    vi.setSystemTime(start + 60_000); // the retry is a newer job
     fireEvent.click(retry);
     fireEvent.click(retry);
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Retry 1 failed clip/ })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Retry clip/ })).not.toBeInTheDocument());
     expect(api.generate).toHaveBeenCalledTimes(1);
   });
 

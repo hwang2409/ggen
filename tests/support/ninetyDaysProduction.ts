@@ -1,8 +1,6 @@
 // Production state of the design sample "Ninety Days a Wife", shaped like the /api responses (shots, assets, jobs,
 // spend). Used by the client tests' fake server and the e2e route mocks, next to ninetyDays.ts.
-import type { Asset, Document, Shot, ShotListInput } from '../../src/shared';
-import type { Job } from '../../src/server/jobs/store';
-import type { SpendSummary } from '../../src/server/spend/index';
+import type { Asset, Document, Job, Shot, ShotListInput, SpendSummaryResponse } from '../../src/shared';
 import { ninetyDays, ninetyDaysId, uid } from './ninetyDays';
 
 /**
@@ -81,9 +79,9 @@ export function assembleJob(id: string, status: Job['status'], total: number, re
  * `GET /api/spend`: $3.42 settled over 30 calls, $0.50 reserved by one running job, against the planned $22 and hard $25.
  * `warn` and `stop` add settled clip spend up to exactly $17.60 and $22.00 including the reservation.
  */
-export function ninetyDaysSpend(variant: SpendVariant = 'normal'): SpendSummary {
+export function ninetyDaysSpend(variant: SpendVariant = 'normal'): SpendSummaryResponse {
   let n = 0;
-  const line = (model: string, operation: string, usd: number, state = 'settled') => ({
+  const line = (model: string, operation: string, usd: number, state: 'settled' | 'reserved' = 'settled') => ({
     id: uid(800 + ++n), reservationId: uid(900 + n), jobId: uid(950 + (state === 'reserved' ? 0 : 1)), state, model, operation, kind: null, repair: false, estimatedUsdMicros: usd,
     actualUsdMicros: state === 'settled' ? usd : null, providerRequestId: null, reason: null, createdAt: at('07:00'),
   });

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Asset, BibleInput, ProviderMode } from '../../../shared';
+import type { Asset, BibleInput, EstimateResponse, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { assetUrl, type Estimate, type ShotEdit } from '../../data/production';
+import { assetUrl } from '../../data/production';
+import { Link } from '../../route';
 import { Button } from '../../ui/Button';
-import { Field } from '../../ui/Field';
 import { AlertIcon, CrossIcon, LockIcon, RefreshIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
@@ -11,10 +11,9 @@ import { castChips, estimateLabel, locationLabel, modelLabel, pad2, paidLock, se
 import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
-  generate: (type: 'keyframes' | 'clips') => void;
-  estimate: (type: 'keyframes' | 'clips') => Promise<Estimate>;
+  generate: (kind: 'keyframe' | 'clip') => void;
+  estimate: (kind: 'keyframe' | 'clip') => Promise<EstimateResponse>;
   useVersion: (asset: Asset) => void;
-  update: (edit: ShotEdit) => void;
 };
 
 type Props = {
@@ -25,6 +24,8 @@ type Props = {
   spend: SpendSummary;
   bible: BibleInput;
   busy: boolean;
+  /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited. */
+  storyHref: string;
   onClose: () => void;
   actions: InspectorActions;
 };
@@ -32,30 +33,29 @@ type Props = {
 /** micro-dollar costs under a cent keep three places: a keyframe is $0.009, not $0.01 */
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
-/** Shot inspector: the one place to read a shot's state, edit its prompts, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, bible, busy, onClose, actions }: Props) {
+/** Shot inspector: the one place to read a shot's state, pick its versions, and run its next paid call. */
+export function Inspector({ view, index, total, provider, spend, bible, busy, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
-  const [subtitleLength, setSubtitleLength] = useState<number | null>(null);
-  const [shown, setShown] = useState(shot.id);
-  if (shown !== shot.id) { setShown(shot.id); setSubtitleLength(null); }
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [shot.id]);
 
   const location = locationLabel(bible, shot.content.locationSlug);
   const cast = castChips(bible);
-  // shortcut: generation is the $0 stand-in; the estimate route prices these when slice 3b lands
-  const clipEstimate = 0;
-  const keyframeEstimate = 0;
-  // the server's blockedReason is the lock; the local check covers the moment before the estimate answers
-  const nextType = keyframe ? 'clips' : 'keyframes';
-  const [blocked, setBlocked] = useState<{ shotId: string; reason: string | null } | null>(null);
+  // the estimate route prices both actions and says why one may not run; nothing is reserved by asking
+  const [estimates, setEstimates] = useState<{ shotId: string; keyframe: EstimateResponse; clip: EstimateResponse | null } | null>(null);
   const { estimate } = actions;
+  const animatable = view.keyframeApproved;
   useEffect(() => {
     let live = true;
-    void estimate(nextType).then((result) => { if (live) setBlocked({ shotId: shot.id, reason: result.blockedReason ?? null }); }, () => undefined);
+    void Promise.all([estimate('keyframe'), animatable ? estimate('clip') : null])
+      .then(([k, c]) => { if (live) setEstimates({ shotId: shot.id, keyframe: k, clip: c }); }, () => undefined);
     return () => { live = false; };
-  }, [estimate, nextType, shot.id, spend.settledUsdMicros, spend.reservedUsdMicros]);
-  const lock = blocked?.shotId === shot.id ? blocked.reason : paidLock(spend, provider, clipEstimate);
+  }, [estimate, animatable, shot.id, spend.settledUsdMicros, spend.reservedUsdMicros]);
+  const current = estimates?.shotId === shot.id ? estimates : null;
+  const lockOf = (e: EstimateResponse | null | undefined) => e?.blockedReason ?? paidLock(spend, provider, e?.maxReservationUsdMicros ?? null);
+  const keyframeEstimate = current?.keyframe ?? null;
+  const next = animatable ? current?.clip ?? null : keyframeEstimate;
+  const lock = lockOf(next);
   const error = failure?.item.error ?? null;
   const castRefs = shot.content.castSlugs.map((slug) => cast.find((c) => c.slug === slug)).filter((c) => c !== undefined);
 
@@ -77,8 +77,8 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, on
             <p className="text-13 text-fg-2">
               {error.cause}{error.requestId && <> Request <span className="font-mono text-12">{error.requestId}</span>.</>}{' '}
               {error.mayHaveBeenCharged
-                ? <><strong className="text-fg">It may have been charged.</strong> {usd(error.heldUsdMicros)} stays reserved until fal confirms, then it settles or is released.</>
-                : <>It was not charged: {usd(error.heldUsdMicros)} was released.</>}
+                ? <><strong className="text-fg">It may have been charged.</strong> Its reservation stays held until the call is reconciled, then it settles or is released.</>
+                : <>It was not charged; its reservation was released.</>}
             </p>
             <p className="text-12 text-fg-3">{keyframe ? `Keyframe v${keyframe.version} and your prompts are unchanged.` : 'Your prompts are unchanged.'}</p>
           </div>
@@ -107,15 +107,17 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, on
           </dl>
         </div>
 
-        <Field label="Subtitle" aside={<span className="num">{subtitleLength ?? (shot.content.subtitle ?? '').length} / 84</span>}>
-          {(control) => <EditOnBlur key={shot.id} {...control} className="input serif text-16" maxLength={84} value={shot.content.subtitle ?? ''} onDraft={(draft) => setSubtitleLength(draft.length)} onSave={(subtitle) => actions.update({ subtitle })} />}
-        </Field>
-        <Field label="Image prompt">
-          {(control) => <EditOnBlur key={shot.id} {...control} multiline className="input font-mono text-12" value={shot.content.imagePrompt} onSave={(imagePrompt) => actions.update({ imagePrompt })} />}
-        </Field>
-        <Field label="Motion prompt">
-          {(control) => <EditOnBlur key={shot.id} {...control} multiline className="input font-mono text-12" value={shot.content.motionPrompt} onSave={(motionPrompt) => actions.update({ motionPrompt })} />}
-        </Field>
+        <section aria-labelledby={`${shot.id}-text`} className="flex flex-col gap-3">
+          <div className="flex items-center justify-between pb-2 border-b border-line">
+            <h3 id={`${shot.id}-text`} className="text-12 text-fg-3 font-normal">Subtitle and prompts</h3>
+            <Link href={storyHref} className="btn text sm -mr-2 no-underline">Edit in shot list</Link>
+          </div>
+          <dl className="inspector-facts inspector-text">
+            <div><dt>Subtitle</dt><dd className="serif text-16">{shot.content.subtitle ?? <span className="text-fg-3">none</span>}</dd></div>
+            <div><dt>Image prompt</dt><dd className="font-mono text-12">{shot.content.imagePrompt}</dd></div>
+            <div><dt>Motion prompt</dt><dd className="font-mono text-12">{shot.content.motionPrompt}</dd></div>
+          </dl>
+        </section>
 
         <section aria-label="History" className="flex flex-col">
           <h3 className="text-12 text-fg-3 font-normal pb-2 border-b border-line">History</h3>
@@ -140,58 +142,32 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, on
           {error || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
           ) : (
-            <Button variant="text" estimate={estimateLabel(keyframeEstimate, provider)} onClick={() => actions.generate('keyframes')} disabled={busy || Boolean(paidLock(spend, provider, keyframeEstimate))}>New keyframe</Button>
+            <Button variant="text" estimate={estimateLabel(keyframeEstimate?.maxReservationUsdMicros ?? null, provider)} onClick={() => actions.generate('keyframe')}
+              disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate))}>New keyframe</Button>
           )}
-          <PrimaryAction view={view} provider={provider} estimate={clipEstimate} lock={lock} busy={busy} actions={actions} />
+          <PrimaryAction view={view} provider={provider} estimate={next} lock={lock} busy={busy} actions={actions} />
         </div>
       </div>
     </aside>
   );
 }
 
-function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view: ShotView; provider: ProviderMode; estimate: number; lock: string | null; busy: boolean; actions: InspectorActions }) {
-  const { keyframe, clip, failure, active, shot } = view;
-  if (active) return <Button variant="primary" busy>{active.item.status === 'queued' ? 'In queue' : active.job.type === 'clips' ? 'Animating' : 'Drawing'}</Button>;
+function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view: ShotView; provider: ProviderMode; estimate: EstimateResponse | null; lock: string | null; busy: boolean; actions: InspectorActions }) {
+  const { keyframe, clip, pendingClip, failure, active, shot } = view;
+  if (active) return <Button variant="primary" busy>{active.item.status === 'queued' ? 'In queue' : active.job.type === 'clip' ? 'Animating' : 'Drawing'}</Button>;
   if (keyframe && !view.keyframeApproved) {
     return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(keyframe)}>Approve keyframe v{keyframe.version}</Button>;
   }
-  if (!keyframe) return <Button variant="primary" estimate={estimateLabel(estimate, provider)} disabled={busy || Boolean(lock)} onClick={() => actions.generate('keyframes')}>{lock && <LockIcon />}Draw keyframe</Button>;
-  const label = failure ? 'Retry clip' : clip ? `New clip ${seconds(shot.durationSeconds)}` : `Animate ${seconds(shot.durationSeconds)}`;
+  if (pendingClip) return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(pendingClip)}>Approve clip v{pendingClip.version}</Button>;
+  // a click before the estimate answers would start an unpriced call, so the action waits for it
+  const price = estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider);
+  const off = busy || !estimate || Boolean(lock);
+  if (!keyframe) return <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('keyframe')}>{lock && <LockIcon />}Draw keyframe</Button>;
+  const retry = failure?.job.type === 'clip';
+  const label = retry ? 'Retry clip' : clip ? `New clip ${seconds(shot.durationSeconds)}` : `Animate ${seconds(shot.durationSeconds)}`;
   return (
-    <Button variant="primary" estimate={estimateLabel(estimate, provider)} disabled={busy || Boolean(lock)} onClick={() => actions.generate('clips')}>
-      {lock ? <LockIcon /> : failure && <RefreshIcon />}{label}
+    <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('clip')}>
+      {lock ? <LockIcon /> : retry && <RefreshIcon />}{label}
     </Button>
   );
-}
-
-type EditProps = { id: string; 'aria-invalid': boolean; 'aria-describedby'?: string; className: string; value: string; maxLength?: number; multiline?: boolean; onDraft?: (value: string) => void; onSave: (value: string) => void };
-
-/**
- * Local draft; saves on blur when changed (one write). An unsaved draft is guarded: closing the inspector or leaving
- * the screen saves it, and reloading or closing the tab asks first.
- */
-function EditOnBlur({ value, onSave, onDraft, multiline = false, ...rest }: EditProps) {
-  const [draft, setDraft] = useState(value);
-  const [from, setFrom] = useState(value);
-  if (from !== value) { setFrom(value); setDraft(value); } // another shot, or a save landed
-  const saved = useRef<string | null>(null); // the draft already sent, so a blur and an unmount never write it twice
-  const pending = useRef({ draft, value, onSave });
-  pending.current = { draft, value, onSave };
-  const dirty = draft !== value;
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
-  // unmount (Esc, another shot, route change) does not blur the field, so save the draft here
-  useEffect(() => () => {
-    const { draft: last, onSave: save } = pending.current;
-    if (last !== saved.current && last !== pending.current.value) save(last);
-  }, []);
-  const common = { ...rest, value: draft, onBlur: () => { if (draft !== value && draft !== saved.current) { saved.current = draft; onSave(draft); } } };
-  const change = (next: string) => { setDraft(next); onDraft?.(next); };
-  return multiline
-    ? <textarea {...common} rows={4} onChange={(event) => change(event.target.value)} />
-    : <input {...common} onChange={(event) => change(event.target.value)} />;
 }

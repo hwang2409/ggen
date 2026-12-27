@@ -3,13 +3,17 @@ import type { Job } from '../../data/production';
 import { Button } from '../../ui/Button';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
-import { clock, modelLabel, pad2, type ShotView } from './model';
+import { clock, pad2, type ShotView } from './model';
 
+const nouns: Record<Job['type'], [string, string]> = {
+  bible: ['bible', 'bibles'], script: ['script', 'scripts'], shot_list: ['shot list', 'shot lists'], character_ref: ['reference', 'references'],
+  keyframe: ['keyframe', 'keyframes'], clip: ['clip', 'clips'], assemble: ['episode', 'episodes'],
+};
 const title = (job: Job) => {
   const n = job.progressTotal;
   if (job.type === 'assemble') return <>Assembling episode<span className="text-fg-3"> · ffmpeg · $0</span></>;
-  const what = job.type === 'clips' ? `Generate ${n} ${n === 1 ? 'clip' : 'clips'}` : `Redo ${n} ${n === 1 ? 'keyframe' : 'keyframes'}`;
-  const detail = job.provider === 'mock' ? `${modelLabel(job.model)} · mock · $0` : job.type === 'clips' ? 'wan 2.7 image-to-video · 720p' : 'flux-3 klein · 1K';
+  const what = `${job.type === 'keyframe' ? 'Draw' : 'Generate'} ${n} ${nouns[job.type][n === 1 ? 0 : 1]}`;
+  const detail = job.provider === 'mock' ? 'mock · $0' : job.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : job.type === 'keyframe' || job.type === 'character_ref' ? 'flux-3 klein · 1K' : 'gpt-oss-20b';
   return <>{what}<span className="text-fg-3"> · {detail}</span></>;
 };
 
@@ -22,11 +26,10 @@ export function JobRow({ job, views, now, onCancelQueued }: { job: Job; views: S
   const inFlight = job.items.filter((i) => i.status === 'generating' || i.status === 'downloading');
   const queued = job.items.filter((i) => i.status === 'queued');
   const done = job.items.filter((i) => i.status === 'complete').length;
-  const held = job.items.filter((i) => i.status !== 'complete' && !(i.status === 'failed' && !i.error?.mayHaveBeenCharged)).reduce((sum, i) => sum + i.reservedUsdMicros, 0);
   const phase = job.type === 'assemble'
     ? 'now: cutting approved clips and burning subtitles'
     : inFlight.length > 0
-      ? `now: ${inFlight.map((i) => `shot ${ordinal(i.shotId)} ${i.status}`).join(', ')}`
+      ? `now: ${inFlight.map((i) => `${views.some((v) => v.shot.id === i.shotId) ? `shot ${ordinal(i.shotId)}` : 'item'} ${i.status}`).join(', ')}`
       : 'waiting for the worker';
   const total = Math.max(1, job.progressTotal);
   const fill = (done / total) * 100;
@@ -42,7 +45,7 @@ export function JobRow({ job, views, now, onCancelQueued }: { job: Job; views: S
         <dl className="job-stats num">
           <div><dt>items</dt><dd>{done} of {job.progressTotal}</dd></div>
           <div><dt>elapsed</dt><dd>{clock(now - Date.parse(job.createdAt))}</dd></div>
-          <div><dt>reserved</dt><dd>{usd(held)}</dd></div>
+          <div><dt>reserved</dt><dd>{usd(job.reservedUsdMicros)}</dd></div>
         </dl>
         {queued.length > 0 && <Button variant="text" onClick={onCancelQueued}>Cancel queued</Button>}
       </div>

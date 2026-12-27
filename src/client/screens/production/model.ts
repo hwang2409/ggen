@@ -8,10 +8,13 @@ export type ShotView = {
   shot: BoardShot;
   keyframes: Asset[];
   clips: Asset[];
-  /** The approved keyframe, else the newest one awaiting review. */
+  /** A keyframe made since the shot's last approval and not approved yet, else the approved one. */
   keyframe: Asset | null;
   keyframeApproved: boolean;
+  /** The approved clip: what assembly cuts. */
   clip: Asset | null;
+  /** A clip made since the shot's last approval and not approved yet. */
+  pendingClip: Asset | null;
   /** The shot's item in a running job. `position` counts within that job. */
   active: { job: Job; item: JobItem; position: number } | null;
   /** The newest job that touched this shot failed on it, and nothing has run since. */
@@ -20,55 +23,66 @@ export type ShotView = {
 };
 
 const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) => b.createdAt.localeCompare(a.createdAt);
+const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'clip';
+
+/** The newest version when it was made after the shot's last write (its approval) and is not the approved one. */
+const pending = (versions: Asset[], approved: Asset | undefined, shot: BoardShot) => {
+  const latest = versions[0];
+  return latest && latest !== approved && (!approved || latest.createdAt > shot.updatedAt) ? latest : null;
+};
 
 export function shotViews(production: Production): ShotView[] {
-  const jobs = production.jobs.filter((job) => job.type !== 'assemble').sort(newestFirst);
+  const jobs = production.jobs.filter(shotJob).sort(newestFirst);
   return production.shots.map((shot) => {
     const versions = (kind: Asset['kind']) => production.assets.filter((a) => a.shotId === shot.id && a.kind === kind).sort((a, b) => b.version - a.version);
     const keyframes = versions('keyframe');
     const clips = versions('clip');
+    const approvedKeyframe = keyframes.find((a) => a.id === shot.approvedKeyframeAssetId);
+    const approvedClip = clips.find((a) => a.id === shot.approvedClipAssetId);
+    const keyframe = pending(keyframes, approvedKeyframe, shot) ?? approvedKeyframe ?? null;
     const latest = jobs.find((job) => job.items.some((item) => item.shotId === shot.id));
     const index = latest?.items.findIndex((item) => item.shotId === shot.id) ?? -1;
     const item = latest?.items[index];
+    const done = item && (item.status === 'complete' || item.status === 'failed' || item.status === 'cancelled');
     return {
       shot,
       keyframes,
       clips,
-      keyframe: keyframes.find((a) => a.id === shot.approvedKeyframeAssetId) ?? keyframes[0] ?? null,
-      keyframeApproved: shot.approvedKeyframeAssetId !== null,
-      clip: clips.find((a) => a.id === shot.approvedClipAssetId) ?? null,
-      active: latest && item && isActive(latest) && item.status !== 'complete' && item.status !== 'failed' ? { job: latest, item, position: index + 1 } : null,
+      keyframe,
+      keyframeApproved: keyframe !== null && keyframe === approvedKeyframe,
+      clip: approvedClip ?? null,
+      pendingClip: pending(clips, approvedClip, shot),
+      active: latest && item && isActive(latest) && !done ? { job: latest, item, position: index + 1 } : null,
       failure: latest && item?.status === 'failed' ? { job: latest, item } : null,
       stale: shot.staleAt !== null,
     };
   });
 }
 
-/** Why a paid action is off, or null when it may run. Mock work never locks; there is no bypass. */
-export function paidLock(spend: SpendSummary, provider: ProviderMode, estimateUsd: number): string | null {
+/** Why a paid action is off, or null when it may run. Mock work never locks; there is no bypass. `null`: not priced yet. */
+export function paidLock(spend: SpendSummary, provider: ProviderMode, estimateUsd: number | null): string | null {
   if (provider === 'mock' || estimateUsd === 0) return null;
   if (spendLevel(spend) === 'stop') return `Planned spend reached: ${usd(spend.settledUsdMicros + spend.reservedUsdMicros)} of ${usd(spend.plannedCapUsdMicros, { whole: true })}. Paid generation is off.`;
+  if (estimateUsd === null) return null;
   const left = spend.plannedCapUsdMicros - spend.settledUsdMicros - spend.reservedUsdMicros;
   if (estimateUsd > left) return `Needs up to ${usd(estimateUsd)}; ${usd(left)} is left before the planned ${usd(spend.plannedCapUsdMicros, { whole: true })}.`;
   return null;
 }
 
-/** Estimate label inside an action: `$0.40`, batches `up to $0.90`, mock `$0 · mock`. */
-export function estimateLabel(usdMicros: number, provider: ProviderMode, batch = false): string {
+/** Estimate label inside an action: `$0.40`, batches `up to $0.90`, mock `$0 · mock`; nothing until the estimate answers. */
+export function estimateLabel(usdMicros: number | null, provider: ProviderMode, batch = false): string | undefined {
   if (provider === 'mock') return '$0 · mock';
-  return `${batch ? 'up to ' : ''}${usd(usdMicros)}`;
+  return usdMicros === null ? undefined : `${batch ? 'up to ' : ''}${usd(usdMicros)}`;
 }
 
-export type BatchPlan = { type: 'keyframes' | 'clips'; shots: BoardShot[]; usdMicros: number };
+export type BatchPlan = { type: 'keyframe' | 'clip'; shots: BoardShot[] };
 
 /** The bulk actions the board offers: stale keyframes to redo, and clips missing behind an approved keyframe. */
-export function batchPlans(views: ShotView[], provider: ProviderMode): { staleKeyframes: BatchPlan; missingClips: BatchPlan } {
+export function batchPlans(views: ShotView[]): { staleKeyframes: BatchPlan; missingClips: BatchPlan } {
   const idle = views.filter((v) => !v.active && !v.failure);
-  const plan = (type: BatchPlan['type'], shots: BoardShot[]): BatchPlan => ({ type, shots, usdMicros: 0 });
-  void provider; // shortcut: every plan is the $0 stand-in until the estimate route (slice 3b) prices it
   return {
-    staleKeyframes: plan('keyframes', idle.filter((v) => v.stale).map((v) => v.shot)),
-    missingClips: plan('clips', idle.filter((v) => !v.stale && v.keyframeApproved && !v.clip).map((v) => v.shot)),
+    staleKeyframes: { type: 'keyframe', shots: idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot) },
+    missingClips: { type: 'clip', shots: idle.filter((v) => !v.stale && v.keyframeApproved && !v.clip && !v.pendingClip).map((v) => v.shot) },
   };
 }
 

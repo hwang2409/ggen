@@ -1,29 +1,35 @@
 // In-memory stand-in for the local server's /api routes: `fetch` in jsdom tests (fakeApi.ts), route mocks in e2e.
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
-import { CreateDocument, NewProject, UpdateDocumentStatus, type Asset, type Character, type Document, type Project, type Shot } from '../../src/shared';
-import type { Job } from '../../src/server/jobs/store';
-import type { SpendSummary } from '../../src/server/spend/index';
+import {
+  CreateDocument, GenerateRequest, NewProject, UpdateDocumentStatus,
+  type Asset, type Character, type Document, type EstimateResponse, type Job, type JobItem, type Project, type Shot, type SpendLineItem, type SpendSummaryResponse,
+} from '../../src/shared';
 import { ninetyDays } from './ninetyDays';
 import { assembleJob, ninetyDaysProduction, ninetyDaysSpend, type ProductionVariant, type SpendVariant } from './ninetyDaysProduction';
 
-type Store = { projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummary };
+type Store = { projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse };
 export type FakeApi = Store & {
   /** Fail the next request whose "METHOD /path" matches, as an unreachable server would. */
   failNext(request: RegExp): void;
   /** True once for a request `failNext` matched: the caller then fails it as a dropped connection. */
   takeFailure(request: string): boolean;
   requests: string[];
-  /** Runs every queued assembly to the end, as the job worker would. */
+  /** Runs every queued job to the end, as the job worker would: assemblies cut an episode, generation stores one asset per item. */
   finishJobs(): void;
+  /** Moves each queued generation job's first item to the provider (`submitted`), as the worker does when it starts. */
+  startJobs(): void;
+  /** Ends a generation item as failed: `charged` leaves it unconfirmed (reservation held), else the reservation is released. */
+  failItem(shotId: string, charged: boolean): void;
 };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-export type Options = { seed?: boolean; production?: ProductionVariant; spend?: SpendVariant };
+/** `now`: the server's clock, for jobs and assets it creates (the e2e pins it to the page's clock). */
+export type Options = { seed?: boolean; production?: ProductionVariant; spend?: SpendVariant; now?: () => Date };
 
 /** The fake server's store and its request handler, without any test runner: the e2e route mocks use it too. */
-export function createFakeServer({ seed = true, production, spend = 'normal' }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
+export function createFakeServer({ seed = true, production, spend = 'normal', now: clock = () => new Date() }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
   const sample = ninetyDays();
   const made = production && ninetyDaysProduction(production);
   const api: FakeApi = {
@@ -42,7 +48,36 @@ export function createFakeServer({ seed = true, production, spend = 'normal' }: 
       failures.splice(index, 1);
       return true;
     },
+    startJobs() {
+      for (const job of api.jobs.filter((j) => j.type.startsWith('generate:') && j.status === 'queued')) {
+        Object.assign(job, { status: 'running', phase: 'generating', updatedAt: now() });
+        const first = job.items.find((i) => i.state === 'reserved');
+        if (first) Object.assign(first, { state: 'submitted', providerRequestId: `req-${first.itemKey.slice(-4)}` });
+      }
+    },
+    failItem(shotId, charged) {
+      const job = api.jobs.find((j) => j.type.startsWith('generate:') && j.items.some((i) => i.itemKey === shotId && !terminal(i)))!;
+      const item = job.items.find((i) => i.itemKey === shotId)!;
+      Object.assign(item, charged
+        ? { state: 'failed', error: { code: 'needs_reconcile', message: 'The provider did not confirm the request', itemKey: shotId } }
+        : { state: 'failed', error: { name: 'Error', message: 'The provider rejected the request' } });
+      if (!charged) closeReservation(job.id, shotId, 'released', 0);
+      settleJob(job);
+    },
     finishJobs() {
+      for (const job of api.jobs.filter((j) => j.type.startsWith('generate:') && (j.status === 'queued' || j.status === 'running'))) {
+        const kind = job.type.slice('generate:'.length) as 'keyframe' | 'clip';
+        for (const item of job.items.filter((i) => !terminal(i))) {
+          const shot = api.shots.find((x) => x.id === item.itemKey)!;
+          const version = api.assets.filter((a) => a.shotId === shot.id && a.kind === kind).length + 1;
+          const price = closeReservation(job.id, shot.id, 'settled', -1);
+          api.assets.push({ id: id(), projectId: job.projectId, characterId: null, shotId: shot.id, kind, version, provider: job.provider, model: kind === 'clip' ? 'mock/ffmpeg-push' : 'mock/keyframe',
+            sourceUrl: null, mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', width: 720, height: 1280, durationSeconds: kind === 'clip' ? shot.durationSeconds : null,
+            prompt: null, seed: null, costUsdMicros: price, metadata: null, staleAt: null, createdAt: now() });
+          Object.assign(item, { state: 'settled', providerRequestId: item.providerRequestId ?? `req-${shot.id.slice(-4)}` });
+        }
+        settleJob(job);
+      }
       for (const job of api.jobs.filter((j) => j.type === 'assemble' && (j.status === 'queued' || j.status === 'running'))) {
         const version = api.assets.filter((a) => a.projectId === job.projectId && a.kind === 'episode').length + 1;
         const seconds = api.shots.filter((x) => x.projectId === job.projectId).reduce((sum, x) => sum + x.durationSeconds, 0);
@@ -58,7 +93,69 @@ export function createFakeServer({ seed = true, production, spend = 'normal' }: 
   const failures: RegExp[] = [];
   let ids = 1000;
   const id = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`;
-  const now = () => new Date().toISOString();
+  const now = () => clock().toISOString();
+  const terminal = (item: JobItem) => item.state === 'settled' || item.state === 'released' || item.state === 'failed' || item.state === 'ambiguous';
+
+  // the ledger (src/server/spend/index.ts): a reservation line per generation item, closed by a settled or released line
+  const reservations = new Map<string, SpendLineItem>(); // `${jobId}:${itemKey}`
+  const recount = () => {
+    const closed = new Set(api.spend.lineItems.filter((l) => l.state !== 'reserved').map((l) => l.reservationId));
+    const settled = api.spend.lineItems.filter((l) => l.state === 'settled').reduce((sum, l) => sum + (l.actualUsdMicros ?? 0), 0);
+    const reserved = api.spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id) && !closed.has(l.reservationId)).reduce((sum, l) => sum + l.estimatedUsdMicros, 0);
+    Object.assign(api.spend, {
+      settledUsdMicros: settled, reservedUsdMicros: reserved,
+      availableToPlannedUsdMicros: Math.max(0, 22_000_000 - settled - reserved), availableToHardUsdMicros: Math.max(0, 25_000_000 - settled - reserved),
+    });
+  };
+  /** Closes an item's reservation; `actual` -1 settles at the estimate. Returns what was settled. A job put straight into the store reserved nothing. */
+  const closeReservation = (jobId: string, itemKey: string, state: 'settled' | 'released', actual: number) => {
+    const line = reservations.get(`${jobId}:${itemKey}`);
+    if (!line) return 0;
+    const usd = state === 'settled' ? (actual < 0 ? line.estimatedUsdMicros : actual) : 0;
+    api.spend.lineItems.push({ ...line, id: id(), reservationId: line.id, state, estimatedUsdMicros: line.estimatedUsdMicros, actualUsdMicros: state === 'settled' ? usd : null, createdAt: now() });
+    recount();
+    return usd;
+  };
+  /** src/server/jobs/attempts.ts finalizeJob: done when every item ended; failed when one failed. */
+  const settleJob = (job: Job) => {
+    const unconfirmed = (i: JobItem) => i.state === 'ambiguous' || (i.error as { code?: string } | null)?.code === 'needs_reconcile';
+    const held = job.items.filter((i) => !terminal(i) || unconfirmed(i)).map((i) => reservations.get(`${job.id}:${i.itemKey}`)?.estimatedUsdMicros ?? 0);
+    const done = job.items.every(terminal);
+    const failed = job.items.find((i) => i.state === 'failed' || i.state === 'ambiguous');
+    Object.assign(job, {
+      progressCurrent: job.items.filter((i) => i.state === 'settled').length, reservedUsdMicros: held.reduce((a, b) => a + b, 0), updatedAt: now(),
+      ...(done ? { status: failed ? 'failed' : 'complete', phase: failed ? 'failed' : 'complete', error: failed ? failed.error : null } : {}),
+    });
+  };
+
+  /** src/server/generation/enqueue.ts buildPlan for the shot stages (keyframe, clip); other kinds are not faked. */
+  const plan = (project: Project, body: unknown): { error: Response } | { estimate: EstimateResponse; shots: Shot[] } => {
+    const input = GenerateRequest.safeParse(body);
+    if (!input.success) return { error: json(400, { error: 'validation failed', issues: input.error.issues }) };
+    const { kind, target } = input.data;
+    const all = api.shots.filter((x) => x.projectId === project.id);
+    const shots = kind !== 'keyframe' && kind !== 'clip' ? []
+      : target.scope === 'shot' ? all.filter((x) => x.id === target.shotId)
+      : target.scope === 'missing' ? all.filter((x) => !(kind === 'keyframe' ? x.approvedKeyframeAssetId : x.approvedClipAssetId)) : [];
+    // shortcut: the keyframe stage's cast-reference check is not faked; the fixtures stand after the cast was approved
+    const blockedReason = kind !== 'keyframe' && kind !== 'clip' ? 'generation stage not available'
+      : !api.documents.some((d) => d.projectId === project.id && d.kind === 'shot_list' && d.status === 'approved') ? 'an approved shot list is required'
+      : target.scope === 'shot' && shots.length === 0 ? 'shot not found'
+      : target.scope === 'missing' && shots.length === 0 ? `no missing ${kind} items`
+      : kind === 'clip' && shots.some((x) => !x.approvedKeyframeAssetId) ? 'an approved keyframe is required for every clip' : null;
+    const perCallUsdMicros = blockedReason ? [] : shots.map((x) => project.providerMode === 'mock' ? 0 : kind === 'keyframe' ? 9_000 : x.durationSeconds * 100_000);
+    const max = perCallUsdMicros.reduce((a, b) => a + b, 0);
+    const { lineItems, paidDisabled, ...spend } = api.spend;
+    void lineItems; void paidDisabled;
+    return {
+      shots: blockedReason ? [] : shots,
+      estimate: {
+        kind, provider: project.providerMode, model: project.providerMode === 'mock' ? 'mock' : kind === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image',
+        calls: perCallUsdMicros.length, perCallUsdMicros, maxReservationUsdMicros: max, spend,
+        wouldExceedCap: max > Math.min(spend.availableToPlannedUsdMicros, spend.availableToHardUsdMicros), ...(blockedReason ? { blockedReason } : {}),
+      },
+    };
+  };
 
   const handle = (method: string, path: string, body: unknown): Response => {
     let m: RegExpExecArray | null;
@@ -76,6 +173,33 @@ export function createFakeServer({ seed = true, production, spend = 'normal' }: 
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
       return json(200, m[2] === 'shots' ? api.shots.filter((x) => x.projectId === m![1]) : api.jobs.filter((j) => j.projectId === m![1]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
     }
+    if ((m = /^\/api\/projects\/([^/]+)\/(estimate|generate)$/.exec(path)) && method === 'POST') {
+      // src/server/routes/api.ts: estimate answers 200 even when blocked; generate refuses a blocked or over-cap plan with 409
+      const project = api.projects.find((p) => p.id === m![1]);
+      if (!project) return json(404, { error: 'not found' });
+      const result = plan(project, body);
+      if ('error' in result) return result.error;
+      const { estimate, shots } = result;
+      if (m[2] === 'estimate') return json(200, estimate);
+      if (estimate.blockedReason) return json(409, { error: 'blocked', blockedReason: estimate.blockedReason });
+      if (estimate.wouldExceedCap && estimate.maxReservationUsdMicros > 0) return json(409, { error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
+      const at = now();
+      const job: Job = {
+        id: id(), projectId: project.id, type: `generate:${estimate.kind}`, provider: project.providerMode, status: 'queued', phase: 'queued',
+        progressCurrent: 0, progressTotal: shots.length, reservedUsdMicros: estimate.maxReservationUsdMicros, input: { kind: estimate.kind }, result: null, error: null,
+        attempt: 0, heartbeatAt: null, cancelRequestedAt: null, nextAttemptAt: null,
+        items: shots.map((x) => ({ itemKey: x.id, state: 'reserved', providerRequestId: null, error: null })), createdAt: at, updatedAt: at,
+      };
+      shots.forEach((x, index) => {
+        const line: SpendLineItem = { id: id(), reservationId: null, jobId: job.id, state: 'reserved', model: estimate.model, operation: estimate.kind, kind: estimate.kind, repair: false,
+          estimatedUsdMicros: estimate.perCallUsdMicros[index], actualUsdMicros: null, providerRequestId: null, reason: null, createdAt: at };
+        reservations.set(`${job.id}:${x.id}`, line);
+        api.spend.lineItems.push(line);
+      });
+      recount();
+      api.jobs.push(job);
+      return json(202, { jobId: job.id, estimate });
+    }
     if ((m = /^\/api\/projects\/([^/]+)\/assemble$/.exec(path)) && method === 'POST') {
       // src/server/routes/assemble.ts: 409 names the shots without an approved clip; a running assembly is returned, not doubled
       const projectId = m[1];
@@ -91,8 +215,18 @@ export function createFakeServer({ seed = true, production, spend = 'normal' }: 
     if ((m = /^\/api\/jobs\/([^/]+)(\/cancel)?$/.exec(path))) {
       const job = api.jobs.find((j) => j.id === m![1]);
       if (!job) return json(404, { error: 'job not found' });
-      if (m[2] && method === 'POST') Object.assign(job, { status: 'cancelled', updatedAt: now() });
-      return json(200, job);
+      if (!m[2]) return json(200, job);
+      if (method !== 'POST') return json(404, { error: 'not found' });
+      // src/server/jobs: queued items release their reservation; the route answers 202 with the job's new status
+      for (const item of job.items.filter((i) => i.state === 'reserved')) {
+        Object.assign(item, { state: 'released', error: { message: 'job cancelled' } });
+        closeReservation(job.id, item.itemKey, 'released', 0);
+      }
+      const running = job.items.some((i) => !terminal(i));
+      Object.assign(job, { status: running ? 'cancel_requested' : 'cancelled', phase: running ? job.phase : 'failed', cancelRequestedAt: now(), updatedAt: now() });
+      settleJob(job);
+      if (!running) Object.assign(job, { status: 'cancelled', phase: 'failed' });
+      return json(202, { jobId: job.id, status: job.status });
     }
     if ((m = /^\/api\/shots\/([^/]+)\/approved-(keyframe|clip)$/.exec(path)) && method === 'PATCH') {
       // src/server/pipeline/staleness.ts approveShotAsset: a new keyframe stales the shot's clips; any change stales the episode

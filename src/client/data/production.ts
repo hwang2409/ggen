@@ -1,13 +1,13 @@
-// Production data for the board and review. Reads, version approval, cancel, and assembly go to /api.
-// Keyframe and clip generation, its estimate, and prompt edits have no route yet: they go through the stand-in
-// (productionStandIn.ts), which is $0 mock work kept in memory.
-import { Bible, ListAssetsResponse, ListDocumentsResponse, ListShotsResponse, Shot, ShotList, type Asset, type BibleInput, type Document, type ProviderMode, type ShotListInput } from '../../shared';
-import type { Job as ServerJob } from '../../server/jobs/store';
-import type { SpendSummary as ServerSpend } from '../../server/spend/index';
+// Production data for the board and review: every read and write goes to /api and is parsed with the shared schemas.
+// This module keeps only the board's view of a job; the transport shapes live in src/shared.
+import {
+  AssembleResponse, Bible, CancelJobResponse, EstimateResponse, GenerateResponse, ListAssetsResponse, ListDocumentsResponse, ListJobsResponse,
+  ListShotsResponse, Shot, ShotList, SpendSummaryResponse,
+  type Asset, type BibleInput, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
+  type ShotListInput,
+} from '../../shared';
 import type { SpendSummary } from './fixtures';
-import { z } from 'zod';
 import { call, id } from './api';
-import { createProductionStandIn, standInUrl, type ProductionStandIn } from './productionStandIn';
 
 export { ApiError } from './api';
 
@@ -15,38 +15,37 @@ export type ShotContent = ShotListInput['shots'][number];
 export type BoardShot = Shot & { content: ShotContent };
 export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
 
-/** Files stream from `GET /api/assets/:id`; stand-in assets live in memory. */
-export const assetUrl = (asset: Asset): string => standInUrl(asset.id) ?? `/api/assets/${encodeURIComponent(asset.id)}`;
+/** Files stream from `GET /api/assets/:id`. */
+export const assetUrl = (asset: Asset): string => `/api/assets/${encodeURIComponent(asset.id)}`;
 
-export type JobItemStatus = 'queued' | 'generating' | 'downloading' | 'complete' | 'failed';
+export type JobItemStatus = 'queued' | 'generating' | 'downloading' | 'complete' | 'failed' | 'cancelled';
 
-/** What went wrong, in the words the UI shows: plain cause, whether money may be gone, one recovery. */
+/** What went wrong, in the words the UI shows: plain cause and whether money may be gone. */
 export type JobError = {
   title: string;
   cause: string;
   requestId?: string;
-  /** Submitted to the provider and not confirmed: the reservation stays held until it settles or is released. */
+  /** Submitted to the provider and not confirmed: its reservation stays held until it is reconciled. */
   mayHaveBeenCharged: boolean;
-  heldUsdMicros: number;
-  retryable: boolean;
 };
 
-export type JobItem = { shotId: string; status: JobItemStatus; reservedUsdMicros: number; startedAt: string | null; error: JobError | null };
+/** One item of a job; `shotId` is the server's item key (a character id for references, `episode` for assembly). */
+export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null };
 
-export type JobType = 'keyframes' | 'clips' | 'assemble';
+export type JobType = GenerationKind | 'assemble';
 
-/** A job as the board shows it: from `GET /api/projects/:id/jobs`, or from the stand-in. */
+/** A job as the board shows it, from `GET /api/projects/:id/jobs`. */
 export type Job = {
   id: string;
   type: JobType;
-  provider: ProviderMode | 'local';
-  model: string;
+  provider: string;
   /** `complete` with failed items is a partial batch. */
   status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
   progressCurrent: number;
   progressTotal: number;
   items: JobItem[];
   attempt: number;
+  /** What the ledger holds for this job right now. */
   reservedUsdMicros: number;
   createdAt: string;
   finishedAt: string | null;
@@ -69,46 +68,26 @@ export type Production = {
   entries: SpendEntry[];
 };
 
-export type ShotEdit = Partial<Pick<ShotContent, 'subtitle' | 'imagePrompt' | 'motionPrompt'>>;
-
-/** Shaped like lane a's generate route (slice 3b, not on dev): `target` is one shot or every shot missing the kind. */
-export type GenerateRequest = { kind: 'keyframe' | 'clip'; target: { scope: 'shot'; shotId: string } | { scope: 'missing' } };
-/** The answer before anything is enqueued. `perCallUsdMicros` follows shot order. */
-export type Estimate = {
-  kind: GenerateRequest['kind'];
-  provider: ProviderMode;
-  model: string;
-  calls: number;
-  perCallUsdMicros: number[];
-  maxReservationUsdMicros: number;
-  wouldExceedCap: boolean;
-  blockedReason?: string;
-};
+/** The board only generates shot media. */
+export type ShotGenerateRequest = GenerateRequest & { kind: 'keyframe' | 'clip' };
 
 export type ProductionApi = {
   load(): Promise<Production>;
-  estimate(request: GenerateRequest): Promise<Estimate>;
-  generate(request: GenerateRequest): Promise<Job>;
+  /** `POST /api/projects/:id/estimate`: prices the request and says whether it may run; nothing is reserved. */
+  estimate(request: ShotGenerateRequest): Promise<EstimateResponse>;
+  /** `POST /api/projects/:id/generate`: reserves and enqueues one job; 409 when it is blocked or over the cap. */
+  generate(request: ShotGenerateRequest): Promise<GenerateResponse>;
   /** `POST /api/projects/:id/assemble {}`: a $0 ffmpeg cut. Returns the running assembly when one exists; 409 when a shot has no approved clip. */
   assemble(): Promise<Job>;
   /** `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId}`: one write; the server marks what goes stale. */
   useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string): Promise<void>;
-  updateShot(shotId: string, edit: ShotEdit): Promise<void>;
   /** `POST /api/jobs/:id/cancel`. */
   cancelQueued(jobId: string): Promise<void>;
 };
 
 export const isActive = (job: Job) => job.status === 'queued' || job.status === 'running';
 
-// ---------- /api ----------
-
-// shortcut: jobs and spend have no shared schema on dev (their types live in src/server); checked for shape, not field by field
-const spendShape = z.custom<ServerSpend>((b) => typeof b === 'object' && b !== null && typeof (b as ServerSpend).settledUsdMicros === 'number' && Array.isArray((b as ServerSpend).lineItems));
-const jobShape = z.custom<ServerJob>((b) => typeof b === 'object' && b !== null && typeof (b as ServerJob).id === 'string' && typeof (b as ServerJob).status === 'string');
-
-export const loadSpend = () => call('/spend', spendShape).then(spendView);
-
-
+export const loadSpend = () => call('/spend', SpendSummaryResponse).then(spendView);
 
 // ---------- server shapes to board shapes ----------
 
@@ -116,7 +95,7 @@ export const loadSpend = () => call('/spend', spendShape).then(spendView);
  * The meter reads settled + reserved from the ledger. The caps are not sent, so they come back from what is
  * still available; at the planned stop the server says 0 available and the planned cap equals what is used.
  */
-export function spendView(spend: ServerSpend): SpendSummary {
+export function spendView(spend: SpendSummaryResponse): SpendSummary {
   const used = spend.settledUsdMicros + spend.reservedUsdMicros;
   const calls = new Map<string, { model: string; calls: number; usdMicros: number }>();
   for (const line of spend.lineItems) {
@@ -136,20 +115,61 @@ export function spendView(spend: ServerSpend): SpendSummary {
   };
 }
 
-const itemStatus = (job: ServerJob): JobItemStatus => job.status === 'complete' ? 'complete' : job.status === 'failed' ? 'failed'
-  : job.status === 'queued' ? 'queued' : 'generating';
+const generationKind = EstimateResponse.shape.kind;
+// lane a's pipeline jobs (`type: 'pipeline'`) name their stage in `input.action`
+const pipelineKinds: Record<string, GenerationKind> = {
+  bible: 'bible', script: 'script', 'shot-list': 'shot_list', 'character-references': 'character_ref', keyframes: 'keyframe', clips: 'clip',
+};
 
-/** Only assembly jobs come from the server for now; generation job types arrive with the generate route. */
-function jobView(job: ServerJob): Job | null {
-  if (job.type !== 'assemble') return null;
-  const status = job.status === 'cancelled' || job.status === 'complete' || job.status === 'failed' ? job.status : job.status === 'queued' ? 'queued' : 'running';
-  const message = job.error && typeof job.error === 'object' && 'message' in job.error ? String((job.error as { message: unknown }).message) : job.error ? String(job.error) : null;
+/** The board kind of a server job type: `generate:<kind>`, `pipeline`, or `assemble`; null for anything else. */
+function jobType(job: ServerJob): JobType | null {
+  if (job.type === 'assemble') return 'assemble';
+  if (job.type.startsWith('generate:')) return generationKind.safeParse(job.type.slice('generate:'.length)).data ?? null;
+  if (job.type === 'pipeline') return pipelineKinds[String((job.input as { action?: unknown } | null)?.action)] ?? null;
+  return null;
+}
+
+const errorField = (error: unknown, key: string) => {
+  const value = error && typeof error === 'object' ? (error as Record<string, unknown>)[key] : undefined;
+  return typeof value === 'string' && value ? value : null;
+};
+
+const attemptStatus: Record<ServerJobItem['state'], JobItemStatus> = {
+  reserved: 'queued', submitting: 'generating', submitted: 'generating', collected: 'downloading', settled: 'complete',
+  released: 'failed', ambiguous: 'failed', failed: 'failed',
+};
+
+/** One attempt as a board item: an unconfirmed submission may have been charged; a released one was not. */
+function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
+  const status = item.state === 'released' && cancelled ? 'cancelled' : attemptStatus[item.state];
+  if (status !== 'failed') return { shotId: item.itemKey, status, error: null };
+  const mayHaveBeenCharged = item.state === 'ambiguous' || errorField(item.error, 'code') === 'needs_reconcile';
   return {
-    id: job.id, type: 'assemble', provider: 'local', model: 'ffmpeg', status,
-    progressCurrent: job.progressCurrent, progressTotal: Math.max(1, job.progressTotal),
-    items: [{ shotId: 'episode', status: itemStatus(job), reservedUsdMicros: 0, startedAt: job.createdAt, error: null }],
-    attempt: job.attempt, reservedUsdMicros: job.reservedUsdMicros, createdAt: job.createdAt,
-    finishedAt: status === 'complete' || status === 'failed' || status === 'cancelled' ? job.updatedAt : null, error: message,
+    shotId: item.itemKey, status,
+    error: {
+      title: mayHaveBeenCharged ? 'The provider did not confirm this call' : 'The provider call failed',
+      cause: `${(errorField(item.error, 'message') ?? errorField(item.error, 'reason') ?? 'No reason was recorded').replace(/\.?$/, '.')}`,
+      ...(item.providerRequestId ? { requestId: item.providerRequestId } : {}),
+      mayHaveBeenCharged,
+    },
+  };
+}
+
+/** Every job type the server creates, so a reload finds a running job again and keeps polling it. */
+export function jobView(job: ServerJob): Job | null {
+  const type = jobType(job);
+  if (!type) return null;
+  const status = job.status === 'cancelled' || job.status === 'complete' || job.status === 'failed' || job.status === 'queued' ? job.status : 'running';
+  const cancelled = job.status === 'cancelled' || job.status === 'cancel_requested';
+  const items: JobItem[] = type === 'assemble'
+    ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
+    : job.items.map((item) => itemView(item, cancelled));
+  return {
+    id: job.id, type, provider: job.provider, status,
+    progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),
+    items, attempt: job.attempt, reservedUsdMicros: job.reservedUsdMicros, createdAt: job.createdAt,
+    finishedAt: status === 'complete' || status === 'failed' || status === 'cancelled' ? job.updatedAt : null,
+    error: errorField(job.error, 'message') ?? (job.error ? JSON.stringify(job.error) : null),
   };
 }
 
@@ -157,24 +177,23 @@ const newest = (documents: Document[], kind: Document['kind']) =>
   documents.filter((d) => d.kind === kind).sort((a, b) => b.version - a.version)[0];
 const shotContent = ShotList.shape.shots.element;
 
-/** The board's data and writes for one project. `standIn` holds the work that has no route yet. */
-export function createProductionApi(projectId: string, standIn: ProductionStandIn = createProductionStandIn()): ProductionApi {
+/** The board's data and writes for one project. */
+export function createProductionApi(projectId: string): ProductionApi {
   const p = id(projectId);
-  let shots: BoardShot[] = [];
   return {
     async load() {
       const [rawShots, assets, documents, jobs, spend] = await Promise.all([
         call(`/projects/${p}/shots`, ListShotsResponse),
         call(`/projects/${p}/assets`, ListAssetsResponse),
         call(`/projects/${p}/documents`, ListDocumentsResponse),
-        call(`/projects/${p}/jobs`, z.array(jobShape)),
-        call('/spend', spendShape),
+        call(`/projects/${p}/jobs`, ListJobsResponse),
+        call('/spend', SpendSummaryResponse),
       ]);
       const shotList = (newest(documents, 'shot_list') ?? null) as ShotListDocument | null;
       // the approved bible is what the shots were built from; a newer draft does not change the board
       const bibleDocument = newest(documents.filter((d) => d.status === 'approved'), 'bible') ?? newest(documents, 'bible');
       const bible = bibleDocument ? Bible.safeParse(bibleDocument.content).data ?? null : null;
-      shots = rawShots.map((shot) => {
+      const shots = rawShots.map((shot) => {
         const content = shotContent.safeParse(shot.content);
         if (!content.success) throw new Error(`Shot ${shot.ordinal} has content the board cannot read`);
         return { ...shot, content: content.data };
@@ -184,29 +203,22 @@ export function createProductionApi(projectId: string, standIn: ProductionStandI
         id: l.id, jobId: l.jobId, state: l.state, model: l.model ?? '', operation: l.operation, usdMicros: l.actualUsdMicros ?? l.estimatedUsdMicros,
       }));
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
-      const local = standIn.overlay(shots, assets);
-      shots = local.shots;
       return {
-        shotList, bible, entries, spend: spendView(spend), shots, assets: local.assets,
-        jobs: [...local.jobs, ...jobs.map(jobView).filter((j): j is Job => j !== null)],
+        shotList, bible, entries, spend: spendView(spend), shots, assets,
+        jobs: jobs.map(jobView).filter((j): j is Job => j !== null),
       };
     },
-    estimate: async (request) => standIn.estimate(shots, request),
-    generate: async (request) => standIn.generate(shots, request),
+    estimate: (request) => call(`/projects/${p}/estimate`, EstimateResponse, { method: 'POST', body: request }),
+    generate: (request) => call(`/projects/${p}/generate`, GenerateResponse, { method: 'POST', body: request }),
     async assemble() {
-      const { job } = await call(`/projects/${p}/assemble`, z.object({ job: jobShape }), { method: 'POST', body: {} });
+      const { job } = await call(`/projects/${p}/assemble`, AssembleResponse, { method: 'POST', body: {} });
       return jobView(job)!;
     },
     async useVersion(shotId, kind, assetId) {
-      // shortcut: stand-in versions are not stored, so only the stand-in can point a shot at them; drop with the generate route
-      if (standIn.owns(assetId)) return standIn.approve(shotId, kind, assetId);
       await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId } });
-      standIn.forget(shotId, kind);
     },
-    updateShot: async (shotId, edit) => standIn.updateShot(shotId, edit),
     async cancelQueued(jobId) {
-      if (standIn.cancel(jobId)) return;
-      await call(`/jobs/${id(jobId)}/cancel`, jobShape, { method: 'POST', body: {} });
+      await call(`/jobs/${id(jobId)}/cancel`, CancelJobResponse, { method: 'POST', body: {} });
     },
   };
 }

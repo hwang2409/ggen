@@ -3,7 +3,6 @@ import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { LockIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
-import { usd } from '../../ui/SpendMeter';
 import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
 
 /** HOOK on the first shot, CLIFFHANGER on the last: the script puts them there. */
@@ -14,8 +13,8 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
   const { shot, keyframe, active, failure } = view;
   const tag = shotTag(shot.ordinal, total);
   const generating = active?.item.status === 'generating';
-  const corner = mark ?? (failure ? `${failure.job.type === 'clips' ? 'clip' : 'keyframe'} failed`
-    : generating ? (active.job.type === 'clips' ? 'animating' : 'drawing')
+  const corner = mark ?? (failure ? `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed`
+    : generating ? (active.job.type === 'clip' ? 'animating' : 'drawing')
     : active?.item.status === 'downloading' ? 'downloading'
     : tag ? tag.toUpperCase() : keyframe?.provider === 'mock' ? 'mock' : null);
   const red = !mark && (Boolean(failure) || corner === 'HOOK' || corner === 'CLIFFHANGER');
@@ -74,34 +73,32 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, on
 
 type CardStatus = { left: { tone: Parameters<typeof StatusMarker>[0]['tone']; text: string }; right: { text: string; lock?: boolean } | null };
 
-/** Footer: where the shot stands (left) and the next step with its exact price, retry count, or reservation (right). */
+/** Footer: where the shot stands (left) and the next step (right). Paid prices live on the actions, which ask the estimate route. */
 export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendSummary, now: number): CardStatus {
-  const { active, failure, clip, clips, keyframe } = view;
+  const { active, failure, clip, clips, keyframe, pendingClip } = view;
   if (active) {
-    const reserved = { text: active.item.reservedUsdMicros > 0 ? `${usd(active.item.reservedUsdMicros)} reserved` : '$0' };
-    const what = active.job.type === 'clips' ? 'clip' : 'keyframe';
+    // the ledger reserves per job; the job row shows that amount, so a card names only mock work's $0
+    const reserved = active.job.provider === 'mock' ? { text: '$0' } : null;
+    const what = active.job.type === 'clip' ? 'clip' : 'keyframe';
     if (active.item.status === 'queued') return { left: { tone: 'queued', text: `queued ${active.position} of ${active.job.progressTotal}` }, right: reserved };
     if (active.item.status === 'downloading') return { left: { tone: 'downloading', text: 'downloading' }, right: reserved };
-    const started = active.item.startedAt ? Date.parse(active.item.startedAt) : now;
-    return { left: { tone: 'generating', text: `${what} · ${clock(now - started)}` }, right: reserved };
+    return { left: { tone: 'generating', text: `${what} · ${clock(now - Date.parse(active.job.createdAt))}` }, right: reserved };
   }
   if (failure) {
     const { error } = failure.item;
     return {
-      left: { tone: 'failed', text: `${failure.job.type === 'clips' ? 'clip' : 'keyframe'} failed` },
-      right: { text: error?.mayHaveBeenCharged ? `${usd(error.heldUsdMicros)} held` : `attempt ${failure.job.attempt} · $0.00` },
+      left: { tone: 'failed', text: `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed` },
+      right: { text: error?.mayHaveBeenCharged ? 'reservation held' : `attempt ${failure.job.attempt} · not charged` },
     };
   }
-  const next = (verb: string) => {
-    const estimate = 0; // shortcut: the $0 stand-in; the estimate route prices it when slice 3b lands
-    return paidLock(spend, provider, estimate) ? { text: 'paid stop', lock: true } : { text: `${verb} · ${provider === 'mock' ? '$0' : usd(estimate)}` };
-  };
+  const next = (verb: string) => (paidLock(spend, provider, null) ? { text: 'paid stop', lock: true } : { text: provider === 'mock' ? `${verb} · $0` : verb });
+  if (keyframe && !view.keyframeApproved) return { left: { tone: 'draft', text: `keyframe v${keyframe.version}` }, right: { text: 'needs review' } };
+  if (pendingClip) return { left: { tone: 'draft', text: `clip v${pendingClip.version}` }, right: { text: 'needs review' } };
   if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };
   if (clip) {
     const retries = clips.length - 1;
     return { left: { tone: 'complete', text: `clip v${clip.version}` }, right: retries > 0 ? { text: `${retries} ${retries === 1 ? 'retry' : 'retries'}` } : null };
   }
   if (!keyframe) return { left: { tone: 'draft', text: 'no keyframe' }, right: next('draw') };
-  if (!view.keyframeApproved) return { left: { tone: 'draft', text: `keyframe v${keyframe.version}` }, right: { text: 'needs review' } };
   return { left: { tone: 'approved', text: 'keyframe' }, right: next('animate') };
 }

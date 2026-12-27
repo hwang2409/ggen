@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import type { Asset, Project, ProviderMode } from '../../../shared';
+import type { Asset, EstimateResponse, Project, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { isActive, type Estimate, type GenerateRequest, type Production, type ProductionApi, type ShotEdit } from '../../data/production';
+import { isActive, type Job, type Production, type ProductionApi, type ShotGenerateRequest } from '../../data/production';
 import { Link, stagePath } from '../../route';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
@@ -10,7 +10,6 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, spendLevel, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
-import { generationProvider } from '../../data/productionStandIn';
 import { batchPlans, castChips, estimateLabel, modelLabel, pad2, paidLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
 import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
@@ -69,7 +68,7 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>) {
     busy, failure, refreshAlert,
     // estimate first, as the generate route expects; one request per shot or one `missing` batch.
     // A failure after some requests started is reported with what did start; nothing is retried behind the user's back.
-    generate: async (requests: GenerateRequest[]) => {
+    generate: async (requests: ShotGenerateRequest[]) => {
       const outcome = await run('generate', async () => {
         let started = 0;
         for (const request of requests) {
@@ -94,12 +93,11 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>) {
       const kind = asset.kind === 'clip' ? 'clip' : 'keyframe';
       return run(`version:${shotId}:${kind}`, () => api.useVersion(shotId, kind, asset.id), () => `Now using ${kind} v${asset.version}`);
     },
-    // keyed per field, so two drafts saved together (inspector closing) both go out once
-    update: (shotId: string, edit: ShotEdit) => run(`shot:${shotId}:${Object.keys(edit).sort().join(',')}`, () => api.updateShot(shotId, edit), () => 'Saved'),
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
   };
 }
 type BoardWrites = ReturnType<typeof boardWrites>;
+const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'clip';
 
 function BoardHeader({ summary, children }: { summary: string; children?: ReactNode }) {
   return (
@@ -131,7 +129,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const overlaid = useSyncExternalStore(subscribeOverlay, isOverlaid);
   const { busy, failure } = writes;
   const start = writes.generate;
-  const provider = generationProvider(project);
+  const provider = project.providerMode;
   const views = shotViews(data);
   const running = data.jobs.filter(isActive);
   const now = useNow(running.length > 0);
@@ -174,15 +172,19 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   }
 
   const level = spendLevel(data.spend);
-  const { staleKeyframes, missingClips } = batchPlans(views, provider);
-  const batch = running.find((j) => j.type !== 'assemble');
+  const { staleKeyframes, missingClips } = batchPlans(views);
+  const shotJobs = running.filter(shotJob);
+  const batch = shotJobs[0];
+  // what every running shot job still makes, by kind: one shot's request is its own job
+  const making = (type: Job['type']) => shotJobs.filter((j) => j.type === type).reduce((sum, j) => sum + j.progressTotal - j.progressCurrent, 0);
   const assembling = running.find((j) => j.type === 'assemble');
   const withClip = views.filter((v) => v.clip).length;
   const failed = views.filter((v) => v.failure);
   const partial = failed.length > 0 ? failed[0].failure!.job : null;
   const partialBatch = partial && partial.items.length > 1 ? partial : null;
-  const retryUsd = 0; // shortcut: stand-in retries are $0; the estimate route prices them when slice 3b lands
-  const retryLock = paidLock(data.spend, provider, retryUsd);
+  // the retry asks the estimate route before it starts; until then only the planned stop locks it
+  const retryLock = paidLock(data.spend, provider, null);
+  const retryNoun = partialBatch?.type === 'keyframe' ? 'keyframe' : 'clip';
   const stopped = level === 'stop' && provider === 'fal';
   const noClip = views.filter((v) => !v.clip);
   const missing = noClip.length;
@@ -190,7 +192,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   // one filled primary per view: the inspector's when open, else the board's next step
   const primary = open ? null
     : partialBatch && !retryLock ? 'retry'
-    : missingClips.shots.length > 0 && !paidLock(data.spend, provider, missingClips.usdMicros) && !batch ? 'clips'
+    : missingClips.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'clips'
     : missing === 0 ? 'assemble' : null;
 
   // $0 and allowed at the stop; the route refuses (409) while a shot has no clip, and the board names which
@@ -200,27 +202,30 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     `${views.length} shots`,
     seconds(views.reduce((sum, v) => sum + v.shot.durationSeconds, 0)),
     `clips ${withClip} of ${views.length}`,
-    batch && '1 batch running',
+    shotJobs.length > 0 && `${shotJobs.length} ${shotJobs.length === 1 ? 'job' : 'jobs'} running`,
     failed.length > 0 && `${failed.length} failed`,
   ].filter(Boolean).join(' · ');
 
   const actions = (view: ShotView) => ({
-    generate: (type: 'keyframes' | 'clips') => void start([{ kind: type === 'clips' ? 'clip' : 'keyframe', target: { scope: 'shot', shotId: view.shot.id } }]),
-    estimate: (type: 'keyframes' | 'clips') => api.estimate({ kind: type === 'clips' ? 'clip' : 'keyframe', target: { scope: 'shot', shotId: view.shot.id } }),
+    generate: (kind: 'keyframe' | 'clip') => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id } }]),
+    estimate: (kind: 'keyframe' | 'clip') => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id } }),
     useVersion: (asset: Asset) => void writes.useVersion(view.shot.id, asset),
-    update: (edit: ShotEdit) => void writes.update(view.shot.id, edit),
   });
+  const perShot = (plan: BatchPlan): ShotGenerateRequest[] => plan.shots.map((s) => ({ kind: plan.type, target: { scope: 'shot', shotId: s.id } }));
+  // the server's `missing` clip scope is every shot without an approved clip; it is one batch only when that is exactly this plan
+  const clipRequests: ShotGenerateRequest[] = views.every((v) => v.clip || missingClips.shots.includes(v.shot))
+    ? [{ kind: 'clip', target: { scope: 'missing' } }] : perShot(missingClips);
 
   return (
     <div className="board-layout" data-inspector={open ? true : undefined}>
       <main className="board" inert={Boolean(open) && overlaid}>
         <BoardHeader summary={summary}>
           {batch ? (
-            <Button busy>{batch.type === 'clips' ? `Generating ${batch.progressTotal} ${batch.progressTotal === 1 ? 'clip' : 'clips'}` : `Redrawing ${batch.progressTotal} keyframes`}</Button>
+            <Button busy>{making('clip') > 0 ? `Generating ${making('clip')} ${making('clip') === 1 ? 'clip' : 'clips'}` : `Drawing ${making('keyframe')} ${making('keyframe') === 1 ? 'keyframe' : 'keyframes'}`}</Button>
           ) : (
             <>
-              {staleKeyframes.shots.length > 0 && <BulkAction plan={staleKeyframes} provider={provider} spend={data.spend} variant="text" busy={busy} api={api} requests={staleKeyframes.shots.map((s) => ({ kind: 'keyframe', target: { scope: 'shot', shotId: s.id } }))} onStart={start} />}
-              {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={[{ kind: 'clip', target: { scope: 'missing' } }]} onStart={start} />}
+              {staleKeyframes.shots.length > 0 && <BulkAction plan={staleKeyframes} provider={provider} spend={data.spend} variant="text" busy={busy} api={api} requests={perShot(staleKeyframes)} onStart={start} />}
+              {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={clipRequests} onStart={start} />}
             </>
           )}
           <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch)} busy={Boolean(assembling)} onClick={assemble}>
@@ -252,22 +257,22 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <CrossIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5">
                 <span className="what num">
-                  {partialBatch.progressCurrent} of {partialBatch.items.length} {partialBatch.type === 'clips' ? 'clips' : 'keyframes'} finished.{' '}
+                  {partialBatch.progressCurrent} of {partialBatch.items.length} {retryNoun}s finished.{' '}
                   {failed.length === 1 ? `Shot ${pad2(failed[0].shot.ordinal)} failed.` : `${failed.length} shots failed.`}
                 </span>
                 <span className="text-13 text-fg-2">
                   {failed[0].failure!.item.error?.cause}{' '}
                   {failed[0].failure!.item.error?.mayHaveBeenCharged
-                    ? `It may have been charged: ${usd(failed[0].failure!.item.error.heldUsdMicros)} stays reserved until fal confirms.`
-                    : `It was not charged: ${usd(failed.reduce((s, v) => s + (v.failure!.item.error?.heldUsdMicros ?? 0), 0))} was released.`}{' '}
-                  The {partialBatch.progressCurrent} finished {partialBatch.progressCurrent === 1 ? 'clip is' : 'clips are'} kept.
+                    ? 'It may have been charged: its reservation stays held until the call is reconciled.'
+                    : 'It was not charged; its reservation was released.'}{' '}
+                  The {partialBatch.progressCurrent} finished {partialBatch.progressCurrent === 1 ? `${retryNoun} is` : `${retryNoun}s are`} kept.
                 </span>
                 {retryLock && !stopped && <span className="lock-reason"><LockIcon className="i size-3.5" />{retryLock}</span>}
               </div>
               <Button variant="text" onClick={() => onSelect(failed[0].shot.id)}>Details</Button>
-              <Button variant={primary === 'retry' ? 'primary' : 'secondary'} estimate={estimateLabel(retryUsd, provider)} disabled={busy || Boolean(retryLock)}
-                onClick={() => start(failed.map((v) => ({ kind: 'clip', target: { scope: 'shot', shotId: v.shot.id } })))}>
-                {retryLock && <LockIcon />}Retry {failed.length} failed {failed.length === 1 ? 'clip' : 'clips'}
+              <Button variant={primary === 'retry' ? 'primary' : 'secondary'} estimate={estimateLabel(null, provider)} disabled={busy || Boolean(retryLock)}
+                onClick={() => start(failed.map((v) => ({ kind: v.failure!.job.type === 'keyframe' ? 'keyframe' : 'clip', target: { scope: 'shot', shotId: v.shot.id } })))}>
+                {retryLock && <LockIcon />}Retry {failed.length} failed {retryNoun}{failed.length === 1 ? '' : 's'}
               </Button>
             </div>
           )}
@@ -295,38 +300,38 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       {open && (
         <>
           <button type="button" className="scrim" data-backdrop aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
-          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} busy={busy} onClose={onClose} actions={actions(open)} />
+          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} busy={busy} storyHref={stagePath(project.id, 'story')} onClose={onClose} actions={actions(open)} />
         </>
       )}
     </div>
   );
 }
 
-type BulkProps = { plan: BatchPlan; provider: ProviderMode; spend: SpendSummary; variant: 'primary' | 'secondary' | 'text'; busy: boolean; api: ProductionApi; requests: GenerateRequest[]; onStart: (requests: GenerateRequest[]) => void };
+type BulkProps = { plan: BatchPlan; provider: ProviderMode; spend: SpendSummary; variant: 'primary' | 'secondary' | 'text'; busy: boolean; api: ProductionApi; requests: ShotGenerateRequest[]; onStart: (requests: ShotGenerateRequest[]) => void };
 
 /** A bulk action never starts on one click: its popover lists the spend module's estimate (calls, per-call prices, the most it can reserve). */
 function BulkAction({ plan, provider, spend, variant, busy, api, requests, onStart }: BulkProps) {
   const n = plan.shots.length;
   const key = JSON.stringify(requests);
   // one estimate per request, summed; per-call prices follow shot order
-  const [estimates, setEstimates] = useState<Estimate[] | null>(null);
+  const [estimates, setEstimates] = useState<EstimateResponse[] | null>(null);
   useEffect(() => {
     let live = true;
     setEstimates(null);
-    void Promise.all((JSON.parse(key) as GenerateRequest[]).map((request) => api.estimate(request))).then((result) => { if (live) setEstimates(result); }, () => undefined);
+    void Promise.all((JSON.parse(key) as ShotGenerateRequest[]).map((request) => api.estimate(request))).then((result) => { if (live) setEstimates(result); }, () => undefined);
     return () => { live = false; };
   }, [api, key]);
   const perCall = estimates?.flatMap((e) => e.perCallUsdMicros) ?? null;
   const maxReservation = estimates?.reduce((sum, e) => sum + e.maxReservationUsdMicros, 0) ?? null;
   const blocked = estimates?.find((e) => e.blockedReason)?.blockedReason ?? null;
   const id = `confirm-${plan.type}`;
-  const label = plan.type === 'clips' ? `Generate ${n} missing ${n === 1 ? 'clip' : 'clips'}` : `Redo ${n} stale ${n === 1 ? 'keyframe' : 'keyframes'}`;
-  const lock = blocked ?? paidLock(spend, provider, plan.usdMicros);
-  const model = plan.type === 'clips' ? 'wan 2.7 image-to-video · 720p' : 'flux-3 klein · 1K';
+  const label = plan.type === 'clip' ? `Generate ${n} missing ${n === 1 ? 'clip' : 'clips'}` : `Redo ${n} stale ${n === 1 ? 'keyframe' : 'keyframes'}`;
+  const lock = blocked ?? paidLock(spend, provider, maxReservation);
+  const model = plan.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : 'flux-3 klein · 1K';
   const anchor = { anchorName: `--${id}` } as CSSProperties;
   return (
     <>
-      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(plan.usdMicros, provider, n > 1)} disabled={busy || Boolean(lock)} title={lock ?? undefined}
+      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(maxReservation, provider, n > 1)} disabled={busy || Boolean(lock)} title={lock ?? undefined}
         popoverTarget={id} style={anchor}>
         {lock && <LockIcon />}{label}
       </Button>
@@ -341,12 +346,12 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
         </table>
         <p className="text-12 text-fg-3">
           {provider === 'mock' ? 'Mock work costs nothing and makes no network calls.'
-            : `Each call reserves its price before it is sent; whatever a call does not use is released. ${modelLabel(plan.type === 'clips' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image')} runs one call at a time.`}
+            : `Each call reserves its price before it is sent; whatever a call does not use is released. ${modelLabel(plan.type === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image')} runs one call at a time.`}
         </p>
         <div className="flex justify-end gap-2">
           <Button variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
           <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" onClick={() => onStart(requests)} disabled={busy || maxReservation === null || Boolean(lock)}>
-            {provider === 'mock' ? `Start ${n} mock ${plan.type === 'clips' ? (n === 1 ? 'clip' : 'clips') : (n === 1 ? 'keyframe' : 'keyframes')}` : `Reserve up to ${usd(maxReservation ?? plan.usdMicros)} and start`}
+            {provider === 'mock' ? `Start ${n} mock ${plan.type === 'clip' ? (n === 1 ? 'clip' : 'clips') : (n === 1 ? 'keyframe' : 'keyframes')}` : maxReservation === null ? 'Reserve and start' : `Reserve up to ${usd(maxReservation)} and start`}
           </Button>
         </div>
       </div>

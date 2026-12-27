@@ -3,7 +3,6 @@ import type { Project } from '../shared';
 import { createProject, listProjects } from './data/api';
 import type { NewProjectInput, SpendSummary } from './data/fixtures';
 import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
-import { createProductionStandIn, standInOptionsFromUrl } from './data/productionStandIn';
 import { Link, navigate, stagePath, useRoute } from './route';
 import { BoardScreen } from './screens/production/BoardScreen';
 import { ReviewScreen } from './screens/production/ReviewScreen';
@@ -25,10 +24,10 @@ export default function App() {
     spendLoaded.current = true;
     reloadSpend();
   }, [reloadSpend]);
-  // one API (and its in-memory stand-in work) per project for the life of the page
+  // one API per project for the life of the page
   const [productions] = useState(() => new Map<string, ProductionApi>());
   const productionFor = (project: Project) => productions.get(project.id)
-    ?? productions.set(project.id, createProductionApi(project.id, createProductionStandIn(standInOptionsFromUrl()))).get(project.id)!;
+    ?? productions.set(project.id, createProductionApi(project.id)).get(project.id)!;
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 

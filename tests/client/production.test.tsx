@@ -1,119 +1,185 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId } from '../support/ninetyDays';
 import { episodeId, shotId, type ProductionVariant, type SpendVariant } from '../support/ninetyDaysProduction';
 
-// The board and review read the fake /api server (tests/support/fakeApi.ts). Keyframe and clip generation has no
-// route yet, so it runs through the $0 stand-in; `?generate=slow|fail` holds it running or fails it once.
-// Date is pinned so stand-in jobs hold still; tests move it forward to let a job finish. Timers stay real.
+// The board and review read the fake /api server (tests/support/fakeApi.ts), which estimates, reserves, and enqueues
+// generation like the real routes; tests move its jobs with `startJobs`, `failItem`, and `finishJobs`. The sample
+// project runs in fal mode, so prices are the fake's (mocked fetch: nothing leaves the process). Date is pinned.
 const start = new Date('2026-12-28T09:00:00Z').getTime();
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(start); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 const board = `/projects/${ninetyDaysId}/board`;
 const review = `/projects/${ninetyDaysId}/review`;
+const render$ = async (path: string) => {
+  window.history.replaceState(null, '', path);
+  vi.resetModules(); // a fresh App, as a page load
+  const { default: App } = await import('../../src/client/App');
+  render(<App />);
+};
 const open = async (path: string, production: ProductionVariant = 'board', spend: SpendVariant = 'normal', before?: (api: FakeApi) => void): Promise<FakeApi> => {
   const api = installFakeApi({ production, spend });
   before?.(api);
-  window.history.replaceState(null, '', path);
-  vi.resetModules(); // a fresh App: the stand-in keeps its work per page load
-  const { default: App } = await import('../../src/client/App');
-  render(<App />);
+  await render$(path);
   return api;
 };
+/** A browser reload: the page and its memory go, the server (and its jobs) stay. */
+const reload = async (path: string) => { cleanup(); await render$(path); };
 const card = (n: string) => screen.getByRole('button', { name: new RegExp(`^Shot ${n},`) });
 const inspector = () => screen.getByRole('complementary');
-const later = (ms: number) => act(() => { vi.setSystemTime(Date.now() + ms); });
 // the next poll (1.5 s) reads the jobs again
 const poll = { timeout: 4000 };
 // the confirm's start button stays disabled until the estimate answers; a click before that starts nothing
-const startFrom = async (confirm: HTMLElement, name: string) => {
+const startFrom = async (confirm: HTMLElement, name: string | RegExp) => {
   const button = await within(confirm).findByRole('button', { name, hidden: true });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
 };
 const writes = (api: FakeApi, pattern: RegExp) => api.requests.filter((r) => pattern.test(r));
+/** Shot 06 as it is before its first keyframe: no versions, nothing approved. */
+const withoutKeyframe = (api: FakeApi) => {
+  api.assets = api.assets.filter((a) => a.shotId !== shotId(6));
+  Object.assign(api.shots.find((s) => s.id === shotId(6))!, { approvedKeyframeAssetId: null, approvedClipAssetId: null });
+};
+/** A keyframe job for shot 06 that the worker has sent to the provider, as `GET /api/projects/:id/jobs` lists it after a reload. */
+const runningKeyframeJob = (api: FakeApi) => {
+  const at = new Date(start).toISOString();
+  api.jobs.push({
+    id: '00000000-0000-4000-8000-000000000990', projectId: ninetyDaysId, type: 'generate:keyframe', provider: 'fal', status: 'running', phase: 'generating',
+    progressCurrent: 0, progressTotal: 1, reservedUsdMicros: 9_000, input: { kind: 'keyframe' }, result: null, error: null, attempt: 1,
+    heartbeatAt: at, cancelRequestedAt: null, nextAttemptAt: null, items: [{ itemKey: shotId(6), state: 'submitted', providerRequestId: 'req-0106', error: null }],
+    createdAt: at, updatedAt: at,
+  });
+};
+/** Every shot without a clip can be animated, so `missing` is one batch: 09's keyframe approved, 10 no longer stale. */
+const allAnimatable = (api: FakeApi) => {
+  Object.assign(api.shots.find((s) => s.id === shotId(9))!, { approvedKeyframeAssetId: api.assets.find((a) => a.shotId === shotId(9) && a.kind === 'keyframe')!.id });
+  Object.assign(api.shots.find((s) => s.id === shotId(10))!, { staleAt: null });
+};
 
 describe('production board', () => {
-  it('shows queued and generating cards at $0 with a job row that never invents a percent', async () => {
-    await open(`${board}?generate=slow`);
-    // shots 06–08 have an approved keyframe and no clip
-    fireEvent.click(await screen.findByRole('button', { name: /Generate 3 missing clips/ }));
-    const confirm = document.getElementById(screen.getByRole('button', { name: /Generate 3 missing clips/ }).getAttribute('popovertarget')!)!;
-    await startFrom(confirm, 'Start 3 mock clips');
-    const job = await screen.findByRole('region', { name: 'Running job' });
-    expect(job).toHaveTextContent('Generate 3 clips');
-    expect(within(job).getByText('items').nextSibling).toHaveTextContent('0 of 3');
-    expect(within(job).getByText('reserved').nextSibling).toHaveTextContent('$0.00');
+  it('shows queued and generating cards with what the server reserved, and never invents a percent', async () => {
+    const api = await open(board);
+    // shots 06–08 have an approved keyframe and no clip; 09 and 10 cannot be animated, so each shot is its own request
+    const bulk = await screen.findByRole('button', { name: /Generate 3 missing clips/ });
+    const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
+    await startFrom(confirm, 'Reserve up to $1.30 and start');
+    await waitFor(() => expect(screen.getAllByRole('region', { name: 'Running job' })).toHaveLength(3));
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(3);
+    const job = screen.getAllByRole('region', { name: 'Running job' })[0];
+    expect(job).toHaveTextContent('Generate 1 clip');
+    expect(within(job).getByText('items').nextSibling).toHaveTextContent('0 of 1');
     expect(job.textContent).not.toMatch(/%/);
     expect(job.querySelector('.job-track i')).toHaveStyle({ width: '0%' });
-    expect(card('06')).toHaveAccessibleName(/clip · 0:00, \$0/);
-    expect(card('08')).toHaveAccessibleName(/queued 3 of 3, \$0/);
-    expect(card('08')).not.toHaveAccessibleName(/reserved/);
+    expect(card('08')).toHaveAccessibleName(/queued 1 of 1/);
+    // the ledger reserves per job; the meter and the job rows show it, a card never claims an amount
+    expect(card('08')).not.toHaveAccessibleName(/reserved|\$/);
+    expect(screen.getByRole('button', { name: /^Spend \$5.22 of \$22 planned/ })).toBeInTheDocument();
+
+    api.startJobs();
+    await waitFor(() => expect(card('06')).toHaveAccessibleName(/clip · 0:00/), poll);
+  });
+
+  it('finds a running keyframe job again after a reload, keeps polling, and shows the keyframe when it lands', async () => {
+    const api = await open(board, 'board', 'normal', (server) => {
+      withoutKeyframe(server);
+      runningKeyframeJob(server);
+    });
+    await screen.findByRole('list', { name: 'Shots in timeline order' });
+    expect(card('06')).toHaveAccessibleName(/keyframe · 0:00/);
+    expect(screen.getByRole('region', { name: 'Running job' })).toHaveTextContent('Draw 1 keyframe');
+    fireEvent.click(card('06'));
+    expect(within(inspector()).getByRole('button', { name: 'Drawing' })).toBeInTheDocument();
+
+    api.finishJobs();
+    expect(await within(inspector()).findByRole('button', { name: /Approve keyframe v1/ }, poll)).toBeEnabled();
+    expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument();
+  });
+
+  it('stores a drawn keyframe and its approval on the server, so a reload shows both', async () => {
+    const api = await open(`${board}?shot=${shotId(6)}`, 'board', 'normal', withoutKeyframe);
+    const draw = await within(await screen.findByRole('complementary')).findByRole('button', { name: /Draw keyframe/ });
+    await waitFor(() => expect(draw).toBeEnabled());
+    fireEvent.click(draw);
+    await waitFor(() => expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1));
+    await reload(`${board}?shot=${shotId(6)}`);
+    expect(await within(await screen.findByRole('complementary')).findByRole('button', { name: /^(In queue|Drawing)/ })).toBeInTheDocument();
+
+    api.finishJobs();
+    fireEvent.click(await within(inspector()).findByRole('button', { name: /Approve keyframe v1/ }, poll));
+    await waitFor(() => expect(within(inspector()).getByText(/v1 approved/)).toBeInTheDocument());
+    expect(writes(api, /^PATCH /)).toEqual([`PATCH /api/shots/${shotId(6)}/approved-keyframe`]);
+
+    await reload(`${board}?shot=${shotId(6)}`);
+    expect(await within(await screen.findByRole('complementary')).findByText(/v1 approved/)).toBeInTheDocument();
   });
 
   it('marks a stale shot as source changed and keeps its old keyframe on the card', async () => {
     await open(board);
     await screen.findByRole('list', { name: 'Shots in timeline order' });
-    expect(card('10')).toHaveAccessibleName(/source changed, redo · \$0/);
+    expect(card('10')).toHaveAccessibleName(/source changed, redo/);
     expect(within(card('10')).getByRole('img')).toHaveAccessibleName(/Shot 10 keyframe v1/);
     expect(within(card('10')).getByRole('img')).toHaveAttribute('src', expect.stringMatching(/^\/api\/assets\//));
   });
 
   it('names a partial batch failure, keeps finished clips, and retries only the failure', async () => {
-    await open(`${board}?generate=fail`);
-    fireEvent.click(await screen.findByRole('button', { name: /Generate 3 missing clips/ }));
-    const confirm = document.getElementById(screen.getByRole('button', { name: /Generate 3 missing clips/ }).getAttribute('popovertarget')!)!;
-    await startFrom(confirm, 'Start 3 mock clips');
+    const api = await open(board, 'board', 'normal', allAnimatable);
+    const bulk = await screen.findByRole('button', { name: /Generate 5 missing clips/ });
+    await startFrom(document.getElementById(bulk.getAttribute('popovertarget')!)!, 'Reserve up to $2.20 and start');
     await screen.findByRole('region', { name: 'Running job' });
-    later(10_000);
-    const banner = await screen.findByText(/2 of 3 clips finished/, {}, poll);
-    expect(banner.closest('[role="alert"]')).toHaveTextContent('2 of 3 clips finished. Shot 08 failed.');
-    expect(banner.closest('[role="alert"]')).toHaveTextContent('Nothing was charged. It was not charged: $0.00 was released. The 2 finished clips are kept.');
-    expect(card('08')).toHaveAccessibleName(/clip failed, attempt 1 · \$0.00/);
-    expect(card('07')).toHaveAccessibleName(/clip v1/);
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
+    api.failItem(shotId(8), false);
+    api.finishJobs();
+    const banner = await screen.findByText(/4 of 5 clips finished/, {}, poll);
+    const alert = banner.closest<HTMLElement>('[role="alert"]')!;
+    expect(alert).toHaveTextContent('4 of 5 clips finished. Shot 08 failed.');
+    expect(alert).toHaveTextContent('The provider rejected the request. It was not charged; its reservation was released. The 4 finished clips are kept.');
+    expect(card('08')).toHaveAccessibleName(/clip failed, attempt 0 · not charged/);
+    // a new clip waits for review; it is not in the cut until it is approved
+    expect(card('07')).toHaveAccessibleName(/clip v1, needs review/);
 
-    fireEvent.click(within(banner.closest<HTMLElement>('[role="alert"]')!).getByRole('button', { name: /Retry 1 failed clip/ }));
-    const job = await screen.findByRole('region', { name: 'Running job' });
-    expect(job).toHaveTextContent('Generate 1 clip');
-    expect(job).toHaveTextContent('shot 08');
+    vi.setSystemTime(start + 60_000); // the retry is a newer job
+    fireEvent.click(within(alert).getByRole('button', { name: /Retry 1 failed clip/ }));
+    await waitFor(() => expect(card('08')).toHaveAccessibleName(/queued 1 of 1/));
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(2);
+    expect(screen.getByRole('region', { name: 'Running job' })).toHaveTextContent('Generate 1 clip');
   });
 
-  it('keeps $0 stand-in work and assembly open at the planned $22, since neither spends anything', async () => {
+  it('turns paid work off at the planned $22 and keeps approvals and assembly open, since they spend nothing', async () => {
     await open(`${board}?shot=${shotId(9)}`, 'board', 'stop');
     expect(await screen.findByRole('button', { name: /^Spend \$22.00 of \$22 planned, planned stop reached/ })).toBeInTheDocument();
-    expect(within(await screen.findByRole('complementary')).getByRole('button', { name: /Use keyframe v1|Draw keyframe/ })).toBeEnabled();
-    expect(screen.getByRole('button', { name: /Redo 1 stale keyframe/ })).toBeEnabled();
+    expect(within(await screen.findByRole('complementary')).getByRole('button', { name: /Approve keyframe v1/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Redo 1 stale keyframe/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /^Assemble/ })).toBeEnabled();
-    expect(screen.queryByText(/Planned spend reached/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /[Mm]ock[- ]preview/ })).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Planned spend reached/)[0]).toBeInTheDocument();
   });
 
   it('counts reservations toward the stop: settled alone under the cap still locks paid work', async () => {
-    // loaded after nothing else: paidLock is the one rule paid actions use once the estimate route prices them
     const { paidLock } = await import('../../src/client/screens/production/model');
     const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, runningJobs: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [] });
     expect(paidLock(spend(21_500_000, 0), 'fal', 400_000)).toBeNull();
     expect(paidLock(spend(21_500_000, 500_000), 'fal', 9_000)).toMatch(/Paid generation is off/);
+    expect(paidLock(spend(21_500_000, 500_000), 'fal', null)).toMatch(/Paid generation is off/);
     expect(paidLock(spend(21_500_000, 200_000), 'fal', 400_000)).toMatch(/Needs up to \$0.40; \$0.30 is left/);
     expect(paidLock(spend(22_000_000, 0), 'mock', 0)).toBeNull();
   });
 
-  it('shows the call count and the $0 price before a bulk action starts', async () => {
-    await open(board);
+  it('shows the call count and the server estimate before a bulk action starts', async () => {
+    const api = await open(board);
     const bulk = await screen.findByRole('button', { name: /Redo 1 stale keyframe/ });
     fireEvent.click(bulk);
     expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument();
     // the confirm is a native popover; jsdom does not toggle it, so read it through the button's popovertarget
     const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
     expect(confirm).toHaveTextContent('1 call');
-    await waitFor(() => expect(confirm).toHaveTextContent('105.0 s$0.00'));
-    expect(confirm).toHaveTextContent('Mock work costs nothing and makes no network calls.');
-    await startFrom(confirm, 'Start 1 mock keyframe');
-    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Redo 1 keyframe');
+    await waitFor(() => expect(confirm).toHaveTextContent('105.0 s$0.01'));
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
+    await startFrom(confirm, 'Reserve up to $0.01 and start');
+    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Draw 1 keyframe');
   });
 
   it('points a shot at another stored version with one server write, and keeps every version', async () => {
@@ -146,14 +212,19 @@ describe('production board', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument(), poll);
   });
 
-  it('saves an unsaved prompt when the inspector closes', async () => {
+  it('shows prompts and subtitle read-only, with the shot list as the one place to edit them', async () => {
     await open(`${board}?shot=${shotId(7)}`);
-    const motion = await screen.findByLabelText('Motion prompt');
-    fireEvent.change(motion, { target: { value: 'static, no push-in' } });
-    fireEvent.keyDown(document.body, { key: 'Escape' });
-    expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
-    fireEvent.click(card('07'));
-    expect(await screen.findByLabelText('Motion prompt')).toHaveValue('static, no push-in');
+    const panel = await screen.findByRole('complementary');
+    expect(within(panel).queryAllByRole('textbox')).toHaveLength(0);
+    const text = within(panel).getByRole('region', { name: 'Subtitle and prompts' });
+    expect(text).toHaveTextContent('Motion promptslow push-in, minimal movement');
+    expect(within(text).getByRole('link', { name: 'Edit in shot list' })).toHaveAttribute('href', `/projects/${ninetyDaysId}/story`);
+  });
+
+  it('refuses a /spend answer without its reservations instead of showing a wrong meter', async () => {
+    await open(board, 'board', 'normal', (api) => { delete (api.spend as Partial<typeof api.spend>).reservedUsdMicros; });
+    const alert = await screen.findByText('Production did not load.');
+    expect(alert.closest('[role="alert"]')).toHaveTextContent('The server sent an unexpected /spend response');
   });
 
   it('closes the inspector with Esc and steps shots with arrow keys', async () => {

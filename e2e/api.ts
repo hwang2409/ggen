@@ -10,7 +10,8 @@ const art = (name: string) => readFileSync(new URL(`../tests/support/art/${name}
  * a shot's keyframe card, or the mock episode MP4 for clips and episodes.
  */
 export async function mockApi(page: Page, options: Options = {}) {
-  const server = createFakeServer(options);
+  // the server's clock matches the pinned page clock, so a job started in the page reads 0:00 elapsed
+  const server = createFakeServer({ now: () => new Date('2026-12-28T09:00:00Z'), ...options });
   await page.route('**/api/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());

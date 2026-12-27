@@ -1,8 +1,9 @@
 // Installs the fake /api server (fakeServer.ts) as `fetch` in jsdom tests.
 import { vi } from 'vitest';
-import { createFakeServer, type FakeApi, type Options } from './fakeServer';
+import { createFakeServer, type Options } from './fakeServer';
 
-export type { FakeApi } from './fakeServer';
+/** The fake server's store, its test controls, and `handle` for seeding through its routes. */
+export type FakeApi = ReturnType<typeof createFakeServer>;
 
 export function installFakeApi(options: Options = {}): FakeApi {
   const api = createFakeServer(options);
