@@ -6,7 +6,7 @@ import { createJob, getJob, recoverStaleJobs, requestCancellation } from '../src
 import { runGeneration } from '../src/server/jobs/generation';
 import { getSpendSummary } from '../src/server/spend';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker';
-import { jobAttempts } from '../src/server/jobs/attempts';
+import { jobAttempts, reconcileAttempt } from '../src/server/jobs/attempts';
 
 let db: Database.Database | undefined;
 afterEach(() => db?.close());
@@ -213,7 +213,7 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
           requestNumber += 1;
           if (random() < 0.08) throw new Error('submit outcome unknown');
           const requestId = `request-${requestNumber}`;
-          firstPollOutcome.set(requestId, Math.floor(random() * 5));
+          firstPollOutcome.set(requestId, Math.floor(random() * 6));
           firstCollectFails.set(requestId, random() < 0.2);
           return { provider: 'mock', requestId, kind: submittedRequest.kind, reservationId: options.reservationId };
         },
@@ -225,6 +225,7 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
           if (outcome === 0) throw new Error('transient poll failure');
           if (outcome === 1) return new Promise(() => undefined);
           if (outcome === 2) return { state: 'failed', error: 'provider terminal failure' };
+          if (outcome === 3) return { state: 'failed', error: 'provider terminal failure', confirmedNoCharge: true };
           return { state: 'completed' };
         },
         collect: async (submitted) => {
@@ -246,6 +247,16 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', as
         if (random() < 0.25) recoverStaleJobs(database, new Date(Date.now() + 1_000));
         database.prepare("UPDATE jobs SET next_attempt_at = '1970-01-01T00:00:00.000Z' WHERE id = ? AND status IN ('recovering', 'cancel_requested')").run(job.id);
         await new JobWorker(database, registry).runOnce();
+        const reconcilable = jobAttempts(database, job.id).find((attempt) =>
+          (attempt.state === 'failed' || attempt.state === 'ambiguous')
+          && !database.prepare("SELECT 1 FROM spend_entries WHERE reservation_id = ? AND state IN ('released', 'settled')").get(attempt.reservationId));
+        if (getJob(database, job.id)!.status === 'failed' && reconcilable && random() < 0.75) {
+          const input = random() < 0.5
+            ? { action: 'release' as const, reason: `seed ${seed} manual release` }
+            : { action: 'settle' as const, actualUsdMicros: 4_000_000, reason: `seed ${seed} manual settlement` };
+          reconcileAttempt(database, reconcilable.id, input);
+          reconcileAttempt(database, reconcilable.id, input);
+        }
         assertGenerationInvariants(database, job.id, submitsByReservation, seed);
         if (['complete', 'failed', 'cancelled'].includes(getJob(database, job.id)!.status)) break;
       }

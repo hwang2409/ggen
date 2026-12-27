@@ -310,7 +310,7 @@ export function markProviderTerminalFailure(
     if (confirmedNoCharge) release(db, attempt.reservationId, 'provider_confirmed_no_charge', { confirmedNoCharge: true });
     const projectedError = confirmedNoCharge ? normalizeError(error) : needsReconcileError(attempt.itemKey);
     const updated = transition(db, attemptId, 'submitted', 'failed', { error: projectedError });
-    projectJob(db, attempt.jobId, projectedError);
+    finalizeJob(db, attempt.jobId);
     return updated;
   });
 }
@@ -420,6 +420,7 @@ export function reconcileAttempt(
       },
     });
     projectJob(db, attempt.jobId, reconciled.error);
+    finalizeJob(db, attempt.jobId);
     return reconciled;
   });
 }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
 import { migrate, openDatabase } from '../src/server/db';
 import { runGeneration } from '../src/server/jobs/generation';
-import { createJob } from '../src/server/jobs/store';
+import { createJob, getJob } from '../src/server/jobs/store';
 import { createApp } from '../src/server/index';
 import type { GenerationProvider, GenerationRequest, GenerationResult, SubmittedGeneration } from '../src/server/providers/types';
 import { getSpendSummary } from '../src/server/spend';
@@ -60,6 +60,9 @@ describe('manual attempt reconciliation', () => {
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     expect(getSpendSummary(db).reservedUsdMicros).toBe(0);
+    expect(getJob(db, (await first.clone().json() as { jobId: string }).jobId)).toMatchObject({
+      status: 'failed', error: { code: 'reconciled', action: 'release', reason: body.reason },
+    });
     expect(getSpendSummary(db).lineItems.filter((entry) => entry.state === 'released')).toEqual([
       expect.objectContaining({ reason: body.reason }),
     ]);
