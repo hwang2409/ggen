@@ -223,7 +223,7 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
     settleJob(job);
   };
 
-  // shortcut: a rough stand-in for src/server's summary rules (furthest stage, review and stale counts), enough for the start list
+  // mirrors src/server/db/repositories/projectSummaries.ts closely enough for the start list (it skips the latest-asset version rules)
   const summary = (projectId: string): ProjectSummary => {
     const shots = api.shots.filter((s) => s.projectId === projectId);
     const assets = api.assets.filter((a) => a.projectId === projectId);
@@ -234,11 +234,14 @@ export function createFakeServer({ seed = true, production, spend = 'normal', no
     const clipsApproved = shots.filter((s) => s.approvedClipAssetId).length;
     const episodeReady = assets.some((a) => a.kind === 'episode');
     const waiting = (shotId: string, kind: 'keyframe' | 'clip', approved: string | null) => !approved && assets.some((a) => a.shotId === shotId && a.kind === kind);
-    const stage = episodeReady ? 'review' : shots.length > 0 ? 'board' : characters.length > 0 ? 'cast' : 'story';
+    const approved = (kind: DocumentKind) => latest.some((d) => d.kind === kind && d.status === 'approved');
+    const castReady = approved('bible') && approved('script') && approved('shot_list') && characters.every((c) => c.approvedAssetId);
+    const all = (count: number) => shots.length > 0 && count === shots.length;
+    const stage = episodeReady || all(clipsApproved) ? 'review' : shots.length > 0 || castReady ? 'board' : approved('bible') ? 'cast' : 'story';
     return {
       projectId, stage, shots: shots.length, keyframesApproved, clipsApproved, episodeReady,
-      stageLabel: episodeReady ? 'episode assembled' : shots.length === 0 ? (characters.length > 0 ? 'casting' : documents.length > 0 ? 'episode draft' : 'no draft yet')
-        : keyframesApproved < shots.length ? `${keyframesApproved}/${shots.length} keyframes` : `${clipsApproved}/${shots.length} clips`,
+      stageLabel: episodeReady ? 'episode assembled' : clipsApproved > 0 ? `${clipsApproved}/${shots.length} clips` : shots.length > 0 ? `${keyframesApproved}/${shots.length} keyframes`
+        : approved('shot_list') ? 'shot list approved' : approved('script') ? 'script approved' : approved('bible') ? 'bible approved' : documents.length > 0 ? 'bible draft' : 'no draft yet',
       needsReview: latest.filter((d) => d.status === 'draft').length
         + characters.filter((c) => !c.approvedAssetId && assets.some((a) => a.characterId === c.id)).length
         + shots.filter((s) => waiting(s.id, 'keyframe', s.approvedKeyframeAssetId) || waiting(s.id, 'clip', s.approvedClipAssetId)).length,

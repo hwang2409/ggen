@@ -3,6 +3,7 @@ import type { ProjectSummary } from '../../../shared/schema';
 
 type SummaryRow = {
   project_id: string;
+  documents: number;
   bible_approved: number;
   script_approved: number;
   shot_list_approved: number;
@@ -36,7 +37,7 @@ export function createProjectSummaryRepository(db: Database.Database) {
             AND latest.character_id IS a.character_id AND latest.shot_id IS a.shot_id
         ),
         document_stats AS (
-          SELECT project_id,
+          SELECT project_id, count(*) AS documents,
             max(CASE WHEN kind = 'bible' AND status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
             max(CASE WHEN kind = 'script' AND status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
             max(CASE WHEN kind = 'shot_list' AND status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved,
@@ -68,6 +69,7 @@ export function createProjectSummaryRepository(db: Database.Database) {
           FROM assets GROUP BY project_id
         )
         SELECT p.id AS project_id,
+          coalesce(d.documents, 0) AS documents,
           coalesce(d.bible_approved, 0) AS bible_approved,
           coalesce(d.script_approved, 0) AS script_approved,
           coalesce(d.shot_list_approved, 0) AS shot_list_approved,
@@ -89,14 +91,17 @@ export function createProjectSummaryRepository(db: Database.Database) {
       `).all() as SummaryRow[];
       return rows.map((row) => {
         const completeClips = row.shots > 0 && row.clips_approved === row.shots;
-        const completeKeyframes = row.shots > 0 && row.keyframes_approved === row.shots;
         const storyReady = row.bible_approved === 1 && row.script_approved === 1 && row.shot_list_approved === 1;
         const castReady = storyReady && row.characters === row.characters_approved;
-        const stage = row.episode_ready || completeClips ? 'review' : completeKeyframes || castReady ? 'board' : row.bible_approved ? 'cast' : 'story';
+        // shots exist only once a shot list was turned into them, so the board has work even while looks are unapproved
+        const stage = row.episode_ready || completeClips ? 'review'
+          : row.shots > 0 || castReady ? 'board' : row.bible_approved ? 'cast' : 'story';
         const stageLabel = row.episode_ready ? 'episode assembled'
           : row.clips_approved > 0 ? `${row.clips_approved}/${row.shots} clips`
-          : row.keyframes_approved > 0 ? `${row.keyframes_approved}/${row.shots} keyframes`
-          : row.shot_list_approved ? 'shot list approved' : 'episode draft';
+          : row.shots > 0 ? `${row.keyframes_approved}/${row.shots} keyframes`
+          // the furthest approved story document, so a project with only a bible draft does not read as an episode draft
+          : row.shot_list_approved ? 'shot list approved' : row.script_approved ? 'script approved' : row.bible_approved ? 'bible approved'
+          : row.documents > 0 ? 'bible draft' : 'no draft yet';
         return {
           projectId: row.project_id, stage, stageLabel,
           needsReview: row.needs_review, stale: row.stale, shots: row.shots,

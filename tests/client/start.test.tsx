@@ -25,7 +25,7 @@ describe('start screen', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveAccessibleName(/Ninety Days a Wife/);
     expect(rows[0]).toHaveAttribute('href', `/projects/${ninetyDaysId}/board`);
-    expect(rows[0]).toHaveTextContent(/3 production · 9\/10 keyframes/);
+    expect(rows[0]).toHaveTextContent(/3 production · 5\/10 clips/);
     expect(within(rows[0]).getByText('3 to review')).toBeInTheDocument();
     expect(within(rows[0]).getByText('1 stale')).toBeInTheDocument();
     expect(within(rows[0]).getByText('45 s')).toBeInTheDocument();
