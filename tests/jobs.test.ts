@@ -4,6 +4,7 @@ import { migrate, openDatabase } from '../src/server/db/index';
 import { runGeneration } from '../src/server/jobs/generation';
 import { createJob, getJob, recoverStaleJobs, requestCancellation, updateJob } from '../src/server/jobs/store';
 import { JobRegistry, JobWorker } from '../src/server/jobs/worker';
+import { finalizeJob } from '../src/server/jobs/attempts';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../src/server/providers/types';
 import { getSpendSummary } from '../src/server/spend/index';
 
@@ -43,7 +44,7 @@ class FakeProvider implements GenerationProvider {
   pollGate: Promise<void> | undefined;
 
   estimate(input: GenerationRequest) {
-    return { usdMicros: 10, model: 'fake', operation: input.kind } as const;
+    return { usdMicros: 10, model: 'fake', operation: input.kind, repair: 'repair' in input.input && Boolean(input.input.repair) } as const;
   }
 
   async submit(input: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
@@ -51,7 +52,7 @@ class FakeProvider implements GenerationProvider {
     this.submitCount += 1;
     if (this.submitGate) await this.submitGate;
     if (this.submitError) throw this.submitError;
-    return { provider: this.name, requestId: `request-${this.submitCount}`, kind: input.kind, reservationId: options.reservationId };
+    return { provider: this.name, requestId: `request-${this.submitCount}`, kind: input.kind, reservationId: options.reservationId, request: input };
   }
 
   async poll(): Promise<GenerationStatus> {
@@ -315,7 +316,9 @@ describe('generation attempts', () => {
     const queued = job(db);
     const provider = new FakeProvider();
     await runGeneration(db, queued.id, provider, request);
-    updateJob(db, queued.id, { status: 'complete', phase: 'complete' });
+    expect(() => updateJob(db, queued.id, { status: 'complete', phase: 'complete' } as unknown as Parameters<typeof updateJob>[2]))
+      .toThrow('terminal job statuses must be written through finalizeJob');
+    finalizeJob(db, queued.id, { completed: true });
 
     expect(requestCancellation(db, queued.id)).toMatchObject({ status: 'complete' });
     expect(recoverStaleJobs(db, new Date(Date.now() + 1_000))).toEqual({ polling: 0, requeued: 0, needsReconcile: 0 });
