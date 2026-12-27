@@ -123,12 +123,11 @@ const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'clip';
 function BoardHeader({ summary, children }: { summary: string; children?: ReactNode }) {
   return (
     <div className="board-h">
-      {/* the summary gives way first; the actions wrap only once it cannot */}
-      <div className="flex flex-col gap-0.5 shrink-[999]">
+      <div className="flex flex-col gap-0.5">
         <h1 className="text-20 font-semibold">Production</h1>
         <p className="text-13 text-fg-3 num">{summary}</p>
       </div>
-      {children && <div className="flex flex-wrap items-center justify-end gap-3 ml-auto max-[699px]:ml-0 max-[699px]:justify-start">{children}</div>}
+      {children && <div className="flex items-center gap-3 ml-auto max-[699px]:flex-wrap max-[699px]:ml-0">{children}</div>}
     </div>
   );
 }
