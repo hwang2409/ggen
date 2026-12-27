@@ -348,10 +348,38 @@ describe('episode review', () => {
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Pause (Space)' }));
     expect(screen.getByRole('button', { name: 'Play (Space)' })).toBeInTheDocument();
-    // subtitles are burned into the MP4; the sidecar .srt downloads next to the player
+    // subtitles are burned into the MP4; the sidecar .srt downloads with it
     expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
     expect((video as HTMLVideoElement).currentTime).toBe(4); // shot 02 starts after the 4 s hook
+  });
+
+  it('leads with the episode title and the player, then delivery and provenance', async () => {
+    await open(review, 'episode');
+    const title = await screen.findByRole('heading', { level: 1 });
+    expect(title).toHaveTextContent('The Signature'); // the approved script's title, not the project logline
+    expect(screen.getAllByText(/^A broke pastry chef signs a 90-day marriage contract/)).toHaveLength(1);
+    const parts = [title, screen.getByRole('region', { name: 'Player' }), screen.getByRole('region', { name: 'Episode' }), screen.getByRole('region', { name: 'Provenance' })];
+    parts.slice(1).forEach((part, i) => expect(parts[i].compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
+    // both downloads sit together with the delivery facts
+    const delivery = screen.getByRole('region', { name: 'Episode' });
+    expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('download', 'episode-1-v1.mp4');
+    expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toBeInTheDocument();
+  });
+
+  it('says a new project’s logline once, in the crumb, when the title is still the logline', async () => {
+    await open(review, 'episode', 'normal', (api) => { api.projects[0] = { ...api.projects[0], title: api.projects[0].logline }; });
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('The Signature');
+    expect(screen.getAllByText(/^A broke pastry chef signs a 90-day marriage contract/)).toHaveLength(1);
+  });
+
+  it('folds provenance under its summary below 1280 px', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 1279px)', addEventListener: () => {}, removeEventListener: () => {} }));
+    await open(review, 'episode');
+    const provenance = await screen.findByRole('region', { name: 'Provenance' });
+    expect(provenance.querySelector('details')).not.toHaveAttribute('open');
+    fireEvent.click(within(provenance).getByText('Provenance'));
+    expect(provenance.querySelector('details')).toHaveAttribute('open');
   });
 
   it('opens a shot’s inspector from its time segment', async () => {

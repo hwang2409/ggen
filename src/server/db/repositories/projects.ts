@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { NewProjectInput, Project, UpdateProjectInput } from '../../../shared/schema';
+import { deriveProjectTitle } from './projectTitle.js';
 
 type ProjectRow = {
   id: string; title: string; logline: string; genre: string | null; tropes_json: string;
@@ -34,7 +35,7 @@ export function createProjectRepository(db: Database.Database) {
       db.prepare(`INSERT INTO projects
         (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`)
-        .run(id, input.logline, input.logline, input.genre ?? null, JSON.stringify(input.tropes ?? []), input.providerMode, input.targetSeconds, timestamp, timestamp);
+        .run(id, deriveProjectTitle(input.logline), input.logline, input.genre ?? null, JSON.stringify(input.tropes ?? []), input.providerMode, input.targetSeconds, timestamp, timestamp);
       return get(id)!;
     },
     get,

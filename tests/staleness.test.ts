@@ -335,3 +335,59 @@ describe('approved artifact staleness table', () => {
     }, 20_000);
   }
 });
+
+describe('approval compare-and-set precondition', () => {
+  const cases = [
+    {
+      name: 'character reference', route: (id: string) => `/characters/${id}/approved-asset`,
+      id: (fixture: Fixture) => fixture.characters[0].id, current: (fixture: Fixture) => fixture.characterRefs.get('ava')!,
+      createAlternate: async (fixture: Fixture) => fixture.storage.put(Buffer.from('alternate reference'), { projectId: fixture.project.id, characterId: fixture.characters[0].id, kind: 'character_ref', mime: 'image/png', provider: 'mock' }),
+      reset: (fixture: Fixture, id: string) => fixture.db.prepare('UPDATE characters SET approved_asset_id = NULL WHERE id = ?').run(id),
+      read: (fixture: Fixture, id: string) => (fixture.db.prepare('SELECT approved_asset_id AS value FROM characters WHERE id = ?').get(id) as { value: string | null }).value,
+    },
+    {
+      name: 'shot keyframe', route: (id: string) => `/shots/${id}/approved-keyframe`,
+      id: (fixture: Fixture) => fixture.shots[0].id, current: (fixture: Fixture) => fixture.keyframes.get(1)!,
+      createAlternate: async (fixture: Fixture) => fixture.storage.put(Buffer.from('alternate keyframe'), { projectId: fixture.project.id, shotId: fixture.shots[0].id, kind: 'keyframe', mime: 'image/png', provider: 'mock', metadata: { referenceAssetIds: [fixture.characterRefs.get('ava')!.id] } }),
+      reset: (fixture: Fixture, id: string) => fixture.db.prepare('UPDATE shots SET approved_keyframe_asset_id = NULL WHERE id = ?').run(id),
+      read: (fixture: Fixture, id: string) => (fixture.db.prepare('SELECT approved_keyframe_asset_id AS value FROM shots WHERE id = ?').get(id) as { value: string | null }).value,
+    },
+    {
+      name: 'shot clip', route: (id: string) => `/shots/${id}/approved-clip`,
+      id: (fixture: Fixture) => fixture.shots[0].id, current: (fixture: Fixture) => fixture.clips.get(1)!,
+      createAlternate: async (fixture: Fixture) => fixture.storage.put(Buffer.from('alternate clip'), { projectId: fixture.project.id, shotId: fixture.shots[0].id, kind: 'clip', mime: 'video/mp4', provider: 'mock', metadata: { sourceAssetId: fixture.keyframes.get(1)!.id } }),
+      reset: (fixture: Fixture, id: string) => fixture.db.prepare('UPDATE shots SET approved_clip_asset_id = NULL WHERE id = ?').run(id),
+      read: (fixture: Fixture, id: string) => (fixture.db.prepare('SELECT approved_clip_asset_id AS value FROM shots WHERE id = ?').get(id) as { value: string | null }).value,
+    },
+  ] as const;
+
+  it.each(cases)('$name enforces the optional expected approval id and keeps absent behavior', async (entry) => {
+    const fixture = await createFixture();
+    try {
+      const id = entry.id(fixture); const current = entry.current(fixture); const alternate = await entry.createAlternate(fixture); entry.reset(fixture, id);
+      const first = await fixture.request(entry.route(id), { method: 'PATCH', body: JSON.stringify({ assetId: current.id, expectedApprovedId: null }) });
+      expect(first.status).toBe(200);
+      const conflict = await fixture.request(entry.route(id), { method: 'PATCH', body: JSON.stringify({ assetId: alternate.id, expectedApprovedId: null }) });
+      expect(conflict.status).toBe(409);
+      expect(await conflict.json()).toEqual({ error: 'approval changed', currentApprovedId: current.id });
+      expect(entry.read(fixture, id)).toBe(current.id);
+      const matching = await fixture.request(entry.route(id), { method: 'PATCH', body: JSON.stringify({ assetId: alternate.id, expectedApprovedId: current.id }) });
+      expect(matching.status).toBe(200); expect(entry.read(fixture, id)).toBe(alternate.id);
+      const absent = await fixture.request(entry.route(id), { method: 'PATCH', body: JSON.stringify({ assetId: current.id }) });
+      expect(absent.status).toBe(200); expect(entry.read(fixture, id)).toBe(current.id);
+    } finally { await fixture.close(); }
+  });
+
+  it.each(cases)('$name gives stale source precedence over an approval mismatch without writing', async (entry) => {
+    const fixture = await createFixture();
+    try {
+      const id = entry.id(fixture); const current = entry.current(fixture); const alternate = await entry.createAlternate(fixture);
+      fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), alternate.id);
+      const response = await fixture.request(entry.route(id), { method: 'PATCH', body: JSON.stringify({ assetId: alternate.id, expectedApprovedId: null }) });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'asset source is no longer current' });
+      expect(entry.read(fixture, id)).toBe(current.id);
+      expect((fixture.db.prepare('SELECT stale_at FROM assets WHERE id = ?').get(alternate.id) as { stale_at: string | null }).stale_at).not.toBeNull();
+    } finally { await fixture.close(); }
+  });
+});
