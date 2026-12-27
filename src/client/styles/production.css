@@ -92,7 +92,9 @@
 .ptable.prov td:nth-child(3), .ptable.prov th:nth-child(3) { padding-left: 12px; }
 .ptable.prov tr[aria-current] td { background: var(--ink-2); }
 .ptable.prov tr.total td { color: var(--fg); }
-.strip { grid-column: 1 / -1; padding: 20px 32px 28px; border-top: 1px solid var(--line); background: var(--ink); display: flex; flex-direction: column; gap: 8px; }
+.strip { grid-column: 1 / -1; padding: 20px 32px 28px; border-top: 1px solid var(--line); background: var(--ink); display: flex; flex-direction: column; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
+/* --track is the width at which the shortest shot is still a 44 px target; a narrower strip scrolls inside itself */
+.strip > * { min-width: var(--track); }
 .ruler { position: relative; height: 16px; font-size: 12px; line-height: 16px; color: var(--fg-3); }
 .ruler span { position: absolute; top: 0; }
 .ruler .end { right: 0; }
@@ -114,6 +116,23 @@
   .review-center { grid-column: 1; grid-row: 1; }
   .review-right { grid-column: 2; grid-row: 1; padding: 24px; }
   .strip { grid-row: 2; padding: 20px 24px 28px; }
+}
+/* under 900 px only the review screen renders (authoring keeps a 900 px body): the player is bounded by width as well as height */
+@media (max-width: 899px) {
+  .review-center { padding: 24px 16px; --player-w: min(100%, calc(clamp(480px, calc(100dvh - var(--topbar-h) - 268px), 1280px) * 9 / 16)); }
+  .player { height: auto; width: var(--player-w); }
+  .player-controls { width: var(--player-w); }
+}
+/* phone: the player, sized to the screen, then the strip, provenance, and the episode facts in one column */
+@media (max-width: 699px) {
+  .review { grid-template-columns: minmax(0, 1fr); }
+  .review-center { grid-row: 1; padding: 16px; --player-w: min(100%, calc((100dvh - var(--topbar-h) - 88px) * 9 / 16)); }
+  .player-controls { gap: 8px; }
+  .strip { grid-row: 2; padding: 16px 16px 20px; }
+  .strip-foot .hint { display: none; }
+  .strip-foot .tag.cliff { margin-left: auto; }
+  .review-right { grid-column: 1; grid-row: 3; padding: 24px 16px; }
+  .review-left { grid-row: 4; padding: 24px 16px 32px; border-top: 1px solid var(--line); }
 }
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { Asset, Project } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
@@ -139,6 +139,7 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
   const assembledAt = new Date(episode.createdAt).toISOString().slice(11, 16);
   const ticks = Array.from({ length: Math.floor(total / 5) + 1 }, (_, i) => i * 5);
   const gap = 3;
+  const track = Math.ceil(44 * total / Math.min(...cut.map((v) => v.shot.durationSeconds)) + (cut.length - 1) * gap);
   const at = (t: number, index: number) => `calc(${(t / total) * 100}% - ${((t / total) * (cut.length - 1) * gap).toFixed(2)}px + ${index * gap}px)`;
 
   return (
@@ -201,7 +202,7 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
         </table>
       </section>
 
-      <section className="strip" aria-label="Shot strip">
+      <section className="strip" aria-label="Shot strip" style={{ '--track': `${track}px` } as CSSProperties}>
         <div className="ruler num" aria-hidden="true">{ticks.map((t) => <span key={t} style={{ left: at(t, 0) }}>{timecode(t).replace(/\.0$/, '')}</span>)}<span className="end">{timecode(total).replace(/\.0$/, '')}</span></div>
         <div className="segments">
           {cut.map((v, i) => (
@@ -215,7 +216,7 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
         </div>
         <div className="strip-foot">
           {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
-          <span className="text-12 text-fg-3 mx-auto">Click a shot to open it in production. ← → step shots, Space plays, J / L skip a second. Subtitles are burned in.</span>
+          <span className="hint text-12 text-fg-3 mx-auto">Click a shot to open it in production. ← → step shots, Space plays, J / L skip a second. Subtitles are burned in.</span>
           {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
         </div>
       </section>

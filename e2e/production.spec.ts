@@ -47,3 +47,38 @@ test.describe('tablet 900 px', () => {
     await expect(page).toHaveScreenshot('board-inspector-900.png');
   });
 });
+
+// phone authoring is out, but the assembled 9:16 cut must still play on a phone
+test.describe('phone 390 px', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  test('episode review fits the phone', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/review`, 'episode');
+    await expect(page.getByRole('table')).toContainText('Total');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+    const topbar = (await page.locator('.topbar').boundingBox())!;
+    const box = (await page.getByRole('region', { name: 'Player' }).locator('video').boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    expect(box.y).toBeGreaterThanOrEqual(topbar.y + topbar.height);
+    expect(box.y + box.height).toBeLessThanOrEqual(844);
+    expect(box.width / box.height).toBeCloseTo(9 / 16, 2);
+
+    const play = page.getByRole('button', { name: 'Play (Space)' });
+    await expect(play).toBeInViewport({ ratio: 1 });
+    await play.click({ trial: true });
+    await expect(page.getByRole('button', { name: /^Spend / })).toBeInViewport({ ratio: 1 });
+
+    // the shot strip scrolls inside itself; the page never widens
+    const strip = page.getByRole('region', { name: 'Shot strip' });
+    const scrolled = await strip.evaluate((el) => {
+      const overflow = el.scrollWidth > el.clientWidth;
+      el.scrollLeft = el.scrollWidth;
+      return { overflow, left: el.scrollLeft, page: document.documentElement.scrollWidth };
+    });
+    expect(scrolled.overflow).toBe(true);
+    expect(scrolled.left).toBeGreaterThan(0);
+    expect(scrolled.page).toBeLessThanOrEqual(390);
+    await expect(page.getByRole('button', { name: /^Shot 10,/ })).toBeInViewport();
+  });
+});
