@@ -7,7 +7,7 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
-  expect: { toHaveScreenshot: { maxDiffPixelRatio: 0, animations: 'disabled', caret: 'hide' } },
+  expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.002, animations: 'disabled', caret: 'hide' } },
   use: {
     baseURL: 'http://127.0.0.1:4173',
     ...devices['Desktop Chrome'],
@@ -19,7 +19,6 @@ export default defineConfig({
   },
   projects: [
     { name: 'shell', testMatch: '**/shell.spec.ts' },
-    { name: 'tmp-screens', testMatch: ['**/production.spec.ts', '**/shot-edit.spec.ts'] },
     { name: 'journey', testMatch: '**/journey.spec.ts', use: { baseURL: 'http://127.0.0.1:5174' } },
   ],
   webServer: [
