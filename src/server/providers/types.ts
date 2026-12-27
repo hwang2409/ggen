@@ -34,6 +34,7 @@ export type CostEstimate = {
   usdMicros: number;
   model: string;
   operation: GenerationKind;
+  repair: boolean;
 };
 
 export type SubmittedGeneration = {
@@ -41,6 +42,7 @@ export type SubmittedGeneration = {
   requestId: string;
   kind: GenerationKind;
   reservationId: string;
+  request: GenerationRequest;
 };
 
 export type GenerationStatus = {

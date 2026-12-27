@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), status: vi.fn(), result: vi.fn(), config: vi.fn() }));
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
-import { FalProvider, LlmSchemaError } from '../src/server/providers/fal/llm.js';
+import { FalLlmProvider, LlmSchemaError } from '../src/server/providers/fal/llm.js';
+import { PROMPT_SCHEMAS } from '../src/server/providers/fal/prompts.js';
+import { Bible, Script, ShotList } from '../src/shared/schema/index.js';
 import { resetFalClientForTests } from '../src/server/providers/fal/client.js';
 
 const bible = { premise: 'A secret changes everything.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
@@ -15,26 +17,102 @@ describe('fal llm provider', () => {
     submit.mockResolvedValue({ request_id: 'req-1' });
     status.mockResolvedValue({ status: 'COMPLETED', logs: [] });
     result.mockResolvedValue({ requestId: 'req-1', data: { output: '```json\n' + JSON.stringify(bible) + '\n```', usage: { cost: 0.0000011 } } });
-    const provider = new FalProvider();
+    const provider = new FalLlmProvider();
     const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
-    expect(submit).toHaveBeenCalledWith('openrouter/router', { input: expect.objectContaining({ model: 'openai/gpt-oss-20b', temperature: 0.5, max_tokens: 2400, reasoning: false, enable_web_search: false }) });
+    expect(submit).toHaveBeenCalledWith('openrouter/router', { input: expect.objectContaining({ model: 'openai/gpt-oss-20b', temperature: 0.5, max_tokens: 2400, reasoning: false, enable_web_search: false, enable_safety_checker: true }) });
     const collected = await provider.collect(submitted, await provider.poll(submitted));
     expect(collected.kind).toBe('bible');
     expect(collected.actualUsdMicros).toBe(2);
   });
+  it('repairs through a second request and rejects trailing prose and extra keys', async () => {
+    submit.mockResolvedValueOnce({ request_id: 'bad' }).mockResolvedValueOnce({ request_id: 'fixed' }); status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValueOnce({ data: { output: '{"wrong":true}', usage: { cost: 0.01 } } }).mockResolvedValueOnce({ data: { output: JSON.stringify(bible), usage: { cost: 0.01 } } });
+    const provider = new FalLlmProvider(); const first = await provider.submit(request, { reservationId: 'r' });
+    await expect(provider.collect(first, { state: 'completed' })).rejects.toMatchObject({ repairAllowed: true });
+    const repair = { ...request, input: { ...request.input, repair: { invalidOutput: '{"wrong":true}', issues: ['/premise'] } } };
+    const second = await provider.submit(repair, { reservationId: 'r2' });
+    expect(submit.mock.calls[1][1].input.prompt).toContain('Invalid model output');
+    await expect(provider.collect(second, { state: 'completed' })).resolves.toMatchObject({ kind: 'bible' });
+    result.mockResolvedValue({ data: { output: JSON.stringify({ ...bible, extra: true }) + ' trailing', usage: { cost: 0 } } });
+    const trailing = await provider.submit(request, { reservationId: 'r3' });
+    await expect(provider.collect(trailing, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError' });
+  });
+
   it('reports invalid output as repairable without retrying inside collect', async () => {
     submit.mockResolvedValue({ request_id: 'req-2' });
     status.mockResolvedValue({ status: 'COMPLETED' });
     result.mockResolvedValue({ requestId: 'req-2', data: { output: '{"wrong":true}', usage: { cost: 0.01 } } });
-    const provider = new FalProvider();
+    const provider = new FalLlmProvider();
     const submitted = await provider.submit(request, { reservationId: 'reservation-2' });
     await expect(provider.collect(submitted, await provider.poll(submitted))).rejects.toMatchObject({ name: 'LlmSchemaError', repairAllowed: true });
     expect(submit).toHaveBeenCalledTimes(1);
     expect(LlmSchemaError).toBeDefined();
   });
   it('rejects a missing reservation before touching fal', async () => {
-    const provider = new FalProvider();
+    const provider = new FalLlmProvider();
     await expect(provider.submit(request, { reservationId: '' })).rejects.toThrow('active reservation');
     expect(submit).not.toHaveBeenCalled();
+  });
+});
+
+const script = { title: 'last door', targetSeconds: 48, hook: { text: 'Ava finds the note.', tag: 'hook' }, beats: [{ visual: 'Ava opens the door.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } };
+const shots = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: 'Ava moves.', continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.' })) };
+
+describe('prompt schema contract', () => {
+  it('matches the zod document key tree', () => {
+    const keyTree = (schema: any): any => {
+      const shape = schema.shape ?? (typeof schema._def.shape === 'function' ? schema._def.shape() : schema._def.shape);
+      return Object.keys(shape).reduce((tree, key) => {
+      const field = shape[key];
+      if (field._def.typeName === 'ZodObject' || field._def.type === 'object') return { ...tree, [key]: keyTree(field) };
+      if ((field._def.typeName === 'ZodArray' || field._def.type === 'array') && (field._def.type?._def?.typeName === 'ZodObject' || field._def.element?._def?.type === 'object')) return { ...tree, [key]: keyTree(field._def.element) };
+      return { ...tree, [key]: true };
+      }, {});
+    };
+    for (const [kind, schema] of Object.entries({ bible: Bible, script: Script, shotList: ShotList })) {
+      expect(Object.keys((PROMPT_SCHEMAS as any)[kind].properties)).toEqual(Object.keys(keyTree(schema)));
+    }
+  });
+});
+
+describe('fal llm behavior table', () => {
+  it.each([null, -1, Number.NaN, Infinity])('rejects invalid usage.cost %s before parsing', async (cost) => {
+    submit.mockResolvedValue({ request_id: `cost-${String(cost)}` }); status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValue({ data: { output: JSON.stringify(bible), usage: { cost } } });
+    const provider = new FalLlmProvider(); const submitted = await provider.submit(request, { reservationId: 'r' });
+    await expect(provider.collect(submitted, await provider.poll(submitted))).rejects.toMatchObject({ name: 'FalUsageCostError' });
+  });
+
+  it('rejects partial and error envelopes as non-repairable typed failures', async () => {
+    submit.mockResolvedValue({ request_id: 'envelope' }); status.mockResolvedValue({ status: 'COMPLETED' });
+    for (const data of [{ partial: true, usage: { cost: 0 } }, { error: 'bad', usage: { cost: 0 } }, { output: JSON.stringify(bible) }]) {
+      result.mockResolvedValue({ data }); const provider = new FalLlmProvider(); const submitted = await provider.submit(request, { reservationId: 'r' });
+      await expect(provider.collect(submitted, await provider.poll(submitted))).rejects.toMatchObject({ name: data.output ? 'FalUsageCostError' : 'FalEnvelopeError' });
+    }
+  });
+
+  it('checks target seconds, shot duration totals, and bible slugs', async () => {
+    submit.mockResolvedValue({ request_id: 'cross' }); status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValue({ data: { output: JSON.stringify({ ...script, targetSeconds: 45 }), usage: { cost: 0 } } });
+    const scriptRequest = { kind: 'script' as const, input: { bible, targetSeconds: 48 } }; const provider = new FalLlmProvider();
+    const scriptSubmitted = await provider.submit(scriptRequest, { reservationId: 'r' });
+    await expect(provider.collect(scriptSubmitted, await provider.poll(scriptSubmitted))).rejects.toMatchObject({ name: 'LlmSchemaError' });
+    result.mockResolvedValue({ data: { output: JSON.stringify({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }), usage: { cost: 0 } } });
+    const shotRequest = { kind: 'shotList' as const, input: { bible, script, targetSeconds: 48 } }; const shotSubmitted = await provider.submit(shotRequest, { reservationId: 'r' });
+    await expect(provider.collect(shotSubmitted, await provider.poll(shotSubmitted))).rejects.toMatchObject({ name: 'LlmSchemaError' });
+  });
+
+  it('never fetches the network', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    submit.mockResolvedValue({ request_id: 'network-guard' }); status.mockResolvedValue({ status: 'COMPLETED' }); result.mockResolvedValue({ data: { output: JSON.stringify(bible), usage: { cost: 0 } } });
+    const provider = new FalLlmProvider(); const submitted = await provider.submit(request, { reservationId: 'r' }); await provider.collect(submitted, await provider.poll(submitted));
+    expect(fetchSpy).not.toHaveBeenCalled(); fetchSpy.mockRestore();
+  });
+
+  it('persists repair state across provider instances', async () => {
+    submit.mockResolvedValue({ request_id: 'repair' }); status.mockResolvedValue({ status: 'COMPLETED' }); result.mockResolvedValue({ data: { output: '{"bad":true}', usage: { cost: 0.01 } } });
+    const repairRequest = { ...request, input: { ...request.input, repair: { invalidOutput: '{}', issues: ['/premise'] } } };
+    const first = new FalLlmProvider(); const persisted = await first.submit(repairRequest, { reservationId: 'r' });
+    await expect(new FalLlmProvider().collect(persisted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', repairAllowed: false });
   });
 });
