@@ -1,0 +1,98 @@
+import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
+import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
+import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
+import { getFalClient } from './client.js';
+import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
+
+export const LLM_COSTS = { bible: 372, script: 391, shotList: 700, repair: 10_000 } as const;
+const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
+
+type LlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
+type FalResult = { requestId?: string; data?: { output?: string; partial?: boolean; error?: string | null; usage?: { cost?: number | null } } };
+type FalStatus = { status: string; logs?: Array<{ message?: string }> };
+
+export class FalUsageCostError extends Error {
+  constructor() { super('fal returned an absent, null, negative, or non-finite usage.cost'); this.name = 'FalUsageCostError'; }
+}
+
+export class LlmSchemaError extends Error {
+  readonly invalidOutput: string;
+  readonly issues: string[];
+  readonly repairAllowed: boolean;
+  constructor(invalidOutput: string, issues: string[], repairAllowed: boolean) {
+    super(`fal returned invalid ${repairAllowed ? 'repairable ' : ''}JSON: ${issues.join('; ')}`);
+    this.name = 'LlmSchemaError'; this.invalidOutput = invalidOutput; this.issues = issues; this.repairAllowed = repairAllowed;
+  }
+}
+
+function stripFence(output: string): string {
+  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(output.trim());
+  return match ? match[1] : output.trim();
+}
+
+function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, input?: Extract<GenerationRequest, { kind: 'shotList' }>['input']): BibleInput | ScriptInput | ShotListInput {
+  let value: unknown;
+  try { value = JSON.parse(stripFence(output)); } catch { throw new LlmSchemaError(output, ['output is not valid JSON'], repairAllowed); }
+  const parsed = kindForSchema(kind).safeParse(value);
+  const issues = parsed.success ? [] : parsed.error.issues.map((issue) => `${issue.path.length ? `/${issue.path.join('/')}` : '/'}: ${issue.message}`);
+  if (parsed.success && kind === 'shotList') {
+    const shots = (parsed.data as ShotListInput).shots;
+    const shotInput = input;
+    const knownCharacters = new Set(shotInput?.bible.characters.map((character) => character.slug));
+    const knownLocations = new Set(shotInput?.bible.locations.map((location) => location.slug));
+    if (shotInput && shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
+    if (shotInput && shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
+    if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
+    const total = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
+    if (total < 45 || total > 50) issues.push('/shots/durationSeconds: total must be 45-50 seconds');
+  }
+  if (issues.length) throw new LlmSchemaError(output, issues, repairAllowed);
+  return parsed.data as BibleInput | ScriptInput | ShotListInput;
+}
+
+function actualCost(data: FalResult['data']): number {
+  const cost = data?.usage?.cost;
+  if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) throw new FalUsageCostError();
+  return Math.ceil(cost * 1_000_000);
+}
+
+export class FalProvider implements GenerationProvider {
+  readonly name = 'fal' as const;
+  private readonly requests = new Map<string, { repair: boolean; input: LlmRequest['input'] }>();
+
+  estimate(request: GenerationRequest) {
+    if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList') {
+      return { usdMicros: request.input.repair ? LLM_COSTS.repair : Math.max(10_000, LLM_COSTS[request.kind]), model: MODEL, operation: request.kind };
+    }
+    throw new Error(`fal llm adapter does not support ${request.kind}`);
+  }
+
+  async submit(request: LlmRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
+    if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
+    const client = getFalClient();
+    const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
+    const response = await client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: false, enable_web_search: false } }) as unknown as { request_id: string };
+    const requestId = response.request_id;
+    this.requests.set(requestId, { repair: Boolean(request.input.repair), input: request.input });
+    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId };
+  }
+
+  async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
+    const response = await getFalClient().queue.status(ENDPOINT, { requestId: submitted.requestId, logs: true }) as unknown as FalStatus;
+    if (response.status === 'COMPLETED') return { state: 'completed', progress: 1, logs: response.logs?.map((log) => log.message ?? String(log)) };
+    if (response.status === 'IN_QUEUE') return { state: 'queued', logs: response.logs?.map((log) => log.message ?? String(log)) };
+    if (response.status === 'IN_PROGRESS') return { state: 'running', logs: response.logs?.map((log) => log.message ?? String(log)) };
+    return { state: 'failed', error: `fal request status: ${response.status}` };
+  }
+
+  async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
+    if (status.state !== 'completed') throw new Error(status.error ?? 'fal generation is not complete');
+    const result = await getFalClient().queue.result(ENDPOINT, { requestId: submitted.requestId }) as unknown as FalResult;
+    const data = result.data;
+    if (!data || data.partial === true || data.error || typeof data.output !== 'string') throw new Error(data?.error ?? 'fal returned no complete output');
+    const kind = submitted.kind as 'bible' | 'script' | 'shotList';
+    const request = this.requests.get(submitted.requestId);
+    const content = parseDocument(kind, data.output, !(request?.repair ?? false), request?.input as Extract<GenerationRequest, { kind: 'shotList' }>['input']);
+    return { kind, content: content as never, actualUsdMicros: actualCost(data), model: MODEL, providerRequestId: result.requestId ?? submitted.requestId } as GenerationResult;
+  }
+}
