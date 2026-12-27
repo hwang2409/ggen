@@ -6,7 +6,7 @@ import {
   setDocumentStatus, type Job,
 } from './api';
 import { generationJobKind } from './production';
-import { documentProgress } from '../../shared/progress';
+import { assetProgress, documentProgress } from '../../shared/progress';
 
 export const upstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: null, script: 'bible', shot_list: 'script' };
 export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 'script', script: 'shot_list', shot_list: null };
@@ -36,6 +36,14 @@ export type WorkshopData = {
   estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse> };
   jobs: RunningJob[];
 };
+
+/** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */
+export const castCards = (data: WorkshopData, selected: Record<string, string>) => data.characters.map((character) => {
+  const versions = data.references.filter((asset) => asset.characterId === character.id).sort((a, b) => a.version - b.version);
+  const shown = versions.find((version) => version.id === selected[character.id]) ?? versions.find((version) => version.id === character.approvedAssetId) ?? versions.at(-1);
+  const progress = assetProgress(versions, character.approvedAssetId);
+  return { character, versions, shown, awaiting: (progress.pendingReview && !selected[character.id]) || Boolean(shown && shown.id !== character.approvedAssetId) };
+});
 
 export type ContentOf<K extends DocumentKind> = Extract<Document, { kind: K }>['content'];
 export type NewDocument = { [K in DocumentKind]: { kind: K; content: ContentOf<K>; sourceDocumentId: string | null } }[DocumentKind];

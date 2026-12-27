@@ -12,10 +12,10 @@ export function documentProgress(documents: Document[], kind: DocumentKind): Pro
   return { state: stale ? 'stale' : pendingReview ? 'pending review' : 'approved', approved: approved && !stale, pendingReview, stale };
 }
 
-export function assetProgress(assets: Asset[], approvedAssetId: string | null, sourceStale = false): ProgressItem {
+export function assetProgress(assets: Asset[], approvedAssetId: string | null): ProgressItem {
   const approved = approvedAssetId !== null;
   const latest = assets.reduce<Asset | undefined>((current, asset) => (!current || asset.version > current.version ? asset : current), undefined);
-  const stale = sourceStale || latest?.staleAt !== null && latest !== undefined;
+  const stale = latest?.staleAt !== null && latest !== undefined;
   const pendingReview = !stale && latest !== undefined && latest.id !== approvedAssetId;
   return { state: stale ? 'stale' : pendingReview ? 'pending review' : 'approved', approved, pendingReview, stale };
 }
@@ -52,28 +52,45 @@ export function projectProgress(input: StageInput): Pick<ProjectSummary, 'stage'
   const bible = documentProgress(input.documents, 'bible');
   const script = documentProgress(input.documents, 'script');
   const shotList = documentProgress(input.documents, 'shot_list');
-  const characterItems = input.characters.map((character) => assetProgress(input.assets.filter((asset) => asset.characterId === character.id && asset.kind === 'character_ref'), character.approvedAssetId, character.staleAt !== null));
+  const assetsByOwner = new Map<string, Asset[]>();
+  for (const asset of input.assets) {
+    const owner = asset.characterId ?? asset.shotId;
+    if (!owner) continue;
+    const key = `${owner}:${asset.kind}`;
+    const versions = assetsByOwner.get(key);
+    if (versions) versions.push(asset);
+    else assetsByOwner.set(key, [asset]);
+  }
+  const characterItems = input.characters.map((character) => assetProgress(assetsByOwner.get(`${character.id}:character_ref`) ?? [], character.approvedAssetId));
   const shotItems = input.shots.map((shot) => ({
-    keyframe: assetProgress(input.assets.filter((asset) => asset.shotId === shot.id && asset.kind === 'keyframe'), shot.approvedKeyframeAssetId, shot.staleAt !== null),
-    clip: assetProgress(input.assets.filter((asset) => asset.shotId === shot.id && asset.kind === 'clip'), shot.approvedClipAssetId, shot.staleAt !== null),
+    keyframe: assetProgress(assetsByOwner.get(`${shot.id}:keyframe`) ?? [], shot.approvedKeyframeAssetId),
+    clip: assetProgress(assetsByOwner.get(`${shot.id}:clip`) ?? [], shot.approvedClipAssetId),
   }));
-  const storyReady = bible.approved && script.approved && shotList.approved;
-  const castReady = storyReady && characterItems.every((item) => item.approved);
   const episodeReady = input.episodeReady ?? input.assets.some((asset) => asset.kind === 'episode');
   const clipsApproved = shotItems.filter((item) => item.clip.approved).length;
   const keyframesApproved = shotItems.filter((item) => item.keyframe.approved).length;
-  let stage: ProjectSummary['stage'] = 'story';
-  if (episodeReady || (input.shots.length > 0 && clipsApproved === input.shots.length)) stage = 'review';
-  else if (input.shots.length > 0 || castReady) stage = 'board';
-  else if (bible.approved) stage = 'cast';
-  let stageLabel = 'no draft yet';
-  if (episodeReady) stageLabel = 'episode assembled';
-  else if (clipsApproved > 0) stageLabel = `${clipsApproved}/${input.shots.length} clips`;
-  else if (input.shots.length > 0) stageLabel = `${keyframesApproved}/${input.shots.length} keyframes`;
-  else if (shotList.approved) stageLabel = 'shot list approved';
-  else if (script.approved) stageLabel = 'script approved';
-  else if (bible.approved) stageLabel = 'bible approved';
-  else if (input.documents.length > 0) stageLabel = 'bible draft';
+  const counts: StageCounts = {
+    episodeReady,
+    shots: input.shots.length,
+    clipsApproved,
+    keyframesApproved,
+    bibleApproved: bible.approved,
+    scriptApproved: script.approved,
+    shotListApproved: shotList.approved,
+    characters: input.characters.length,
+    charactersApproved: characterItems.filter((item) => item.approved).length,
+    documents: input.documents.length,
+  };
   const all = [bible, script, shotList, ...characterItems, ...shotItems.flatMap((item) => [item.keyframe, item.clip])];
-  return { stage, stageLabel, needsReview: all.filter((item) => item.pendingReview).length, stale: all.filter((item) => item.stale).length, shots: input.shots.length, keyframesApproved, clipsApproved, episodeReady };
+  return {
+    ...stageFromCounts(counts),
+    needsReview: all.filter((item) => item.pendingReview).length,
+    stale: [bible, script, shotList].filter((item) => item.stale).length
+      + input.characters.filter((character) => character.staleAt !== null).length
+      + input.shots.filter((shot) => shot.staleAt !== null).length,
+    shots: input.shots.length,
+    keyframesApproved,
+    clipsApproved,
+    episodeReady,
+  };
 }

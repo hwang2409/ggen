@@ -1,6 +1,10 @@
 import type Database from 'better-sqlite3';
-import type { ProjectSummary } from '../../../shared/schema';
-import { stageFromCounts } from '../../../shared/progress';
+import type { Asset, Character, Document, ProjectSummary, Shot } from '../../../shared/schema';
+import { projectProgress, stageFromCounts } from '../../../shared/progress';
+import { mapAsset, type AssetRow } from './assets';
+import { mapCharacter, type CharacterRow } from './characters';
+import { mapDocument, type DocumentRow } from './documents';
+import { mapShot, type ShotRow } from './shots';
 
 export type SummaryRow = {
   project_id: string;
@@ -29,107 +33,34 @@ export function deriveProjectStage(row: StageRow): { stage: ProjectSummary['stag
   });
 }
 
+const groupByProject = <T extends { projectId: string }>(rows: T[]) => {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    const projectRows = grouped.get(row.projectId);
+    if (projectRows) projectRows.push(row);
+    else grouped.set(row.projectId, [row]);
+  }
+  return grouped;
+};
+
 export function createProjectSummaryRepository(db: Database.Database) {
   return {
     list(): ProjectSummary[] {
-      const rows = db.prepare(`
-        WITH latest_documents AS (
-          SELECT d.* FROM documents d
-          INNER JOIN (SELECT project_id, kind, max(version) AS version FROM documents GROUP BY project_id, kind) latest
-            ON latest.project_id = d.project_id AND latest.kind = d.kind AND latest.version = d.version
-        ),
-        latest_assets AS (
-          SELECT a.* FROM assets a
-          INNER JOIN (
-            SELECT project_id, kind, character_id, shot_id, max(version) AS version
-            FROM assets WHERE kind IN ('character_ref', 'keyframe', 'clip')
-            GROUP BY project_id, kind, character_id, shot_id
-          ) latest ON latest.project_id = a.project_id AND latest.kind = a.kind
-            AND latest.version = a.version
-            AND latest.character_id IS a.character_id AND latest.shot_id IS a.shot_id
-        ),
-        approved_documents AS (
-          SELECT d.project_id,
-            max(CASE WHEN d.kind = 'bible' AND d.status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
-            max(CASE WHEN d.kind = 'script' AND d.status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
-            max(CASE WHEN d.kind = 'shot_list' AND d.status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved
-          FROM documents d
-          INNER JOIN latest_documents ld ON ld.project_id = d.project_id AND ld.kind = d.kind
-          WHERE ld.status != 'stale'
-          GROUP BY d.project_id
-        ),
-        document_stats AS (
-          SELECT project_id, count(*) AS documents,
-            max(CASE WHEN kind = 'bible' AND status = 'approved' THEN 1 ELSE 0 END) AS bible_approved,
-            max(CASE WHEN kind = 'script' AND status = 'approved' THEN 1 ELSE 0 END) AS script_approved,
-            max(CASE WHEN kind = 'shot_list' AND status = 'approved' THEN 1 ELSE 0 END) AS shot_list_approved,
-            sum(CASE WHEN status = 'stale' THEN 1 ELSE 0 END) AS stale
-          FROM latest_documents GROUP BY project_id
-        ),
-        character_stats AS (
-          SELECT c.project_id, count(c.id) AS characters,
-            sum(CASE WHEN r.id IS NOT NULL AND r.stale_at IS NULL AND c.approved_asset_id IS NOT r.id THEN 1 ELSE 0 END) AS needs_review,
-            sum(CASE WHEN c.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
-          FROM characters c LEFT JOIN latest_assets r ON r.character_id = c.id AND r.kind = 'character_ref'
-          GROUP BY c.project_id
-        ),
-        approved_character_stats AS (
-          SELECT c.project_id, sum(CASE WHEN c.approved_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS approved
-          FROM characters c GROUP BY c.project_id
-        ),
-        shot_stats AS (
-          SELECT s.project_id, count(s.id) AS shots,
-            sum(CASE WHEN k.id IS NOT NULL AND k.stale_at IS NULL AND s.approved_keyframe_asset_id IS NOT k.id THEN 1 ELSE 0 END)
-              + sum(CASE WHEN c.id IS NOT NULL AND c.stale_at IS NULL AND s.approved_clip_asset_id IS NOT c.id THEN 1 ELSE 0 END) AS needs_review,
-            sum(CASE WHEN s.stale_at IS NOT NULL THEN 1 ELSE 0 END) AS stale
-          FROM shots s
-          LEFT JOIN latest_assets k ON k.shot_id = s.id AND k.kind = 'keyframe'
-          LEFT JOIN latest_assets c ON c.shot_id = s.id AND c.kind = 'clip'
-          GROUP BY s.project_id
-        ),
-        approved_shot_stats AS (
-          SELECT project_id,
-            sum(CASE WHEN approved_keyframe_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS keyframes_approved,
-            sum(CASE WHEN approved_clip_asset_id IS NOT NULL THEN 1 ELSE 0 END) AS clips_approved
-          FROM shots GROUP BY project_id
-        ),
-        episode_stats AS (
-          SELECT project_id, max(CASE WHEN kind = 'episode' THEN 1 ELSE 0 END) AS episode_ready
-          FROM assets GROUP BY project_id
-        )
-        SELECT p.id AS project_id,
-          coalesce(d.documents, 0) AS documents,
-          coalesce(ad.bible_approved, 0) AS bible_approved,
-          coalesce(ad.script_approved, 0) AS script_approved,
-          coalesce(ad.shot_list_approved, 0) AS shot_list_approved,
-          coalesce(ch.characters, 0) AS characters,
-          coalesce(ac.approved, 0) AS characters_approved,
-          coalesce(sh.shots, 0) AS shots,
-          coalesce(ash.keyframes_approved, 0) AS keyframes_approved,
-          coalesce(ash.clips_approved, 0) AS clips_approved,
-          coalesce(e.episode_ready, 0) AS episode_ready,
-          coalesce(ch.needs_review, 0) + coalesce(sh.needs_review, 0)
-            + coalesce((SELECT sum(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) FROM latest_documents ld WHERE ld.project_id = p.id), 0) AS needs_review,
-          coalesce(d.stale, 0) + coalesce(ch.stale, 0) + coalesce(sh.stale, 0) AS stale
-        FROM projects p
-        LEFT JOIN document_stats d ON d.project_id = p.id
-        LEFT JOIN approved_documents ad ON ad.project_id = p.id
-        LEFT JOIN character_stats ch ON ch.project_id = p.id
-        LEFT JOIN approved_character_stats ac ON ac.project_id = p.id
-        LEFT JOIN shot_stats sh ON sh.project_id = p.id
-        LEFT JOIN approved_shot_stats ash ON ash.project_id = p.id
-        LEFT JOIN episode_stats e ON e.project_id = p.id
-        ORDER BY p.created_at DESC
-      `).all() as SummaryRow[];
-      return rows.map((row) => {
-        const { stage, stageLabel } = deriveProjectStage(row);
-        return {
-          projectId: row.project_id, stage, stageLabel,
-          needsReview: row.needs_review, stale: row.stale, shots: row.shots,
-          keyframesApproved: row.keyframes_approved, clipsApproved: row.clips_approved,
-          episodeReady: Boolean(row.episode_ready),
-        };
-      });
+      const projects = db.prepare('SELECT id FROM projects ORDER BY created_at DESC').all() as Array<{ id: string }>;
+      const documents = groupByProject((db.prepare('SELECT * FROM documents').all() as DocumentRow[]).map(mapDocument) as Document[]);
+      const characters = groupByProject((db.prepare('SELECT * FROM characters').all() as CharacterRow[]).map(mapCharacter) as Character[]);
+      const shots = groupByProject((db.prepare('SELECT * FROM shots').all() as ShotRow[]).map(mapShot) as Shot[]);
+      const assets = groupByProject((db.prepare('SELECT * FROM assets').all() as AssetRow[]).map(mapAsset) as Asset[]);
+
+      return projects.map(({ id }) => ({
+        projectId: id,
+        ...projectProgress({
+          documents: documents.get(id) ?? [],
+          characters: characters.get(id) ?? [],
+          shots: shots.get(id) ?? [],
+          assets: assets.get(id) ?? [],
+        }),
+      }));
     },
   };
 }

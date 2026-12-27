@@ -29,7 +29,7 @@ const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'clip';
 /** The newest version when it was made after the shot's last write (its approval) and is not the approved one. */
 const pending = (versions: Asset[], approved: Asset | undefined, shot: BoardShot) => {
   const latest = versions[0];
-  return latest && assetProgress(versions, approved?.id ?? null, shot.staleAt !== null).pendingReview && (!approved || latest.createdAt > shot.updatedAt) ? latest : null;
+  return latest && assetProgress(versions, approved?.id ?? null).pendingReview && (!approved || latest.createdAt > shot.updatedAt) ? latest : null;
 };
 
 export function shotViews(production: Production): ShotView[] {
