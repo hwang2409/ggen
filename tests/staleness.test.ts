@@ -109,6 +109,12 @@ async function createFixture() {
       kind: 'keyframe',
       mime: 'image/png',
       provider: 'mock',
+      metadata: { referenceAssetIds: (shot.content as { castSlugs: string[] }).castSlugs.map((slug) => characterRefs.get(slug)!.id) },
+    });
+    keyframes.set(shot.ordinal, keyframe);
+    await json(`/shots/${shot.id}/approved-keyframe`, {
+      method: 'PATCH',
+      body: JSON.stringify({ assetId: keyframe.id }),
     });
     const clip = await storage.put(Buffer.from(`clip ${shot.ordinal}`), {
       projectId: project.id,
@@ -116,13 +122,9 @@ async function createFixture() {
       kind: 'clip',
       mime: 'video/mp4',
       provider: 'mock',
+      metadata: { sourceAssetId: keyframe.id },
     });
-    keyframes.set(shot.ordinal, keyframe);
     clips.set(shot.ordinal, clip);
-    await json(`/shots/${shot.id}/approved-keyframe`, {
-      method: 'PATCH',
-      body: JSON.stringify({ assetId: keyframe.id }),
-    });
     await json(`/shots/${shot.id}/approved-clip`, {
       method: 'PATCH',
       body: JSON.stringify({ assetId: clip.id }),
@@ -268,7 +270,6 @@ describe('approved artifact staleness table', () => {
         const ava = fixture.characters.find(({ slug }) => slug === 'ava')!;
         const asset = await fixture.storage.put(Buffer.from('new ava'), { projectId: fixture.project.id, characterId: ava.id, kind: 'character_ref', mime: 'image/png', provider: 'mock' });
         fixture.db.prepare('UPDATE characters SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), ava.id);
-        fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), asset.id);
         await fixture.json(`/characters/${ava.id}/approved-asset`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
         expect((await fixture.json<Character[]>(`/projects/${fixture.project.id}/characters`)).find(({ id }) => id === ava.id)?.staleAt).toBeNull();
         expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
@@ -284,9 +285,11 @@ describe('approved artifact staleness table', () => {
       name: 'keyframe approval clears itself and stales only that shot clips plus the episode',
       change: async (fixture) => {
         const shot = fixture.shots.find(({ ordinal }) => ordinal === 1)!;
-        const asset = await fixture.storage.put(Buffer.from('new keyframe'), { projectId: fixture.project.id, shotId: shot.id, kind: 'keyframe', mime: 'image/png', provider: 'mock' });
+        const referenceAssetIds = (shot.content as { castSlugs: string[] }).castSlugs.map((slug) => fixture.characterRefs.get(slug)!.id);
+        const asset = await fixture.storage.put(Buffer.from('new keyframe'), {
+          projectId: fixture.project.id, shotId: shot.id, kind: 'keyframe', mime: 'image/png', provider: 'mock', metadata: { referenceAssetIds },
+        });
         fixture.db.prepare('UPDATE shots SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), shot.id);
-        fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), asset.id);
         await fixture.json(`/shots/${shot.id}/approved-keyframe`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
         expect((await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots`)).find(({ id }) => id === shot.id)?.staleAt).toBeNull();
         expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
@@ -297,9 +300,11 @@ describe('approved artifact staleness table', () => {
       name: 'clip approval clears itself and stales only the episode',
       change: async (fixture) => {
         const shot = fixture.shots.find(({ ordinal }) => ordinal === 1)!;
-        const asset = await fixture.storage.put(Buffer.from('new clip'), { projectId: fixture.project.id, shotId: shot.id, kind: 'clip', mime: 'video/mp4', provider: 'mock' });
+        const asset = await fixture.storage.put(Buffer.from('new clip'), {
+          projectId: fixture.project.id, shotId: shot.id, kind: 'clip', mime: 'video/mp4', provider: 'mock',
+          metadata: { sourceAssetId: fixture.keyframes.get(shot.ordinal)!.id },
+        });
         fixture.db.prepare('UPDATE shots SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), shot.id);
-        fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), asset.id);
         await fixture.json(`/shots/${shot.id}/approved-clip`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
         expect((await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots`)).find(({ id }) => id === shot.id)?.staleAt).toBeNull();
         expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();

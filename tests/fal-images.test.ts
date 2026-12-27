@@ -234,6 +234,20 @@ describe('fal image provider', () => {
     db.close();
   });
 
+  it('validates every trusted reference before starting any upload', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const request = { kind: 'keyframe' as const, input: { shot: { ...shot, castSlugs: ['maya', 'alex'] }, referenceAssets: [
+      { assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) },
+      { assetId: asset.id, localPath: '/untrusted/ref.png' },
+    ], visualRules } };
+    await expect(new FalImageProvider(storage).submit(request, { reservationId: 'reservation-1' })).rejects.toThrow('trusted asset');
+    expect(fal.storage.upload).not.toHaveBeenCalled();
+    expect(fal.queue.submit).not.toHaveBeenCalled();
+    db.close();
+  });
+
   it('requires a reservation and estimates at least ten thousand micros', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, storage } = setup();

@@ -1,25 +1,10 @@
 import type Database from 'better-sqlite3';
-import type { EstimateResponse as EstimateResponseType, GenerateRequest as GenerateRequestType, Project } from '../../shared/schema/index.js';
-import { EstimateResponse } from '../../shared/schema/index.js';
+import { EstimateResponse, type EstimateResponse as EstimateResponseType, type GenerateRequest as GenerateRequestType } from '../../shared/schema/index.js';
 import { createProjectRepository } from '../db/repositories/index.js';
-import { ensureAttempts } from '../jobs/attempts.js';
-import { createJob, getJob, type Job } from '../jobs/index.js';
-import type { CostEstimate } from '../providers/types.js';
-import { getSpendSummary } from '../spend/index.js';
-import type { GenerationRuntime, Stage, StageItem } from './stages.js';
-
-export type GenerationJobInput = {
-  kind: GenerateRequestType['kind'];
-  items: StageItem[];
-};
-
-type GenerationPlan = {
-  project: Project;
-  stage?: Stage;
-  items: StageItem[];
-  prices: CostEstimate[];
-  estimate: EstimateResponseType;
-};
+import type { Job } from '../jobs/index.js';
+import { enqueuePipelinePlan, planPipelineAction, type PipelineAction, type PipelinePlan } from '../pipeline/orchestrator.js';
+import { CapExceededError, getSpendSummary } from '../spend/index.js';
+import type { GenerationRuntime } from './stages.js';
 
 export class GenerationBlockedError extends Error {
   constructor(readonly blockedReason: string) {
@@ -28,47 +13,79 @@ export class GenerationBlockedError extends Error {
   }
 }
 
-function buildPlan(
+type AdapterInput = { action: Exclude<PipelineAction, 'assembly'>; itemIds?: string[] };
+type GenerationPlan = { pipeline: PipelinePlan | null; adapter: AdapterInput; estimate: EstimateResponseType };
+
+function adapterInput(input: GenerateRequestType): AdapterInput {
+  const action = input.kind === 'shot_list' ? 'shot-list'
+    : input.kind === 'character_ref' ? 'character-references'
+    : input.kind === 'keyframe' ? 'keyframes'
+    : input.kind === 'clip' ? 'clips' : input.kind;
+  if (input.target.scope === 'character') return { action, itemIds: [input.target.characterId] };
+  if (input.target.scope === 'shot') return { action, itemIds: [input.target.shotId] };
+  return { action };
+}
+
+function spend(db: Database.Database) {
+  const value = getSpendSummary(db);
+  return {
+    settledUsdMicros: value.settledUsdMicros,
+    reservedUsdMicros: value.reservedUsdMicros,
+    availableToPlannedUsdMicros: value.availableToPlannedUsdMicros,
+    availableToHardUsdMicros: value.availableToHardUsdMicros,
+  };
+}
+
+function generationBlockedReason(message: string): string {
+  if (message.includes('bible must be approved')) return 'an approved bible is required';
+  if (message.includes('script must be approved')) return 'an approved script is required';
+  if (message.includes('shot_list must be approved')) return 'an approved shot list is required';
+  const reference = /approved current reference for (.+)$/.exec(message);
+  if (reference) return `an approved character reference is required for ${reference[1]}`;
+  if (message.includes('approved current keyframe')) return 'an approved keyframe is required for every clip';
+  return message;
+}
+
+function responseFor(
+  db: Database.Database,
+  input: GenerateRequestType,
+  provider: 'mock' | 'fal',
+  plan: PipelinePlan | null,
+  blockedReason?: string,
+): EstimateResponseType {
+  const perCallUsdMicros = plan?.estimates.map(({ usdMicros }) => usdMicros) ?? [];
+  const maxReservationUsdMicros = perCallUsdMicros.reduce((sum, value) => sum + value, 0);
+  const summary = spend(db);
+  return EstimateResponse.parse({
+    kind: input.kind,
+    provider,
+    model: plan?.estimates[0]?.model ?? plan?.provider.name ?? provider,
+    calls: perCallUsdMicros.length,
+    perCallUsdMicros,
+    maxReservationUsdMicros,
+    spend: summary,
+    wouldExceedCap: maxReservationUsdMicros > Math.min(summary.availableToPlannedUsdMicros, summary.availableToHardUsdMicros),
+    blockedReason,
+  });
+}
+
+function planGeneration(
   db: Database.Database,
   runtime: GenerationRuntime,
-  project: Project,
+  projectId: string,
   input: GenerateRequestType,
-): GenerationPlan {
-  const stage = runtime.stages.get(input.kind);
-  const provider = runtime.providers[project.providerMode];
-  const blockedReason = !stage
-    ? 'generation stage not available'
-    : !provider
-      ? `${project.providerMode} provider not available`
-      : stage.prerequisites(db, project, input.target);
-  const items = stage && provider && !blockedReason ? stage.buildRequests(db, project, input.target) : [];
-  const prices = provider ? items.map(({ request }) => provider.estimate(request)) : [];
-  const perCallUsdMicros = prices.map(({ usdMicros }) => usdMicros);
-  const maxReservationUsdMicros = perCallUsdMicros.reduce((sum, value) => sum + value, 0);
-  const summary = getSpendSummary(db);
-  const spend = {
-    settledUsdMicros: summary.settledUsdMicros,
-    reservedUsdMicros: summary.reservedUsdMicros,
-    availableToPlannedUsdMicros: summary.availableToPlannedUsdMicros,
-    availableToHardUsdMicros: summary.availableToHardUsdMicros,
-  };
-  return {
-    project,
-    stage,
-    items,
-    prices,
-    estimate: EstimateResponse.parse({
-      kind: input.kind,
-      provider: project.providerMode,
-      model: prices[0]?.model ?? provider?.name ?? project.providerMode,
-      calls: items.length,
-      perCallUsdMicros,
-      maxReservationUsdMicros,
-      spend,
-      wouldExceedCap: maxReservationUsdMicros > Math.min(spend.availableToPlannedUsdMicros, spend.availableToHardUsdMicros),
-      ...(blockedReason ? { blockedReason } : {}),
-    }),
-  };
+): GenerationPlan | null {
+  const project = createProjectRepository(db).get(projectId);
+  if (!project) return null;
+  const adapter = adapterInput(input);
+  try {
+    const pipeline = planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, projectId, adapter.action, adapter.itemIds);
+    return { pipeline, adapter, estimate: responseFor(db, input, project.providerMode, pipeline) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message === 'fal is unavailable: set FAL_AI_KEY in .env') throw error;
+    return { pipeline: null, adapter, estimate: responseFor(db, input, project.providerMode, null, generationBlockedReason(message)) };
+  }
 }
 
 export function estimateGeneration(
@@ -77,8 +94,7 @@ export function estimateGeneration(
   projectId: string,
   input: GenerateRequestType,
 ): EstimateResponseType | null {
-  const project = createProjectRepository(db).get(projectId);
-  return project ? buildPlan(db, runtime, project, input).estimate : null;
+  return planGeneration(db, runtime, projectId, input)?.estimate ?? null;
 }
 
 export function enqueueGeneration(
@@ -87,31 +103,16 @@ export function enqueueGeneration(
   projectId: string,
   input: GenerateRequestType,
 ): { job: Job; estimate: EstimateResponseType } | null {
-  db.pragma('busy_timeout = 5000');
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const project = createProjectRepository(db).get(projectId);
-    if (!project) {
-      db.exec('ROLLBACK');
-      return null;
-    }
-    const plan = buildPlan(db, runtime, project, input);
-    if (plan.estimate.blockedReason) throw new GenerationBlockedError(plan.estimate.blockedReason);
-    const job = createJob(db, {
-      type: `generate:${input.kind}`,
-      projectId,
-      provider: project.providerMode,
-      input: { kind: input.kind, items: plan.items } satisfies GenerationJobInput,
-      progressTotal: plan.items.length,
-    });
-    ensureAttempts(db, job.id, project.providerMode, plan.items.map((item, index) => ({
-      itemKey: item.itemKey,
-      estimate: plan.prices[index],
-    })));
-    db.exec('COMMIT');
-    return { job: getJob(db, job.id)!, estimate: plan.estimate };
-  } catch (error) {
-    if (db.inTransaction) db.exec('ROLLBACK');
-    throw error;
+  const planned = planGeneration(db, runtime, projectId, input);
+  if (!planned) return null;
+  if (planned.estimate.blockedReason) throw new GenerationBlockedError(planned.estimate.blockedReason);
+  if (!planned.pipeline) throw new Error('generation plan is unavailable');
+  if (planned.estimate.wouldExceedCap) {
+    throw new CapExceededError(Math.min(planned.estimate.spend.availableToPlannedUsdMicros, planned.estimate.spend.availableToHardUsdMicros));
   }
+  const intent = planned.adapter.itemIds === undefined ? 'default' : 'explicit';
+  return {
+    job: enqueuePipelinePlan(db, projectId, planned.adapter.action, planned.pipeline, intent),
+    estimate: planned.estimate,
+  };
 }
