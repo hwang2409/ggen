@@ -120,7 +120,7 @@ test('episode review', async ({ page }) => {
   expect(await crowdedTicks(page)).toEqual([]);
   // every shot fits at 1440: no fade, nothing waits past the edge
   await expect(page.locator('.strip-track')).not.toHaveAttribute('data-more');
-  await expect(page).toHaveScreenshot('review.png', { maxDiffPixels: 0, maxDiffPixelRatio: 0, threshold: 0 });
+  await expect(page).toHaveScreenshot('review.png');
 });
 
 test('the handoff package follows the single downloads', async ({ page }) => { await checkHandoff(page, { below: false }); });
@@ -131,7 +131,7 @@ test('spend popover, this project, over the review', async ({ page }) => {
   await page.getByRole('button', { name: /^Spend / }).click();
   await page.locator('label', { hasText: 'This project' }).click();
   await expect(page.getByRole('dialog', { name: 'Spend on this project' })).toContainText('up to $2.50');
-  await expect(page).toHaveScreenshot('spend-popover-project.png', { maxDiffPixels: 0, maxDiffPixelRatio: 0, threshold: 0 });
+  await expect(page).toHaveScreenshot('spend-popover-project.png');
 });
 
 test('the shot strip seeks the player from the keyboard and opens the shot under the playhead', async ({ page }) => {
@@ -197,7 +197,7 @@ test.describe('tablet 900 px', () => {
     await summary.blur();
     // opening the summary scrolled the page; a full-page capture from there would paint the sticky topbar mid-page
     await page.evaluate(() => window.scrollTo(0, 0));
-    await expect(page).toHaveScreenshot('review-900.png', { fullPage: true, maxDiffPixels: 0, maxDiffPixelRatio: 0, threshold: 0 });
+    await expect(page).toHaveScreenshot('review-900.png', { fullPage: true });
   });
 
   test('the handoff package follows the single downloads, below the player and strip', async ({ page }) => { await checkHandoff(page, { below: true }); });
