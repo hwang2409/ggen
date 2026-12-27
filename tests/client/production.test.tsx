@@ -368,6 +368,31 @@ describe('episode review', () => {
     expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toBeInTheDocument();
   });
 
+  it('offers the handoff package after the single downloads, naming what the ZIP holds', async () => {
+    await open(review, 'episode');
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    const handoff = within(delivery).getByRole('link', { name: 'Download handoff package' });
+    expect(handoff).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
+    expect(handoff).toHaveAttribute('download');
+    expect(handoff).toHaveAccessibleDescription('ZIP · MP4, subtitles .srt, poster keyframe, metadata.json · $0');
+    // the package follows the single files and comes before the rebuild action
+    const srt = within(delivery).getByRole('link', { name: 'Subtitles .srt' });
+    const rebuild = within(delivery).getByRole('button', { name: /Rebuild edit/ });
+    expect(srt.compareDocumentPosition(handoff) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(handoff.compareDocumentPosition(rebuild) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('holds the handoff package while the cut is stale, and keeps the single downloads', async () => {
+    await open(review, 'episode', 'normal', (api) => { Object.assign(api.assets.find((a) => a.id === episodeId)!, { staleAt: new Date(start).toISOString() }); });
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    expect(within(delivery).queryByRole('link', { name: 'Download handoff package' })).not.toBeInTheDocument();
+    const held = within(delivery).getByRole('button', { name: 'Download handoff package' });
+    expect(held).toBeDisabled();
+    expect(held).toHaveAccessibleDescription('Rebuild the edit before exporting.');
+    expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('href', `/api/assets/${episodeId}`);
+    expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
+  });
+
   it('says a new project’s logline once, in the crumb, when the title is still the logline', async () => {
     await open(review, 'episode', 'normal', (api) => { api.projects[0] = { ...api.projects[0], title: api.projects[0].logline }; });
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('The Signature');

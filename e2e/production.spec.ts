@@ -79,6 +79,34 @@ const crowdedTicks = (page: Page) => page.locator('.ruler span').evaluateAll((sp
   return boxes.filter((box, i) => i > 0 && (box.text === boxes[i - 1].text || box.left - boxes[i - 1].right < 4)).map((box) => box.text);
 });
 const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+/**
+ * The handoff package follows the single MP4 and .srt downloads, sits below the player and shot strip when the
+ * delivery column drops under them, fits the width with a 44 px target, and is the next Tab stop after the .srt.
+ */
+const checkHandoff = async (page: Page, { below }: { below: boolean }) => {
+  await open(page, review, 'episode');
+  const delivery = page.getByRole('region', { name: 'Episode' });
+  const handoff = delivery.getByRole('link', { name: 'Download handoff package' });
+  await expect(handoff).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
+  await expect(handoff).toHaveAccessibleDescription(/^ZIP · MP4, subtitles \.srt, poster keyframe, metadata\.json/);
+  const srt = delivery.getByRole('link', { name: 'Subtitles .srt' });
+  const [mp4Box, srtBox, box] = [(await delivery.getByRole('link', { name: 'MP4' }).boundingBox())!, (await srt.boundingBox())!, (await handoff.boundingBox())!];
+  expect(box.y, 'the package follows the single downloads').toBeGreaterThanOrEqual(Math.max(mp4Box.y + mp4Box.height, srtBox.y + srtBox.height));
+  expect(box.height).toBeGreaterThanOrEqual(40); // plus the .btn 44 px hit area
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  if (below) {
+    for (const part of [page.locator('.player-controls'), page.getByRole('region', { name: 'Shot strip' })]) {
+      const above = (await part.boundingBox())!;
+      expect(above.y + above.height, 'playback stays above the export').toBeLessThanOrEqual(box.y);
+    }
+  }
+  await srt.focus();
+  await page.keyboard.press('Tab');
+  await expect(handoff).toBeFocused();
+  await expect(handoff).toBeInViewport({ ratio: 1 });
+  expect(await overflow(page)).toBe(0);
+};
 
 test('episode review', async ({ page }) => {
   await open(page, review, 'episode');
@@ -94,6 +122,8 @@ test('episode review', async ({ page }) => {
   await expect(page.locator('.strip-track')).not.toHaveAttribute('data-more');
   await expect(page).toHaveScreenshot('review.png');
 });
+
+test('the handoff package follows the single downloads', async ({ page }) => { await checkHandoff(page, { below: false }); });
 
 test('the shot strip seeks the player from the keyboard and opens the shot under the playhead', async ({ page }) => {
   await open(page, review, 'episode');
@@ -161,6 +191,7 @@ test.describe('tablet 900 px', () => {
     await expect(page).toHaveScreenshot('review-900.png', { fullPage: true });
   });
 
+  test('the handoff package follows the single downloads, below the player and strip', async ({ page }) => { await checkHandoff(page, { below: true }); });
   test('board with the inspector as an overlay sheet', async ({ page }) => {
     await open(page, `${board}?shot=${shotId(7)}`);
     await expect(page.getByRole('heading', { name: 'Shot 07' })).toBeVisible();
@@ -179,6 +210,7 @@ test.describe('tablet 900 px', () => {
 // phone authoring is out, but the assembled 9:16 cut must still play on a phone
 test.describe('phone 390 px', () => {
   test.use({ viewport: { width: 390, height: 844 } });
+  test('the handoff package follows the single downloads, below the player and strip', async ({ page }) => { await checkHandoff(page, { below: true }); });
   test('episode review fits the phone', async ({ page }) => {
     await open(page, review, 'episode');
     await expect(page.getByRole('region', { name: 'Player' }).locator('video')).toBeVisible();

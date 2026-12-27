@@ -257,6 +257,12 @@ function Review({ project, data, views, episode, assembling, onRebuild, notice }
           <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
           {subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
         </div>
+        {/* a plain link: the browser streams the ZIP to disk; the server refuses a stale cut, so a stale one is not offered */}
+        <div className="review-handoff">
+          {stale ? <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>
+            : <a className="btn secondary" href={`/api/projects/${encodeURIComponent(project.id)}/export/handoff`} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>}
+          <p id="handoff-note" className="text-12 text-fg-3">{stale ? 'Rebuild the edit before exporting.' : 'ZIP · MP4, subtitles .srt, poster keyframe, metadata.json · $0'}</p>
+        </div>
         {notice}
         <Button estimate="$0" busy={assembling} onClick={onRebuild}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>
         <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
