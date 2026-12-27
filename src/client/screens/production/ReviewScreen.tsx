@@ -22,8 +22,7 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
   const [rebuilding, setRebuilding] = useState(false);
   const rebuild = async () => {
     setRebuilding(true);
-    await api.estimate({ kind: 'assemble', target: [] });
-    await api.generate({ kind: 'assemble', target: [] });
+    await api.assemble(); // returns the running job if one exists, so a double click starts nothing new
     await refresh();
     setRebuilding(false);
   };

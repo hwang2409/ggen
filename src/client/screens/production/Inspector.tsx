@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { assetUrl, estimateUsdMicros, type ShotEdit } from '../../data/production';
+import { assetUrl, estimateUsdMicros, type Estimate, type ShotEdit } from '../../data/production';
 import { Button } from '../../ui/Button';
 import { Field } from '../../ui/Field';
 import { AlertIcon, CrossIcon, LockIcon, RefreshIcon } from '../../ui/icons';
@@ -12,7 +12,7 @@ import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
   generate: (type: 'keyframes' | 'clips') => void;
-  mockPreview: () => void;
+  estimate: (type: 'keyframes' | 'clips') => Promise<Estimate>;
   useVersion: (asset: Asset) => void;
   update: (edit: ShotEdit) => void;
 };
@@ -45,7 +45,16 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, on
   const cast = castChips(bible);
   const clipEstimate = estimateUsdMicros('clips', shot, provider);
   const keyframeEstimate = estimateUsdMicros('keyframes', shot, provider);
-  const lock = paidLock(spend, provider, clipEstimate);
+  // the server's blockedReason is the lock; the local check covers the moment before the estimate answers
+  const nextType = keyframe ? 'clips' : 'keyframes';
+  const [blocked, setBlocked] = useState<{ shotId: string; reason: string | null } | null>(null);
+  const { estimate } = actions;
+  useEffect(() => {
+    let live = true;
+    void estimate(nextType).then((result) => { if (live) setBlocked({ shotId: shot.id, reason: result.blockedReason ?? null }); }, () => undefined);
+    return () => { live = false; };
+  }, [estimate, nextType, shot.id, spend.settledUsdMicros, spend.reservedUsdMicros]);
+  const lock = blocked?.shotId === shot.id ? blocked.reason : paidLock(spend, provider, clipEstimate);
   const error = failure?.item.error ?? null;
   const castRefs = shot.content.castSlugs.map((slug) => cast.find((c) => c.slug === slug)).filter((c) => c !== undefined);
 
@@ -127,12 +136,10 @@ export function Inspector({ view, index, total, provider, spend, bible, busy, on
       <div className="inspector-f">
         {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
         <div className="flex items-center justify-between gap-3">
-          {lock ? (
-            <Button variant="text" estimate="$0" onClick={actions.mockPreview} disabled={busy}>Mock preview</Button>
-          ) : error ? (
+          {error || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
           ) : (
-            <Button variant="text" estimate={estimateLabel(keyframeEstimate, provider)} onClick={() => actions.generate('keyframes')} disabled={busy}>New keyframe</Button>
+            <Button variant="text" estimate={estimateLabel(keyframeEstimate, provider)} onClick={() => actions.generate('keyframes')} disabled={busy || Boolean(paidLock(spend, provider, keyframeEstimate))}>New keyframe</Button>
           )}
           <PrimaryAction view={view} provider={provider} estimate={clipEstimate} lock={lock} busy={busy} actions={actions} />
         </div>

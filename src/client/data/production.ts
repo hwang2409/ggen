@@ -22,9 +22,9 @@ export type ShotContent = ShotListInput['shots'][number];
 export type BoardShot = Shot & { content: ShotContent };
 export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
 
-// shortcut: no asset file route exists yet (PR #2 serves metadata only); the fixture maps ids to bundled files. When the route lands, this returns its URL.
+// Files stream from `GET /api/assets/:id` (lane a, PR #6). Fixture assets are bundled files until the fixture goes.
 const assetUrls = new Map<string, string>();
-export const assetUrl = (asset: Asset): string => assetUrls.get(asset.id) ?? '';
+export const assetUrl = (asset: Asset): string => assetUrls.get(asset.id) ?? `/api/assets/${encodeURIComponent(asset.id)}`;
 
 export type JobItemStatus = 'queued' | 'generating' | 'downloading' | 'complete' | 'failed';
 
@@ -82,20 +82,37 @@ export type Production = {
 
 export type ShotEdit = Partial<Pick<ShotContent, 'subtitle' | 'imagePrompt' | 'motionPrompt'>>;
 
-/**
- * One generation request, shaped like lane a's `POST /api/projects/:id/generate {kind, target}`.
- * `mock_clip` is a $0 preview that never locks; `assemble` cuts the approved clips (target: none).
- * shortcut: kind names are this module's guess until lane a reports the route's exact enum.
- */
-export type GenerateRequest = { kind: 'keyframe' | 'clip' | 'mock_clip' | 'assemble'; target: string[] };
-/** The spend module's answer before anything is enqueued: exact per-call upper bounds. */
-export type Estimate = { calls: number; model: string; perCall: { target: string; usdMicros: number }[]; usdMicros: number };
+// shortcut: GenerateRequest and Estimate mirror lane a's src/shared/schema/generation.ts (branch slice-3b-generate-routes, not on dev yet);
+// import them from src/shared once it merges. Only the clip and keyframe kinds reach the board.
+export type GenerateRequest = { kind: 'keyframe' | 'clip'; target: { scope: 'shot'; shotId: string } | { scope: 'missing' } };
+/** The spend module's answer before anything is enqueued. `perCallUsdMicros` follows shot order. */
+export type Estimate = {
+  kind: GenerateRequest['kind'];
+  provider: ProviderMode;
+  model: string;
+  calls: number;
+  perCallUsdMicros: number[];
+  maxReservationUsdMicros: number;
+  spend: { settledUsdMicros: number; reservedUsdMicros: number; availableToPlannedUsdMicros: number; availableToHardUsdMicros: number };
+  wouldExceedCap: boolean;
+  blockedReason?: string;
+};
+
+/** A refused request: the route's status and its `{ error }` text. 409 on assemble means a shot has no approved clip. */
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
 
 export type ProductionApi = {
   load(): Promise<Production>;
   estimate(request: GenerateRequest): Promise<Estimate>;
   /** Reserves the estimate and enqueues one job; refuses what would pass the planned cap. */
   generate(request: GenerateRequest): Promise<Job>;
+  /**
+   * `POST /api/projects/:id/assemble {}` (lane a slice 4c, not merged): a $0 ffmpeg cut, allowed at the budget stop.
+   * Returns the running assemble job when one exists. Throws ApiError 409 when a shot has no approved clip.
+   */
+  assemble(): Promise<Job>;
   useVersion(shotId: string, assetId: string): Promise<void>;
   updateShot(shotId: string, edit: ShotEdit): Promise<void>;
   cancelQueued(jobId: string): Promise<void>;
@@ -397,12 +414,24 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
     return shot;
   };
   let failLoad = variant === 'load-error';
-  const estimateOf = ({ kind, target }: GenerateRequest): Estimate => {
-    const type = kind === 'keyframe' ? 'keyframes' : 'clips';
-    const callProvider = kind === 'clip' || kind === 'keyframe' ? provider : 'mock';
-    const perCall = kind === 'assemble' ? [] : target.map((shotId) => ({ target: shotId, usdMicros: estimateUsdMicros(type, findShot(shotId), callProvider) }));
-    const model = kind === 'assemble' ? models.assemble : callProvider === 'mock' ? (type === 'clips' ? models.mockClip : models.mockKeyframe) : type === 'clips' ? models.clip : models.keyframe;
-    return { calls: perCall.length, model, perCall, usdMicros: perCall.reduce((sum, c) => sum + c.usdMicros, 0) };
+  const busy = (shot: BoardShot) => jobs.some((j) => j.status === 'running' && j.items.some((i) => i.shotId === shot.id && i.status !== 'complete' && i.status !== 'failed'));
+  // `missing`: keyframes that are stale or absent; clips behind an approved, current keyframe that have none
+  const targetShots = ({ kind, target }: GenerateRequest): BoardShot[] => target.scope === 'shot' ? [findShot(target.shotId)]
+    : shots.filter((s) => !busy(s) && (kind === 'keyframe' ? s.staleAt !== null || s.approvedKeyframeAssetId === null && !assets.some((a) => a.shotId === s.id && a.kind === 'keyframe')
+      : s.staleAt === null && s.approvedKeyframeAssetId !== null && s.approvedClipAssetId === null));
+  const estimateOf = (request: GenerateRequest): Estimate => {
+    const type = request.kind === 'keyframe' ? 'keyframes' : 'clips';
+    const perCallUsdMicros = targetShots(request).map((shot) => estimateUsdMicros(type, shot, provider));
+    const max = perCallUsdMicros.reduce((sum, usd) => sum + usd, 0);
+    const used = spend.settledUsdMicros + spend.reservedUsdMicros;
+    const wouldExceedCap = max > 0 && used + max > spend.plannedCapUsdMicros;
+    return {
+      kind: request.kind, provider, model: provider === 'mock' ? (type === 'clips' ? models.mockClip : models.mockKeyframe) : type === 'clips' ? models.clip : models.keyframe,
+      calls: perCallUsdMicros.length, perCallUsdMicros, maxReservationUsdMicros: max,
+      spend: { settledUsdMicros: spend.settledUsdMicros, reservedUsdMicros: spend.reservedUsdMicros, availableToPlannedUsdMicros: Math.max(0, spend.plannedCapUsdMicros - used), availableToHardUsdMicros: Math.max(0, spend.hardCapUsdMicros - used) },
+      wouldExceedCap,
+      ...(wouldExceedCap && { blockedReason: 'Planned spend would pass $22.' }),
+    };
   };
 
   return {
@@ -420,14 +449,17 @@ export function createProductionFixture(variant: ProductionVariant, startSpend: 
     async generate(request) {
       const estimate = estimateOf(request);
       // the spend module refuses what would pass the planned cap; the fixture does the same
-      if (estimate.usdMicros > 0 && spend.settledUsdMicros + spend.reservedUsdMicros + estimate.usdMicros > spend.plannedCapUsdMicros) throw new Error('Planned spend would pass $22. Nothing was reserved.');
-      if (request.kind === 'assemble') {
-        // one worker: the assembly waits for running jobs, so it includes their clips
-        const after = Math.max(now(), ...jobs.filter((j) => j.status === 'running').map((j) => j.startedAtMs + j.items.length * j.timing.generateMs + j.timing.downloadMs));
-        return strip(startJob('assemble', [], 'mock', { generateMs: 3 * sec, downloadMs: 0 }, after));
-      }
-      if (request.kind === 'mock_clip') return strip(startJob('clips', request.target, 'mock'));
-      return strip(startJob(request.kind === 'clip' ? 'clips' : 'keyframes', request.target, provider));
+      if (estimate.blockedReason) throw new Error(`${estimate.blockedReason} Nothing was reserved.`);
+      return strip(startJob(request.kind === 'clip' ? 'clips' : 'keyframes', targetShots(request).map((s) => s.id), provider));
+    },
+    async assemble() {
+      const running = jobs.find((j) => j.type === 'assemble' && j.status === 'running');
+      if (running) return strip(running);
+      const missing = shots.filter((s) => !s.approvedClipAssetId);
+      if (missing.length > 0) throw new ApiError(409, `${missing.length} ${missing.length === 1 ? 'shot has' : 'shots have'} no approved clip.`);
+      // one worker: the assembly waits for running jobs, so it includes their clips
+      const after = Math.max(now(), ...jobs.filter((j) => j.status === 'running').map((j) => j.startedAtMs + j.items.length * j.timing.generateMs + j.timing.downloadMs));
+      return strip(startJob('assemble', [], 'mock', { generateMs: 3 * sec, downloadMs: 0 }, after));
     },
     async useVersion(shotId, assetId) {
       const shot = findShot(shotId);
