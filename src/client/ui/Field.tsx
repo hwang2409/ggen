@@ -22,7 +22,7 @@ export function Field({ label, aside, help, error, group = false, children }: Pr
   const labelRow = <>{label}{aside && <span className="opt">{aside}</span>}</>;
   const below = (
     <>
-      {error && <div id={`${id}-error`} className="ferr"><CrossIcon /><span>{error}</span></div>}
+      {error && <div id={`${id}-error`} className="ferr" role="alert"><CrossIcon /><span>{error}</span></div>}
       {help && <div id={`${id}-help`} className="help">{help}</div>}
     </>
   );

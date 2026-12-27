@@ -7,8 +7,14 @@
 .board { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .board-h { display: flex; align-items: center; gap: 24px; padding: 20px 32px; border-bottom: 1px solid var(--line); min-height: 89px; }
 .board-body { padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 16px; }
-.shot-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.shot-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; }
 @media (max-width: 1279px) { .board-h, .board-body { padding-left: 24px; padding-right: 24px; } }
+/* phone: one card column, and the actions wrap under the title */
+@media (max-width: 699px) {
+  .board-h { flex-wrap: wrap; gap: 12px 16px; padding: 16px; min-height: 0; }
+  .board-body { padding: 16px 16px 32px; }
+  .board .banner { flex-wrap: wrap; }
+}
 
 /* ---------- shot card: one button ---------- */
 .shot-card { width: 100%; height: 100%; display: flex; gap: 14px; padding: 12px; text-align: left; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--ink-1); color: var(--fg);
@@ -82,6 +88,11 @@
   .inspector { position: fixed; right: 0; top: var(--topbar-h); bottom: 0; height: auto; width: 400px; z-index: 6; box-shadow: -16px 0 32px -16px rgba(0,0,0,.6); }
   .scrim { display: block; position: fixed; inset: var(--topbar-h) 0 0 0; background: rgba(13,13,13,.62); border: 0; z-index: 5; cursor: default; }
 }
+/* phone: the sheet and the bulk confirm take the whole width */
+@media (max-width: 699px) {
+  .inspector { width: 100%; }
+  .popover.confirm { width: auto; left: 16px; right: 16px; }
+}
 
 /* ---------- episode review: the screening room ---------- */
 .review-empty { flex: 1; padding: 56px 64px; background: var(--ink-0); }
@@ -113,20 +124,29 @@
 .ptable.prov td:is(:nth-child(2), :nth-child(3)), .ptable.prov th:is(:nth-child(2), :nth-child(3)) { padding-left: 12px; }
 .ptable.prov tr[aria-current] td { background: var(--ink-2); }
 .ptable.prov tr.total td { color: var(--fg); }
-.strip { grid-area: strip; padding: 20px 32px 28px; border-top: 1px solid var(--line); background: var(--ink); display: flex; flex-direction: column; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
-/* --track is the width at which the shortest shot is still a 44 px target; a narrower strip scrolls inside itself */
-.strip > * { min-width: var(--track); }
+.strip { --strip-x: 32px; grid-area: strip; min-width: 0; padding: 14px var(--strip-x) 20px; border-top: 1px solid var(--line); background: var(--ink); display: flex; flex-direction: column; gap: 4px; }
+/* the shot under the playhead and the way into it */
+.strip-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-right: -8px; }
+/* --track is the width at which the shortest shot is still a 44 px target; a narrower strip scrolls inside itself, edge to edge */
+.strip-track { margin: 0 calc(-1 * var(--strip-x)); padding: 8px var(--strip-x); display: flex; flex-direction: column; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
+.strip-track > * { min-width: var(--track); }
+/* more shots past the right edge: the last of the visible track fades out */
+.strip-track[data-more] { mask-image: linear-gradient(to left, transparent, #000 56px); }
 .ruler { position: relative; height: 16px; font-size: 12px; line-height: 16px; color: var(--fg-3); }
 .ruler span { position: absolute; top: 0; }
 .ruler .end { right: 0; }
 .segments { position: relative; display: flex; gap: 3px; height: 96px; }
 .segment { position: relative; min-width: 0; flex-basis: 0; border: 0; padding: 0; border-radius: var(--r-1); background-color: var(--ink-2); background-size: auto 100%; background-repeat: repeat-x; }
-.segment[aria-current="true"] { outline: 1px solid var(--fg-2); outline-offset: 0; }
-@media (hover: hover) and (pointer: fine) { .segment:hover { outline: 1px solid var(--fg-3); } }
+.segment[aria-current="true"] { outline: 2px solid var(--paper); outline-offset: -2px; }
+.segment[aria-current="true"] .mk { background: var(--paper); color: var(--ink); }
+@media (hover: hover) and (pointer: fine) { .segment:not([aria-current]):hover { outline: 1px solid var(--fg-3); } }
 .segment:focus-visible { box-shadow: var(--focus); }
 .segment .mk { position: absolute; top: 6px; left: 6px; font-size: 11px; line-height: 14px; padding: 0 4px; border-radius: 1px; background: rgba(18,18,18,.82); color: var(--fg); }
 .playhead { position: absolute; top: -8px; bottom: -8px; width: 2px; margin-left: -1px; background: var(--paper); pointer-events: none; }
 .playhead::before { content: ""; position: absolute; top: -2px; left: -4px; border: 5px solid transparent; border-top-color: var(--paper); }
+/* played so far: a hairline rail filled up to the playhead */
+.progress { position: relative; height: 2px; margin-top: 2px; background: var(--line-strong); }
+.progress span { position: absolute; inset: 0 auto 0 0; background: var(--paper); }
 .strip-foot { display: flex; align-items: center; gap: 16px; margin-top: 6px; }
 .tag { min-width: fit-content; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border-radius: var(--r-1); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .04em; flex: none; }
 .tag.hook { border: 1px solid var(--red); color: var(--red-text); }
@@ -137,7 +157,7 @@
   .review-head { padding: 24px 24px 0; }
   .review-left { padding: 24px; }
   .review-right { padding: 24px; }
-  .strip { padding: 20px 24px 28px; }
+  .strip { --strip-x: 24px; }
 }
 /* under 900 px only the review screen renders (authoring keeps a 900 px body): the player is bounded by width as well as height */
 @media (max-width: 899px) {
@@ -150,9 +170,12 @@
   .review { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "player" "strip" "head" "side" "prov"; }
   .review-center { padding: 16px; --player-w: min(100%, calc((100dvh - var(--topbar-h) - 88px) * 9 / 16)); }
   .player-controls { gap: 8px; }
-  .strip { padding: 16px 16px 20px; }
+  .strip { --strip-x: 16px; padding-top: 8px; }
   .strip-foot .hint { display: none; }
   .strip-foot .tag.cliff { margin-left: auto; }
+  /* the track peeks under the player first; the active shot's row follows it */
+  .strip-head { order: 1; }
+  .strip-head .times { display: none; } /* the count fits one line beside the link; the ruler already shows the times */
   .review-head { padding: 24px 16px 0; }
   .review-left { padding: 24px 16px 0; }
   .review-right { padding: 24px 16px 32px; }

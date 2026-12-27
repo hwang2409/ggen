@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { CreateDocumentInput, Document, DocumentKind, DocumentStatus } from '../../../shared/schema';
 
-type DocumentRow = {
+export type DocumentRow = {
   id: string; project_id: string; kind: DocumentKind; version: number; status: DocumentStatus;
   content_json: string; source_document_id: string | null; created_at: string; updated_at: string;
 };
 
-const mapDocument = (row: DocumentRow): Document => ({
+export const mapDocument = (row: DocumentRow): Document => ({
   id: row.id,
   projectId: row.project_id,
   kind: row.kind,

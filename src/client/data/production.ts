@@ -8,6 +8,8 @@ import {
 import type { SpendSummary } from './fixtures';
 import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listDocuments, listJobs } from './api';
 
+export { isActive } from '../../shared/progress';
+
 export { ApiError } from './api';
 
 export type ShotContent = ShotListInput['shots'][number];
@@ -88,8 +90,6 @@ export type ProductionApi = {
   /** `POST /api/jobs/:id/cancel`. */
   cancelQueued(jobId: string): Promise<void>;
 };
-
-export const isActive = (job: Job) => job.status === 'queued' || job.status === 'running';
 
 export const loadSpend = () => call('/spend', SpendSummaryResponse).then(spendView);
 
