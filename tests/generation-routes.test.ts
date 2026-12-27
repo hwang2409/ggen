@@ -159,10 +159,10 @@ describe('generic generation routes',() => {
       const body={kind:'script',target:{scope:'project'}};
       const estimate=await post(app.request,`/projects/${project.id}/estimate`,body);
       expect(estimate.status).toBe(200);
-      expect(await estimate.json()).toMatchObject({kind:'script',blockedReason:'bible must be approved first'});
+      expect(await estimate.json()).toMatchObject({kind:'script',blockedReason:'an approved bible is required'});
       const blocked=await post(app.request,`/projects/${project.id}/generate`,body);
       expect(blocked.status).toBe(409);
-      expect(await blocked.json()).toEqual({error:'blocked',blockedReason:'bible must be approved first'});
+      expect(await blocked.json()).toEqual({error:'blocked',blockedReason:'an approved bible is required'});
 
       expect((await patch(app.request,`/projects/${project.id}`,{providerMode:'fal'})).status).toBe(200);
       const oldFalAiKey=process.env.FAL_AI_KEY;

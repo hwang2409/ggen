@@ -33,6 +33,16 @@ function spend(db: Database.Database) {
   };
 }
 
+function generationBlockedReason(message: string): string {
+  if (message.includes('bible must be approved')) return 'an approved bible is required';
+  if (message.includes('script must be approved')) return 'an approved script is required';
+  if (message.includes('shot_list must be approved')) return 'an approved shot list is required';
+  const reference = /approved current reference for (.+)$/.exec(message);
+  if (reference) return `an approved character reference is required for ${reference[1]}`;
+  if (message.includes('approved current keyframe')) return 'an approved keyframe is required for every clip';
+  return message;
+}
+
 export function estimateGeneration(
   db: Database.Database,
   runtime: GenerationRuntime,
@@ -46,11 +56,12 @@ export function estimateGeneration(
   try {
     plan = estimatePipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, projectId, action, itemIds);
   } catch (error) {
-    const blockedReason = error instanceof Error ? error.message : String(error);
-    if (blockedReason === 'fal is unavailable: set FAL_AI_KEY in .env') throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    if (message === 'fal is unavailable: set FAL_AI_KEY in .env') throw error;
     return EstimateResponse.parse({
       kind: input.kind, provider: project.providerMode, model: project.providerMode, calls: 0,
-      perCallUsdMicros: [], maxReservationUsdMicros: 0, spend: spend(db), wouldExceedCap: false, blockedReason,
+      perCallUsdMicros: [], maxReservationUsdMicros: 0, spend: spend(db), wouldExceedCap: false,
+      blockedReason: generationBlockedReason(message),
     });
   }
   if (!plan) return null;
