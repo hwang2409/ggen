@@ -1,0 +1,243 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFile = promisify((file: string, args: string[], callback: (error: Error | null) => void) => {
+  const child = spawn(file, args, { stdio: 'ignore' });
+  let done = false;
+  const finish = (error: Error | null) => { if (!done) { done = true; callback(error); } };
+  child.on('error', finish);
+  child.on('close', (code) => finish(code === 0 ? null : new Error(`${file} failed (${code})`)));
+});
+
+const fal = vi.hoisted(() => ({
+  config: vi.fn(),
+  storage: { upload: vi.fn(async () => 'https://upload.invalid/ref.png') },
+  queue: {
+    submit: vi.fn(async () => ({ request_id: 'req_image_01' })),
+    status: vi.fn(async () => ({ status: 'COMPLETED', logs: [] })),
+    result: vi.fn(async () => ({ data: { images: [{ url: 'https://output.invalid/image.png' }], seed: 42 } })),
+  },
+}));
+vi.mock('@fal-ai/client', () => ({ fal }));
+
+import { createAssetStorage } from '../src/server/assets/storage';
+import { openDatabase, migrate } from '../src/server/db';
+import { createProjectRepository } from '../src/server/db/repositories';
+import { resetFalClientForTests } from '../src/server/providers/fal/client';
+import { FalImageProvider } from '../src/server/providers/fal/images';
+import { downloadFalImage } from '../src/server/providers/fal/media';
+
+const character = { slug: 'maya', name: 'Maya', role: 'detective', description: 'sharp eyes', wardrobe: 'blue coat', identityRules: ['short hair'] }; 
+const visualRules = { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft light'] };
+let pngBytes: Buffer;
+async function makePng(): Promise<Buffer> {
+  return makeFixture('png');
+}
+async function makeFixture(format: 'png' | 'jpg' | 'mp4', size = '720x1280'): Promise<Buffer> {
+  const file = path.join(os.tmpdir(), `fal-fixture-${process.pid}.${format}`);
+  const args = format === 'mp4'
+    ? ['-y', '-f', 'lavfi', '-i', `color=c=blue:s=${size}`, '-frames:v', '1', '-c:v', 'libx264', file]
+    : ['-y', '-f', 'lavfi', '-i', `color=c=blue:s=${size}`, '-frames:v', '1', file];
+  await execFile('ffmpeg', args);
+  try { return await fsp.readFile(file); } finally { await fsp.rm(file, { force: true }); }
+}
+const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'unused', motionPrompt: 'unused' };
+let directory: string;
+beforeEach(async () => { vi.clearAllMocks(); pngBytes = await makePng(); });
+afterEach(async () => { vi.restoreAllMocks(); resetFalClientForTests(); if (directory) await fsp.rm(directory, { recursive: true, force: true }); });
+
+function setup() {
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fal-images-'));
+  const db = openDatabase(path.join(directory, 'db.sqlite')); migrate(db);
+  const project = createProjectRepository(db).create({ logline: 'x', providerMode: 'fal', targetSeconds: 45 });
+  const storage = createAssetStorage(db, path.join(directory, 'assets'));
+  return { db, project, storage };
+}
+
+describe('fal image provider', () => {
+  it('uses the exact character endpoint, one image, 9:16 size, and safety checker', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    const provider = new FalImageProvider(storage);
+    const submitted = await provider.submit({ kind: 'characterReference', input: { character, visualRules, seed: 7 } }, { reservationId: 'reservation-1' });
+    expect(submitted.requestId).toBe('req_image_01');
+    expect(fal.queue.submit).toHaveBeenCalledWith('blackforestlabs/flux-3/klein/text-to-image', { input: expect.objectContaining({ num_images: 1, image_size: { width: 720, height: 1280 }, enable_safety_checker: true, seed: 7 }) });
+    db.close();
+  });
+
+  it('rejects zero and more than ten references before uploading or submitting', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    const provider = new FalImageProvider(storage);
+    await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: [], visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow();
+    const eleven = Array.from({ length: 11 }, (_, index) => ({ assetId: `asset-${index}`, localPath: '/not-used' }));
+    await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: eleven, visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow('1 to 10');
+    expect(fal.storage.upload).not.toHaveBeenCalled();
+    expect(fal.queue.submit).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('accepts exactly ten references and uploads them in order', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const references = Array.from({ length: 10 }, () => ({ assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }));
+    await new FalImageProvider(storage).submit({ kind: 'keyframe', input: { shot, referenceAssets: references, visualRules } }, { reservationId: 'reservation-1' });
+    expect(fal.storage.upload).toHaveBeenCalledTimes(10);
+    db.close();
+  });
+
+  it('rejects more than ten references before submitting', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    const provider = new FalImageProvider(storage);
+    const references = Array.from({ length: 11 }, (_, index) => ({ assetId: `asset-${index}`, localPath: '/not-used' }));
+    await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: references, visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow('1 to 10');
+    expect(fal.queue.submit).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('uploads only the trusted asset path and downloads a checked png', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const provider = new FalImageProvider(storage);
+    await provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: [{ assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }], visualRules } }, { reservationId: 'reservation-1' });
+    expect(fal.storage.upload).toHaveBeenCalledTimes(1);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(pngBytes), { status: 200, headers: { 'content-type': 'image/png' } })));
+    const status = await provider.poll({ provider: 'fal', requestId: 'req_image_01', kind: 'keyframe', reservationId: 'reservation-1' });
+    const result = await provider.collect({ provider: 'fal', requestId: 'req_image_01', kind: 'keyframe', reservationId: 'reservation-1' }, status);
+    expect(result.kind).toBe('keyframe');
+    if (result.kind === 'keyframe') {
+      expect(result.file).toMatchObject({ mime: 'image/png', width: 720, height: 1280 });
+      expect(result.actualUsdMicros).toBe(9_000);
+      await fsp.rm(result.file.path, { force: true });
+    }
+    expect(fal.queue.status).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ requestId: 'req_image_01' }));
+    expect(fal.queue.result).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ requestId: 'req_image_01' }));
+    expect(fal.queue.submit).not.toHaveBeenCalledTimes(2);
+    db.close();
+  });
+
+  it('uses the edit endpoint and binds shot prompt, location, and ordered references', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const first = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const second = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const provider = new FalImageProvider(storage);
+    const twoCastShot = { ...shot, castSlugs: ['maya', 'alex'], imagePrompt: 'hold the evidence', locationSlug: 'vault' };
+    await provider.submit({ kind: 'keyframe', input: { shot: twoCastShot, referenceAssets: [{ assetId: first.id, localPath: storage.pathForTrustedAsset(first.id) }, { assetId: second.id, localPath: storage.pathForTrustedAsset(second.id) }, { assetId: first.id, localPath: storage.pathForTrustedAsset(first.id) }], visualRules } }, { reservationId: 'reservation-1' });
+    expect(fal.queue.submit).toHaveBeenCalledWith('blackforestlabs/flux-3/klein/edit-image', { input: expect.objectContaining({ image_urls: ['https://upload.invalid/ref.png', 'https://upload.invalid/ref.png', 'https://upload.invalid/ref.png'], prompt: expect.stringContaining('hold the evidence') }) });
+    const calls = fal.queue.submit.mock.calls as unknown as Array<[string, { input: { prompt: string } }] >;
+    const payload = calls[0]?.[1];
+    expect(payload.input.prompt).toContain('Location: vault');
+    expect(payload.input.prompt).toContain('additional approved visual reference');
+    db.close();
+  });
+
+  it('rejects a raw reference path even when the asset id is valid', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const provider = new FalImageProvider(storage);
+    await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: [{ assetId: asset.id, localPath: '/tmp/not-trusted.png' }], visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow('does not match trusted asset');
+    expect(fal.storage.upload).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('rejects fewer references than cast members before upload or submit', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    const provider = new FalImageProvider(storage);
+    const twoCastShot = { ...shot, castSlugs: ['maya', 'alex'] };
+    await expect(provider.submit({ kind: 'keyframe', input: { shot: twoCastShot, referenceAssets: [{ assetId: 'missing', localPath: '/not-used' }], visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow('at least one reference');
+    expect(fal.storage.upload).not.toHaveBeenCalled();
+    expect(fal.queue.submit).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('rejects nsfw results before downloading', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    fal.queue.result.mockResolvedValueOnce({ data: { images: [{ url: 'https://output.invalid/image.png' }], has_nsfw_concepts: [true] } } as never);
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const provider = new FalImageProvider(storage);
+    const submitted = { provider: 'fal' as const, requestId: 'req_image_01', kind: 'characterReference' as const, reservationId: 'reservation-1' };
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toThrow('unsafe');
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('deletes a corrupt download after the real probe rejects it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(Buffer.from('not a png'), { status: 200, headers: { 'content-type': 'image/png' } })));
+    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
+    await expect(downloadFalImage('https://output.invalid/bad.png')).rejects.toThrow('dimensions');
+    const files = await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => []);
+    expect(files).toHaveLength(0);
+  });
+
+  it('rejects a png with wrong dimensions and cleans it up', async () => {
+    const wrongSize = await makeFixture('png', '320x640');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(wrongSize), { status: 200, headers: { 'content-type': 'image/png' } })));
+    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
+    await expect(downloadFalImage('https://output.invalid/wrong-size.png')).rejects.toThrow('dimensions');
+    expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+  });
+
+  it('rejects a non-png file with a forged png content type and cleans it up', async () => {
+    const jpegBytes = await makeFixture('jpg');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(jpegBytes), { status: 200, headers: { 'content-type': 'image/png' } })));
+    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
+    await expect(downloadFalImage('https://output.invalid/not-png.jpg')).rejects.toThrow('png format');
+    expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+  });
+
+  it('rejects an oversized stream without content length and cleans it up', async () => {
+    const oversized = new Uint8Array(100 * 1024 * 1024 + 1);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(oversized); controller.close(); },
+    }), { status: 200, headers: { 'content-type': 'image/png' } })));
+    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
+    await expect(downloadFalImage('https://output.invalid/oversized.png')).rejects.toThrow('too large');
+    expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+  });
+
+  it('deletes a partial file when the download deadline aborts a stalled stream', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(pngBytes); },
+    }), { status: 200, headers: { 'content-type': 'image/png' } })));
+    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
+    await expect(downloadFalImage('https://output.invalid/stalled.png', undefined, 20)).rejects.toThrow('timed out');
+    expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+  });
+
+  it('rejects a result without an image and maps failed status without claiming no charge', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    fal.queue.result.mockResolvedValueOnce({ data: { images: [] } } as never);
+    const provider = new FalImageProvider(storage);
+    const submitted = { provider: 'fal' as const, requestId: 'req_image_01', kind: 'characterReference' as const, reservationId: 'reservation-1' };
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toThrow('no image');
+    fal.queue.status.mockResolvedValueOnce({ status: 'FAILED', error: 'bad input' } as never);
+    const failed = await provider.poll(submitted);
+    expect(failed).toMatchObject({ state: 'failed' });
+    expect(failed).not.toHaveProperty('confirmedNoCharge');
+    db.close();
+  });
+
+  it('requires a reservation and estimates at least ten thousand micros', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    const provider = new FalImageProvider(storage);
+    expect(provider.estimate({ kind: 'keyframe', input: { shot, referenceAssets: [], visualRules } }).usdMicros).toBeGreaterThanOrEqual(10_000);
+    await expect(provider.submit({ kind: 'characterReference', input: { character, visualRules } }, { reservationId: '' })).rejects.toThrow('reservationId');
+    expect(fal.queue.submit).not.toHaveBeenCalled();
+    db.close();
+  });
+});
