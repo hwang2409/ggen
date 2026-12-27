@@ -135,6 +135,7 @@ export const Character = z.object({
   name: text(200),
   description: z.unknown(),
   approvedAssetId: Id.nullable(),
+  staleAt: timestamp.nullable(),
   createdAt: timestamp,
   updatedAt: timestamp,
 }).strict();
@@ -174,6 +175,7 @@ export const Asset = z.object({
   seed: z.number().int().nullable(),
   costUsdMicros: z.number().int(),
   metadata: z.unknown(),
+  staleAt: timestamp.nullable(),
   createdAt: timestamp,
 }).strict();
 export type Asset = z.infer<typeof Asset>;
