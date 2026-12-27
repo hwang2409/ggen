@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
+import type { ProjectSpendResponse, ProjectSpendStage } from '../../shared/schema/spend.js';
 
 export type Reservation = {
   reservationId: string;
@@ -315,6 +316,44 @@ function mapLineItem(row: EntryRow): SpendLineItem {
     providerRequestId: row.provider_request_id,
     reason: row.reason,
     createdAt: row.created_at,
+  };
+}
+
+function stageFor(action: unknown, operation: string): ProjectSpendStage {
+  if (action === 'character-references' || operation === 'character_ref') return 'references';
+  if (action === 'keyframes' || operation === 'keyframe') return 'keyframes';
+  if (action === 'clips' || operation === 'clip') return 'clips';
+  if (action === 'assembly' || operation === 'assembly') return 'assembly';
+  return 'story';
+}
+
+export function getProjectSpend(db: Database.Database, projectId: string): ProjectSpendResponse {
+  const rows = db.prepare(`
+    SELECT e.*, j.input_json FROM spend_entries e
+    JOIN jobs j ON j.id = e.job_id
+    WHERE j.project_id = ? AND (
+      e.state = 'settled' OR (e.state = 'reserved' AND NOT EXISTS (
+        SELECT 1 FROM spend_entries terminal
+        WHERE terminal.reservation_id = e.id AND terminal.state IN ('settled', 'released')
+      ))
+    ) ORDER BY e.created_at, e.id
+  `).all(projectId) as (EntryRow & { input_json: string })[];
+  const buckets = new Map<string, { stage: ProjectSpendStage; model: string | null; settledUsdMicros: number; reservedUsdMicros: number }>();
+  for (const row of rows) {
+    const input = JSON.parse(row.input_json) as { action?: unknown };
+    const stage = stageFor(input.action, row.operation);
+    const key = `${stage}\u0000${row.model ?? ''}`;
+    const bucket = buckets.get(key) ?? { stage, model: row.model, settledUsdMicros: 0, reservedUsdMicros: 0 };
+    if (row.state === 'settled') bucket.settledUsdMicros += row.actual_usd_micros ?? 0;
+    if (row.state === 'reserved') bucket.reservedUsdMicros += row.estimated_usd_micros;
+    buckets.set(key, bucket);
+  }
+  const result = [...buckets.values()];
+  return {
+    projectId,
+    settledUsdMicros: result.reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0),
+    reservedUsdMicros: result.reduce((sum, bucket) => sum + bucket.reservedUsdMicros, 0),
+    buckets: result,
   };
 }
 

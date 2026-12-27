@@ -24,6 +24,9 @@ describe('jobs and spend routes', () => {
     db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,progress_current,progress_total,phase,input_json,attempt,reserved_usd_micros,created_at,updated_at) VALUES ('job-1','project-1','batch','mock','running',2,4,'generating','{}',1,100,?,?)").run(timestamp, timestamp);
     db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('reservation-1','job-1','reserved','fake','bible',10,?,?)").run(timestamp, timestamp);
     db.prepare("INSERT INTO generation_attempts (id,job_id,item_key,attempt,reservation_id,state,provider,provider_request_id,error_json,created_at,updated_at) VALUES ('attempt-1','job-1','opening',1,'reservation-1','submitted','mock','request-1','{\"message\":\"temporary poll failure\"}',?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,status,created_at,updated_at) VALUES ('project-2','title 2','logline 2','mock',45,'active',?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,progress_current,progress_total,phase,input_json,attempt,reserved_usd_micros,created_at,updated_at) VALUES ('job-2','project-2','pipeline','mock','queued',0,1,'queued','{\"action\":\"clips\"}',0,70,?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('reservation-2','job-2','reserved','fake-2','clip',70,?,?)").run(timestamp, timestamp);
     const server = createApp({ db }).listen(0);
     servers.push(server);
     const port = (server.address() as { port: number }).port;
@@ -37,15 +40,33 @@ describe('jobs and spend routes', () => {
       items: [{ itemKey: 'opening', state: 'submitted', providerRequestId: 'request-1', error: { message: 'temporary poll failure' } }],
     });
 
-    const spendResponse = await fetch(`http://127.0.0.1:${port}/api/spend`);
-    expect(spendResponse.status, 'GET /api/spend must expose the cap read model').toBe(200);
-    expect(await spendResponse.json()).toMatchObject({
+    const projectSpendResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-1/spend`);
+    expect(projectSpendResponse.status, 'GET /api/projects/:id/spend must expose grouped project spend').toBe(200);
+    const project1Spend = await projectSpendResponse.json() as { buckets: Array<{ settledUsdMicros: number; reservedUsdMicros: number }> };
+    expect(project1Spend).toMatchObject({
+      projectId: 'project-1',
       settledUsdMicros: 0,
       reservedUsdMicros: 10,
-      availableToPlannedUsdMicros: 21_999_990,
-      availableToHardUsdMicros: 24_999_990,
+      buckets: [{ stage: 'story', model: 'fake', settledUsdMicros: 0, reservedUsdMicros: 10 }],
+    });
+    const finishResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-1/finish-estimate`);
+    expect(finishResponse.status, 'GET /api/projects/:id/finish-estimate must expose a read-only estimate').toBe(200);
+    expect(await finishResponse.json()).toMatchObject({ projectId: 'project-1', maxReservationUsdMicros: 0, complete: false });
+
+    const project2SpendResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-2/spend`);
+    const project2Spend = await project2SpendResponse.json() as { buckets: Array<{ settledUsdMicros: number; reservedUsdMicros: number }> };
+    const spendResponse = await fetch(`http://127.0.0.1:${port}/api/spend`);
+    expect(spendResponse.status, 'GET /api/spend must expose the cap read model').toBe(200);
+    const globalSpend = await spendResponse.json() as { settledUsdMicros: number; reservedUsdMicros: number };
+    expect(globalSpend).toMatchObject({
+      settledUsdMicros: 0,
+      reservedUsdMicros: 80,
+      availableToPlannedUsdMicros: 21_999_920,
+      availableToHardUsdMicros: 24_999_920,
       paidDisabled: false,
     });
+    expect([project1Spend, project2Spend].flatMap(({ buckets }) => buckets).reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(globalSpend.settledUsdMicros);
+    expect([project1Spend, project2Spend].flatMap(({ buckets }) => buckets).reduce((sum, bucket) => sum + bucket.reservedUsdMicros, 0)).toBe(globalSpend.reservedUsdMicros);
     db.close();
   });
 });
