@@ -1,18 +1,21 @@
-// STAND-IN for backend routes that do not exist yet. Delete pieces as the routes land:
-// - generation: lane a slice 3 adds `POST /api/projects/:id/generate {kind, target}` (returns a job) and an estimate
-//   route; `estimate` and `generate` below keep that shape so the swap is one call each. lane c plugs fal in behind it.
-// - stale marking of downstream documents: slice 3 does it on the server; `markDownstreamStale` goes away.
-// - character rows from the approved bible: slice 2's mock pipeline helpers; `syncCharacters` goes away.
-// - reference images and approving one: no asset write or character update route yet; kept in memory here, so
-//   generated references disappear on reload until those routes exist.
-// Writes that have a route (documents, their status) already go through src/client/data/api.ts.
-import type { Asset, BibleInput, Character, Document, DocumentKind, Project, ScriptInput, ShotListInput } from '../../shared';
-import { assetUrl, createDocument, listDocuments, setDocumentStatus } from './api';
+// STAND-IN for the generation routes that do not exist yet. Delete it when lane a slice 3 lands
+// `POST /api/projects/:id/generate {kind, target}` (returns a job) and its estimate route: `estimate` and `generate`
+// below keep that shape, so the swap is one call each. lane c plugs fal in behind it.
+// The stand-in never calls a provider or the spend ledger, so it costs $0 and says so in every project mode.
+// Reference images it writes have no asset route yet: they live in memory and disappear on reload.
+// Everything that has a route (documents, their status, stale marking, character rows, approving a stored
+// reference) goes through src/client/data/api.ts.
+import type { Asset, BibleInput, Document, DocumentKind, Project, ScriptInput, ShotListInput } from '../../shared';
+import { assetUrl, createDocument, listDocuments } from './api';
 
-/** Kinds named like the provider seam's `GenerationKind` (src/server/providers/types.ts); `target` is the character id for a reference. */
-export type GenerateRequest = { kind: 'bible' | 'script' | 'shotList' | 'characterReference'; target?: string };
-export const generationKind = (kind: DocumentKind): GenerateRequest['kind'] => (kind === 'shot_list' ? 'shotList' : kind);
+/** Shaped like slice 3's `GenerateRequest`: `target` is a union on `scope`. */
+export type GenerateRequest =
+  | { kind: DocumentKind; target: { scope: 'project' } }
+  | { kind: 'character_ref'; target: { scope: 'character'; characterId: string } };
 export type Job = { id: string; status: 'complete' | 'failed'; error?: string };
+
+/** What the screens show while a job runs through the stand-in: no model name, no reservation. */
+export const standInLabel = 'mock stand-in';
 
 export type StandInOptions = { delayMs?: number; failGenerate?: boolean };
 
@@ -25,56 +28,48 @@ export function standInOptionsFromUrl(search = window.location.search): StandInO
 export const upstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: null, script: 'bible', shot_list: 'script' };
 export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 'script', script: 'shot_list', shot_list: null };
 
+const newest = (documents: Document[]) => documents.reduce<Document | undefined>((top, d) => (!top || d.version > top.version ? d : top), undefined);
 /** Latest version of one kind: the one the screens edit and approve. */
-export const latest = (documents: Document[], kind: DocumentKind) =>
-  documents.filter((d) => d.kind === kind).reduce<Document | undefined>((top, d) => (!top || d.version > top.version ? d : top), undefined);
-
-// shortcut: fixed per-call upper bounds (gpt-oss-20b at its token maxima; flux-3 klein one image) until the estimate route lands.
-const falUsdMicros = 10_000;
+export const latest = (documents: Document[], kind: DocumentKind) => newest(documents.filter((d) => d.kind === kind));
+/** Newest approved version of one kind: what downstream work is built from, even when a newer draft exists. */
+export const approvedOf = <K extends DocumentKind>(documents: Document[], kind: K) =>
+  newest(documents.filter((d) => d.kind === kind && d.status === 'approved')) as Extract<Document, { kind: K }> | undefined;
 
 export function createStandIn({ delayMs = 0, failGenerate = false }: StandInOptions = {}) {
-  const characters = new Map<string, Character[]>();
   const references = new Map<string, Asset[]>();
   const approvals = new Map<string, string>();
   const art = new Map<string, string>();
   const wait = () => new Promise((resolve) => setTimeout(resolve, delayMs));
-  const now = () => new Date().toISOString();
-
-  const markDownstreamStale = async (projectId: string, kind: DocumentKind) => {
-    const documents = await listDocuments(projectId);
-    for (let below = downstreamOf[kind]; below; below = downstreamOf[below]) {
-      const doc = latest(documents, below);
-      if (doc && doc.status !== 'stale') await setDocumentStatus(doc.id, 'stale');
-    }
-  };
 
   const writeDocument = async (project: Project, kind: DocumentKind) => {
     const documents = await listDocuments(project.id);
-    const up = upstreamOf[kind] && latest(documents, upstreamOf[kind]!);
-    if (upstreamOf[kind] && up?.status !== 'approved') throw new Error(`Approve the ${upstreamOf[kind] === 'bible' ? 'bible' : 'episode script'} first`);
-    const bible = latest(documents, 'bible')?.content as BibleInput;
-    const script = latest(documents, 'script')?.content as ScriptInput;
+    const upKind = upstreamOf[kind];
+    const up = upKind && latest(documents, upKind);
+    if (upKind && up?.status !== 'approved') throw new Error(`Approve the ${upKind === 'bible' ? 'bible' : 'episode script'} first`);
+    const bible = approvedOf(documents, 'bible')?.content as BibleInput;
+    const script = approvedOf(documents, 'script')?.content as ScriptInput;
     const content = kind === 'bible' ? mockBible(project) : kind === 'script' ? mockScript(bible, project.targetSeconds) : mockShotList(bible, script);
     await createDocument(project.id, { kind, content, sourceDocumentId: up?.id ?? null } as Parameters<typeof createDocument>[1]);
-    await markDownstreamStale(project.id, kind);
   };
 
-  const writeReference = (project: Project, characterId: string) => {
+  const writeReference = (project: Project, characterId: string, existing: Asset[]) => {
     const list = references.get(project.id) ?? [];
-    const asset: Asset = { id: crypto.randomUUID(), projectId: project.id, characterId, shotId: null, kind: 'character_ref', version: 0, provider: project.providerMode,
-      model: project.providerMode === 'mock' ? 'mock' : 'flux-3/klein/text-to-image', costUsdMicros: 0, createdAt: now(),
+    const version = [...existing, ...list].filter((a) => a.characterId === characterId).length + 1;
+    const asset: Asset = { id: crypto.randomUUID(), projectId: project.id, characterId, shotId: null, kind: 'character_ref', version, provider: 'mock',
+      model: 'mock', costUsdMicros: 0, createdAt: new Date().toISOString(), staleAt: null,
       sourceUrl: null, mime: 'image/svg+xml', width: 720, height: 1280, durationSeconds: null, prompt: null, seed: null, metadata: null };
     references.set(project.id, [...list, asset]);
-    return asset;
+    art.set(asset.id, mannequin(characterId, version));
   };
 
   return {
-    /** Upper bound for one call in USD micros; mock is always 0. Shaped like the coming estimate route. */
+    /** Upper bound for one call in USD micros: the stand-in never calls a provider, so 0 in every mode. Shaped like the coming estimate route. */
     async estimate(project: Project, request: GenerateRequest): Promise<number> {
+      void project;
       void request;
-      return project.providerMode === 'mock' ? 0 : falUsdMicros;
+      return 0;
     },
-    /** Shaped like `POST /api/projects/:id/generate`: one request in, one finished job out. */
+    /** Shaped like `POST /api/projects/:id/generate`: one request in, one finished job out; one write on success. */
     async generate(project: Project, request: GenerateRequest, existing: Asset[] = []): Promise<Job> {
       await wait();
       const id = crypto.randomUUID();
@@ -82,29 +77,17 @@ export function createStandIn({ delayMs = 0, failGenerate = false }: StandInOpti
         failGenerate = false; // "try again" succeeds, as a recovered provider would
         return { id, status: 'failed', error: 'The provider timed out after 60 s' };
       }
-      if (request.kind === 'characterReference') {
-        const asset = writeReference(project, request.target!);
-        asset.version = existing.filter((a) => a.characterId === request.target).length + 1;
-        art.set(asset.id, mannequin(request.target!, asset.version));
-      } else {
-        await writeDocument(project, request.kind === 'shotList' ? 'shot_list' : request.kind);
-      }
+      if (request.kind === 'character_ref') writeReference(project, request.target.characterId, existing);
+      else await writeDocument(project, request.kind);
       return { id, status: 'complete' };
     },
-    markDownstreamStale,
-    /** Character rows the server will create from an approved bible. */
-    syncCharacters(projectId: string, bible: BibleInput, existing: Character[]) {
-      const list = characters.get(projectId) ?? [];
-      for (const c of bible.characters) {
-        if ([...existing, ...list].some((x) => x.slug === c.slug)) continue;
-        list.push({ id: crypto.randomUUID(), projectId, slug: c.slug, name: c.name, description: c, approvedAssetId: null, createdAt: now(), updatedAt: now() });
-      }
-      characters.set(projectId, list);
-    },
-    /** Server rows plus stand-in rows, with stand-in approvals applied. */
-    characters: (projectId: string, fromServer: Character[]) =>
-      [...fromServer, ...(characters.get(projectId) ?? [])].map((c) => (approvals.has(c.id) ? { ...c, approvedAssetId: approvals.get(c.id)! } : c)),
+    /** Server references plus the ones written here. */
     references: (projectId: string, fromServer: Asset[]) => [...fromServer, ...(references.get(projectId) ?? [])],
+    /** True for a reference only the stand-in holds; the server cannot approve it. */
+    owns: (assetId: string) => [...references.values()].flat().some((a) => a.id === assetId),
+    /** Server characters with approvals of stand-in references applied. */
+    characters: <C extends { id: string; approvedAssetId: string | null }>(fromServer: C[]) =>
+      fromServer.map((c) => (approvals.has(c.id) ? { ...c, approvedAssetId: approvals.get(c.id)!, staleAt: null } : c)),
     async approve(characterId: string, assetId: string) {
       await wait();
       approvals.set(characterId, assetId);

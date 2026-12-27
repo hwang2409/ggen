@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { SpendSummary } from '../data/fixtures';
 import type { BibleInput, Document, DocumentKind, Project } from '../../shared';
-import { downstreamOf, latest, upstreamOf, type ContentOf, type WorkshopApi, type WorkshopData } from '../data/workshop';
-import { Link, stagePath } from '../route';
+import { approvedOf, downstreamOf, latest, standInLabel, upstreamOf, type ContentOf, type WorkshopApi, type WorkshopData } from '../data/workshop';
+import { Link, stagePath, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
@@ -47,7 +47,8 @@ export function WorkshopScreen({ project, spend, api }: Props) {
   return <Workshop project={project} spend={spend} api={api} data={load.data} refresh={refresh} />;
 }
 
-type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number };
+/** `failure` replaces the action's failure when this phase fails after an earlier phase already wrote something. */
+type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number; failure?: Omit<Failure, 'detail' | 'kind'> };
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
 function Workshop({ project, spend, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
@@ -84,8 +85,9 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
   const issueCount = Object.keys(allIssues).length;
   const estimate = data.estimates.document;
   const locked = paidLocked(project, spend) && estimate > 0;
-  const bible = (data.documents.filter((d): d is Extract<Document, { kind: 'bible' }> => d.kind === 'bible' && d.status === 'approved').sort((a, b) => b.version - a.version)[0]
-    ?? latest(data.documents, 'bible')) as Extract<Document, { kind: 'bible' }> | undefined;
+  const bible = approvedOf(data.documents, 'bible') ?? (latest(data.documents, 'bible') as Extract<Document, { kind: 'bible' }> | undefined);
+  const unsaved = data.documents.filter((d) => drafts[d.id] && !same(drafts[d.id], d.content)).map((d) => `${names[d.kind].noun} v${d.version}`);
+  useLeaveGuard(unsaved.length ? `Leave without saving your edits to the ${unsaved.join(' and ')}? They are not stored anywhere yet.` : null);
 
   const select = (k: DocumentKind, section?: string) => {
     setKind(k);
@@ -120,8 +122,9 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
       await work(phase);
     } catch (error) {
       const wrote = current.action === 'generate';
+      if (current.failure) return setFailure({ ...current.failure, kind: current.kind, detail: `${messageOf(error)}.` });
       setFailure({ ...fail, kind: current.kind, title: wrote ? `The ${names[current.kind].noun} was not written.` : fail.title,
-        detail: `${messageOf(error)}.${wrote ? ` ${chargeNote(project, estimate)}` : ''}`,
+        detail: `${messageOf(error)}.${wrote ? ` ${chargeNote(estimate)}` : ''}`,
         ...(wrote && current.kind !== first.kind ? { retry: () => void generate(current.kind), estimate: estimateLabel(estimate) } : {}) });
     } finally {
       setBusy(null);
@@ -146,13 +149,16 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
   const approve = () => {
     if (!doc || !content || !checkValid()) return;
     void run({ action: 'approve', kind, startedAt: Date.now() }, async (phase) => {
-      let target = doc;
       if (dirty) {
-        await api.saveDocument(project.id, { kind, content: clean(kind, content), sourceDocumentId: doc.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]);
+        const saved = await api.saveDocument(project.id, { kind, content: clean(kind, content), sourceDocumentId: doc.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]);
         resetEdits(kind, doc.id);
-        target = latest((await refresh()).documents, kind)!;
+        // the edits are stored now: a later failure must say so, and its retry only approves, never saves again
+        phase({ action: 'approve', kind, startedAt: Date.now(), failure: { title: `Saved as v${saved.version}, but not approved.`, retry: () => void approveSaved(saved), retryLabel: `Approve v${saved.version}` } });
+        await refresh();
+        await api.setDocumentStatus(saved.id, 'approved');
+      } else {
+        await api.setDocumentStatus(doc.id, 'approved');
       }
-      await api.setDocumentStatus(target.id, 'approved');
       const fresh = await refresh();
       const next = downstreamOf[kind];
       if (next && !latest(fresh.documents, next) && !locked) {
@@ -163,6 +169,11 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
       }
     }, { title: `${names[kind].title} was not approved.`, retry: approve, retryLabel: 'Try again' });
   };
+
+  const approveSaved = (saved: Document) => run({ action: 'approve', kind: saved.kind, startedAt: Date.now() }, async () => {
+    await api.setDocumentStatus(saved.id, 'approved');
+    await refresh();
+  }, { title: `${names[saved.kind].title} v${saved.version} was not approved.`, retry: () => void approveSaved(saved), retryLabel: `Approve v${saved.version}` });
 
   const regenerate = () => {
     if (dirty && !confirmRegen) return setConfirmRegen(true);
@@ -266,7 +277,7 @@ function Workshop({ project, spend, api, data, refresh }: Props & { data: Worksh
         {busyHere?.action === 'generate' && (
           <div className="banner scan w-[720px] max-w-full" role="status" aria-live="polite">
             <StatusMarker tone="generating">{`Writing ${names[kind].noun} v${(latestDoc?.version ?? 0) + 1}`}</StatusMarker>
-            <span className="text-12 text-fg-3 num ml-auto">{project.providerMode === 'mock' ? 'mock' : 'gpt-oss-20b'} · {elapsed} elapsed · {estimate ? `${estimateLabel(estimate)} reserved` : '$0'}</span>
+            <span className="text-12 text-fg-3 num ml-auto">{standInLabel} · {elapsed} elapsed · {estimateLabel(estimate)}</span>
           </div>
         )}
 

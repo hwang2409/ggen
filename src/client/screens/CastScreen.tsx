@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { SpendSummary } from '../data/fixtures';
 import type { Asset, BibleInput, Character, Project } from '../../shared';
-import { latest, type WorkshopApi } from '../data/workshop';
+import { approvedOf, latest, standInLabel, type WorkshopApi } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -41,8 +41,10 @@ export function CastScreen({ project, spend, api }: Props) {
   }
 
   const { data } = load;
+  // the cast follows the newest approved bible; a newer draft does not take it away until it is approved
   const bibleDoc = latest(data.documents, 'bible');
-  const bible = bibleDoc?.status === 'approved' ? (bibleDoc.content as BibleInput) : undefined;
+  const approvedBible = approvedOf(data.documents, 'bible');
+  const bible = approvedBible?.content;
   if (!bible || data.characters.length === 0) {
     return (
       <main className="flex-1 px-8 py-8">
@@ -75,7 +77,7 @@ export function CastScreen({ project, spend, api }: Props) {
       setSelected((f) => without(f, character.id));
       await refresh();
     } catch (error) {
-      setFailures((f) => ({ ...f, [character.id]: `${messageOf(error)}. ${chargeNote(project, estimate)}` }));
+      setFailures((f) => ({ ...f, [character.id]: `${messageOf(error)}. ${chargeNote(estimate)}` }));
     } finally {
       setPending((f) => without(f, character.id));
     }
@@ -116,11 +118,19 @@ export function CastScreen({ project, spend, api }: Props) {
           <span className="text-13 text-fg-3 num">{approvedCount} of {cards.length} approved</span>
         </div>
 
+        {approvedBible && bibleDoc && bibleDoc.version > approvedBible.version && (
+          <div className="banner" role="status">
+            <span className="st stale" aria-hidden="true"><span className="d" /></span>
+            <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Newer bible draft.</span> Bible v{bibleDoc.version} is {bibleDoc.status}; this cast follows approved v{approvedBible.version} until you approve the newer one.</p>
+            <Link href={stagePath(project.id, 'story')} className="btn text no-underline">Open bible v{bibleDoc.version}</Link>
+          </div>
+        )}
+
         <div className="cast-grid">
           {cards.map(({ character, info, versions, shown, awaiting }) => (
             <CastCard key={character.id} character={character} info={info} versions={versions} shown={shown} awaiting={awaiting}
               primary={primaryId === character.id} startedAt={pending[character.id]} failure={failures[character.id]}
-              estimate={estimate} locked={locked} provider={project.providerMode} url={api.referenceUrl}
+              estimate={estimate} locked={locked} url={api.referenceUrl}
               onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
               onGenerate={() => void generate(character)} onApprove={(asset) => void approve(character, asset)} />
           ))}
@@ -154,14 +164,13 @@ type CardProps = {
   failure?: string;
   estimate: number;
   locked: boolean;
-  provider: Project['providerMode'];
   url: (asset: Asset) => string;
   onSelect: (asset: Asset) => void;
   onGenerate: () => void;
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, versions, shown, awaiting, primary, startedAt, failure, estimate, locked, provider, url, onSelect, onGenerate, onApprove }: CardProps) {
+function CastCard({ character, info, versions, shown, awaiting, primary, startedAt, failure, estimate, locked, url, onSelect, onGenerate, onApprove }: CardProps) {
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
   const elapsed = useElapsed(generating ? startedAt : undefined);
@@ -187,7 +196,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, started
           {generating ? (
             <div className="flex flex-col gap-1" role="status">
               <StatusMarker tone="generating">{`generating v${nextVersion}`}</StatusMarker>
-              <span className="text-12 text-fg-3 num">{provider === 'mock' ? 'mock' : 'flux-3 klein'} · {elapsed} elapsed · {estimate ? `${estimateLabel(estimate)} reserved` : '$0'}</span>
+              <span className="text-12 text-fg-3 num">{standInLabel} · {elapsed} elapsed · {estimateLabel(estimate)}</span>
             </div>
           ) : approved && !awaiting ? <StatusMarker tone="approved">{`approved v${approved.version}`}</StatusMarker>
             : shown ? <StatusMarker tone="draft">{`v${shown.version} ready for review`}</StatusMarker>

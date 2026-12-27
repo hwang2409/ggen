@@ -50,6 +50,6 @@ export const estimateLabel = (micros: number) => (micros === 0 ? '$0' : usd(micr
 /** Paid generation turns off at the planned stop; mock never locks. */
 export const paidLocked = (project: Project, spend: SpendSummary) => project.providerMode === 'fal' && spendLevel(spend) === 'stop';
 
-/** What a failed call cost, in words: mock never charges, a fal call may have been charged until the ledger settles it. */
-export const chargeNote = (project: Project, micros: number) =>
-  project.providerMode === 'mock' ? 'Nothing was charged.' : `It may have been charged up to ${usd(micros)}; the ledger settles it.`;
+/** What a failed call cost, in words: a $0 call (mock, or the stand-in) never charges; a paid call may have been charged until the ledger settles it. */
+export const chargeNote = (micros: number) =>
+  micros === 0 ? 'Nothing was charged.' : `It may have been charged up to ${usd(micros)}; the ledger settles it.`;

@@ -2,7 +2,7 @@
 // fails here with a named error instead of somewhere in a screen.
 import type { ZodType } from 'zod';
 import {
-  CreateDocumentResponse, CreateProjectResponse, ListAssetsResponse, ListCharactersResponse, ListDocumentsResponse,
+  Character, CreateDocumentResponse, CreateProjectResponse, ListAssetsResponse, ListCharactersResponse, ListDocumentsResponse,
   ListProjectsResponse, UpdateDocumentStatusResponse,
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus,
 } from '../../shared';
@@ -32,6 +32,8 @@ export const createProject = (input: CreateProjectRequest) => call('/projects', 
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
 export const setDocumentStatus = (documentId: string, status: DocumentStatus) => call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status } });
+/** Points a character at one stored reference; the server marks shots that used the old one stale in the same write. */
+export const approveCharacterAsset = (characterId: string, assetId: string) => call(`/characters/${id(characterId)}/approved-asset`, Character, { method: 'PATCH', body: { assetId } });
 export const listCharacters = (projectId: string) => call(`/projects/${id(projectId)}/characters`, ListCharactersResponse);
 export const listAssets = (projectId: string, kind: AssetKind) => call(`/projects/${id(projectId)}/assets?kind=${kind}`, ListAssetsResponse);
 /** Streams a stored asset file (images, clips) by id. */

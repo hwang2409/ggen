@@ -77,9 +77,9 @@ describe('story workshop', () => {
     await renderAt('/projects/ninety-days/story');
     await doc();
     fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
-    expect(await screen.findByRole('button', { name: priced('Regenerate', '$0.01') })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: priced('Regenerate', '$0') })).toBeEnabled();
     fireEvent.change(screen.getByRole('textbox', { name: 'Premise' }), { target: { value: 'A pastry chef marries for money.' } });
-    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0.01') }));
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0') }));
 
     const confirm = screen.getByRole('alert');
     expect(confirm).toHaveTextContent('Regenerating replaces your unsaved edits.');
@@ -87,13 +87,15 @@ describe('story workshop', () => {
     expect(screen.getByRole('textbox', { name: 'Premise' })).toHaveValue('A pastry chef marries for money.');
     expect(screen.queryByRole('button', { name: /v4 ·/ })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0.01') }));
-    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: priced('Discard and regenerate', '$0.01') }));
-    expect(await screen.findByRole('status')).toHaveTextContent(/Writing bible v4.*\$0.01 reserved/);
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0') }));
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: priced('Discard and regenerate', '$0') }));
+    const running = await screen.findByRole('status');
+    expect(running).toHaveTextContent(/Writing bible v4\s*mock stand-in · 0:00 elapsed · \$0$/);
+    expect(running).not.toHaveTextContent(/reserved|gpt-oss/);
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Premise' })).not.toHaveValue('A pastry chef marries for money.');
-    // a new bible version makes the script built on the old one stale; the old script stays
-    expect(within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('button', { name: /Episode/ })).toHaveTextContent('v2 stale');
+    // a draft changes nothing downstream; the server marks the script stale only when a new bible is approved
+    expect(within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('button', { name: /Episode/ })).toHaveTextContent('v2 draft');
   });
 
   it('keeps stale output visible and says why, with rewrite blocked until its source is approved', async () => {
@@ -103,7 +105,7 @@ describe('story workshop', () => {
     expect(await doc()).toHaveAccessibleName('Shot list v1');
     expect(screen.getByRole('textbox', { name: 'Shot 01 action' })).toHaveValue('Mara pipes sugar roses, flour to the wrists.');
     expect(screen.getByText(/Source changed\./).parentElement).toHaveTextContent('Episode script v2 was edited after this version was written. v1 stays as it is; nothing regenerates on its own. Approve episode script v2 to rewrite from it.');
-    expect(screen.getByRole('button', { name: priced('Rewrite from v2', '$0.01') })).toBeDisabled();
+    expect(screen.getByRole('button', { name: priced('Rewrite from v2', '$0') })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Keep v1 and approve' })).toBeEnabled();
   });
 
@@ -134,25 +136,70 @@ describe('story workshop', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('shows a generation error with the possible charge and a priced retry, and keeps the current version', async () => {
+  it('shows a generation error that says nothing was charged, with a retry, and keeps the current version', async () => {
     await renderAt('/projects/ninety-days/story?generate=fail');
     await doc();
     fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
-    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0.01') }));
+    fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', '$0') }));
     const alert = await screen.findByRole('alert', {}, slow);
     expect(alert).toHaveTextContent('The bible was not written.');
-    expect(alert).toHaveTextContent('The provider timed out after 60 s. It may have been charged up to $0.01; the ledger settles it. v3 is unchanged.');
+    expect(alert).toHaveTextContent('The provider timed out after 60 s. Nothing was charged. v3 is unchanged.');
     expect(await doc()).toHaveAccessibleName('Series bible v3');
-    fireEvent.click(within(alert).getByRole('button', { name: priced('Try again', '$0.01') }));
+    fireEvent.click(within(alert).getByRole('button', { name: priced('Try again', '$0') }));
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('locks paid writing at the planned stop and says why', async () => {
+  it('keeps the $0 stand-in writer open at the planned stop, since it spends nothing', async () => {
     await renderAt('/projects/ninety-days/story?fixture=stop');
     await doc();
-    expect(screen.getByRole('button', { name: priced('Regenerate', '$0.01') })).toBeDisabled();
-    expect(screen.getByText(/Planned spend reached. Paid writing is off/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: priced('Regenerate', '$0') })).toBeEnabled();
+    expect(screen.queryByText(/Planned spend reached/)).not.toBeInTheDocument();
+  });
+
+  it('asks before leaving with unsaved edits, and cancel keeps them', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 02 action' }), { target: { value: 'She signs without reading.' } });
+    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    expect(confirm).toHaveBeenCalledWith('Leave without saving your edits to the episode script v2? They are not stored anywhere yet.');
+    expect(screen.getByRole('textbox', { name: 'Beat 02 action' })).toHaveValue('She signs without reading.');
+    expect(window.location.pathname).toBe(`/projects/${ninetyDaysId}/story`);
+    const unload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    expect(await screen.findByRole('heading', { name: 'Cast references' }, slow)).toBeInTheDocument();
+  });
+
+  it('saves with one server write; stale marking is left to the server', async () => {
+    const api = await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Premise' }), { target: { value: 'A pastry chef marries for money.' } });
+    const before = api.requests.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
+    expect(await toolbarState('v4 · draft')).toBeInTheDocument();
+    expect(api.requests.slice(before).filter((r) => !r.startsWith('GET'))).toEqual([`POST /api/projects/${ninetyDaysId}/documents`]);
+  });
+
+  it('says a saved-but-unapproved version was stored, and its retry approves without saving again', async () => {
+    const api = await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+    api.failNext(/\/status$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('Saved as v3, but not approved.');
+    expect(alert).not.toHaveTextContent(/not saved/);
+    expect(await toolbarState('v3 · draft')).toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole('button', { name: 'Approve v3' }));
+    expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+    expect(api.documents.filter((d) => d.kind === 'script').map((d) => `v${d.version} ${d.status}`)).toEqual(['v1 draft', 'v2 draft', 'v3 approved']);
   });
 });
 

@@ -205,9 +205,12 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 
 /* ---------- workshop rails ---------- */
 .rail-sticky { position: sticky; top: var(--topbar-h); align-self: flex-start; height: calc(100dvh - var(--topbar-h)); overflow-y: auto; }
-.rail-item { width: 100%; min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 0; border-radius: var(--r-2); background: transparent; color: var(--fg); font-size: 14px; line-height: 20px; font-weight: 500; text-align: left; transition: background-color var(--dur-1) ease; }
+.rail-item { position: relative; width: 100%; min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 0; border-radius: var(--r-2); background: transparent; color: var(--fg); font-size: 14px; line-height: 20px; font-weight: 500; text-align: left; transition: background-color var(--dur-1) ease; }
 .rail-item[aria-current="true"] { background: var(--ink-3); }
-.rail-sub { width: 100%; display: flex; justify-content: space-between; padding: 4px 10px 4px 22px; border: 0; border-radius: var(--r-2); background: transparent; color: var(--fg-3); font-size: 13px; line-height: 20px; text-align: left; font-variant-numeric: tabular-nums; transition: color var(--dur-1) ease; }
+.rail-sub { position: relative; width: 100%; display: flex; justify-content: space-between; padding: 4px 10px 4px 22px; border: 0; border-radius: var(--r-2); background: transparent; color: var(--fg-3); font-size: 13px; line-height: 20px; text-align: left; font-variant-numeric: tabular-nums; transition: color var(--dur-1) ease; }
+/* 44 px hit areas around smaller visuals (--target): the item is 40 tall, a sub row 28 */
+.rail-item::after { content: ""; position: absolute; inset: -2px 0; }
+.rail-sub::after { content: ""; position: absolute; inset: -8px 0; }
 @media (hover: hover) and (pointer: fine) { .rail-item:hover:not([aria-current="true"]) { background: var(--ink-2); } .rail-sub:hover { color: var(--fg); } }
 .ctx-group { display: flex; flex-direction: column; gap: 12px; padding-bottom: 24px; border-bottom: 1px solid var(--line); }
 .ctx-group:last-child { border-bottom: 0; }
@@ -221,7 +224,7 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .cast-card .foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); min-height: 64px; }
 .corner { position: absolute; top: 8px; left: 8px; z-index: 1; padding: 0 4px; border-radius: 1px; background: rgba(18,18,18,.82); color: var(--fg); font-size: 10px; line-height: 14px; font-variant-numeric: tabular-nums; }
 .thumb { padding: 0; border: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11px; line-height: 14px; color: var(--fg-3); position: relative; }
-.thumb::after { content: ""; position: absolute; inset: -6px -4px; }
+.thumb::after { content: ""; position: absolute; inset: -6px -7px; } /* 30 px frame -> 44 px wide hit area */
 .thumb .frame { outline-offset: 2px; }
 .thumb[aria-pressed="true"] .frame { outline: 2px solid var(--fg); }
 .thumb[data-approved="true"] .frame { outline: 2px solid var(--lime); }

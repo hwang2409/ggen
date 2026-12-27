@@ -53,23 +53,48 @@ describe('cast & look', () => {
     expect(await screen.findByRole('heading', { name: 'Cast references' }, slow)).toBeInTheDocument();
   });
 
-  it('shows a failed reference on its card with the possible charge, and the retry adds the version', async () => {
+  it('labels stand-in generation as a $0 mock in a fal project, with no reservation, and a failure as uncharged', async () => {
     await renderAt('/projects/ninety-days/cast?generate=fail');
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
-    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0\.01$/ }));
-    expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1.*\$0\.01 reserved/);
+    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0$/ }));
+    const running = within(card('Celeste Vance')).getByRole('status');
+    expect(running).toHaveTextContent(/generating v1\s*mock stand-in · 0:00 elapsed · \$0$/);
+    expect(running).not.toHaveTextContent(/reserved|flux/);
     const alert = await within(card('Celeste Vance')).findByRole('alert', {}, slow);
-    expect(alert).toHaveTextContent('Reference v1 was not generated. The provider timed out after 60 s. It may have been charged up to $0.01; the ledger settles it.');
-    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0\.01$/ }));
+    expect(alert).toHaveTextContent('Reference v1 was not generated. The provider timed out after 60 s. Nothing was charged.');
+    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0$/ }));
     await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(within(card('Celeste Vance')).getByText('v1 · mock')).toBeInTheDocument();
     expect(within(card('Celeste Vance')).queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('locks paid references at the planned stop but still allows approval', async () => {
+  it('keeps the $0 stand-in open at the planned stop, since it spends nothing', async () => {
     await renderAt('/projects/ninety-days/cast?fixture=stop');
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
-    expect(within(card('Celeste Vance')).getByRole('button', { name: /Generate v1/ })).toBeDisabled();
+    expect(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1\s*\$0$/ })).toBeEnabled();
     expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeEnabled();
-    expect(screen.getByText(/Planned spend reached. Paid references are off/)).toBeInTheDocument();
+    expect(screen.queryByText(/Planned spend reached/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the approved cast visible after a newer bible draft is saved, and names the draft', async () => {
+    const api = installFakeApi();
+    const approved = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved')!;
+    const version = Math.max(...api.documents.filter((d) => d.kind === 'bible').map((d) => d.version)) + 1;
+    api.documents.push({ ...approved, id: '00000000-0000-4000-8000-000000009999', version, status: 'draft' });
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    expect(within(card('Mara Quell')).getByText('approved v3')).toBeInTheDocument();
+    expect(screen.getByText('1 of 3 approved')).toBeInTheDocument();
+    expect(screen.getByText(/Newer bible draft\./).parentElement).toHaveTextContent(`Bible v${version} is draft; this cast follows approved v${approved.version} until you approve the newer one.`);
+  });
+
+  it('approves a stored reference through the server, which owns the stale marking', async () => {
+    const api = await renderAt('/projects/ninety-days/cast');
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    await waitFor(() => expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument(), slow);
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    expect(api.requests).toContain(`PATCH /api/characters/${julian.id}/approved-asset`);
+    expect(julian.approvedAssetId).toBe(api.assets.find((a) => a.characterId === julian.id && a.version === 2)!.id);
   });
 });

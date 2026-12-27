@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type AnchorHTMLAttributes } from 'react';
+import { useEffect, useSyncExternalStore, type AnchorHTMLAttributes } from 'react';
 
 // Five screens, path-based: `/` and `/projects/:id/<stage>`. The Express server serves the SPA for any path.
 export const stages = [
@@ -28,8 +28,25 @@ const subscribe = (listener: () => void) => {
   return () => { listeners.delete(listener); window.removeEventListener('popstate', listener); };
 };
 
+let leaveWarning: string | null = null;
+
+/** While `warning` is set, in-app navigation asks before leaving and the browser warns before unload. */
+export function useLeaveGuard(warning: string | null): void {
+  useEffect(() => {
+    if (!warning) return;
+    leaveWarning = warning;
+    const onUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      leaveWarning = null;
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [warning]);
+}
+
 export function navigate(path: string): void {
   if (path === window.location.pathname) return;
+  if (leaveWarning && !window.confirm(leaveWarning)) return;
   window.history.pushState(null, '', path);
   listeners.forEach((listener) => listener());
 }

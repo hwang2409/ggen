@@ -60,9 +60,31 @@ export function installFakeApi({ seed = true }: { seed?: boolean } = {}): FakeAp
       if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
       const document = api.documents.find((d) => d.id === m![1]);
       if (!document) return json(404, { error: 'not found' });
+      const at = now();
+      // the server's approval rules (src/server/pipeline/staleness.ts) for the documents and characters this fake keeps
+      if (input.data.status === 'approved') {
+        for (const d of api.documents) if (d.projectId === document.projectId && d.kind === document.kind && d.status === 'approved') d.status = 'draft';
+        const below = document.kind === 'bible' ? ['script', 'shot_list'] : document.kind === 'script' ? ['shot_list'] : [];
+        for (const d of api.documents) if (d.projectId === document.projectId && below.includes(d.kind)) Object.assign(d, { status: 'stale', updatedAt: at });
+        if (document.kind === 'bible') {
+          for (const c of document.content.characters) {
+            const row = api.characters.find((x) => x.projectId === document.projectId && x.slug === c.slug);
+            if (!row) api.characters.push({ id: id(), projectId: document.projectId, slug: c.slug, name: c.name, description: c, approvedAssetId: null, staleAt: null, createdAt: at, updatedAt: at });
+            else if (JSON.stringify(row.description) !== JSON.stringify(c)) Object.assign(row, { name: c.name, description: c, staleAt: at, updatedAt: at });
+          }
+        }
+      }
       document.status = input.data.status;
-      document.updatedAt = now();
+      document.updatedAt = at;
       return json(200, document);
+    }
+    if ((m = /^\/api\/characters\/([^/]+)\/approved-asset$/.exec(path)) && method === 'PATCH') {
+      const character = api.characters.find((c) => c.id === m![1]);
+      const asset = api.assets.find((a) => a.id === (body as { assetId?: string }).assetId);
+      if (!character || !asset) return json(404, { error: 'not found' });
+      if (asset.characterId !== character.id || asset.kind !== 'character_ref') return json(400, { error: 'asset does not belong to character' });
+      Object.assign(character, { approvedAssetId: asset.id, staleAt: null, updatedAt: now() });
+      return json(200, character);
     }
     return json(404, { error: 'not found' });
   };
