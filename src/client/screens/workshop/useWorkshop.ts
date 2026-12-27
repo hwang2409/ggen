@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Project } from '../../../shared';
-import type { EstimateResponse, WorkshopApi, WorkshopData } from '../../data/workshop';
+import type { EstimateResponse } from '../../../shared';
+import type { WorkshopApi, WorkshopData } from '../../data/workshop';
 import { usd } from '../../ui/SpendMeter';
 
 export type WorkshopLoad = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: WorkshopData };

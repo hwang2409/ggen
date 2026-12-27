@@ -1,12 +1,10 @@
 // Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam the screens use; every call goes
 // to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
-import type { Asset, Character, Document, DocumentKind, DocumentStatus, Project } from '../../shared';
+import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project } from '../../shared';
 import {
   approveCharacterAsset, createDocument, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs,
-  setDocumentStatus, type EstimateResponse, type GenerateRequest, type Job,
+  setDocumentStatus, type Job,
 } from './api';
-
-export type { EstimateResponse, GenerateRequest };
 
 export const upstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: null, script: 'bible', shot_list: 'script' };
 export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 'script', script: 'shot_list', shot_list: null };

@@ -2,9 +2,9 @@
 // fails here with a named error instead of somewhere in a screen.
 import { z, type ZodType } from 'zod';
 import {
-  Character, CreateDocumentResponse, CreateProjectResponse, ListAssetsResponse, ListCharactersResponse, ListDocumentsResponse,
+  Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, GenerateResponse, ListAssetsResponse, ListCharactersResponse, ListDocumentsResponse,
   ListProjectsResponse, UpdateDocumentStatusResponse,
-  type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus,
+  type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest,
 } from '../../shared';
 
 async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<T> {
@@ -40,27 +40,8 @@ export const listAssets = (projectId: string, kind: AssetKind) => call(`/project
 /** Streams a stored asset file (images, clips) by id. */
 export const assetUrl = (assetId: string) => `/api/assets/${id(assetId)}`;
 
-// PHASE 1: local copies of lane a's generation shapes (origin/slice-3b-generate-routes, src/shared/schema/generation.ts).
-// Replace with the shared schemas when that branch merges into dev.
-const GenerationKind = z.enum(['bible', 'script', 'shot_list', 'character_ref', 'keyframe', 'clip']);
-export type GenerateRequest = {
-  kind: z.infer<typeof GenerationKind>;
-  target: { scope: 'project' } | { scope: 'character'; characterId: string } | { scope: 'shot'; shotId: string } | { scope: 'missing' };
-};
-export const EstimateResponse = z.object({
-  kind: GenerationKind,
-  provider: z.enum(['mock', 'fal']),
-  model: z.string().min(1),
-  calls: z.number().int().nonnegative(),
-  perCallUsdMicros: z.array(z.number().int().nonnegative()),
-  maxReservationUsdMicros: z.number().int().nonnegative(),
-  spend: z.object({ settledUsdMicros: z.number(), reservedUsdMicros: z.number(), availableToPlannedUsdMicros: z.number(), availableToHardUsdMicros: z.number() }),
-  wouldExceedCap: z.boolean(),
-  blockedReason: z.string().min(1).optional(),
-});
-export type EstimateResponse = z.infer<typeof EstimateResponse>;
-const GenerateResponse = z.object({ jobId: z.string().min(1), estimate: EstimateResponse });
-
+// shortcut: no shared job response schema yet; this parses only the fields the screens read. Replace with
+// src/shared/schema/jobs.ts when slice 7 (PR #17) lands it.
 /** The part of a job row (src/server/jobs/store.ts) the screens read. */
 export const Job = z.object({
   id: z.string(),

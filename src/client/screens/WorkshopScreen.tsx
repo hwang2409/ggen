@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { BibleInput, Document, DocumentKind, Project } from '../../shared';
+import type { BibleInput, Document, DocumentKind, EstimateResponse, Project } from '../../shared';
 import {
-  approvedOf, downstreamOf, latest, upstreamOf, type ContentOf, type EstimateResponse, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
+  approvedOf, downstreamOf, latest, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
 } from '../data/workshop';
 import { Link, stagePath, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';

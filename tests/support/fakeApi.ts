@@ -2,9 +2,8 @@
 // bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server would reject fails here too.
 import { vi } from 'vitest';
 import {
-  CreateDocument, NewProject, UpdateDocumentStatus, type Asset, type BibleInput, type Character, type Document, type DocumentKind, type Project, type ScriptInput,
+  CreateDocument, EstimateResponse, GenerateRequest, NewProject, UpdateDocumentStatus, type Asset, type BibleInput, type Character, type Document, type DocumentKind, type Project, type ScriptInput,
 } from '../../src/shared';
-import type { GenerateRequest } from '../../src/client/data/api';
 import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 
@@ -59,12 +58,12 @@ export function installFakeApi({ seed = true }: { seed?: boolean } = {}): FakeAp
     const calls = blockedReason ? 0 : 1;
     const perCallUsdMicros = Array.from({ length: calls }, () => (project.providerMode === 'fal' ? falCallUsdMicros : 0));
     const maxReservationUsdMicros = perCallUsdMicros.reduce((a, b) => a + b, 0);
-    return {
+    return EstimateResponse.parse({
       kind: request.kind, provider: project.providerMode, model: project.providerMode === 'fal' ? 'openai/gpt-oss-20b' : 'mock', calls, perCallUsdMicros, maxReservationUsdMicros,
       spend: { settledUsdMicros: 0, reservedUsdMicros: 0, availableToPlannedUsdMicros: 22_000_000, availableToHardUsdMicros: 25_000_000 },
       wouldExceedCap: Boolean(api.capReached && maxReservationUsdMicros > 0),
       ...(blockedReason ? { blockedReason } : {}),
-    };
+    });
   };
   // what the worker does when a job completes: one new version, written by the server
   const runJob = (job: FakeJob) => {
@@ -93,11 +92,13 @@ export function installFakeApi({ seed = true }: { seed?: boolean } = {}): FakeAp
     if ((m = /^\/api\/projects\/([^/]+)\/(estimate|generate)$/.exec(path)) && method === 'POST') {
       const project = api.projects.find((p) => p.id === m![1]);
       if (!project) return json(404, { error: 'not found' });
-      const price = estimate(project, body as GenerateRequest);
+      const input = GenerateRequest.safeParse(body);
+      if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+      const request = input.data;
+      const price = estimate(project, request);
       if (m[2] === 'estimate') return json(200, price);
       if (price.blockedReason) return json(409, { error: 'blocked', blockedReason: price.blockedReason });
       if (price.wouldExceedCap) return json(409, { error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
-      const request = body as GenerateRequest;
       // like the server's plan: one item per call, keyed by document kind or character id
       const itemKey = request.target.scope === 'character' ? request.target.characterId : request.kind;
       const job: FakeJob = { id: id(), projectId: project.id, type: `generate:${price.kind}`, status: 'queued', items: [{ itemKey }], error: null, createdAt: now() };

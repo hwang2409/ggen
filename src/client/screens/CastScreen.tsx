@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Asset, BibleInput, Character, Project } from '../../shared';
+import type { Asset, BibleInput, Character, EstimateResponse, Project } from '../../shared';
 import { assetUrl } from '../data/api';
-import { approvedOf, latest, type EstimateResponse, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
+import { approvedOf, latest, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
 import { Link, stagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
