@@ -4,6 +4,7 @@ import { createProject, listProjects, listProjectSummaries, onPatch, updateProje
 import type { NewProjectInput, SpendSummary } from './data/fixtures';
 import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
 import { Link, navigate, stagePath, useRoute } from './route';
+import { useHoldShortcuts } from './shortcuts';
 import { BoardScreen } from './screens/production/BoardScreen';
 import { ReviewScreen } from './screens/production/ReviewScreen';
 import { StageScreen } from './screens/StageScreen';
@@ -62,6 +63,9 @@ export default function App() {
     const project = await updateProject(projectId, input);
     setLoad((current) => current.status === 'ready' ? { ...current, projects: current.projects.map((p) => p.id === project.id ? project : p) } : current);
   };
+
+  // a project screen's keys pressed while its project loads wait for that screen
+  useHoldShortcuts('projectId' in route && load.status === 'loading' ? stagePath(route.projectId, route.screen) : null);
 
   if (route.screen === 'start') {
     return (

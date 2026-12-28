@@ -3,6 +3,7 @@ import type { Asset, HandoffStatusResponse, Project } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath } from '../../route';
+import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
 import { ArrowRightIcon, ChevronDownIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
@@ -37,6 +38,7 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
     return () => { live = false; };
   }, [api, loaded]);
 
+  useHoldShortcuts(load.status === 'loading' ? stagePath(project.id, 'review') : null);
   if (load.status === 'loading') return <main className="review-empty"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the episode…</p></main>;
   if (load.status === 'error') {
     return (
@@ -165,25 +167,17 @@ function Review({ project, data, views, episode, handoff, assembling, onRebuild,
     if (el.paused) void el.play(); else el.pause();
   }, []);
 
-  // Space play/pause, ←/→ previous/next shot, J/L ∓1 s.
-  // a layout effect: the listener is live in the commit that shows the player, so a key pressed right away is not lost
-  useLayoutEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
-      if (target.matches('input, textarea, select') || event.metaKey || event.ctrlKey || event.altKey) return;
-      if ((event.key === ' ' || event.key === 'Enter') && target.matches('button, a, summary')) return; // the focused control handles it
-      const key = event.key.toLowerCase();
-      if (key === ' ') toggle();
-      else if (key === 'arrowleft') seek(starts[Math.max(0, time - starts[current] > 0.5 ? current : current - 1)]);
-      else if (key === 'arrowright') seek(starts[Math.min(cut.length - 1, current + 1)]);
-      else if (key === 'j') seek(time - 1);
-      else if (key === 'l') seek(time + 1);
-      else return;
-      event.preventDefault();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [toggle, seek, starts, current, time, cut.length]);
+  // Space play/pause, ←/→ previous/next shot, J/L ∓1 s; keys pressed while the episode loaded arrive here too
+  useShortcuts((key) => {
+    const k = key.toLowerCase();
+    if (k === ' ') toggle();
+    else if (k === 'arrowleft') seek(starts[Math.max(0, time - starts[current] > 0.5 ? current : current - 1)]);
+    else if (k === 'arrowright') seek(starts[Math.min(cut.length - 1, current + 1)]);
+    else if (k === 'j') seek(time - 1);
+    else if (k === 'l') seek(time + 1);
+    else return false;
+    return true;
+  }, stagePath(project.id, 'review'));
 
   const clipsBy = (provider: string) => cut.filter((v) => v.clip?.provider === provider).length;
   const entriesFor = (ops: string[]) => data.entries.filter((e) => e.state === 'settled' && ops.includes(e.operation));
