@@ -17,6 +17,18 @@ test('start with projects', async ({ page }) => {
   await expect(page).toHaveScreenshot('start-projects.png', { fullPage: true });
 });
 
+// a browser asks for /favicon.ico on every page; a 404 there is a console error on the very first screen
+test('home has a favicon and loads with no console errors', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  await open(page, '/');
+  const favicon = await page.request.get('/favicon.ico');
+  expect(favicon.status(), 'GET /favicon.ico').toBe(200);
+  expect(favicon.headers()['content-type']).toContain('image/');
+  await expect(page.getByRole('link', { name: /Ninety Days a Wife/ })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test('start empty', async ({ page }) => {
   await open(page, '/', { seed: false });
   await expect(page.getByText('No projects yet')).toBeVisible();
