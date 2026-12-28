@@ -76,6 +76,7 @@ describe('start screen', () => {
     fireEvent.keyDown(title, { key: 'Escape' });
     expect(screen.getByRole('link', { name: /Ninety Days a Wife/ })).toBeInTheDocument();
     expect(api.writes()).toEqual([]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rename Ninety Days a Wife' })).toHaveFocus());
   });
 
   it('archives only after a confirmation, can undo, and restores from the archived list', async () => {
@@ -83,12 +84,18 @@ describe('start screen', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Archive Ninety Days a Wife' }));
     const confirm = screen.getByRole('group', { name: 'Archive Ninety Days a Wife?' });
     expect(api.writes()).toEqual([]);
-    expect(within(confirm).getByRole('button', { name: 'Archive project' })).toHaveFocus();
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel archive' }));
+    // the confirm and cancel controls name what they do, out of the row's context
+    const [archiveProject, cancelArchive] = within(confirm).getAllByRole('button');
+    expect(archiveProject).toHaveFocus();
+    expect(archiveProject).toHaveAccessibleName('Archive project');
+    expect(cancelArchive).toHaveAccessibleName('Cancel archive');
+    fireEvent.click(cancelArchive);
     expect(screen.queryByRole('group', { name: /Archive Ninety/ })).not.toBeInTheDocument();
+    // focus returns after the next frame to the Archive action that opened the confirmation, not to Rename
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Archive Ninety Days a Wife' })).toHaveFocus());
 
     fireEvent.click(screen.getByRole('button', { name: 'Archive Ninety Days a Wife' }));
-    fireEvent.click(within(screen.getByRole('group', { name: 'Archive Ninety Days a Wife?' })).getByRole('button', { name: 'Archive project' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Archive Ninety Days a Wife?' })).getAllByRole('button')[0]);
     expect(await screen.findByRole('heading', { name: 'No active projects' })).toBeInTheDocument();
     expect(api.projects[0].status).toBe('archived');
     expect(screen.getByRole('button', { name: /Archived 1/ })).toBeInTheDocument();
@@ -122,7 +129,7 @@ describe('start screen', () => {
     renderAt('/', installFakeApi({ seed: false }));
     expect(await screen.findByRole('heading', { name: 'No projects yet' })).toBeInTheDocument();
     // first-run copy explains its one production term
-    expect(screen.getByText(/series bible \(characters, places and look\)/)).toBeInTheDocument();
+    expect(screen.getByText(/^A project holds one episode/)).toHaveTextContent(/its series bible \(characters, places and look\), script/);
     fireEvent.click(screen.getByRole('button', { name: 'Use this logline' }));
     expect((screen.getByLabelText(/Logline/) as HTMLTextAreaElement).value).toContain('90-day marriage contract');
   });

@@ -161,6 +161,7 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const renameRef = useRef<HTMLButtonElement>(null);
+  const archiveRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (mode === 'archive') confirmRef.current?.focus(); }, [mode]);
   const archived = isArchived(project);
@@ -177,9 +178,10 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
       setBusy(false);
     }
   };
-  const back = () => { setMode('view'); setError(undefined); requestAnimationFrame(() => renameRef.current?.focus()); };
+  // leaving rename or archive returns focus to the action that opened it
+  const back = (trigger: typeof renameRef) => { setMode('view'); setError(undefined); requestAnimationFrame(() => trigger.current?.focus()); };
 
-  if (mode === 'rename') return <RenameForm project={project} busy={busy} error={error} onCancel={back} onSave={(title) => run({ title }, back)} />;
+  if (mode === 'rename') return <RenameForm project={project} busy={busy} error={error} onCancel={() => back(renameRef)} onSave={(title) => run({ title }, () => back(renameRef))} />;
 
   const stageIndex = summary ? stages.findIndex((s) => s.key === summary.stage) : -1;
   return (
@@ -212,14 +214,14 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
           <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${project.title}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
           {archived
             ? <Button variant="text" size="sm" busy={busy} aria-label={`Restore ${project.title}`} onClick={() => void run({ status: 'active' }, () => undefined)}>Restore</Button>
-            : <Button variant="text" size="sm" aria-label={`Archive ${project.title}`} aria-expanded={mode === 'archive'} onClick={() => { setMode(mode === 'archive' ? 'view' : 'archive'); setError(undefined); }}>Archive</Button>}
+            : <Button ref={archiveRef} variant="text" size="sm" aria-label={`Archive ${project.title}`} aria-expanded={mode === 'archive'} onClick={() => { setMode(mode === 'archive' ? 'view' : 'archive'); setError(undefined); }}>Archive</Button>}
         </div>
       </div>
       {mode === 'archive' && (
         <div role="group" aria-label={`Archive ${project.title}?`} className="flex flex-wrap items-center gap-3 mx-4 mb-4 pt-3 border-t border-line">
           <span className="flex-1 min-w-[240px] text-13 text-fg-2">Archive this project? It leaves the active list. Nothing is deleted, and you can restore it.</span>
           <Button ref={confirmRef} size="sm" busy={busy} onClick={() => void run({ status: 'archived' }, onArchived)}>Archive project</Button>
-          <Button variant="text" size="sm" disabled={busy} onClick={back}>Cancel archive</Button>
+          <Button variant="text" size="sm" disabled={busy} onClick={() => back(archiveRef)}>Cancel archive</Button>
         </div>
       )}
       {error && <p className="ferr mx-4 mb-3" role="alert"><CrossIcon /><span>{error}. Nothing changed.</span></p>}
