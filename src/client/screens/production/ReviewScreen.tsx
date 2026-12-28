@@ -129,7 +129,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
   const current = Math.max(0, starts.filter((start) => start <= time + 1e-6).length - 1);
   const active = cut[current];
   // the ruler spaces its labels by its drawn width (no ResizeObserver in tests: the 44 px-per-shot minimum stands in);
-  // the track fades each edge, and shows a button there, while shots continue past it
+  // the track fades each edge while shots continue past it, and paging buttons sit beside it
   const ruler = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [rulerWidth, setRulerWidth] = useState(0);
@@ -243,7 +243,9 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
             <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(active.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(active.shot.ordinal)} in production<ArrowRightIcon /></Link>
           </div>
         )}
-        <div className="strip-view">
+        <div className="strip-view" data-paged={more || less || undefined}>
+          {/* touch and pointer paging beside the track, never over a shot; keyboard users reach every shot by Tab or ← →, which scrolls it into view */}
+          {(more || less) && <button type="button" className="strip-page prev" tabIndex={-1} aria-label="Earlier shots" disabled={!less} onClick={() => page(-1)}><ChevronDownIcon /></button>}
           <div ref={scroller} className="strip-track" data-more={more || undefined} data-less={less || undefined} onScroll={measure}>
             <div ref={ruler} className="ruler num" aria-hidden="true">{ticks.map((t) => <span key={t} style={{ left: at(t, 0) }}>{label(t)}</span>)}<span className="end">{label(total)}</span></div>
             <div className="segments">
@@ -264,9 +266,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
               {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
             </div>
           </div>
-          {/* touch and pointer paging; keyboard users reach every shot by Tab or ← →, which scrolls it into view */}
-          {less && <button type="button" className="strip-page prev" tabIndex={-1} aria-label="Earlier shots" onClick={() => page(-1)}><ChevronDownIcon /></button>}
-          {more && <button type="button" className="strip-page next" tabIndex={-1} aria-label="Later shots" onClick={() => page(1)}><ChevronDownIcon /></button>}
+          {(more || less) && <button type="button" className="strip-page next" tabIndex={-1} aria-label="Later shots" disabled={!more} onClick={() => page(1)}><ChevronDownIcon /></button>}
         </div>
       </section>
 
