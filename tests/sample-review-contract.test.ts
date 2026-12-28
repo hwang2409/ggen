@@ -23,17 +23,24 @@ function temporaryRoot() {
 }
 
 async function waitForChildren(children: ChildProcess[], timeoutMs: number): Promise<string[]> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let startupTimer: ReturnType<typeof setTimeout> | undefined;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  const pending = new Set(children);
+  const settle = new Map<ChildProcess, (status: string) => void>();
   const closed = children.map((child) => new Promise<string>((resolve) => {
     let stderr = '';
     child.stderr?.on('data', (chunk) => { stderr += chunk; });
-    child.once('close', (code) => resolve(code === 0 ? '0' : `${code ?? 1} /* ${stderr} */`));
+    settle.set(child, (status) => {
+      if (!pending.delete(child)) return;
+      resolve(status);
+    });
+    child.once('close', (code) => settle.get(child)?.(code === 0 ? '0' : `${code ?? 1} /* ${stderr} */`));
   }));
   try {
     return await Promise.race([
       Promise.all(closed),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
+        startupTimer = setTimeout(() => {
           for (const child of children) {
             if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
           }
@@ -42,10 +49,30 @@ async function waitForChildren(children: ChildProcess[], timeoutMs: number): Pro
       }),
     ]);
   } catch (error) {
-    await Promise.all(closed);
+    try {
+      await Promise.race([
+        Promise.all(closed),
+        new Promise<never>((_, reject) => {
+          drainTimer = setTimeout(() => {
+            const affected = [...pending];
+            reject(new Error(`concurrent startup cleanup timed out for pids: ${affected.map((child) => child.pid ?? 'unknown').join(', ')}`));
+            for (const child of affected) {
+              child.stdin?.destroy();
+              child.stdout?.destroy();
+              child.stderr?.destroy();
+              settle.get(child)?.('cleanup timed out');
+            }
+          }, 10_000);
+        }),
+      ]);
+    } catch (drainError) {
+      await Promise.all(closed);
+      throw drainError;
+    }
     throw error;
   } finally {
-    if (timer) clearTimeout(timer);
+    if (startupTimer) clearTimeout(startupTimer);
+    if (drainTimer) clearTimeout(drainTimer);
   }
 }
 
@@ -134,13 +161,71 @@ describe('sample fixture', () => {
     expect(restart.status, `${restart.stdout}\n${restart.stderr}`).toBe(0);
   });
 
-  it('terminates and drains every child when the startup deadline expires', async () => {
-    const children = Array.from({ length: 2 }, () => spawn(process.execPath, ['--eval', 'setInterval(() => {}, 1000)'], { stdio: 'pipe' }));
-    await expect(waitForChildren(children, 50)).rejects.toThrow('concurrent startup timed out');
-    for (const child of children) {
-      expect(child.signalCode).toBe('SIGKILL');
-      expect(child.stdout?.readableEnded).toBe(true);
-      expect(child.stderr?.readableEnded).toBe(true);
+  it('bounds drain when a grandchild retains the launcher pipes', async () => {
+    const tsx = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
+    const script = `import { spawn } from 'node:child_process'; const child = spawn(process.execPath, ['--eval', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log(child.pid); child.unref();`;
+    const launcher = spawn(tsx, ['--eval', script], { stdio: 'pipe' });
+    let output = '';
+    launcher.stdout?.on('data', (chunk) => { output += chunk; });
+    const safety = setTimeout(() => {
+      launcher.stdin?.destroy();
+      launcher.stdout?.destroy();
+      launcher.stderr?.destroy();
+    }, 14_000);
+    const started = Date.now();
+    let grandchildPid: number | undefined;
+    let cleanupError: unknown;
+    let grandchildStopped = false;
+    try {
+      const error = await waitForChildren([launcher], 1_000).then(() => undefined, (reason: unknown) => reason as Error);
+      const elapsed = Date.now() - started;
+      grandchildPid = Number(output.trim());
+      expect(error?.message).toContain(`cleanup timed out for pids: ${launcher.pid}`);
+      expect(elapsed, 'cleanup rejects after its second deadline').toBeGreaterThanOrEqual(10_000);
+      expect(elapsed, 'cleanup remains bounded').toBeLessThan(13_000);
+      expect(launcher.exitCode).toBe(0);
+      expect(launcher.stdin?.destroyed).toBe(true);
+      expect(launcher.stdout?.readableEnded || launcher.stdout?.destroyed).toBe(true);
+      expect(launcher.stderr?.readableEnded || launcher.stderr?.destroyed).toBe(true);
+      expect(Number.isInteger(grandchildPid) && grandchildPid > 0).toBe(true);
+    } finally {
+      clearTimeout(safety);
+      grandchildPid ??= Number(output.trim());
+      if (grandchildPid) {
+        try { process.kill(grandchildPid, 'SIGKILL'); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') grandchildStopped = true;
+          else cleanupError = error;
+        }
+        for (let attempt = 0; attempt < 200 && !grandchildStopped && !cleanupError; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          try { process.kill(grandchildPid, 0); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') grandchildStopped = true;
+            else cleanupError = error;
+          }
+        }
+      }
+    }
+    if (cleanupError) throw cleanupError;
+    expect(grandchildStopped, 'the pipe-holding grandchild is reaped').toBe(true);
+  }, 18_000);
+
+  it('removes its attempt when fixture copy fails', () => {
+    const root = temporaryRoot();
+    const assetsRoot = path.join(root, 'assets');
+    const db = openDatabase(path.join(root, 'ggen.sqlite'));
+    migrate(db);
+    const mockedCopy = vi.spyOn(fs, 'copyFileSync').mockImplementation(() => {
+      expect(fs.readdirSync(assetsRoot).some((entry) => entry.startsWith('.sample-attempt-'))).toBe(true);
+      throw new Error('injected fixture copy failure');
+    });
+    try {
+      expect(() => importSample(db, assetsRoot)).toThrow('injected fixture copy failure');
+      expect((db.prepare('SELECT count(*) count FROM projects').get() as { count: number }).count).toBe(0);
+      expect((db.prepare('SELECT count(*) count FROM assets').get() as { count: number }).count).toBe(0);
+      expect(fs.readdirSync(assetsRoot), 'failed copy leaves no attempt or media directory').toEqual([]);
+    } finally {
+      mockedCopy.mockRestore();
+      db.close();
     }
   });
 

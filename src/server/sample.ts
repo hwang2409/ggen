@@ -39,11 +39,11 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
   const mediaRoot = path.join(attemptRoot, 'media');
   const video = path.join(mediaRoot, 'episode', 'v1.mp4');
   const subtitles = path.join(mediaRoot, 'subtitle-v1.srt');
-  fs.mkdirSync(path.join(staging, 'episode'), { recursive: true });
-  fs.copyFileSync(fixture, path.join(staging, 'episode', 'v1.mp4'));
-  fs.writeFileSync(path.join(staging, 'subtitle-v1.srt'), captions.map((text, index) => `${index + 1}\n00:00:${String(index * 5).padStart(2, '0')},000 --> 00:00:${String((index + 1) * 5).padStart(2, '0')},000\n${text}\n`).join('\n'));
-
   try {
+    fs.mkdirSync(path.join(staging, 'episode'), { recursive: true });
+    fs.copyFileSync(fixture, path.join(staging, 'episode', 'v1.mp4'));
+    fs.writeFileSync(path.join(staging, 'subtitle-v1.srt'), captions.map((text, index) => `${index + 1}\n00:00:${String(index * 5).padStart(2, '0')},000 --> 00:00:${String((index + 1) * 5).padStart(2, '0')},000\n${text}\n`).join('\n'));
+
     db.transaction(() => {
       if ((db.prepare('SELECT count(*) AS count FROM projects WHERE is_sample = 0').get() as { count: number }).count > 0) return;
       if (db.prepare('SELECT 1 FROM projects WHERE is_sample = 1').get()) return;
