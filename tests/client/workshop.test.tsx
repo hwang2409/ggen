@@ -396,8 +396,11 @@ describe('mock project from logline to approved cast', () => {
 
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     expect(screen.getByText('0 of 2 approved')).toBeInTheDocument();
-    for (const button of screen.getAllByRole('button', { name: priced('Generate v1', mock) })) fireEvent.click(button);
-    expect(screen.getAllByText('generating v1')).toHaveLength(2);
+    // one reference job runs per project, so the second waits for the first
+    fireEvent.click(screen.getAllByRole('button', { name: priced('Generate v1', mock) })[0]);
+    expect(screen.getAllByText('generating v1')).toHaveLength(1);
+    await waitFor(() => expect(screen.getByRole('button', { name: priced('Generate v1', mock) })).toBeEnabled(), slow);
+    fireEvent.click(screen.getByRole('button', { name: priced('Generate v1', mock) }));
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^Approve v1/ })).toHaveLength(2), slow);
     fireEvent.click(screen.getAllByRole('button', { name: 'Approve v1' })[0]);
     await waitFor(() => expect(screen.getByText('1 of 2 approved')).toBeInTheDocument(), slow);
