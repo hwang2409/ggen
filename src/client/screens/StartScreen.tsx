@@ -226,7 +226,7 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
     <div>
       {/* phone: the actions move under the row, so the title keeps the width */}
       <div className="flex gap-2 max-[699px]:flex-col max-[699px]:gap-0">
-        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex gap-4 p-4 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
+        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex gap-4 p-4 max-[699px]:pb-3 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
           <Frame width={45} />
           <div className="flex flex-col gap-1 flex-1 min-w-0">
             <div className="flex justify-between gap-3 items-baseline">
@@ -250,7 +250,7 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
             </div>
           </div>
         </Link>
-        <div className="flex flex-col justify-center gap-4 flex-none max-[699px]:flex-row max-[699px]:justify-start max-[699px]:gap-2 max-[699px]:-mt-2 max-[699px]:pl-[69px] max-[699px]:pb-2">
+        <div className="flex flex-col justify-center gap-4 flex-none max-[699px]:flex-row max-[699px]:justify-start max-[699px]:gap-2 max-[699px]:pt-1 max-[699px]:pl-[69px] max-[699px]:pb-2">
           <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${name}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
           {archived
             ? <Button variant="text" size="sm" busy={busy} aria-label={`Restore ${name}`} onClick={() => void run({ status: 'active' }, () => undefined)}>Restore</Button>
