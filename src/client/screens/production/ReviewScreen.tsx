@@ -233,7 +233,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
           <Button className="size-11 shrink-0 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
           <span className="num text-13"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(total)}</span></span>
           {/* assembly always lays a silent track under the cut: say it is meant, not missing */}
-          <span className="silent text-12 text-fg-3 ml-auto"><SpeakerIcon /><span><span>silent episode</span>{subtitleMode === 'required' && <><span className="sep"> · </span><span>subtitles burned in</span></>}</span></span>
+          <span className="silent text-12 text-fg-3 ml-auto"><SpeakerIcon /><span><span>intentionally silent episode</span>{subtitleMode === 'required' && <><span className="sep"> · </span><span>subtitles burned in</span></>}</span></span>
         </div>
       </section>
 

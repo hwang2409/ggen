@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { Project } from '../../shared';
 import type { SpendSummary } from '../data/fixtures';
 import { Link, stagePath, stages, type StageKey } from '../route';
@@ -33,11 +33,7 @@ export function Shell({ spend, mediaError, project, children }: Props) {
         </Link>
         {project && (
           <>
-            {/* the title may be cut; `title` gives the full title on hover, as the accessible description, and as the focus tip */}
-            <div className="crumb" tabIndex={0} title={project.project.title}>
-              <span className="t ellip">{project.project.title}</span>
-              <span className="s num">{project.project.targetSeconds} s target</span>
-            </div>
+            <Crumb title={project.project.title} targetSeconds={project.project.targetSeconds} />
             <nav className="stages" aria-label="Stages">
               {stages.map((stage, index) => {
                 const inner = <><span className="n" aria-hidden="true">{index + 1}</span><span className="label">{stage.label}</span></>;
@@ -70,6 +66,23 @@ export function Shell({ spend, mediaError, project, children }: Props) {
         </div>
       )}
       {children}
+    </div>
+  );
+}
+
+/** The project title, cut to fit the bar. `title` shows all of it on hover; the button is a disclosure that shows all of it
+ *  on keyboard focus or a tap, and its name carries the whole title for a screen reader. */
+function Crumb({ title, targetSeconds }: { title: string; targetSeconds: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="crumb" title={title}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} onBlur={() => setOpen(false)}
+        onFocus={(event) => event.currentTarget.matches(':focus-visible') && setOpen(true)}
+        onKeyDown={(event) => event.key === 'Escape' && setOpen(false)}>
+        <span className="t ellip">{title}</span>
+        <span className="s num">{targetSeconds} s target</span>
+      </button>
+      {open && <p className="crumb-full">{title}</p>}
     </div>
   );
 }
