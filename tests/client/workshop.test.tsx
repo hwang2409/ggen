@@ -95,7 +95,7 @@ describe('story workshop', () => {
   it('shows the regenerate estimate before anything is queued, and asks before dropping unsaved edits', async () => {
     await renderAt('/projects/ninety-days/story');
     await doc();
-    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
     expect(await screen.findByRole('button', { name: priced('Regenerate', fal) })).toBeEnabled();
     fireEvent.change(screen.getByRole('textbox', { name: 'Premise' }), { target: { value: 'A pastry chef marries for money.' } });
     fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', fal) }));
@@ -108,10 +108,10 @@ describe('story workshop', () => {
 
     fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', fal) }));
     fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: priced('Discard and regenerate', fal) }));
-    const running = await jobBanner('Writing bible v4');
-    expect(running).toHaveTextContent(/Writing bible v4\s*(queued|generating) · 0:00 elapsed · up to \$0\.01$/);
+    const running = await jobBanner('Writing series guide v4');
+    expect(running).toHaveTextContent(/Writing series guide v4\s*(queued|generating) · 0:00 elapsed · up to \$0\.01$/);
     // the job's own status from GET /api/jobs/:id, never a made-up percent or a reservation the server did not report
-    await waitFor(() => expect(running).toHaveTextContent(/Writing bible v4\s*generating · 0:0\d elapsed · up to \$0\.01$/), slow);
+    await waitFor(() => expect(running).toHaveTextContent(/Writing series guide v4\s*generating · 0:0\d elapsed · up to \$0\.01$/), slow);
     expect(running).not.toHaveTextContent(/reserved|%/);
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Premise' })).not.toHaveValue('A pastry chef marries for money.');
@@ -162,12 +162,12 @@ describe('story workshop', () => {
     api.failNextJob('The provider timed out after 60 s');
     await renderAt('/projects/ninety-days/story', api);
     await doc();
-    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
     fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', fal) }));
     const alert = await screen.findByRole('alert', {}, slow);
-    expect(alert).toHaveTextContent('The bible was not written.');
+    expect(alert).toHaveTextContent('The series guide was not written.');
     expect(alert).toHaveTextContent('The provider timed out after 60 s. It may have been charged up to $0.01; the ledger settles it. v3 is unchanged.');
-    expect(await doc()).toHaveAccessibleName('Series bible v3');
+    expect(await doc()).toHaveAccessibleName('Series guide v3');
     fireEvent.click(within(alert).getByRole('button', { name: priced('Try again', fal) }));
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -179,7 +179,7 @@ describe('story workshop', () => {
     api.failNext(/^POST .*\/generate$/);
     await renderAt('/projects/ninety-days/story', api);
     await doc();
-    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
     fireEvent.click(screen.getByRole('button', { name: priced('Regenerate', fal) }));
     const alert = await screen.findByRole('alert', {}, slow);
     expect(alert).toHaveTextContent('The local server did not answer. Nothing was charged. v3 is unchanged.');
@@ -194,7 +194,7 @@ describe('story workshop', () => {
     setUp(api);
     await renderAt('/projects/ninety-days/story', api);
     await doc();
-    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
     await doc();
     expect(screen.getByRole('button', { name: /Regenerate/ })).toBeDisabled();
     expect(screen.getByText(`The server will not queue this: ${reason}.`)).toBeInTheDocument();
@@ -209,8 +209,8 @@ describe('story workshop', () => {
     const job = api.queueJob('bible', ['bible'], startedAt);
     Object.assign(job, { type: 'pipeline', input: { action: 'bible', intent: 'default', itemIds: [] } });
     await renderAt('/projects/ninety-days/story', api);
-    const running = await jobBanner('Writing bible v4');
-    expect(running).toHaveTextContent(/Writing bible v4\s*(queued|generating) · 1:0\d elapsed · up to \$0\.01$/);
+    const running = await jobBanner('Writing series guide v4');
+    expect(running).toHaveTextContent(/Writing series guide v4\s*(queued|generating) · 1:0\d elapsed · up to \$0\.01$/);
     expect(screen.getByRole('button', { name: /^Regenerate/ })).toBeDisabled();
     await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
     expect(api.writes()).toEqual([]);
@@ -245,7 +245,7 @@ describe('story workshop', () => {
   };
 
   it.each([
-    ['bible', 'bible'],
+    ['bible', 'series guide'],
     ['script', 'episode script'],
     ['shot_list', 'shot list'],
   ] as const)('keeps a resumed %s job visible when an unrelated same-kind draft was created after it started', async (kind, noun) => {
@@ -259,7 +259,7 @@ describe('story workshop', () => {
   });
 
   it.each([
-    ['bible', 'bible'],
+    ['bible', 'series guide'],
     ['script', 'episode script'],
     ['shot_list', 'shot list'],
   ] as const)('hides a resumed %s job when its exact result document arrives', async (kind, noun) => {
@@ -359,7 +359,7 @@ describe('story workshop', () => {
   it('saves with one server write; stale marking is left to the server', async () => {
     const api = await renderAt('/projects/ninety-days/story');
     await doc();
-    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
     fireEvent.change(await screen.findByRole('textbox', { name: 'Premise' }), { target: { value: 'A pastry chef marries for money.' } });
     const before = api.requests.length;
     fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
@@ -390,12 +390,12 @@ describe('mock project from logline to approved cast', () => {
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
     fireEvent.click(screen.getByRole('button', { name: /Start a new episode/ }));
 
-    expect(await screen.findByRole('heading', { name: 'No bible yet' }, slow)).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'No series guide yet' }, slow)).toBeInTheDocument();
     // the cast stage is empty until the bible is approved
     fireEvent.click(screen.getByRole('link', { name: /cast/ }));
     expect(await screen.findByRole('heading', { name: 'No cast yet' }, slow)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Open story workshop' }));
-    fireEvent.click(await screen.findByRole('button', { name: priced('Write bible', mock) }, slow));
+    fireEvent.click(await screen.findByRole('button', { name: priced('Write series guide', mock) }, slow));
 
     fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write episode script', mock) }, slow));
     await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Episode script v1'), slow);
@@ -462,7 +462,7 @@ describe('one shot from the board', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Collapse other shots' }));
     expect(screen.queryByRole('textbox', { name: 'Shot 05 action' })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
     expect(window.location.search).toBe('');
     fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
     expect(screen.getByRole('textbox', { name: 'Shot 05 action' })).toBeInTheDocument();
@@ -617,7 +617,7 @@ describe('first 3 seconds checkpoint', () => {
     expect(screen.queryByRole('textbox', { name: 'Shot 08 action' })).toBeNull();
   });
   it('marks mock-written documents as sample text, and fal ones not', async () => {
-    const sample = /mock writer · sample text/;
+    const sample = /free local preview · sample text/;
     await renderAt('/projects/ninety-days/story');
     await doc();
     expect(screen.queryByText(sample)).toBeNull();

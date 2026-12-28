@@ -18,7 +18,7 @@ import { clean, firstSeconds, validate, type Issues, type Jump } from './worksho
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 const names: Record<DocumentKind, { rail: string; title: string; noun: string }> = {
-  bible: { rail: 'Bible', title: 'Series bible', noun: 'bible' },
+  bible: { rail: 'Guide', title: 'Series guide', noun: 'series guide' },
   script: { rail: 'Episode', title: 'Episode script', noun: 'episode script' },
   shot_list: { rail: 'Shots', title: 'Shot list', noun: 'shot list' },
 };
@@ -320,7 +320,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               {attempted && issueCount > 0 && <span className="text-red-text"> · {issueCount === 1 ? '1 field needs' : `${issueCount} fields need`} fixing</span>}
             </span>
             {/* shortcut: reads the project's mode, not who wrote this version; switch to document provenance if a project changes mode mid-story */}
-            {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3">mock writer · sample text from your logline's words, not written by a model</span>}
+            {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3">free local preview · sample text from your logline's words, not written by a model</span>}
           </div>
           <Button className="min-[1280px]:hidden" size="sm" onClick={() => setContinuityOpen(true)}>Continuity</Button>
           {doc && viewingOld && <Button variant="text" onClick={() => setViewing((v) => ({ ...v, [kind]: undefined }))}>Back to v{latestDoc!.version}</Button>}
@@ -393,10 +393,10 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
 
         {doc && content ? (
           <article className="doc" aria-label={`${names[kind].title} v${doc.version}`}>
-            {kind === 'bible' && <BibleDoc content={content as ContentOf<'bible'>} saved={doc.content as ContentOf<'bible'>} issues={shown} label={`Bible · from your logline · ${project.targetSeconds} s target`}
+            {kind === 'bible' && <BibleDoc content={content as ContentOf<'bible'>} saved={doc.content as ContentOf<'bible'>} issues={shown} label={`Series guide · from your logline · ${project.targetSeconds} s target`}
               onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'script' && <ScriptDoc content={content as ContentOf<'script'>} saved={doc.content as ContentOf<'script'>} issues={shown}
-              label={`Episode 1 · ${(content as ContentOf<'script'>).targetSeconds} s target · from bible v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
+              label={`Episode 1 · ${(content as ContentOf<'script'>).targetSeconds} s target · from series guide v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
               onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'shot_list' && <ShotListDoc content={content as ContentOf<'shot_list'>} saved={doc.content as ContentOf<'shot_list'>} issues={shown}
               label={`Episode 1 · from episode v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
@@ -408,7 +408,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             <EmptyState title={`No ${names[kind].noun} yet`}>
               {upstreamReady ? (
                 <>
-                  <p className="text-fg-3 max-w-[460px] -mt-4">{kind === 'bible' ? <>The bible is written from your logline: <span className="serif text-fg-2">“{project.logline}”</span></> : `It is written from ${names[upKind!].noun} v${upstream!.version}, approved. You can edit every line before you approve it.`}</p>
+                  <p className="text-fg-3 max-w-[460px] -mt-4">{kind === 'bible' ? <>The series guide is written from your logline: <span className="serif text-fg-2">“{project.logline}”</span></> : `It is written from ${names[upKind!].noun} v${upstream!.version}, approved. You can edit every line before you approve it.`}</p>
                   <div className="flex flex-col gap-2 items-start">
                     <Button variant="primary" disabled={Boolean(busy) || Boolean(lock)} onClick={() => void generate(kind)} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Write {names[kind].noun}</Button>
                     {lock && lockReason}
@@ -457,7 +457,7 @@ function subItems(kind: DocumentKind, content: ContentOf<DocumentKind>) {
 }
 
 function Continuity({ bible }: { bible?: BibleInput }) {
-  if (!bible) return <p className="text-13 text-fg-3">Cast, locations, and promises appear here once the bible is written.</p>;
+  if (!bible) return <p className="text-13 text-fg-3">Cast, locations, and promises appear here once the series guide is written.</p>;
   return (
     <>
       <section className="ctx-group" aria-label="Cast">

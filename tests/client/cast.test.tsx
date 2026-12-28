@@ -141,7 +141,7 @@ describe('cast & look', () => {
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     expect(within(card('Mara Quell')).getByText('approved v3')).toBeInTheDocument();
     expect(screen.getByText('1 of 3 approved')).toBeInTheDocument();
-    expect(screen.getByText(/Newer bible draft\./).parentElement).toHaveTextContent(`Bible v${version} is draft; this cast follows approved v${approved.version} until you approve the newer one.`);
+    expect(screen.getByText(/Newer series guide draft\./).parentElement).toHaveTextContent(`Series guide v${version} is draft; this cast follows approved v${approved.version} until you approve the newer one.`);
   });
 
   it('approves a stored reference through the server, which owns the stale marking', async () => {

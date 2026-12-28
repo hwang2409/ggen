@@ -114,7 +114,7 @@ export function CastScreen({ project, api }: Props) {
     return (
       <main className="flex-1 px-8 py-8">
         <EmptyState title="No cast yet">
-          <p className="text-fg-3 max-w-[460px] -mt-4">Characters come from the approved bible. {bibleDoc ? `Bible v${bibleDoc.version} is ${bibleDoc.status}; approve it in the story workshop.` : 'Write the bible in the story workshop first.'}</p>
+          <p className="text-fg-3 max-w-[460px] -mt-4">Characters come from the approved series guide. {bibleDoc ? `Series guide v${bibleDoc.version} is ${bibleDoc.status}; approve it in the story workshop.` : 'Write the series guide in the story workshop first.'}</p>
           <Link href={stagePath(project.id, 'story')} className="btn secondary no-underline">Open story workshop</Link>
         </EmptyState>
       </main>
@@ -161,8 +161,8 @@ export function CastScreen({ project, api }: Props) {
         {approvedBible && bibleDoc && bibleDoc.version > approvedBible.version && (
           <div className="banner" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
-            <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Newer bible draft.</span> Bible v{bibleDoc.version} is {bibleDoc.status}; this cast follows approved v{approvedBible.version} until you approve the newer one.</p>
-            <Link href={stagePath(project.id, 'story')} className="btn text no-underline">Open bible v{bibleDoc.version}</Link>
+            <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Newer series guide draft.</span> Series guide v{bibleDoc.version} is {bibleDoc.status}; this cast follows approved v{approvedBible.version} until you approve the newer one.</p>
+            <Link href={stagePath(project.id, 'story')} className="btn text no-underline">Open series guide v{bibleDoc.version}</Link>
           </div>
         )}
 
@@ -281,7 +281,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, locked,
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>
-          ) : <><span className="text-12 text-fg-3">{approved ? 'In use for every keyframe' : 'Written from the bible’s identity rules'}</span>{generateButton('secondary')}</>}
+          ) : <><span className="text-12 text-fg-3">{approved ? 'In use for every keyframe' : 'Written from the series guide’s identity rules'}</span>{generateButton('secondary')}</>}
       </div>
     </article>
   );

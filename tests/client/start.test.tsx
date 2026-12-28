@@ -196,7 +196,7 @@ describe('start screen', () => {
     renderAt('/', installFakeApi({ seed: false }));
     expect(await screen.findByRole('heading', { name: 'No projects yet' })).toBeInTheDocument();
     // first-run copy explains its one production term
-    expect(screen.getByText(/^A project holds one episode/)).toHaveTextContent(/its series bible \(characters, places and look\), script/);
+    expect(screen.getByText(/^A project holds one episode/)).toHaveTextContent(/its Series guide.*production bible.*script/);
     fireEvent.click(screen.getByRole('button', { name: 'Use this logline' }));
     expect((screen.getByLabelText(/Logline/) as HTMLTextAreaElement).value).toContain('90-day marriage contract');
   });
@@ -233,7 +233,7 @@ describe('start screen', () => {
   it('creates a mock project by default and opens its story stage', async () => {
     const api = renderAt('/', installFakeApi({ seed: false }));
     await screen.findByRole('heading', { name: 'No projects yet' });
-    expect(screen.getByRole('radio', { name: /mock/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /free local preview/ })).toBeChecked();
     expect(screen.getByRole('radio', { name: '45 s' })).toBeChecked();
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
     fireEvent.click(screen.getByRole('button', { name: 'revenge' }));
@@ -248,19 +248,19 @@ describe('start screen', () => {
   it('sets the paid provider apart and switches to it only after one explicit confirm', async () => {
     const api = renderAt('/', installFakeApi({ seed: false }));
     await screen.findByRole('heading', { name: 'No projects yet' });
-    const fal = screen.getByRole('radio', { name: /^fal/ });
+    const fal = screen.getByRole('radio', { name: /^paid AI \(fal\.ai\)/ });
     // the provider name is explained as paid AI generation; paid stays explicit
-    expect(fal).toHaveAccessibleName(/^fal · paid\s*AI writing, frames and clips from fal\.ai, a paid service\. Spends from the \$22 plan;/);
+    expect(fal).toHaveAccessibleName(/^paid AI \(fal\.ai\) · paid\s*AI writing, frames and clips from fal\.ai, a paid service\. Spends from the \$22 plan;/);
     fireEvent.click(fal);
     expect(fal).not.toBeChecked();
-    expect(screen.getByRole('radio', { name: /mock/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /free local preview/ })).toBeChecked();
     const confirm = screen.getByRole('group', { name: 'Confirm paid provider' });
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Keep mock' }));
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Keep free local preview' }));
     expect(screen.queryByRole('group', { name: 'Confirm paid provider' })).toBeNull();
     expect(fal).not.toBeChecked();
 
     fireEvent.click(fal);
-    fireEvent.click(within(screen.getByRole('group', { name: 'Confirm paid provider' })).getByRole('button', { name: 'Use fal · paid' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Confirm paid provider' })).getByRole('button', { name: 'Use paid AI (fal.ai)' }));
     expect(fal).toBeChecked();
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
     fireEvent.click(screen.getByRole('button', { name: /Start a new episode/ }));

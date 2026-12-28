@@ -4,7 +4,7 @@ import type { SpendSummary } from '../data/fixtures';
 import { Link, stagePath, stages, type StageKey } from '../route';
 
 const prerequisite: Partial<Record<StageKey, string>> = {
-  cast: 'after the bible is approved',
+  cast: 'after the series guide is approved',
   board: 'after the shot list is approved',
   review: 'after every clip is approved',
 };

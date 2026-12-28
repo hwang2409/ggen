@@ -88,7 +88,7 @@ function ProjectList(props: ListProps) {
           <Frame width={45} />
           <div className="flex-1 min-w-0">
             <h3 className="serif text-20">{sample.title}</h3>
-            <p className="text-13 text-fg-3">A finished, read-only 45 s mock cut. No generation or spend.</p>
+            <p className="text-13 text-fg-3">A finished, read-only 45 s free local preview. No generation or spend.</p>
           </div>
           <Button size="sm" className="max-[699px]:col-start-2 max-[699px]:justify-self-start" onClick={() => void props.onOpenSample(sample)}>Open sample episode</Button>
         </div>
@@ -120,7 +120,7 @@ function UserProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExam
   if (load.projects.length === 0) {
     return (
       <EmptyState title="No projects yet">
-        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its series bible (characters, places and look), script, shot list, frames and clips. Start with a logline — mock mode costs nothing.</p>
+        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its Series guide (also called a production bible), script, shot list, frames and clips. Start with a logline — free local preview costs nothing.</p>
         <div className="flex flex-col gap-2 p-4 bg-ink-1 border border-line rounded-sm max-w-[480px]">
           <span className="text-12 text-fg-3">Example logline</span>
           <span className="serif text-[17px]/6">“{exampleLogline}”</span>
@@ -383,13 +383,13 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
             <label className="radio">
               <input className="sr-only" type="radio" name="provider" value="mock" checked={providerMode === 'mock'} onChange={() => { setProviderMode('mock'); setConfirmFal(false); }} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">mock <span className="text-fg-3 num">· $0</span></span><span className="d2 block">Template writing and local frames. Nothing leaves this machine.</span></span>
+              <span><span className="t block">free local preview <span className="text-fg-3 num">· $0</span></span><span className="d2 block">Template writing and local frames. Nothing leaves this machine.</span></span>
             </label>
             <label className="radio paid">
               {/* paid needs one explicit confirm below; choosing it only opens that */}
               <input className="sr-only" type="radio" name="provider" value="fal" checked={providerMode === 'fal'} onChange={() => setConfirmFal(true)} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">fal <span className="paid-tag">· paid</span></span><span className="d2 block num">AI writing, frames and clips from fal.ai, a paid service. <span className="paid-tag">{plannedCapUsdMicros !== null ? <>Spends from the {usd(plannedCapUsdMicros, { whole: true })} plan;</> : 'Spends real money;'}</span> first pass up to {usd(falFirstPassUsdMicros)}.</span></span>
+              <span><span className="t block">paid AI (fal.ai) <span className="paid-tag">· paid</span></span><span className="d2 block num">AI writing, frames and clips from fal.ai, a paid service. <span className="paid-tag">{plannedCapUsdMicros !== null ? <>Spends from the {usd(plannedCapUsdMicros, { whole: true })} plan;</> : 'Spends real money;'}</span> first pass up to {usd(falFirstPassUsdMicros)}.</span></span>
             </label>
           </div>
         )}
@@ -398,8 +398,8 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
         <div className="banner max-[699px]:flex-wrap max-[699px]:gap-y-3" role="group" aria-label="Confirm paid provider">
           <AlertIcon className="i size-[18px] text-amber" />
           <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-[calc(100%-34px)]"><span className="what">Use paid AI generation (fal.ai) for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. Creating the project costs nothing.</p>
-          <Button variant="text" size="sm" onClick={() => setConfirmFal(false)}>Keep mock</Button>
-          <Button size="sm" onClick={() => { setProviderMode('fal'); setConfirmFal(false); }}>Use fal · paid</Button>
+          <Button variant="text" size="sm" onClick={() => setConfirmFal(false)}>Keep free local preview</Button>
+          <Button size="sm" onClick={() => { setProviderMode('fal'); setConfirmFal(false); }}>Use paid AI (fal.ai)</Button>
         </div>
       )}
       {createError && (
@@ -408,8 +408,8 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
         </div>
       )}
       <div className="flex items-center gap-4 max-[699px]:flex-wrap max-[699px]:gap-y-2">
-        <Button type="submit" variant="primary" busy={busy} aria-label={createError ? 'Try again' : 'Start a new episode'} estimate={providerMode === 'mock' ? '$0 · mock' : '$0 now · fal'}>{createError ? 'Try again' : 'Start a new episode'}</Button>
-        <span className="text-12 text-fg-3">{providerMode === 'mock' ? 'You can switch a project to paid fal generation later.' : 'Nothing is charged until you press a generate button.'}</span>
+        <Button type="submit" variant="primary" busy={busy} aria-label={createError ? 'Try again' : 'Start a new episode'} estimate={providerMode === 'mock' ? '$0 · free local preview' : '$0 now · paid AI (fal.ai)'}>{createError ? 'Try again' : 'Start a new episode'}</Button>
+        <span className="text-12 text-fg-3">{providerMode === 'mock' ? 'You can switch this project to paid AI (fal.ai) later.' : 'Nothing is charged until you press a generate button.'}</span>
       </div>
     </form>
   );
