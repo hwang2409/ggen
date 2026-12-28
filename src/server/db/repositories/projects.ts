@@ -6,7 +6,7 @@ import { deriveProjectTitle } from './projectTitle.js';
 type ProjectRow = {
   id: string; title: string; logline: string; genre: string | null; tropes_json: string;
   provider_mode: Project['providerMode']; target_seconds: number; status: string;
-  created_at: string; updated_at: string;
+  created_at: string; updated_at: string; is_sample: number;
 };
 
 const mapProject = (row: ProjectRow): Project => ({
@@ -21,6 +21,7 @@ const mapProject = (row: ProjectRow): Project => ({
   status: row.status,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
+  isSample: row.is_sample === 1,
 });
 
 export function createProjectRepository(db: Database.Database) {

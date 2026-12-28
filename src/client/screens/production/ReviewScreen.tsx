@@ -214,14 +214,18 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
   const current = Math.max(0, starts.filter((start) => start <= time + 1e-6).length - 1);
   const active = cut[current];
   // the ruler spaces its labels by its drawn width (no ResizeObserver in tests: the track minimum stands in);
-  // the track fades its right edge while shots continue past it
+  // the track fades each edge while shots continue past it, and paging buttons sit beside it
   const ruler = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [rulerWidth, setRulerWidth] = useState(0);
   const [more, setMore] = useState(false);
+  const [less, setLess] = useState(false);
   const measure = useCallback(() => {
     const el = scroller.current;
-    if (el) setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    if (el) {
+      setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+      setLess(el.scrollLeft > 1);
+    }
     setRulerWidth(ruler.current?.clientWidth ?? 0);
   }, []);
   useLayoutEffect(() => {
@@ -240,6 +244,12 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
     const inset = parseFloat(getComputedStyle(el).paddingLeft) || 0;
     if (box.left < view.left + inset || box.right > view.right - inset) el.scrollLeft += box.left - view.left - inset;
   }, [current]);
+
+  // a page of the track at a time, keeping a shot's width of the last page in view
+  const page = (direction: 1 | -1) => {
+    const el = scroller.current;
+    el?.scrollBy({ left: direction * Math.max(44, el.clientWidth - 88) });
+  };
 
   const seek = useCallback((t: number) => {
     const el = video.current;
@@ -287,6 +297,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
   const label = (t: number) => timecode(t).replace(/\.0$/, '');
   const at = (t: number, index: number) => `calc(${(t / total) * 100}% - ${((t / total) * (cut.length - 1) * gap).toFixed(2)}px + ${index * gap}px)`;
   const rebuildingLabel = assemblyMode === 'none' ? 'Rebuilding without subtitles' : 'Rebuilding edit';
+  const readOnly = Boolean(project.isSample);
 
   return (
     <main className="review">
@@ -300,14 +311,15 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
 
       <section className="review-center" aria-label="Player">
         <div className="player">
-          <video ref={video} src={assetUrl(episode)} muted playsInline preload="auto" poster={cut[0]?.keyframe ? assetUrl(cut[0].keyframe) : undefined} aria-label={`${project.title}, episode 1`}
+          <video ref={video} src={assetUrl(episode)} muted playsInline disableRemotePlayback preload="auto" poster={cut[0]?.keyframe ? assetUrl(cut[0].keyframe) : undefined} aria-label={`${project.title}, episode 1`}
             onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} onClick={toggle} />
         </div>
         <div className="player-controls">
           <Button className="size-11 shrink-0 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
           <span className="num text-13"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(total)}</span></span>
-          <span className="text-12 text-fg-3 inline-flex items-center gap-1.5 ml-auto"><SpeakerIcon />no audio</span>
+          {/* assembly always lays a silent track under the cut: say it is meant, not missing */}
+          <span className="silent text-12 text-fg-3 ml-auto"><SpeakerIcon /><span><span>silent episode</span>{subtitleMode === 'required' && <><span className="sep"> · </span><span>subtitles burned in</span></>}</span></span>
         </div>
       </section>
 
@@ -315,28 +327,33 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
         {active && (
           <div className="strip-head">
             <span className="text-13 num"><span className="text-fg">Shot {pad2(active.shot.ordinal)}</span><span className="text-fg-3"> · {current + 1} of {cut.length}<span className="times"> · {label(starts[current])} to {label(starts[current] + active.shot.durationSeconds)}</span></span></span>
-            <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(active.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(active.shot.ordinal)} in production<ArrowRightIcon /></Link>
+            {!readOnly && <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(active.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(active.shot.ordinal)} in production<ArrowRightIcon /></Link>}
           </div>
         )}
-        <div ref={scroller} className="strip-track" data-more={more || undefined} onScroll={measure}>
-          <div ref={ruler} className="ruler num" aria-hidden="true">{ticks.map((t) => <span key={t} style={{ left: at(t, 0) }}>{label(t)}</span>)}<span className="end">{label(total)}</span></div>
-          <div className="segments">
-            {cut.map((v, i) => (
-              <button key={v.shot.id} type="button" className="segment" style={{ flexGrow: v.shot.durationSeconds, backgroundImage: v.keyframe ? `url("${assetUrl(v.keyframe)}")` : undefined }}
-                aria-current={i === current || undefined}
-                onClick={() => seek(starts[i])}
-                aria-label={`Shot ${pad2(v.shot.ordinal)}, ${timecode(starts[i])} to ${timecode(starts[i] + v.shot.durationSeconds)}. Seek to this shot`}>
-                <span className="mk">{pad2(v.shot.ordinal)}</span>
-              </button>
-            ))}
-            <span className="playhead" style={{ left: at(time, current) }} aria-hidden="true" />
+        <div className="strip-view" data-paged={more || less || undefined}>
+          {/* touch and pointer paging beside the track, never over a shot; keyboard users reach every shot by Tab or ← →, which scrolls it into view */}
+          {(more || less) && <button type="button" className="strip-page prev" tabIndex={-1} aria-label="Earlier shots" disabled={!less} onClick={() => page(-1)}><ChevronDownIcon /></button>}
+          <div ref={scroller} className="strip-track" data-more={more || undefined} data-less={less || undefined} onScroll={measure}>
+            <div ref={ruler} className="ruler num" aria-hidden="true">{ticks.map((t) => <span key={t} style={{ left: at(t, 0) }}>{label(t)}</span>)}<span className="end">{label(total)}</span></div>
+            <div className="segments">
+              {cut.map((v, i) => (
+                <button key={v.shot.id} type="button" className="segment" style={{ flexGrow: v.shot.durationSeconds, backgroundImage: v.keyframe ? `url("${assetUrl(v.keyframe)}")` : undefined }}
+                  aria-current={i === current || undefined}
+                  onClick={() => seek(starts[i])}
+                  aria-label={`Shot ${pad2(v.shot.ordinal)}, ${timecode(starts[i])} to ${timecode(starts[i] + v.shot.durationSeconds)}. Seek to this shot`}>
+                  <span className="mk">{pad2(v.shot.ordinal)}</span>
+                </button>
+              ))}
+              <span className="playhead" style={{ left: at(time, current) }} aria-hidden="true" />
+            </div>
+            <div className="progress" aria-hidden="true"><span style={{ width: at(time, current) }} /></div>
+            <div className="strip-foot">
+              {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
+              <span className="hint text-12 text-fg-3 mx-auto">Click the strip to seek. ← → step shots, Space plays, J / L skip a second.</span>
+              {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
+            </div>
           </div>
-          <div className="progress" aria-hidden="true"><span style={{ width: at(time, current) }} /></div>
-          <div className="strip-foot">
-            {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
-            <span className="hint text-12 text-fg-3 mx-auto">Click the strip to seek. ← → step shots, Space plays, J / L skip a second. {subtitleMode === 'none' ? 'No subtitles.' : 'Subtitles are burned in.'}</span>
-            {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
-          </div>
+          {(more || less) && <button type="button" className="strip-page next" tabIndex={-1} aria-label="Later shots" disabled={!more} onClick={() => page(1)}><ChevronDownIcon /></button>}
         </div>
       </section>
 
@@ -344,7 +361,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
         <dl className="review-facts num">
           <div><dt>Length</dt><dd>{seconds(total)}</dd></div>
           <div><dt>Shots</dt><dd>{cut.length}{cut.length < views.length && ` of ${views.length}`}</dd></div>
-          <div><dt>Video</dt><dd>720×1280 · H.264</dd></div>
+          <div><dt>Video</dt><dd>{readOnly ? '360×640' : '720×1280'} · H.264</dd></div>
           <div><dt>Subtitles</dt><dd>{subtitleMode === 'none' ? 'none' : 'burned in + .srt'}</dd></div>
           <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
         </dl>
@@ -359,16 +376,18 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
           <p id="handoff-note" className="text-12 text-fg-3">{!handoff ? 'Checking the package…' : handoff.available ? `ZIP · episode.mp4${subtitleMode === 'required' ? ', subtitles.srt' : ''}, a poster image, metadata.json · $0`
             : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
         </div>
-        {notice}
-        {captionReady ? (
-          <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild edit'}</Button>
-        ) : (
-          <>
-            <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Write captions</Link>
-            <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild without subtitles · $0'}</Button>
-          </>
-        )}
-        <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
+        {!readOnly && <>
+          {notice}
+          {captionReady ? (
+            <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild edit'}</Button>
+          ) : (
+            <>
+              <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Write captions</Link>
+              <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild without subtitles · $0'}</Button>
+            </>
+          )}
+          <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
+        </>}
       </section>
 
       <section className="review-right" aria-labelledby="provenance-h">

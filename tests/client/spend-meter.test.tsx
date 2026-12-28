@@ -46,6 +46,33 @@ describe('spend meter', () => {
     expect(popoverOf(meter)).toHaveTextContent('Paid actions are off; mock actions and assembly still work.');
   });
 
+  it('names the server safety pause under the cap and keeps the true cap, remaining, and hard stop', async () => {
+    const meter = await meterAt('paused'); // $5.38 settled, nothing reserved, paid paused after a provider overcharge
+    expect(meter).toHaveTextContent('$5.38 / $22 planned');
+    expect(meter).toHaveAttribute('data-level', 'stop');
+    expect(meter).toHaveAccessibleName('Spend $5.38 of $22 planned, paid generation paused. Show details');
+    const popover = popoverOf(meter);
+    const value = (term: string) => within(popover).getByText(new RegExp(`^${term}`)).closest('div')!.querySelector('dd');
+    expect(value('Settled')).toHaveTextContent('$5.38');
+    expect(value('Reserved')).toHaveTextContent('$0.00');
+    expect(value('Remaining to planned \\$22')).toHaveTextContent('$16.62');
+    expect(value('Hard stop')).toHaveTextContent('$25.00');
+    expect(popover).toHaveTextContent('Paid generation is paused: a provider charged more than its reserved estimate, so no new paid call starts. Mock actions and assembly still work.');
+    expect(popover).not.toHaveTextContent(/planned stop reached/i);
+  });
+
+  it('keeps the configured $22 and $25 caps after an overcharge takes spend past both, and shows nothing left', async () => {
+    const meter = await meterAt('overcharged'); // $25.40 settled, nothing reserved, paid paused
+    expect(meter).toHaveTextContent('$25.40 / $22 planned');
+    expect(meter).toHaveAccessibleName('Spend $25.40 of $22 planned, paid generation paused. Show details');
+    const popover = popoverOf(meter);
+    const value = (term: string) => within(popover).getByText(new RegExp(`^${term}`)).closest('div')!.querySelector('dd');
+    expect(value('Settled')).toHaveTextContent('$25.40');
+    expect(value('Remaining to planned \\$22')).toHaveTextContent('$0.00');
+    expect(value('Hard stop')).toHaveTextContent('$25.00');
+    expect(popover).toHaveTextContent('Paid generation is paused: a provider charged more than its reserved estimate, so no new paid call starts. Mock actions and assembly still work.');
+  });
+
   it('details settled, reserved, remaining to $22, hard stop, and calls by model', async () => {
     const meter = await meterAt();
     const popover = popoverOf(meter);
@@ -110,7 +137,7 @@ describe('spend meter', () => {
     // loaded after the behavior assertion so this test reaches it on a base without the module
     const modulePath = '../../src/client/ui/SpendMeter';
     const { spendLevel } = (await import(/* @vite-ignore */ modulePath)) as typeof import('../../src/client/ui/SpendMeter');
-    const at = (settled: number, reserved: number) => spendLevel({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [], unattributedUsdMicros: 0 });
+    const at = (settled: number, reserved: number) => spendLevel({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, callsByModel: [], unattributedUsdMicros: 0 });
     expect(at(17_599_999, 0)).toBe('ok');
     expect(at(17_000_000, 600_000)).toBe('warn');
     expect(at(21_999_999, 0)).toBe('warn');
@@ -227,7 +254,7 @@ describe('spend meter', () => {
     });
 
     describe('after a project switch', () => {
-      const tonight: SpendSummary = { settledUsdMicros: 0, reservedUsdMicros: 0, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [], unattributedUsdMicros: 0 };
+      const tonight: SpendSummary = { settledUsdMicros: 0, reservedUsdMicros: 0, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, callsByModel: [], unattributedUsdMicros: 0 };
       // the popover text at every commit of the meter's props, read before effects run: a frame the user could see
       const frames: string[] = [];
       const Frames = () => { useLayoutEffect(() => { frames.push(document.getElementById(ledgerPopoverId)?.textContent ?? ''); }); return null; };

@@ -63,6 +63,17 @@ const allAnimatable = (api: FakeApi) => {
   Object.assign(api.shots.find((s) => s.id === shotId(10))!, { staleAt: null });
 };
 
+describe('read-only sample', () => {
+  it('keeps playback usable without production navigation or mutation controls', async () => {
+    await open(review, 'episode', 'normal', (api) => { api.projects[0] = { ...api.projects[0], isSample: true }; });
+
+    expect(await screen.findByLabelText('Ninety Days a Wife, episode 1')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /production/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /rebuild/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /generate|assemble|cancel/i })).not.toBeInTheDocument();
+  });
+});
+
 describe('production board', () => {
   it('gives every card its full continuity note as its description and hover title, even when two lines cut it short', async () => {
     const note = 'Keep the amber scarf and rose pin visible when they face each other, and match the rain on the window from shot 02 so the cut does not jump.';
@@ -230,9 +241,36 @@ describe('production board', () => {
     expect(screen.getAllByText(/Planned spend reached/)[0]).toBeInTheDocument();
   });
 
+  it.each([
+    ['under the cap', 'paused', '$5.38'],
+    ['after an overcharge past both caps', 'overcharged', '$25.40'],
+  ] as const)('locks only paid work %s while the server safety pause is on, and names the pause, not the cap', async (_, spend, used) => {
+    const api = await open(`${board}?shot=${shotId(9)}`, 'board', spend);
+    expect(await screen.findByRole('button', { name: `Spend ${used} of $22 planned, paid generation paused. Show details` })).toBeInTheDocument();
+    const redo = await screen.findByRole('button', { name: /Redo 1 stale keyframe/ });
+    expect(redo).toBeDisabled();
+    // the board's stop banner and the inspector's paid actions give the same reason
+    const reasons = screen.getAllByText('Paid generation is paused: a provider charged more than its reserved estimate.');
+    expect(within(inspector()).getAllByText('Paid generation is paused: a provider charged more than its reserved estimate.').length).toBeGreaterThan(0);
+    expect(reasons.map((el) => el.closest('.banner')).find(Boolean)).toHaveTextContent(
+      'Paid generation is paused: a provider charged more than its reserved estimate.Assembly still works with the clips you have. The pause stays on after a restart, so no new paid call starts.');
+    expect(screen.queryByText(/Planned spend reached/)).not.toBeInTheDocument();
+    expect(within(inspector()).getByRole('button', { name: /Approve keyframe v1/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Assemble/ })).toBeEnabled();
+    fireEvent.click(redo);
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
+  });
+
+  it.each(['paused', 'overcharged'] as const)('leaves a mock project unlocked while the paid safety pause is on (%s)', async (spend) => {
+    await open(board, 'board', spend, (server) => { server.projects[0] = { ...server.projects[0], providerMode: 'mock' }; });
+    expect(await screen.findByRole('button', { name: /Redo 1 stale keyframe/ })).toBeEnabled();
+    // the ledger popover still explains the pause; the board raises no stop banner for $0 work
+    expect(screen.queryByText('Paid generation is paused: a provider charged more than its reserved estimate.')).not.toBeInTheDocument();
+  });
+
   it('counts reservations toward the stop: settled alone under the cap still locks paid work', async () => {
     const { paidLock } = await import('../../src/client/screens/production/model');
-    const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [], unattributedUsdMicros: 0 });
+    const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, callsByModel: [], unattributedUsdMicros: 0 });
     expect(paidLock(spend(21_500_000, 0), 'fal', 400_000)).toBeNull();
     expect(paidLock(spend(21_500_000, 500_000), 'fal', 9_000)).toMatch(/Paid generation is off/);
     expect(paidLock(spend(21_500_000, 500_000), 'fal', null)).toMatch(/Paid generation is off/);
@@ -538,6 +576,9 @@ describe('episode review', () => {
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Pause (Space)' }));
     expect(screen.getByRole('button', { name: 'Play (Space)' })).toBeInTheDocument();
+    // the cut is silent on purpose: the controls say so instead of a bare "no audio" that reads as a failure
+    expect(screen.getByRole('region', { name: 'Player' })).toHaveTextContent(/silent episode · subtitles burned in$/);
+    expect(screen.queryByText(/no audio/i)).not.toBeInTheDocument();
     // subtitles are burned into the MP4; the sidecar .srt downloads with it
     expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
@@ -552,7 +593,8 @@ describe('episode review', () => {
     const delivery = await screen.findByRole('region', { name: 'Episode' });
     expect(within(delivery).getByText('none')).toBeInTheDocument();
     expect(within(delivery).queryByRole('link', { name: 'Subtitles .srt' })).not.toBeInTheDocument();
-    expect(screen.getByText(/No subtitles\./)).toBeInTheDocument();
+    // the silent track is named as meant, and claims no subtitles
+    expect(screen.getByRole('region', { name: 'Player' })).toHaveTextContent(/silent episode$/);
     const handoff = await within(delivery).findByRole('link', { name: 'Download handoff package' });
     expect(handoff).toHaveAccessibleDescription('ZIP · episode.mp4, a poster image, metadata.json · $0');
     expect(screen.queryByText(/Subtitles are burned in/)).not.toBeInTheDocument();

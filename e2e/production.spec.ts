@@ -290,6 +290,56 @@ test.describe('phone 390 px', () => {
     await play.click({ trial: true });
     await expect(page.getByRole('button', { name: /^Spend / })).toBeInViewport({ ratio: 1 });
 
+    // the bar keeps naming the project, cut to two lines; a tap (a click here) shows the whole title
+    const crumb = page.locator('.crumb');
+    await expect(crumb).toBeInViewport({ ratio: 1 });
+    await expect(crumb).toContainText('Ninety Days a Wife');
+    await expect(crumb.locator('.t')).toBeVisible();
+    expect((await crumb.boundingBox())!.width).toBeGreaterThanOrEqual(72);
+    await crumb.click();
+    await expect(crumb).toBeFocused();
+    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify('Ninety Days a Wife'));
+    const tip = await crumb.evaluate((el) => { const r = getComputedStyle(el, '::before'); return { left: parseFloat(r.left), right: parseFloat(r.right) }; });
+    expect(tip.left).toBeGreaterThanOrEqual(0);
+    expect(tip.right).toBeGreaterThanOrEqual(0);
+    await page.locator('body').click({ position: { x: 5, y: 300 } });
+
+    // shots past the right edge get a visible way to them: page buttons beside the track, off at the end they reached
+    const later = page.getByRole('button', { name: 'Later shots' });
+    const earlier = page.getByRole('button', { name: 'Earlier shots' });
+    await page.getByRole('region', { name: 'Shot strip' }).scrollIntoViewIfNeeded();
+    await expect(later).toBeInViewport({ ratio: 1 });
+    await expect(later).toBeEnabled();
+    await expect(earlier).toBeDisabled();
+    for (const button of [later, earlier]) {
+      const box = (await button.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+    }
+    const track = page.getByRole('region', { name: 'Shot strip' }).locator('.strip-track');
+    const left = () => track.evaluate((el) => el.scrollLeft);
+    const atEnd = () => track.evaluate((el) => el.scrollLeft + el.clientWidth >= el.scrollWidth - 1);
+    // each tap moves one page; a few reach shot 10, and the button turns off there
+    for (let i = 0; i < 8 && !await atEnd(); i += 1) {
+      const was = await left();
+      await later.click();
+      await expect.poll(left).toBeGreaterThan(was);
+    }
+    await expect(later).toBeDisabled();
+    await expect(page.getByRole('button', { name: /^Shot 10,/ })).toBeInViewport({ ratio: 1 });
+    // the ruler's end label is whole, inside the page
+    const end = (await page.locator('.ruler .end').boundingBox())!;
+    expect(end.x + end.width).toBeLessThanOrEqual(390);
+    await expect(earlier).toBeEnabled();
+    for (let i = 0; i < 8 && await left() > 0; i += 1) {
+      const was = await left();
+      await earlier.click();
+      await expect.poll(left).toBeLessThan(was);
+    }
+    await expect(earlier).toBeDisabled();
+    await expect(page.getByRole('button', { name: /^Shot 01,/ })).toBeInViewport({ ratio: 1 });
+
     // the shot strip's track scrolls inside itself, and its right edge fades while more shots wait there; the page never widens
     const strip = page.getByRole('region', { name: 'Shot strip' }).locator('.strip-track');
     await expect(strip).toHaveAttribute('data-more', 'true');
