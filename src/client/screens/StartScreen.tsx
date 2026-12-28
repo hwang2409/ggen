@@ -139,7 +139,8 @@ function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample 
   }
   const summaryOf = (id: string) => load.summaries?.find((s) => s.projectId === id);
   // rows that share a title show when each was made, so their actions can be told apart:
-  // seconds normally, milliseconds when two land in one second, then the shortest id tail that differs
+  // seconds normally, milliseconds when two land in one second, then the shortest id tail that differs.
+  // every step compares the label people see, not the instant: a DST fold or another year can print the same
   const createdLabel = (project: Project) => {
     const twins = shown.filter((other) => other !== project && other.title === project.title);
     if (twins.length === 0) return undefined;
@@ -147,7 +148,7 @@ function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample 
     const sameSecond = twins.filter((other) => createdStamp(other.createdAt) === seconds);
     if (sameSecond.length === 0) return seconds;
     const millis = createdStamp(project.createdAt, 3);
-    const sameMilli = sameSecond.filter((other) => Date.parse(other.createdAt) === Date.parse(project.createdAt));
+    const sameMilli = sameSecond.filter((other) => createdStamp(other.createdAt, 3) === millis);
     if (sameMilli.length === 0) return millis;
     let n = 4;
     while (sameMilli.some((other) => other.id.slice(-n) === project.id.slice(-n))) n++;
