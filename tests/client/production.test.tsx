@@ -229,9 +229,33 @@ describe('production board', () => {
     expect(screen.getAllByText(/Planned spend reached/)[0]).toBeInTheDocument();
   });
 
+  it('locks only paid work under the cap while the server safety pause is on, and names the pause, not the cap', async () => {
+    const api = await open(`${board}?shot=${shotId(9)}`, 'board', 'paused');
+    expect(await screen.findByRole('button', { name: /^Spend \$5.38 of \$22 planned, paid generation paused/ })).toBeInTheDocument();
+    const redo = await screen.findByRole('button', { name: /Redo 1 stale keyframe/ });
+    expect(redo).toBeDisabled();
+    // the board's stop banner and the inspector's paid actions give the same reason
+    const reasons = screen.getAllByText('Paid generation is paused: a provider charged more than its reserved estimate.');
+    expect(within(inspector()).getAllByText('Paid generation is paused: a provider charged more than its reserved estimate.').length).toBeGreaterThan(0);
+    expect(reasons.map((el) => el.closest('.banner')).find(Boolean)).toHaveTextContent(
+      'Paid generation is paused: a provider charged more than its reserved estimate.Assembly still works with the clips you have. The pause stays on after a restart, so no new paid call starts.');
+    expect(screen.queryByText(/Planned spend reached/)).not.toBeInTheDocument();
+    expect(within(inspector()).getByRole('button', { name: /Approve keyframe v1/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Assemble/ })).toBeEnabled();
+    fireEvent.click(redo);
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
+  });
+
+  it('leaves a mock project unlocked while the paid safety pause is on', async () => {
+    await open(board, 'board', 'paused', (server) => { server.projects[0] = { ...server.projects[0], providerMode: 'mock' }; });
+    expect(await screen.findByRole('button', { name: /Redo 1 stale keyframe/ })).toBeEnabled();
+    // the ledger popover still explains the pause; the board raises no stop banner for $0 work
+    expect(screen.queryByText('Paid generation is paused: a provider charged more than its reserved estimate.')).not.toBeInTheDocument();
+  });
+
   it('counts reservations toward the stop: settled alone under the cap still locks paid work', async () => {
     const { paidLock } = await import('../../src/client/screens/production/model');
-    const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, callsByModel: [], unattributedUsdMicros: 0 });
+    const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, callsByModel: [], unattributedUsdMicros: 0 });
     expect(paidLock(spend(21_500_000, 0), 'fal', 400_000)).toBeNull();
     expect(paidLock(spend(21_500_000, 500_000), 'fal', 9_000)).toMatch(/Paid generation is off/);
     expect(paidLock(spend(21_500_000, 500_000), 'fal', null)).toMatch(/Paid generation is off/);

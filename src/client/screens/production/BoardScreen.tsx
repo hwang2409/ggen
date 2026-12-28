@@ -9,7 +9,7 @@ import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
 import { ArrowRightIcon, CrossIcon, LockIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
-import { ledgerPopoverId, spendLevel, usd } from '../../ui/SpendMeter';
+import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
 import { batchPlans, castChips, castReferences, estimateLabel, modelLabel, pad2, paidLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
@@ -191,7 +191,6 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     );
   }
 
-  const level = spendLevel(data.spend);
   const { missingKeyframes, staleKeyframes, missingClips } = batchPlans(views);
   const shotJobs = running.filter(shotJob);
   const batch = shotJobs[0];
@@ -205,7 +204,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   // the retry asks the estimate route before it starts; until then only the planned stop locks it
   const retryLock = paidLock(data.spend, provider, null);
   const retryNoun = partialBatch?.type === 'keyframe' ? 'keyframe' : 'clip';
-  const stopped = level === 'stop' && provider === 'fal';
+  const stopped = provider === 'fal' ? paidStop(data.spend) : null;
   const noClip = views.filter((v) => !v.clip);
   const missing = noClip.length;
   const captionReady = hasReadableCaption(views.map((view) => view.shot.content));
@@ -327,8 +326,10 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             <div className="banner err" role="status">
               <LockIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5">
-                <span className="what num">Planned spend reached: {usd(data.spend.settledUsdMicros + data.spend.reservedUsdMicros)} of {usd(data.spend.plannedCapUsdMicros, { whole: true })}. Paid generation is off.</span>
-                <span className="text-13 text-fg-2">Assembly still works with the clips you have. The last {usd(data.spend.hardCapUsdMicros - data.spend.plannedCapUsdMicros, { whole: true })} before the {usd(data.spend.hardCapUsdMicros, { whole: true })} hard stop is not used for retries.</span>
+                <span className="what num">{stopped}</span>
+                <span className="text-13 text-fg-2">Assembly still works with the clips you have. {data.spend.paidDisabled
+                  ? 'The pause stays on after a restart, so no new paid call starts.'
+                  : `The last ${usd(data.spend.hardCapUsdMicros - data.spend.plannedCapUsdMicros, { whole: true })} before the ${usd(data.spend.hardCapUsdMicros, { whole: true })} hard stop is not used for retries.`}</span>
               </div>
               <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
             </div>

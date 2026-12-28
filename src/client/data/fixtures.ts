@@ -12,6 +12,8 @@ export type SpendSummary = {
   openReservations: number;
   plannedCapUsdMicros: number;
   hardCapUsdMicros: number;
+  /** The server's safety pause: a provider charged more than its reservation, so no paid call may start, even under the cap. */
+  paidDisabled: boolean;
   callsByModel: { model: string; calls: number; usdMicros: number }[];
   /** Settled + reserved ledger spend that no project's job owns; the server reports it so the projects add up to the total. */
   unattributedUsdMicros: number;

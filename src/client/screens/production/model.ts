@@ -1,6 +1,6 @@
 import type { Asset, BibleInput, Character, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { spendLevel, usd } from '../../ui/SpendMeter';
+import { paidStop, usd } from '../../ui/SpendMeter';
 
 export { batchPlans, shotViews } from '../../../shared/progress';
 export type { BatchPlan, ShotView } from '../../../shared/progress';
@@ -8,7 +8,8 @@ export type { BatchPlan, ShotView } from '../../../shared/progress';
 /** Why a paid action is off, or null when it may run. Mock work never locks; there is no bypass. `null`: not priced yet. */
 export function paidLock(spend: SpendSummary, provider: ProviderMode, estimateUsd: number | null): string | null {
   if (provider === 'mock' || estimateUsd === 0) return null;
-  if (spendLevel(spend) === 'stop') return `Planned spend reached: ${usd(spend.settledUsdMicros + spend.reservedUsdMicros)} of ${usd(spend.plannedCapUsdMicros, { whole: true })}. Paid generation is off.`;
+  const stop = paidStop(spend);
+  if (stop) return stop;
   if (estimateUsd === null) return null;
   const left = spend.plannedCapUsdMicros - spend.settledUsdMicros - spend.reservedUsdMicros;
   if (estimateUsd > left) return `Needs up to ${usd(estimateUsd)}; ${usd(left)} is left before the planned ${usd(spend.plannedCapUsdMicros, { whole: true })}.`;

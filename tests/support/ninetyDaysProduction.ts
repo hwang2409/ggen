@@ -8,8 +8,11 @@ import { ninetyDays, ninetyDaysId, uid } from './ninetyDays';
  * `ready`: every shot has an approved clip. `episode`: ready plus an assembled cut. `empty`: the shot list is not approved.
  */
 export type ProductionVariant = 'board' | 'ready' | 'episode' | 'empty';
-/** `stop`: the ledger is at the planned $22, with a reservation, so settled alone reads under the cap. */
-export type SpendVariant = 'normal' | 'warn' | 'stop';
+/**
+ * `stop`: the ledger is at the planned $22, with a reservation, so settled alone reads under the cap.
+ * `paused`: $5.38 settled and nothing reserved, well under the cap, but the server's safety pause is on.
+ */
+export type SpendVariant = 'normal' | 'warn' | 'stop' | 'paused';
 
 export const shotId = (ordinal: number) => uid(100 + ordinal);
 const keyframeId = (ordinal: number, version: number) => uid(200 + ordinal * 10 + version);
@@ -77,7 +80,8 @@ export function assembleJob(id: string, status: Job['status'], total: number, re
 
 /**
  * `GET /api/spend`: $3.42 settled over 30 calls, $0.50 held by one open reservation, against the planned $22 and hard $25.
- * `warn` and `stop` add settled clip spend up to exactly $17.60 and $22.00 including the reservation.
+ * `warn` and `stop` add settled clip spend up to exactly $17.60 and $22.00 including the reservation;
+ * `paused` has no open reservation and settles to exactly $5.38 (5_384_269 micros) with the safety pause on.
  */
 export function ninetyDaysSpend(variant: SpendVariant = 'normal'): SpendSummaryResponse {
   let n = 0;
@@ -91,16 +95,17 @@ export function ninetyDaysSpend(variant: SpendVariant = 'normal'): SpendSummaryR
     ...times(2, 'blackforestlabs/flux-3/klein/text-to-image', 'character_ref', 9_000),
     ...times(18, 'blackforestlabs/flux-3/klein/edit-image', 'keyframe', 9_000),
     ...times(5, 'fal-ai/wan/v2.7/image-to-video', 'clip', 533_333), line('fal-ai/wan/v2.7/image-to-video', 'clip', 533_335),
-    line('fal-ai/wan/v2.7/image-to-video', 'clip', 500_000, 'reserved'),
   ];
-  const extra = { normal: 0, warn: 13_680_000, stop: 18_080_000 }[variant];
+  const paused = variant === 'paused';
+  if (!paused) lineItems.push(line('fal-ai/wan/v2.7/image-to-video', 'clip', 500_000, 'reserved'));
+  const extra = { normal: 0, warn: 13_680_000, stop: 18_080_000, paused: 1_964_269 }[variant];
   if (extra) lineItems.push(line('fal-ai/wan/v2.7/image-to-video', 'clip', extra));
   const settled = 3_420_000 + extra;
-  const reserved = 500_000;
+  const reserved = paused ? 0 : 500_000;
   return {
     settledUsdMicros: settled, reservedUsdMicros: reserved,
     availableToPlannedUsdMicros: Math.max(0, 22_000_000 - settled - reserved), availableToHardUsdMicros: Math.max(0, 25_000_000 - settled - reserved),
-    paidDisabled: false, lineItems,
+    paidDisabled: paused, lineItems,
   };
 }
 
