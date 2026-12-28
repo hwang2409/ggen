@@ -129,14 +129,18 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
   const current = Math.max(0, starts.filter((start) => start <= time + 1e-6).length - 1);
   const active = cut[current];
   // the ruler spaces its labels by its drawn width (no ResizeObserver in tests: the 44 px-per-shot minimum stands in);
-  // the track fades its right edge while shots continue past it
+  // the track fades each edge, and shows a button there, while shots continue past it
   const ruler = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [rulerWidth, setRulerWidth] = useState(0);
   const [more, setMore] = useState(false);
+  const [less, setLess] = useState(false);
   const measure = useCallback(() => {
     const el = scroller.current;
-    if (el) setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    if (el) {
+      setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+      setLess(el.scrollLeft > 1);
+    }
     setRulerWidth(ruler.current?.clientWidth ?? 0);
   }, []);
   useLayoutEffect(() => {
@@ -155,6 +159,12 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
     const inset = parseFloat(getComputedStyle(el).paddingLeft) || 0;
     if (box.left < view.left + inset || box.right > view.right - inset) el.scrollLeft += box.left - view.left - inset;
   }, [current]);
+
+  // a page of the track at a time, keeping a shot's width of the last page in view
+  const page = (direction: 1 | -1) => {
+    const el = scroller.current;
+    el?.scrollBy({ left: direction * Math.max(44, el.clientWidth - 88) });
+  };
 
   const seek = useCallback((t: number) => {
     const el = video.current;
@@ -221,7 +231,8 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
         <div className="player-controls">
           <Button className="size-11 shrink-0 !px-0" onClick={toggle} aria-label={playing ? 'Pause (Space)' : 'Play (Space)'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
           <span className="num text-13"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(total)}</span></span>
-          <span className="text-12 text-fg-3 inline-flex items-center gap-1.5 ml-auto"><SpeakerIcon />no audio</span>
+          {/* assembly always lays a silent track under the cut: say it is meant, not missing */}
+          <span className="silent text-12 text-fg-3 ml-auto"><SpeakerIcon /><span><span>silent episode</span>{subtitleMode === 'required' && <><span className="sep"> · </span><span>subtitles burned in</span></>}</span></span>
         </div>
       </section>
 
@@ -232,25 +243,30 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
             <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(active.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(active.shot.ordinal)} in production<ArrowRightIcon /></Link>
           </div>
         )}
-        <div ref={scroller} className="strip-track" data-more={more || undefined} onScroll={measure}>
-          <div ref={ruler} className="ruler num" aria-hidden="true">{ticks.map((t) => <span key={t} style={{ left: at(t, 0) }}>{label(t)}</span>)}<span className="end">{label(total)}</span></div>
-          <div className="segments">
-            {cut.map((v, i) => (
-              <button key={v.shot.id} type="button" className="segment" style={{ flexGrow: v.shot.durationSeconds, backgroundImage: v.keyframe ? `url("${assetUrl(v.keyframe)}")` : undefined }}
-                aria-current={i === current || undefined}
-                onClick={() => seek(starts[i])}
-                aria-label={`Shot ${pad2(v.shot.ordinal)}, ${timecode(starts[i])} to ${timecode(starts[i] + v.shot.durationSeconds)}. Seek to this shot`}>
-                <span className="mk">{pad2(v.shot.ordinal)}</span>
-              </button>
-            ))}
-            <span className="playhead" style={{ left: at(time, current) }} aria-hidden="true" />
+        <div className="strip-view">
+          <div ref={scroller} className="strip-track" data-more={more || undefined} data-less={less || undefined} onScroll={measure}>
+            <div ref={ruler} className="ruler num" aria-hidden="true">{ticks.map((t) => <span key={t} style={{ left: at(t, 0) }}>{label(t)}</span>)}<span className="end">{label(total)}</span></div>
+            <div className="segments">
+              {cut.map((v, i) => (
+                <button key={v.shot.id} type="button" className="segment" style={{ flexGrow: v.shot.durationSeconds, backgroundImage: v.keyframe ? `url("${assetUrl(v.keyframe)}")` : undefined }}
+                  aria-current={i === current || undefined}
+                  onClick={() => seek(starts[i])}
+                  aria-label={`Shot ${pad2(v.shot.ordinal)}, ${timecode(starts[i])} to ${timecode(starts[i] + v.shot.durationSeconds)}. Seek to this shot`}>
+                  <span className="mk">{pad2(v.shot.ordinal)}</span>
+                </button>
+              ))}
+              <span className="playhead" style={{ left: at(time, current) }} aria-hidden="true" />
+            </div>
+            <div className="progress" aria-hidden="true"><span style={{ width: at(time, current) }} /></div>
+            <div className="strip-foot">
+              {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
+              <span className="hint text-12 text-fg-3 mx-auto">Click the strip to seek. ← → step shots, Space plays, J / L skip a second.</span>
+              {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
+            </div>
           </div>
-          <div className="progress" aria-hidden="true"><span style={{ width: at(time, current) }} /></div>
-          <div className="strip-foot">
-            {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
-            <span className="hint text-12 text-fg-3 mx-auto">Click the strip to seek. ← → step shots, Space plays, J / L skip a second. {subtitleMode === 'none' ? 'No subtitles.' : 'Subtitles are burned in.'}</span>
-            {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
-          </div>
+          {/* touch and pointer paging; keyboard users reach every shot by Tab or ← →, which scrolls it into view */}
+          {less && <button type="button" className="strip-page prev" tabIndex={-1} aria-label="Earlier shots" onClick={() => page(-1)}><ChevronDownIcon /></button>}
+          {more && <button type="button" className="strip-page next" tabIndex={-1} aria-label="Later shots" onClick={() => page(1)}><ChevronDownIcon /></button>}
         </div>
       </section>
 

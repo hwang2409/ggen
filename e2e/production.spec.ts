@@ -289,6 +289,39 @@ test.describe('phone 390 px', () => {
     await play.click({ trial: true });
     await expect(page.getByRole('button', { name: /^Spend / })).toBeInViewport({ ratio: 1 });
 
+    // the bar keeps naming the project, cut to two lines; a tap (a click here) shows the whole title
+    const crumb = page.locator('.crumb');
+    await expect(crumb).toBeInViewport({ ratio: 1 });
+    await expect(crumb).toContainText('Ninety Days a Wife');
+    await expect(crumb.locator('.t')).toBeVisible();
+    expect((await crumb.boundingBox())!.width).toBeGreaterThanOrEqual(72);
+    await crumb.click();
+    await expect(crumb).toBeFocused();
+    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify('Ninety Days a Wife'));
+    const tip = await crumb.evaluate((el) => { const r = getComputedStyle(el, '::before'); return { left: parseFloat(r.left), right: parseFloat(r.right) }; });
+    expect(tip.left).toBeGreaterThanOrEqual(0);
+    expect(tip.right).toBeGreaterThanOrEqual(0);
+    await page.locator('body').click({ position: { x: 5, y: 300 } });
+
+    // shots past the right edge get a visible way to them: a "Later shots" button on the fade pages the track
+    const later = page.getByRole('button', { name: 'Later shots' });
+    await later.scrollIntoViewIfNeeded();
+    await expect(later).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Earlier shots' })).toHaveCount(0);
+    const laterBox = (await later.boundingBox())!;
+    expect(Math.min(laterBox.width, laterBox.height)).toBeGreaterThanOrEqual(44);
+    expect(laterBox.x + laterBox.width).toBeLessThanOrEqual(390);
+    await later.click(); // this cut is under two track widths: one page reaches its end
+    await expect(page.getByRole('button', { name: /^Shot 10,/ })).toBeInViewport({ ratio: 1 });
+    await expect(later).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Earlier shots' })).toBeInViewport({ ratio: 1 });
+    // the ruler's end label is whole, not cut at the edge
+    const end = (await page.locator('.ruler .end').boundingBox())!;
+    expect(end.x + end.width).toBeLessThanOrEqual(390);
+    await page.getByRole('button', { name: 'Earlier shots' }).click();
+    await expect(page.getByRole('button', { name: /^Shot 01,/ })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Earlier shots' })).toHaveCount(0);
+
     // the shot strip's track scrolls inside itself, and its right edge fades while more shots wait there; the page never widens
     const strip = page.getByRole('region', { name: 'Shot strip' }).locator('.strip-track');
     await expect(strip).toHaveAttribute('data-more', 'true');

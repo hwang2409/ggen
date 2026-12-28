@@ -561,6 +561,9 @@ describe('episode review', () => {
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Pause (Space)' }));
     expect(screen.getByRole('button', { name: 'Play (Space)' })).toBeInTheDocument();
+    // the cut is silent on purpose: the controls say so instead of a bare "no audio" that reads as a failure
+    expect(screen.getByRole('region', { name: 'Player' })).toHaveTextContent(/silent episode · subtitles burned in$/);
+    expect(screen.queryByText(/no audio/i)).not.toBeInTheDocument();
     // subtitles are burned into the MP4; the sidecar .srt downloads with it
     expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
@@ -575,7 +578,8 @@ describe('episode review', () => {
     const delivery = await screen.findByRole('region', { name: 'Episode' });
     expect(within(delivery).getByText('none')).toBeInTheDocument();
     expect(within(delivery).queryByRole('link', { name: 'Subtitles .srt' })).not.toBeInTheDocument();
-    expect(screen.getByText(/No subtitles\./)).toBeInTheDocument();
+    // the silent track is named as meant, and claims no subtitles
+    expect(screen.getByRole('region', { name: 'Player' })).toHaveTextContent(/silent episode$/);
     const handoff = await within(delivery).findByRole('link', { name: 'Download handoff package' });
     expect(handoff).toHaveAccessibleDescription('ZIP · episode.mp4, a poster image, metadata.json · $0');
     expect(screen.queryByText(/Subtitles are burned in/)).not.toBeInTheDocument();
