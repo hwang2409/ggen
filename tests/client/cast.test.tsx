@@ -95,6 +95,26 @@ describe('cast & look', () => {
     expect(api.writes()).toEqual([]);
   });
 
+  it('holds every other Generate while one reference job runs, keeps approving open, and opens Generate again after it', async () => {
+    const api = await renderAt('/projects/ninety-days/cast');
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ }));
+    // the server runs one reference job per project: a second click must not reach it
+    const maraGenerate = within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ });
+    expect(maraGenerate).toBeDisabled();
+    fireEvent.click(maraGenerate);
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: /^Generate v3/ }));
+    expect(card('Mara Quell')).toHaveTextContent('One reference generates at a time. Generate opens again when Celeste Vance’s reference is done.');
+    expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeEnabled();
+    await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(api.writes().filter((w) => w.endsWith('/generate'))).toHaveLength(1);
+    expect(card('Mara Quell')).not.toHaveTextContent('One reference generates at a time');
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: /^Generate v3/ }));
+    await waitFor(() => expect(within(card('Julian Vance')).getByText('v3 ready for review')).toBeInTheDocument(), slow);
+    const [celeste, julian] = ['Celeste Vance', 'Julian Vance'].map((name) => api.characters.find((c) => c.name === name)!.id);
+    expect(api.jobs.map((j) => j.items.map((i) => i.itemKey))).toEqual([[celeste], [julian]]);
+  });
+
   it('keeps the approved cast visible after a newer bible draft is saved, and names the draft', async () => {
     const api = installFakeApi();
     const approved = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved')!;

@@ -118,6 +118,8 @@ export function CastScreen({ project, api }: Props) {
   // one filled primary per view: the batch approval when it is offered, else the first card waiting for approval, or the way on once every reference is approved
   const primaryId = readyRefs.length > 0 ? undefined : cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
+  // the server runs one reference job per project, so a running one holds every other Generate
+  const generatingName = cards.find((c) => (pending[c.character.id] ?? 0) > 0)?.character.name;
 
 
   return (
@@ -160,7 +162,7 @@ export function CastScreen({ project, api }: Props) {
         <div className="cast-grid">
           {cards.map(({ character, info, versions, shown, awaiting }) => (
             <CastCard key={character.id} character={character} info={info} versions={versions} shown={shown} awaiting={awaiting}
-              primary={primaryId === character.id} locked={review.busy} startedAt={pending[character.id]} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
+              primary={primaryId === character.id} locked={review.busy} startedAt={pending[character.id]} waitingFor={generatingName} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
               estimate={data.estimates.references[character.id]}
               onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
               onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void approve(character, asset)} />
@@ -192,6 +194,8 @@ type CardProps = {
   locked: boolean;
   /** Set while a call runs: start time for a generation, -1 for an approval. */
   startedAt?: number;
+  /** The character whose reference is generating, if any: only one reference job runs per project. */
+  waitingFor?: string;
   jobState: JobState;
   failure?: { title: string; detail: string };
   estimate: EstimateResponse;
@@ -200,7 +204,7 @@ type CardProps = {
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, versions, shown, awaiting, primary, locked, startedAt, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
+function CastCard({ character, info, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
   const elapsed = useElapsed(generating ? startedAt : undefined);
@@ -208,7 +212,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, locked,
   const approved = versions.find((v) => v.id === character.approvedAssetId);
   const lock = blockedBy(estimate);
   const generateButton = (variant: 'secondary' | 'text') => (
-    <Button variant={variant} disabled={Boolean(lock) || locked || startedAt !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
+    <Button variant={variant} disabled={Boolean(lock) || locked || startedAt !== undefined || waitingFor !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
   );
   const corner = generating ? `v${nextVersion} · generating` : shown ? `v${shown.version}${shown.provider === 'mock' ? ' · mock' : ''}` : undefined;
 
@@ -252,6 +256,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, locked,
           )}
         </div>
       </div>
+      {waitingFor && !generating && !lock && <p className="mx-5 mb-4 text-12 text-fg-3">One reference generates at a time. Generate opens again when {waitingFor}’s reference is done.</p>}
       {lock && !generating && <p className="mx-5 mb-4 text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue a new version: {lock}.</p>}
       {failure && (
         <div className="mx-5 mb-4 flex gap-2 items-start text-12 text-red-text" role="alert">
