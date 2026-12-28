@@ -285,6 +285,19 @@ describe('prompt schema contract', () => {
     expect(buildPrompt('shotList', input).prompt).toContain(`produce ${requirement}`);
     expect(buildPrompt('shotList', repair).prompt).toContain(`produce ${requirement}`);
   });
+
+  it('requires script-grounded hook, interior, and unresolved cliffhanger captions', () => {
+    const input = {
+      scriptDocumentId: 'script-1', shotListDocumentId: 'shots-1', script,
+      shots: shots.shots.slice(0, 4).map((content, index) => ({ id: `shot-${index + 1}`, ordinal: index + 1, durationSeconds: content.durationSeconds, content })),
+    };
+    const prompt = buildPrompt('captions', input).prompt;
+
+    expect(prompt).toContain('the first supplied shot must have a readable hook dialogue or caption grounded in the approved script');
+    expect(prompt).toContain('interior shots, taken together, must include at least one readable story dialogue or caption grounded in the approved script');
+    expect(prompt).toContain('the last supplied shot must have a readable unresolved cliffhanger dialogue or caption grounded in the approved script');
+    expect(prompt).toContain('never copy or paraphrase action, framing, prompts, or continuity notes as stage directions');
+  });
 });
 
 describe('fal llm behavior table', () => {
@@ -391,7 +404,7 @@ describe('fal llm behavior table', () => {
     const provider = new FalLlmProvider();
     const captionRequest = { kind: 'captions' as const, input: {
       scriptDocumentId: 'script-1', shotListDocumentId: 'shots-1', script,
-      shots: shots.shots.slice(0, 2).map((content, index) => ({ id: `shot-${index + 1}`, ordinal: index + 1, durationSeconds: content.durationSeconds, content })),
+      shots: shots.shots.slice(0, 4).map((content, index) => ({ id: `shot-${index + 1}`, ordinal: index + 1, durationSeconds: content.durationSeconds, content })),
     } };
     submit.mockResolvedValue({ request_id: 'captions' });
     result.mockResolvedValue({ data: { output: JSON.stringify({ captions: [{ shotId: 'shot-1' }, { shotId: 'shot-1' }] }), usage: { cost: 0.001 } } });
@@ -403,8 +416,40 @@ describe('fal llm behavior table', () => {
     ]));
     expect(submit).toHaveBeenCalledOnce();
 
-    result.mockResolvedValue({ data: { output: JSON.stringify({ captions: [{ shotId: 'shot-1', subtitle: 'Look.' }, { shotId: 'shot-2' }] }), usage: { cost: 0.001 } } });
-    await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ kind: 'captions', captions: [{ shotId: 'shot-1', subtitle: 'Look.' }, { shotId: 'shot-2' }] });
+    const valid = [
+      { shotId: 'shot-4', subtitle: 'The door opens on Ava.' },
+      { shotId: 'shot-2', dialogue: 'You knew.' },
+      { shotId: 'shot-1', subtitle: 'The note is mine.' },
+      { shotId: 'shot-3' },
+    ];
+    result.mockResolvedValue({ data: { output: JSON.stringify({ captions: valid }), usage: { cost: 0.001 } } });
+    await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ kind: 'captions', captions: valid });
+  });
+
+  it.each([
+    ['first shot lacks a readable caption', [
+      { shotId: 'shot-4', subtitle: 'The door opens on Ava.' }, { shotId: 'shot-2', dialogue: 'You knew.' }, { shotId: 'shot-1' }, { shotId: 'shot-3' },
+    ], '/captions: first supplied shot requires readable hook dialogue or subtitle'],
+    ['last shot lacks a readable caption', [
+      { shotId: 'shot-4' }, { shotId: 'shot-2', dialogue: 'You knew.' }, { shotId: 'shot-1', subtitle: 'The note is mine.' }, { shotId: 'shot-3' },
+    ], '/captions: last supplied shot requires readable unresolved cliffhanger dialogue or subtitle'],
+    ['all interior shots lack a readable caption', [
+      { shotId: 'shot-4', subtitle: 'The door opens on Ava.' }, { shotId: 'shot-2' }, { shotId: 'shot-1', subtitle: 'The note is mine.' }, { shotId: 'shot-3' },
+    ], '/captions: at least one interior shot requires readable story dialogue or subtitle'],
+  ])('rejects exact-id caption output when %s', async (_case, captions, issue) => {
+    const provider = new FalLlmProvider();
+    const captionRequest = { kind: 'captions' as const, input: {
+      scriptDocumentId: 'script-1', shotListDocumentId: 'shots-1', script,
+      shots: shots.shots.slice(0, 4).map((content, index) => ({ id: `shot-${index + 1}`, ordinal: index + 1, durationSeconds: content.durationSeconds, content })),
+    } };
+    submit.mockResolvedValue({ request_id: 'caption-coverage' });
+    result.mockResolvedValue({ data: { output: JSON.stringify({ captions }), usage: { cost: 0.001 } } });
+
+    const submitted = await provider.submit(captionRequest, { reservationId: 'r' });
+
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({
+      name: 'LlmSchemaError', repairAllowed: false, issues: [issue],
+    });
   });
 
   it('rejects only an unknown cast slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }, '/shots/castSlugs: unknown character slug'));
