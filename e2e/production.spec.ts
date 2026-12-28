@@ -381,12 +381,14 @@ test.describe('phone 390 px', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 
-  test('the full-width rebuild is a 44 px thumb target you can see', async ({ page }) => {
+  test('the full-width handoff and rebuild actions are 44 px thumb targets you can see', async ({ page }) => {
     await open(page, review, 'episode');
-    const rebuild = (await page.getByRole('button', { name: /^Rebuild edit/ }).boundingBox())!;
-    expect(rebuild.height, 'drawn height, not only the hit area').toBeGreaterThanOrEqual(44);
-    expect(rebuild.x).toBeGreaterThanOrEqual(16);
-    expect(rebuild.x + rebuild.width).toBeLessThanOrEqual(390 - 16);
+    for (const action of [page.getByRole('link', { name: 'Download handoff package' }), page.getByRole('button', { name: /^Rebuild edit/ })]) {
+      const box = (await action.boundingBox())!;
+      expect(box.height, 'drawn height, not only the hit area').toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(16);
+      expect(box.x + box.width).toBeLessThanOrEqual(390 - 16);
+    }
   });
 });
 
