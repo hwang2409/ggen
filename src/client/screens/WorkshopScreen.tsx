@@ -73,6 +73,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
   const [jobState, setJobState] = useState<JobState>('queued');
+  const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
   const mutation = useMutations<Busy>(refresh);
   const busy = mutation.pending.document ?? null;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
@@ -165,11 +166,16 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     const current = latest(data.documents, k);
     let queued = Boolean(job);
     setJobState(job?.state ?? 'queued');
+    setJobDocumentId(job?.documentId ?? null);
     const out = await write({ action: 'generate', kind: k }, {
       write: async () => {
         const jobId = job?.id ?? await api.generate(project.id, { kind: k, target: { scope: 'project' } });
         queued = true;
-        await api.waitForJob(jobId, setJobState);
+        const documentId = await api.waitForJob(jobId, (state, outputId) => {
+          setJobState(state);
+          if (outputId) setJobDocumentId(outputId);
+        });
+        setJobDocumentId(documentId);
       },
       committed: () => resetEdits(k, current?.id),
       written: () => `${names[k].title} v${(current?.version ?? 0) + 1} was written`,
@@ -239,6 +245,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
 
   const lockReason = <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue this: {lock}.</p>;
   const busyHere = busy?.kind === kind ? busy : null;
+  const generationReady = busyHere?.action === 'generate' && doc?.id === jobDocumentId;
   const failureHere = failure?.kind === kind ? failure : null;
   const next = downstreamOf[kind];
   const nextMissing = next && !latest(data.documents, next);
@@ -333,7 +340,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           </div>
         )}
 
-        {busyHere?.action === 'generate' && (
+        {busyHere?.action === 'generate' && !generationReady && (
           <div className="banner scan w-[720px] max-w-full" role="status" aria-live="polite">
             <StatusMarker tone="generating">{`Writing ${names[kind].noun} v${(latestDoc?.version ?? 0) + 1}`}</StatusMarker>
             <span className="text-12 text-fg-3 num ml-auto">{[jobState, `${elapsed} elapsed`, estimateLabel(estimate)].filter(Boolean).join(' · ')}</span>

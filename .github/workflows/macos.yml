@@ -21,6 +21,8 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: brew install ffmpeg
+      - run: brew install ffmpeg-full
+      - run: echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+      - run: ffmpeg -filters 2>&1 | grep -q ' subtitles '
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec vitest run tests/dev-hmr.test.ts tests/assembly.test.ts tests/mock-provider.test.ts

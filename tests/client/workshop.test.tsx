@@ -206,6 +206,62 @@ describe('story workshop', () => {
     expect(api.writes()).toEqual([]);
   });
 
+  const resumedDocumentJob = (kind: 'bible' | 'script' | 'shot_list', linksVisibleDocument: boolean) => {
+    const api = installFakeApi();
+    const previous = api.documents.filter((document) => document.kind === kind).sort((a, b) => b.version - a.version)[0];
+    const startedAt = new Date(Date.now() - 1_000).toISOString();
+    const job = api.queueJob(kind, [kind], startedAt);
+    const document = {
+      ...previous,
+      id: `00000000-0000-4000-8000-0000000000${kind === 'bible' ? '01' : kind === 'script' ? '02' : '03'}`,
+      version: previous.version + 1,
+      status: 'draft' as const,
+      createdAt: new Date(Date.now()).toISOString(),
+      updatedAt: new Date(Date.now()).toISOString(),
+    };
+    api.documents.push(document);
+    Object.assign(job, {
+      type: 'pipeline',
+      input: { action: kind === 'shot_list' ? 'shot-list' : kind, intent: 'default', itemIds: [] },
+      result: { items: { [`document:${kind}:initial`]: { documentId: linksVisibleDocument ? document.id : '00000000-0000-4000-8000-000000000099' } } },
+    });
+    const fetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      if (input !== `/api/jobs/${job.id}`) return fetch(input, init);
+      api.requests.push(`GET ${input}`);
+      return Promise.resolve(new Response(JSON.stringify(job), { headers: { 'content-type': 'application/json' } }));
+    });
+    return { api, job };
+  };
+
+  it.each([
+    ['bible', 'bible'],
+    ['script', 'episode script'],
+    ['shot_list', 'shot list'],
+  ] as const)('keeps a resumed %s job visible when an unrelated same-kind draft was created after it started', async (kind, noun) => {
+    const { api, job } = resumedDocumentJob(kind, false);
+
+    await renderAt('/projects/ninety-days/story', api);
+    await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
+
+    expect(screen.getByRole('button', { name: `Approve ${noun}` })).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`Writing ${noun}`))).toBeInTheDocument();
+  });
+
+  it.each([
+    ['bible', 'bible'],
+    ['script', 'episode script'],
+    ['shot_list', 'shot list'],
+  ] as const)('hides a resumed %s job when its exact result document arrives', async (kind, noun) => {
+    const { api, job } = resumedDocumentJob(kind, true);
+
+    await renderAt('/projects/ninety-days/story', api);
+    await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
+
+    expect(screen.getByRole('button', { name: `Approve ${noun}` })).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(`Writing ${noun}`))).not.toBeInTheDocument();
+  });
+
   it('picks a running pipeline character-reference job up after reload and resumes polling', async () => {
     const api = installFakeApi();
     const character = api.characters[0];
@@ -340,8 +396,11 @@ describe('mock project from logline to approved cast', () => {
 
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     expect(screen.getByText('0 of 2 approved')).toBeInTheDocument();
-    for (const button of screen.getAllByRole('button', { name: priced('Generate v1', mock) })) fireEvent.click(button);
-    expect(screen.getAllByText('generating v1')).toHaveLength(2);
+    // one reference job runs per project, so the second waits for the first
+    fireEvent.click(screen.getAllByRole('button', { name: priced('Generate v1', mock) })[0]);
+    expect(screen.getAllByText('generating v1')).toHaveLength(1);
+    await waitFor(() => expect(screen.getByRole('button', { name: priced('Generate v1', mock) })).toBeEnabled(), slow);
+    fireEvent.click(screen.getByRole('button', { name: priced('Generate v1', mock) }));
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^Approve v1/ })).toHaveLength(2), slow);
     fireEvent.click(screen.getAllByRole('button', { name: 'Approve v1' })[0]);
     await waitFor(() => expect(screen.getByText('1 of 2 approved')).toBeInTheDocument(), slow);
