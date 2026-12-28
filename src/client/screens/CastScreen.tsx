@@ -277,7 +277,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, locked,
           : awaiting && shown ? (
             <>
               {generateButton('text')}
-              <Button variant={primary ? 'primary' : 'secondary'} busy={approving} disabled={locked || startedAt !== undefined} onClick={() => onApprove(shown)}>
+              <Button variant={primary ? 'primary' : 'secondary'} busy={approving} disabled={locked || startedAt !== undefined || waitingFor !== undefined} onClick={() => onApprove(shown)}>
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>

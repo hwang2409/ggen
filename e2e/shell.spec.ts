@@ -154,6 +154,32 @@ test.describe('phone 390 px', () => {
   const magician = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
   const hashtag = 'A street magician must expose #herTwinBeforeMidnightOrLoseTheLastMemoryOfTheirMother tonight.';
 
+  test('cast fits the phone: cards stack, actions stay reachable, and the look strip wraps', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/cast`);
+    await expect(page.getByRole('heading', { name: 'Cast references' })).toBeVisible();
+    const overflow = await page.evaluate(() => ({ width: document.documentElement.scrollWidth - document.documentElement.clientWidth, offenders: [...document.querySelectorAll('*')].map((el) => ({ tag: el.tagName, className: (el as HTMLElement).className, right: el.getBoundingClientRect().right })).filter(({ right }) => right > 390.5).slice(-8) }));
+    expect(overflow.width, `the cast page scrolls sideways: ${JSON.stringify(overflow.offenders)}`).toBe(0);
+
+    const cards = page.locator('.cast-card');
+    const first = await cards.nth(0).boundingBox();
+    const second = await cards.nth(1).boundingBox();
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(second!.y, 'cast cards remain side by side').toBeGreaterThan(first!.y + first!.height - 1);
+
+    const editLook = page.getByRole('link', { name: 'Edit look' });
+    const approve = page.getByRole('button', { name: 'Approve v2' });
+    for (const control of [editLook, approve]) {
+      const box = await control.boundingBox();
+      expect(box, `${await control.getAttribute('aria-label') ?? await control.textContent()} is not visible`).not.toBeNull();
+      expect(box!.x, 'a cast action starts left of the screen').toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width, 'a cast action ends right of the screen').toBeLessThanOrEqual(390);
+    }
+
+    await page.getByRole('button', { name: 'Generate v4' }).first().click();
+    await expect(page.getByText(/One reference generates at a time/).first()).toBeVisible();
+  });
+
   test('start fits the phone: no sideways scroll, a stacked form, and every row action on screen', async ({ page }) => {
     const server = await mockApi(page, { mediaError: 'ffmpeg was not found on PATH. Install ffmpeg, then restart the server.' });
     const [seed] = server.projects;

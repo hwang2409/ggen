@@ -60,25 +60,25 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
 }
 /* writing needs 900 px; the start screen, the review screen (the 9:16 player) and the production board (read cards, open a shot)
    go narrower, so only their top bar collapses further */
-body:has(.app:is([data-stage="review"], [data-stage="board"]), main.start) { min-width: 0; }
+body:has(.app:is([data-stage="review"], [data-stage="board"], [data-stage="cast"]), main.start) { min-width: 0; }
 @media (max-width: 899px) {
-  :is([data-stage="review"], [data-stage="board"]) .topbar { padding-right: 16px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .topbar { padding-right: 16px; }
   /* the project stays named: up to two lines of title in whatever room the bar has left; a tap shows all of it */
-  :is([data-stage="review"], [data-stage="board"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; padding: 0 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb .s { display: none; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb:focus::before { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
-  :is([data-stage="review"], [data-stage="board"]) .stages { margin-left: 0; }
-  :is([data-stage="review"], [data-stage="board"]) .stage { padding: 0 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .topbar .right { gap: 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .meter { width: auto; }
-  :is([data-stage="review"], [data-stage="board"]) .meter .cap { display: none; }
-  :is([data-stage="review"], [data-stage="board"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; padding: 0 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .crumb .s { display: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .crumb:focus::before { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .stages { margin-left: 0; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .stage { padding: 0 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .topbar .right { gap: 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .meter { width: auto; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .meter .cap { display: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
 }
 /* phone: authoring is out, so the bar keeps the home mark, the current stage, the mode, and the spend meter */
 @media (max-width: 699px) {
-  :is([data-stage="review"], [data-stage="board"]) .stage:not([aria-current="page"]) { display: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"]) .stage:not([aria-current="page"]) { display: none; }
 }
 .rail { width: var(--rail-stage); flex: none; border-right: 1px solid var(--line); background: var(--ink-1); padding: 24px 16px; display: flex; flex-direction: column; gap: 24px; }
 .sec-h { font-size: 12px; line-height: 16px; color: var(--fg-3); font-weight: 500; display: flex; justify-content: space-between; align-items: center; }
@@ -284,6 +284,29 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .banner.err { border-color: #6b2a24; }
 .banner .what { color: var(--fg); font-weight: 500; }
 .empty-state { display: flex; flex-direction: column; gap: 24px; align-items: flex-start; padding: 72px 48px; border: 1px dashed var(--line-strong); border-radius: var(--r-2); }
+
+/* cast stays a contact sheet on wide screens and becomes a readable vertical queue on phones. */
+@media (max-width: 699px) {
+  .app[data-stage="cast"] main { padding: 16px; gap: 16px; }
+  .app[data-stage="cast"] .look { min-height: 0; flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; padding: 16px; }
+  .app[data-stage="cast"] .look > .sep { display: none; }
+  .app[data-stage="cast"] .look > div { flex: 1 1 calc(50% - 8px); }
+  .app[data-stage="cast"] .look > .btn { flex: 0 0 auto; margin-left: auto; }
+  .app[data-stage="cast"] main > .flex.items-end { flex-wrap: wrap; gap: 12px 16px; align-items: flex-start; }
+  .app[data-stage="cast"] main > .flex.items-end > div { flex: 1 1 100%; }
+  .app[data-stage="cast"] main > .flex.items-end > .num { margin-right: auto; }
+  .app[data-stage="cast"] .cast-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .app[data-stage="cast"] .cast-card > .flex { flex-direction: column; gap: 16px; padding: 16px; }
+  .app[data-stage="cast"] .cast-card > .flex > .relative { align-self: center; }
+  .app[data-stage="cast"] .cast-card .foot { flex-wrap: wrap; padding: 12px 16px; gap: 8px; }
+  .app[data-stage="cast"] .cast-card .foot > .btn { flex: 1 1 auto; min-width: 0; }
+  .app[data-stage="cast"] .cast-card .foot > .text-fg-3 { flex: 1 1 100%; }
+  .app[data-stage="cast"] .cast-card .foot > span:empty { display: none; }
+  .app[data-stage="cast"] .cast-card .foot .btn { white-space: normal; text-align: center; }
+  .app[data-stage="cast"] main > .banner { flex-wrap: wrap; align-items: flex-start; }
+  .app[data-stage="cast"] main > .banner > p { min-width: 0; flex: 1 1 calc(100% - 34px); }
+  .app[data-stage="cast"] main > .banner > .btn { margin-left: auto; }
+}
 }
 
 @media (prefers-reduced-motion: reduce) {
