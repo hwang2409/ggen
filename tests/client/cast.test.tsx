@@ -91,8 +91,45 @@ describe('cast & look', () => {
     await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     await waitFor(() => expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1\s*(queued|generating) · 0:0\d elapsed · up to \$0\.01$/), slow);
+    // the followed job holds every other Generate, with the reason, until it is done
+    expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeDisabled();
+    expect(card('Mara Quell')).toHaveTextContent('One reference generates at a time. Generate opens again when Celeste Vance’s reference is done.');
     await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
     expect(api.writes()).toEqual([]);
+    expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeEnabled();
+  });
+
+  it('sends one reference job when two Generate buttons are clicked in the same turn', async () => {
+    const api = await renderAt('/projects/ninety-days/cast');
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const celesteGenerate = within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ });
+    const maraGenerate = within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ });
+    // both clicks land before React renders the first one's disabled state
+    celesteGenerate.click();
+    maraGenerate.click();
+    await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(api.writes().filter((w) => w.endsWith('/generate'))).toHaveLength(1);
+    expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeEnabled();
+  });
+
+  it('holds every other Generate while one reference job runs, keeps approving open, and opens Generate again after it', async () => {
+    const api = await renderAt('/projects/ninety-days/cast');
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ }));
+    // the server runs one reference job per project: a second click must not reach it
+    const maraGenerate = within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ });
+    expect(maraGenerate).toBeDisabled();
+    fireEvent.click(maraGenerate);
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: /^Generate v3/ }));
+    expect(card('Mara Quell')).toHaveTextContent('One reference generates at a time. Generate opens again when Celeste Vance’s reference is done.');
+    expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeEnabled();
+    await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(api.writes().filter((w) => w.endsWith('/generate'))).toHaveLength(1);
+    expect(card('Mara Quell')).not.toHaveTextContent('One reference generates at a time');
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: /^Generate v3/ }));
+    await waitFor(() => expect(within(card('Julian Vance')).getByText('v3 ready for review')).toBeInTheDocument(), slow);
+    const [celeste, julian] = ['Celeste Vance', 'Julian Vance'].map((name) => api.characters.find((c) => c.name === name)!.id);
+    expect(api.jobs.map((j) => j.items.map((i) => i.itemKey))).toEqual([[celeste], [julian]]);
   });
 
   it('keeps the approved cast visible after a newer bible draft is saved, and names the draft', async () => {
