@@ -432,9 +432,9 @@ for (const [width, height] of [[1440, 900], [900, 1100], [390, 844]] as const) {
 
     test('the ready sample passes every check', async ({ page }) => {
       const list = await openChecks(page);
-      await expect(list.locator('li[data-state="pass"]')).toHaveCount(7);
+      await expect(list.locator('li[data-state="pass"]')).toHaveCount(10);
       await expect(list.locator('li[data-state="warn"]')).toHaveCount(0);
-      await expect(page.getByText('All 7 pass')).toBeVisible();
+      await expect(page.getByText('All 10 pass')).toBeVisible();
       await fits(page, list);
       expect(await overflow(page)).toBe(0);
     });
