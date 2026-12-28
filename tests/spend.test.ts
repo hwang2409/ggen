@@ -107,6 +107,18 @@ describe('spend ledger', () => {
     db.close();
   });
 
+  it('reports the configured caps, not what is left, after an overcharge passes both caps', () => {
+    const { db } = databaseFile();
+    addJob(db);
+    db.prepare('UPDATE settings SET planned_cap_usd_micros = 10, hard_cap_usd_micros = 12 WHERE id = 1').run();
+    const reservation = reserve(db, { jobId: 'job-1', estimateUsdMicros: 10, model: 'image', operation: 'keyframe' });
+    settle(db, reservation.reservationId, 15, 'request-1');
+    expect(getSpendSummary(db)).toMatchObject({
+      settledUsdMicros: 15, plannedCapUsdMicros: 10, hardCapUsdMicros: 12, availableToPlannedUsdMicros: 0, availableToHardUsdMicros: 0, paidDisabled: true,
+    });
+    db.close();
+  });
+
   it('shows a zero-cost mock operation in the ledger', () => {
     const { db } = databaseFile();
     addJob(db);

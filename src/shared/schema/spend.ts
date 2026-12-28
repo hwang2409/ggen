@@ -25,6 +25,9 @@ export const SpendSummaryResponse = z.object({
   reservedUsdMicros: micros,
   unattributedSettledUsdMicros: micros.optional(),
   unattributedReservedUsdMicros: micros.optional(),
+  // the configured caps; availability stops at zero once spend passes a cap, so the caps are sent as they are
+  plannedCapUsdMicros: micros,
+  hardCapUsdMicros: micros,
   availableToPlannedUsdMicros: micros,
   availableToHardUsdMicros: micros,
   paidDisabled: z.boolean(),

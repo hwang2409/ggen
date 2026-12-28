@@ -104,11 +104,10 @@ export const loadSpend = () => call('/spend', SpendSummaryResponse).then(spendVi
 // ---------- server shapes to board shapes ----------
 
 /**
- * The meter reads settled + reserved from the ledger. The caps are not sent, so they come back from what is
- * still available; at the planned stop the server says 0 available and the planned cap equals what is used.
+ * The meter reads settled + reserved from the ledger and the caps the server sends; the safety pause is its own
+ * flag and never changes the caps.
  */
 export function spendView(spend: SpendSummaryResponse): SpendSummary {
-  const used = spend.settledUsdMicros + spend.reservedUsdMicros;
   const calls = new Map<string, { model: string; calls: number; usdMicros: number }>();
   for (const line of spend.lineItems) {
     if (line.state !== 'settled' || !line.model) continue;
@@ -124,8 +123,9 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
     settledUsdMicros: spend.settledUsdMicros,
     reservedUsdMicros: spend.reservedUsdMicros,
     openReservations: open.length,
-    plannedCapUsdMicros: spend.paidDisabled ? used : used + spend.availableToPlannedUsdMicros,
-    hardCapUsdMicros: used + spend.availableToHardUsdMicros,
+    plannedCapUsdMicros: spend.plannedCapUsdMicros,
+    hardCapUsdMicros: spend.hardCapUsdMicros,
+    paidDisabled: spend.paidDisabled,
     callsByModel: [...calls.values()].filter((row) => row.usdMicros > 0),
     unattributedUsdMicros: (spend.unattributedSettledUsdMicros ?? 0) + (spend.unattributedReservedUsdMicros ?? 0),
   };

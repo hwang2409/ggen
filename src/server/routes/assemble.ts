@@ -7,12 +7,15 @@ import { EpisodeAssemblyError } from '../media/episode.js';
 import { getMediaTools, type MediaTools } from '../media/tools.js';
 import { exportRouter } from './export.js';
 import type { createAssetStorage } from '../assets/storage.js';
+import { createProjectWriteGuard } from '../project-writes.js';
 
 export function assembleRouter(db: Database.Database, storage: ReturnType<typeof createAssetStorage>, mediaTools: MediaTools = getMediaTools()): Router {
   const router = Router();
+  const rejectProjectWrite = createProjectWriteGuard(db);
   router.use(exportRouter(db, storage));
 
   router.post('/projects/:id/assemble', (request, response) => {
+    if (rejectProjectWrite(request.params.id, response)) return;
     const body = AssembleRequest.safeParse(request.body);
     if (!body.success) return response.status(400).json({ error: 'body must contain only subtitleMode "required" or "none"' });
     const subtitleMode = body.data.subtitleMode ?? 'required';

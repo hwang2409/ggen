@@ -16,6 +16,39 @@ afterEach(() => {
 });
 
 describe('bootstrap server', () => {
+  it('imports one marked sample cut on a fresh database and preserves it after a user project is created', async () => {
+    const db = openDatabase(':memory:');
+    const server = createApp({ db, assetsRoot: 'var/test-sample-assets' }).listen(0);
+    try {
+      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+      const first = await (await fetch(`${base}/projects`)).json() as Array<{ id: string; isSample: boolean }>;
+      expect(first.filter((project) => project.isSample)).toHaveLength(1);
+      const sample = first.find((project) => project.isSample)!;
+      const review = await (await fetch(`${base}/projects/${sample.id}/assets`)).json() as Array<{ id: string; kind: string; costUsdMicros: number; durationSeconds?: number }>;
+      expect(review).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'episode', costUsdMicros: 0, durationSeconds: 45 }), expect.objectContaining({ kind: 'subtitle' })]));
+      const shots = await (await fetch(`${base}/projects/${sample.id}/shots`)).json() as Array<{ content: { action: string; continuityNotes: string } }>;
+      expect(new Set(shots.map((shot) => shot.content.action)).size).toBe(9);
+      expect(shots.at(-1)?.content.continuityNotes).toContain('final cliffhanger');
+      const subtitleAsset = review.find((asset) => asset.kind === 'subtitle') as { id: string };
+      const subtitle = await (await fetch(`${base}/assets/${subtitleAsset.id}`)).text();
+      expect(subtitle).toContain('00:00:40,000 --> 00:00:45,000');
+      const immutable = { headers: { 'content-type': 'application/json' } };
+      const projectWrite = await fetch(`${base}/projects/${sample.id}`, { ...immutable, method: 'PATCH', body: JSON.stringify({ title: 'changed' }) });
+      expect(projectWrite.status).toBe(403);
+      expect(await projectWrite.json()).toEqual({ error: 'sample project is immutable' });
+      const documentWrite = await fetch(`${base}/projects/${sample.id}/documents`, { ...immutable, method: 'POST', body: JSON.stringify({ kind: 'bible', content: {} }) });
+      expect(documentWrite.status).toBe(403);
+      const statusWrite = await fetch(`${base}/documents/00000000-0000-4000-8000-000000000004/status`, { ...immutable, method: 'PATCH', body: JSON.stringify({ status: 'draft' }) });
+      expect(statusWrite.status).toBe(403);
+      const approvalWrite = await fetch(`${base}/shots/00000000-0000-4000-8000-000000000011/approved-clip`, { ...immutable, method: 'PATCH', body: JSON.stringify({ assetId: '00000000-0000-4000-8000-000000000031' }) });
+      expect(approvalWrite.status).toBe(403);
+      const playable = await fetch(`${base}/assets/00000000-0000-4000-8000-000000000002`);
+      expect(playable.status).toBe(200);
+      await fetch(`${base}/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ logline: 'A new episode.' }) });
+      const second = await (await fetch(`${base}/projects`)).json() as Array<{ isSample: boolean }>;
+      expect(second.filter((project) => project.isSample)).toHaveLength(1);
+    } finally { server.close(); db.close(); rmSync('var/test-sample-assets', { recursive: true, force: true }); }
+  });
   it('mounts the concepts router through createApp', async () => {
     const db = openDatabase(':memory:');
     const server = createApp({ db }).listen(0);

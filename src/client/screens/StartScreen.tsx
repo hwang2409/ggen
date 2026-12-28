@@ -36,7 +36,7 @@ export function StartScreen({ load, onRetry, onCreate, onUpdate, onOpened, plann
   const [benchDrafts, setBenchDrafts] = useState<Draft[]>([]);
   useLeaveGuard(benchDrafts.length ? 'Leave without saving your new loglines? They are not stored anywhere yet.' : null);
   const [filter, setFilter] = useState<Filter>('active');
-  const projects = load.status === 'ready' ? load.projects : [];
+  const projects = load.status === 'ready' ? load.projects.filter((project) => !project.isSample) : [];
   const archivedCount = projects.filter(isArchived).length;
   const counts = { active: projects.length - archivedCount, archived: archivedCount };
   if (bench) return <ConceptBench drafts={benchDrafts} setDrafts={setBenchDrafts} onBack={() => setBench(false)} onOpened={onOpened} />;
@@ -68,16 +68,37 @@ export function StartScreen({ load, onRetry, onCreate, onUpdate, onOpened, plann
               </div>
             )}
           </div>
-          <ProjectList load={load} filter={filter} setFilter={setFilter} onRetry={onRetry} onUpdate={onUpdate} onUseExample={() => setLogline(exampleLogline)} />
+          <ProjectList load={load} filter={filter} setFilter={setFilter} onRetry={onRetry} onUpdate={onUpdate} onUseExample={() => setLogline(exampleLogline)} onOpenSample={onOpened} />
         </section>
       </div>
     </main>
   );
 }
 
-type ListProps = { load: ProjectsLoad; filter: Filter; setFilter: (filter: Filter) => void; onRetry: () => void; onUpdate: Props['onUpdate']; onUseExample: () => void };
+type ListProps = { load: ProjectsLoad; filter: Filter; setFilter: (filter: Filter) => void; onRetry: () => void; onUpdate: Props['onUpdate']; onUseExample: () => void; onOpenSample: Props['onOpened'] };
 
-function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample }: ListProps) {
+function ProjectList(props: ListProps) {
+  if (props.load.status !== 'ready') return <UserProjectList {...props} />;
+  const sample = props.load.projects.find((project) => project.isSample);
+  const load = { ...props.load, projects: props.load.projects.filter((project) => !project.isSample) };
+  return (
+    <>
+      {sample && (
+        <div className="mb-4 flex items-center gap-4 border border-line rounded-sm p-4">
+          <Frame width={45} />
+          <div className="flex-1 min-w-0">
+            <h3 className="serif text-20">{sample.title}</h3>
+            <p className="text-13 text-fg-3">A finished, read-only 45 s mock cut. No generation or spend.</p>
+          </div>
+          <Button size="sm" onClick={() => void props.onOpenSample(sample)}>Open sample episode</Button>
+        </div>
+      )}
+      <UserProjectList {...props} load={load} />
+    </>
+  );
+}
+
+function UserProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample }: ListProps) {
   // the last archive, so it can be undone from the list after its row leaves
   const [archived, setArchived] = useState<Project>();
   const [undoError, setUndoError] = useState<string>();
@@ -386,7 +407,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
         </div>
       )}
       <div className="flex items-center gap-4">
-        <Button type="submit" variant="primary" busy={busy} estimate={providerMode === 'mock' ? '$0 · mock' : '$0 now · fal'}>{createError ? 'Try again' : 'Create project'}</Button>
+        <Button type="submit" variant="primary" busy={busy} aria-label={createError ? 'Try again' : 'Start a new episode'} estimate={providerMode === 'mock' ? '$0 · mock' : '$0 now · fal'}>{createError ? 'Try again' : 'Start a new episode'}</Button>
         <span className="text-12 text-fg-3">{providerMode === 'mock' ? 'You can switch a project to paid fal generation later.' : 'Nothing is charged until you press a generate button.'}</span>
       </div>
     </form>

@@ -35,6 +35,8 @@ export type SpendSummary = {
   reservedUsdMicros: number;
   unattributedSettledUsdMicros: number;
   unattributedReservedUsdMicros: number;
+  plannedCapUsdMicros: number;
+  hardCapUsdMicros: number;
   availableToPlannedUsdMicros: number;
   availableToHardUsdMicros: number;
   paidDisabled: boolean;
@@ -387,6 +389,8 @@ export function getSpendSummary(db: Database.Database): SpendSummary {
     reservedUsdMicros: current.reserved,
     unattributedSettledUsdMicros: unattributed.settled,
     unattributedReservedUsdMicros: unattributed.reserved,
+    plannedCapUsdMicros: config.planned_cap_usd_micros,
+    hardCapUsdMicros: config.hard_cap_usd_micros,
     availableToPlannedUsdMicros: Math.max(0, config.planned_cap_usd_micros - current.settled - current.reserved),
     availableToHardUsdMicros: Math.max(0, config.hard_cap_usd_micros - current.settled - current.reserved),
     paidDisabled: Boolean(config.paid_disabled),

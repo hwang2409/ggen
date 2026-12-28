@@ -57,7 +57,7 @@ export default function App() {
   // a new project (from the form or the concept bench): load it so the route can find it, then open its story
   const opened = async (project: Project) => {
     setLoad({ status: 'ready', ...await fetchProjects() });
-    navigate(stagePath(project.id, 'story'));
+    navigate(stagePath(project.id, project.isSample ? 'review' : 'story'));
   };
   const create = async (input: NewProjectInput) => opened(await createProject(input));
 
@@ -78,11 +78,12 @@ export default function App() {
   }
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
-    const screen = route.screen === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} onSpend={setSpend} />
-      : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
-      : <StageScreen project={project} stage={route.screen} />;
+    const stage = project.isSample ? 'review' : route.screen;
+    const screen = stage === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} onSpend={setSpend} />
+      : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+      : <StageScreen project={project} stage={stage} />;
     const reached = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id)?.stage ?? null : null;
-    return <Shell spend={spend} mediaError={mediaError} project={{ project, stage: route.screen, reached }}>{screen}</Shell>;
+    return <Shell spend={spend} mediaError={mediaError} project={{ project, stage, reached }}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend} mediaError={mediaError}>
