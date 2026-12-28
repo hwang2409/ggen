@@ -29,9 +29,15 @@ export function CastScreen({ project, api }: Props) {
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [jobStates, setJobStates] = useState<Record<string, JobState>>({});
+  // the server runs one reference job per project: the characters it covers own Generate, claimed in the click itself so a second same-turn click is refused before any render
+  const generators = useRef(new Set<string>());
+  const [generating, setGenerating] = useState<string[]>([]);
 
   /** Queues one reference job (or follows `job`, already running after a reload) and waits for the server to store it. */
   const generate = async (character: Character, version: number, price: EstimateResponse, job?: RunningJob) => {
+    if (!job && generators.current.size > 0) return;
+    generators.current.add(character.id);
+    setGenerating([...generators.current]);
     const state = (s: JobState) => setJobStates((all) => ({ ...all, [character.id]: s }));
     let queued = Boolean(job);
     setFailures((f) => without(f, character.id));
@@ -44,6 +50,9 @@ export function CastScreen({ project, api }: Props) {
       },
       committed: () => setSelected((s) => without(s, character.id)),
       written: () => `${character.name} reference v${version} was generated`,
+    }).finally(() => {
+      generators.current.delete(character.id);
+      setGenerating([...generators.current]);
     });
     if (out.status === 'failed') {
       setFailures((f) => ({ ...f, [character.id]: { title: `Reference v${version} was not generated.`, detail: `${out.error}. ${chargeNote(queued ? price.maxReservationUsdMicros : 0)}` } }));
@@ -119,7 +128,7 @@ export function CastScreen({ project, api }: Props) {
   const primaryId = readyRefs.length > 0 ? undefined : cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
   // the server runs one reference job per project, so a running one holds every other Generate
-  const generatingName = cards.find((c) => (pending[c.character.id] ?? 0) > 0)?.character.name;
+  const generatingName = cards.find((c) => generating.includes(c.character.id))?.character.name;
 
 
   return (

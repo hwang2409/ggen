@@ -91,8 +91,25 @@ describe('cast & look', () => {
     await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     await waitFor(() => expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1\s*(queued|generating) · 0:0\d elapsed · up to \$0\.01$/), slow);
+    // the followed job holds every other Generate, with the reason, until it is done
+    expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeDisabled();
+    expect(card('Mara Quell')).toHaveTextContent('One reference generates at a time. Generate opens again when Celeste Vance’s reference is done.');
     await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
     expect(api.writes()).toEqual([]);
+    expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeEnabled();
+  });
+
+  it('sends one reference job when two Generate buttons are clicked in the same turn', async () => {
+    const api = await renderAt('/projects/ninety-days/cast');
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const celesteGenerate = within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ });
+    const maraGenerate = within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ });
+    // both clicks land before React renders the first one's disabled state
+    celesteGenerate.click();
+    maraGenerate.click();
+    await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(api.writes().filter((w) => w.endsWith('/generate'))).toHaveLength(1);
+    expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeEnabled();
   });
 
   it('holds every other Generate while one reference job runs, keeps approving open, and opens Generate again after it', async () => {
