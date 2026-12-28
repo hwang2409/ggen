@@ -289,19 +289,25 @@ test.describe('phone 390 px', () => {
     await play.click({ trial: true });
     await expect(page.getByRole('button', { name: /^Spend / })).toBeInViewport({ ratio: 1 });
 
-    // the bar keeps naming the project, cut to two lines; a tap (a click here) shows the whole title
-    const crumb = page.locator('.crumb');
+    // the bar keeps naming the project, cut to two lines; keyboard focus or a tap shows the whole title on screen
+    const crumb = page.getByRole('button', { name: 'Ninety Days a Wife', exact: true });
+    const full = page.locator('.crumb-full');
     await expect(crumb).toBeInViewport({ ratio: 1 });
-    await expect(crumb).toContainText('Ninety Days a Wife');
     await expect(crumb.locator('.t')).toBeVisible();
     expect((await crumb.boundingBox())!.width).toBeGreaterThanOrEqual(72);
-    await crumb.click();
+    await page.getByRole('link', { name: 'microdrama studio, all projects' }).focus();
+    await page.keyboard.press('Tab');
     await expect(crumb).toBeFocused();
-    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify('Ninety Days a Wife'));
-    const tip = await crumb.evaluate((el) => { const r = getComputedStyle(el, '::before'); return { left: parseFloat(r.left), right: parseFloat(r.right) }; });
-    expect(tip.left).toBeGreaterThanOrEqual(0);
-    expect(tip.right).toBeGreaterThanOrEqual(0);
+    await expect(crumb).toHaveAttribute('aria-expanded', 'true');
+    await expect(full).toHaveText('Ninety Days a Wife');
+    await expect(full).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(full).toBeHidden();
     await page.locator('body').click({ position: { x: 5, y: 300 } });
+    await crumb.click();
+    await expect(full).toBeInViewport({ ratio: 1 });
+    await page.locator('body').click({ position: { x: 5, y: 300 } });
+    await expect(full).toBeHidden();
 
     // shots past the right edge get a visible way to them: page buttons beside the track, off at the end they reached
     const later = page.getByRole('button', { name: 'Later shots' });
@@ -373,6 +379,16 @@ test.describe('phone 390 px', () => {
     await page.locator('summary', { hasText: 'Provenance' }).click();
     await expect(page.getByRole('table')).toContainText('Total');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  test('the full-width handoff and rebuild actions are 44 px thumb targets you can see', async ({ page }) => {
+    await open(page, review, 'episode');
+    for (const action of [page.getByRole('link', { name: 'Download handoff package' }), page.getByRole('button', { name: /^Rebuild edit/ })]) {
+      const box = (await action.boundingBox())!;
+      expect(box.height, 'drawn height, not only the hit area').toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(16);
+      expect(box.x + box.width).toBeLessThanOrEqual(390 - 16);
+    }
   });
 });
 
