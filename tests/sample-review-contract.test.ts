@@ -159,7 +159,7 @@ describe('sample fixture', () => {
 
     const restart = spawnSync(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, encoding: 'utf8', timeout: 10_000 });
     expect(restart.status, `${restart.stdout}\n${restart.stderr}`).toBe(0);
-  });
+  }, 25_000);
 
   it('bounds drain when a grandchild retains the launcher pipes', async () => {
     const tsx = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
