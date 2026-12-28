@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
@@ -10,20 +14,24 @@ import { GenerationOutputError } from '../src/server/providers/types.js';
 import { buildPrompt, PROMPT_SCHEMAS } from '../src/server/providers/fal/prompts.js';
 import { Bible, Script, ShotList } from '../src/shared/schema/index.js';
 import { FalKeyMissingError, resetFalClientForTests } from '../src/server/providers/fal/client.js';
+import { createAssetStorage } from '../src/server/assets/storage.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
+import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
 import { createJob } from '../src/server/jobs/store.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
-import { createApp } from '../src/server/index.js';
+import { createApp, createGenerationRuntime } from '../src/server/index.js';
 
 const bible = { premise: 'A secret changes everything.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const request = { kind: 'bible' as const, input: { logline: 'A secret changes everything.', targetSeconds: 45 } };
 const databases: Database.Database[] = [];
 const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
+const temporaryDirectories: string[] = [];
 
 beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
 afterEach(async () => {
   while (servers.length) await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
   while (databases.length) databases.pop()!.close();
+  await Promise.all(temporaryDirectories.splice(0).map((directory) => fsp.rm(directory, { recursive: true, force: true })));
 });
 
 describe('fal llm provider', () => {
@@ -197,11 +205,33 @@ describe('fal llm provider', () => {
     const provider = new FalLlmProvider();
     await expect(provider.submit(request, { reservationId: 'reservation-3' })).rejects.toMatchObject({ name: 'FalEnvelopeError' });
   });
-  it('rejects an impossible target before touching fal', async () => {
-    submit.mockResolvedValue({ request_id: 'must-not-submit' });
-    const provider = new FalLlmProvider();
-    const impossible = { kind: 'shotList' as const, input: { bible, script: { title: 'x', targetSeconds: 61, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } }, targetSeconds: 61 } };
-    await expect(provider.submit(impossible, { reservationId: 'r' })).rejects.toThrow('targetSeconds 61 cannot fit 6-12 shots of 2-5 seconds');
+  it('rejects an impossible target at both planning routes without attempts, reservations, or fal calls', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-infeasible-shot-list-'));
+    temporaryDirectories.push(directory);
+    const db = openDatabase(path.join(directory, 'db.sqlite'));
+    migrate(db);
+    databases.push(db);
+    const project = createProjectRepository(db).create({ logline: 'A secret changes everything.', targetSeconds: 60, providerMode: 'fal' });
+    const documents = createDocumentRepository(db);
+    const bibleDocument = documents.create(project.id, { kind: 'bible', content: bible });
+    documents.setStatus(bibleDocument.id, 'approved');
+    const scriptDocument = documents.create(project.id, { kind: 'script', content: { title: 'x', targetSeconds: 60, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } }, sourceDocumentId: bibleDocument.id });
+    documents.setStatus(scriptDocument.id, 'approved');
+    db.prepare('UPDATE projects SET target_seconds = 61 WHERE id = ?').run(project.id);
+    const storage = createAssetStorage(db, path.join(directory, 'assets'));
+    const generation = createGenerationRuntime(storage, { fal: new FalLlmProvider() });
+    const server = createApp({ db, generation }).listen(0);
+    servers.push(server);
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/${project.id}`;
+
+    for (const route of ['estimate', 'generate']) {
+      const response = await fetch(`${url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'shot_list', target: { scope: 'project' } }) });
+      expect(response.status, route).toBe(422);
+      expect(await response.json()).toEqual({ error: 'shot list targetSeconds 61 cannot fit 6-12 shots of 2-5 seconds' });
+    }
+    expect(db.prepare('SELECT COUNT(*) AS count FROM jobs').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM generation_attempts').get()).toEqual({ count: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -237,11 +267,16 @@ describe('prompt schema contract', () => {
     expect(shotProperties.items?.properties?.durationSeconds).toMatchObject({ type: 'integer', minimum: 2, maximum: 5 });
   });
 
-  it('states the target-specific shot count in initial and repair prompts', () => {
-    const input = { bible, script: { ...script, targetSeconds: 50 }, targetSeconds: 50 };
+  it.each([
+    [12, '6 shots'],
+    [29, '6-12 shots'],
+    [50, '10-12 shots'],
+    [60, '12 shots'],
+  ])('states the schema-compatible shot count for a %i-second target in initial and repair prompts', (targetSeconds, requirement) => {
+    const input = { bible, script: { ...script, targetSeconds }, targetSeconds };
     const repair = { ...input, repair: { invalidOutput: '{"shots":[]}', issues: ['wrong count'] } };
-    expect(buildPrompt('shotList', input).prompt).toContain('produce 10-12 shots');
-    expect(buildPrompt('shotList', repair).prompt).toContain('produce 10-12 shots');
+    expect(buildPrompt('shotList', input).prompt).toContain(`produce ${requirement}`);
+    expect(buildPrompt('shotList', repair).prompt).toContain(`produce ${requirement}`);
   });
 });
 
@@ -274,6 +309,18 @@ describe('fal llm behavior table', () => {
     const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'shotList', input: { bible, script, targetSeconds: 48 } }, { reservationId: 'r' });
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', issues: [issue] });
   };
+  it('accepts the six-shot schema minimum for a 12-second target', async () => {
+    submit.mockResolvedValue({ request_id: 'minimum-shot-count' });
+    const output = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[0], ordinal: index + 1, durationSeconds: 2 })) };
+    result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
+    const provider = new FalLlmProvider();
+    const submitted = await provider.submit({ kind: 'shotList', input: { bible, script: { ...script, targetSeconds: 12 }, targetSeconds: 12 } }, { reservationId: 'r' });
+    const collected = await provider.collect(submitted, { state: 'completed' });
+
+    expect(collected).toMatchObject({ kind: 'shotList', content: output });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it('normalizes feasible shot totals without repair and rejects an impossible total', async () => {
     submit.mockResolvedValue({ request_id: 'duration-total' });
     const provider = new FalLlmProvider();
