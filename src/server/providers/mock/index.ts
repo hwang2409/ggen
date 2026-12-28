@@ -135,7 +135,40 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
   })) });
 }
 
-const svgCard = (title: string, subtitle: string, accent: string, scene = 'character reference') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="500" r="180" fill="${safe(accent)}" opacity=".22"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38" stroke="${safe(accent)}" stroke-width="8"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><text x="48" y="1100" fill="#f5f1e8" font-family="sans-serif" font-size="34" font-weight="bold">${safe(title)}</text><text x="48" y="1150" fill="#b7c0cc" font-family="sans-serif" font-size="24">${safe(subtitle)}</text><text x="48" y="1210" fill="${safe(accent)}" font-family="sans-serif" font-size="18" letter-spacing="4">MOCK · ${safe(scene.toUpperCase())}</text></svg>`;
+const svgCard = (title: string, subtitle: string, accent: string, scene = 'character reference') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="500" r="180" fill="${safe(accent)}" opacity=".22"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38" stroke="${safe(accent)}" stroke-width="8"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><text x="48" y="1100" fill="#f5f1e8" font-family="sans-serif" font-size="34" font-weight="bold">${safe(title)}</text><text x="48" y="1150" fill="#b7c0cc" font-family="sans-serif" font-size="24">${safe(subtitle)}</text><text fill="${safe(accent)}" font-family="sans-serif" font-size="18" letter-spacing="4">${wrap(`MOCK · ${scene.toUpperCase()}`).map((line, index) => `<tspan x="48" y="${1200 + index * 26}">${safe(line)}</tspan>`).join('')}</text></svg>`;
+
+// SVG text never wraps: the scene line breaks at words, and inside a word too long for one line, into at most three lines
+// that fit between the 48 px margins; the last one ends in an ellipsis when the action is longer. it cuts only between
+// graphemes, so an accented letter is never split. emoji are dropped whole: resvg has no emoji font and draws their
+// whole line as wide boxes that overflow. shortcut: a cell budget where CJK counts as two cells, not measured glyph widths.
+const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uff60\uffe0-\uffe6]/u;
+const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u;
+const segmenter = new Intl.Segmenter();
+const cells = (grapheme: string) => WIDE.test(grapheme) ? 2 : 1;
+
+function wrap(text: string, max = 36, count = 3) {
+  const lines: string[][] = [[]];
+  let used = 0;
+  const add = (grapheme: string) => {
+    if (used + cells(grapheme) > max) { lines.push([]); used = 0; }
+    lines[lines.length - 1].push(grapheme); used += cells(grapheme);
+  };
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const graphemes = Array.from(segmenter.segment(word), (part) => part.segment).filter((grapheme) => !EMOJI.test(grapheme));
+    if (graphemes.length === 0) continue;
+    const width = graphemes.reduce((sum, grapheme) => sum + cells(grapheme), 0);
+    if (used > 0 && used + 1 + width > max) { lines.push([]); used = 0; }
+    else if (used > 0) add(' ');
+    graphemes.forEach(add);
+  }
+  if (lines.length > count) {
+    const last = lines[count - 1];
+    let width = last.reduce((sum, grapheme) => sum + cells(grapheme), 0);
+    while (width + 1 > max) width -= cells(last.pop() ?? '');
+    last.push('…');
+  }
+  return lines.slice(0, count).map((line) => line.join(''));
+}
 
 const run = (args: string[]) => new Promise<void>((resolve, reject) => {
   const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
