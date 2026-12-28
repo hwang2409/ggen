@@ -68,16 +68,16 @@ export function StartScreen({ load, onRetry, onCreate, onUpdate, onOpened, plann
               </div>
             )}
           </div>
-          <ProjectList load={load} filter={filter} setFilter={setFilter} onRetry={onRetry} onUpdate={onUpdate} onUseExample={() => setLogline(exampleLogline)} />
+          <ProjectList load={load} filter={filter} setFilter={setFilter} onRetry={onRetry} onUpdate={onUpdate} onUseExample={() => setLogline(exampleLogline)} onOpenSample={onOpened} />
         </section>
       </div>
     </main>
   );
 }
 
-type ListProps = { load: ProjectsLoad; filter: Filter; setFilter: (filter: Filter) => void; onRetry: () => void; onUpdate: Props['onUpdate']; onUseExample: () => void };
+type ListProps = { load: ProjectsLoad; filter: Filter; setFilter: (filter: Filter) => void; onRetry: () => void; onUpdate: Props['onUpdate']; onUseExample: () => void; onOpenSample: Props['onOpened'] };
 
-function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample }: ListProps) {
+function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample, onOpenSample }: ListProps) {
   // the last archive, so it can be undone from the list after its row leaves
   const [archived, setArchived] = useState<Project>();
   const [undoError, setUndoError] = useState<string>();
@@ -160,6 +160,7 @@ function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample 
       <ul className="m-0 p-0 list-none flex flex-col gap-2">
         {shown.map((project) => (
           <li key={project.id}>
+            {project.isSample && <Button size="sm" onClick={() => void onOpenSample(project)}>Open sample episode</Button>}
             <ProjectRow project={project} summary={summaryOf(project.id)} created={createdLabel(project)} onUpdate={onUpdate}
               onArchived={() => { setArchived(project); setUndoError(undefined); }} />
           </li>

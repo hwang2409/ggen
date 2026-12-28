@@ -16,6 +16,21 @@ afterEach(() => {
 });
 
 describe('bootstrap server', () => {
+  it('imports one marked sample cut on a fresh database and preserves it after a user project is created', async () => {
+    const db = openDatabase(':memory:');
+    const server = createApp({ db, assetsRoot: 'var/test-sample-assets' }).listen(0);
+    try {
+      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+      const first = await (await fetch(`${base}/projects`)).json() as Array<{ id: string; isSample: boolean }>;
+      expect(first.filter((project) => project.isSample)).toHaveLength(1);
+      const sample = first.find((project) => project.isSample)!;
+      const review = await (await fetch(`${base}/projects/${sample.id}/assets`)).json() as Array<{ kind: string; costUsdMicros: number }>;
+      expect(review).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'episode', costUsdMicros: 0 }), expect.objectContaining({ kind: 'subtitle' })]));
+      await fetch(`${base}/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ logline: 'A new episode.' }) });
+      const second = await (await fetch(`${base}/projects`)).json() as Array<{ isSample: boolean }>;
+      expect(second.filter((project) => project.isSample)).toHaveLength(1);
+    } finally { server.close(); db.close(); rmSync('var/test-sample-assets', { recursive: true, force: true }); }
+  });
   it('mounts the concepts router through createApp', async () => {
     const db = openDatabase(':memory:');
     const server = createApp({ db }).listen(0);

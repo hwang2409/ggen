@@ -19,6 +19,7 @@ import { FalProvider } from './providers/fal/index';
 import { registerPipelineHandler } from './pipeline/orchestrator';
 import { createProjectRepository } from './db/repositories/projects';
 import { getMediaTools, resolveMediaTools, type MediaTools } from './media/tools.js';
+import { importSample } from './sample.js';
 
 dotenv.config();
 
@@ -71,7 +72,9 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   const mediaTools = options.mediaTools ?? getMediaTools();
   const db = options.db ?? openDatabase();
   migrate(db);
-  const assets = options.generation?.storage ?? createAssetStorage(db,options.assetsRoot);
+  const assetsRoot = options.assetsRoot ?? process.env.GGEN_ASSETS_ROOT ?? 'assets';
+  const assets = options.generation?.storage ?? createAssetStorage(db, assetsRoot);
+  importSample(db, assetsRoot);
   const generation = options.generation ?? createGenerationRuntime(assets);
   const projects = createProjectRepository(db);
   app.use(express.json({ limit: '2mb' }));

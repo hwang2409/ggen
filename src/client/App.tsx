@@ -57,7 +57,7 @@ export default function App() {
   // a new project (from the form or the concept bench): load it so the route can find it, then open its story
   const opened = async (project: Project) => {
     setLoad({ status: 'ready', ...await fetchProjects() });
-    navigate(stagePath(project.id, 'story'));
+    navigate(stagePath(project.id, project.isSample ? 'review' : 'story'));
   };
   const create = async (input: NewProjectInput) => opened(await createProject(input));
 

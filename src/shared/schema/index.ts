@@ -34,6 +34,7 @@ export const Project = z.object({
   status: text(100),
   createdAt: timestamp,
   updatedAt: timestamp,
+  isSample: z.boolean().optional(),
 }).strict();
 export type Project = z.infer<typeof Project>;
 
