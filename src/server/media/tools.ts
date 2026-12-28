@@ -21,7 +21,7 @@ const defaultRun: Runner = (command, args) => spawnSync(command, args, { encodin
 
 function inspect(ffmpeg: string, ffprobe: string, run: Runner): boolean {
   const filters = run(ffmpeg, ['-hide_banner', '-filters']);
-  if (filters.error || filters.status !== 0 || !/^\s*[TSC.]{3}\s+subtitles\s/m.test(filters.stdout ?? '')) return false;
+  if (filters.error || filters.status !== 0 || !/^\s*[TSC.]{2,3}\s+subtitles\s/m.test(filters.stdout ?? '')) return false;
   const probe = run(ffprobe, ['-version']);
   return !probe.error && probe.status === 0;
 }

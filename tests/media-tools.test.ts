@@ -34,7 +34,8 @@ describe('media tool startup', () => {
     process.env.GGEN_FFMPEG = path.join(directory, 'ffmpeg');
     process.env.GGEN_FFPROBE = path.join(directory, 'ffprobe');
 
-    const server = createApp().listen(0);
+    const mediaTools = resolveMediaTools({ env: { GGEN_FFMPEG: process.env.GGEN_FFMPEG, GGEN_FFPROBE: process.env.GGEN_FFPROBE } });
+    const server = createApp({ mediaTools }).listen(0);
     try {
       const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/health`);
       const body = await response.json();
