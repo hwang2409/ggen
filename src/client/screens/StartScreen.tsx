@@ -99,7 +99,7 @@ function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample 
   if (load.projects.length === 0) {
     return (
       <EmptyState title="No projects yet">
-        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its bible, script, shot list, frames and clips. Start with a logline — mock mode costs nothing.</p>
+        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its story bible (characters, places and look), script, shot list, frames and clips. Start with a logline — mock mode costs nothing.</p>
         <div className="flex flex-col gap-2 p-4 bg-ink-1 border border-line rounded-sm max-w-[480px]">
           <span className="text-12 text-fg-3">Example logline</span>
           <span className="serif text-[17px]/6">“{exampleLogline}”</span>
@@ -189,11 +189,11 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
           <Frame width={45} />
           <div className="flex flex-col gap-1 flex-1 min-w-0">
             <div className="flex justify-between gap-3 items-baseline">
-              <span className="serif text-20 ellip">{project.title}</span>
+              <span className="serif text-20 ellip" title={project.title}>{project.title}</span>
               <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
             </div>
             {/* a new project's title is its logline: say it once */}
-            {project.title !== project.logline && <span className="ellip text-13 text-fg-3">{project.logline}</span>}
+            {project.title !== project.logline && <span className="ellip text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
               {summary && (
                 <span className="text-12 text-fg-2 num">
@@ -218,8 +218,8 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
       {mode === 'archive' && (
         <div role="group" aria-label={`Archive ${project.title}?`} className="flex flex-wrap items-center gap-3 mx-4 mb-4 pt-3 border-t border-line">
           <span className="flex-1 min-w-[240px] text-13 text-fg-2">Archive this project? It leaves the active list. Nothing is deleted, and you can restore it.</span>
-          <Button ref={confirmRef} size="sm" busy={busy} onClick={() => void run({ status: 'archived' }, onArchived)}>Archive</Button>
-          <Button variant="text" size="sm" disabled={busy} onClick={back}>Cancel</Button>
+          <Button ref={confirmRef} size="sm" busy={busy} onClick={() => void run({ status: 'archived' }, onArchived)}>Archive project</Button>
+          <Button variant="text" size="sm" disabled={busy} onClick={back}>Cancel archive</Button>
         </div>
       )}
       {error && <p className="ferr mx-4 mb-3" role="alert"><CrossIcon /><span>{error}. Nothing changed.</span></p>}
@@ -344,7 +344,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
               {/* paid needs one explicit confirm below; choosing it only opens that */}
               <input className="sr-only" type="radio" name="provider" value="fal" checked={providerMode === 'fal'} onChange={() => setConfirmFal(true)} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">fal <span className="paid-tag">· paid</span></span><span className="d2 block num"><span className="paid-tag">{plannedCapUsdMicros !== null ? <>Spends from the {usd(plannedCapUsdMicros, { whole: true })} plan.</> : 'Spends real money.'}</span> Model writing, frames and clips; first pass up to {usd(falFirstPassUsdMicros)}.</span></span>
+              <span><span className="t block">fal <span className="paid-tag">· paid</span></span><span className="d2 block num">AI writing, frames and clips from fal.ai, a paid service. <span className="paid-tag">{plannedCapUsdMicros !== null ? <>Spends from the {usd(plannedCapUsdMicros, { whole: true })} plan;</> : 'Spends real money;'}</span> first pass up to {usd(falFirstPassUsdMicros)}.</span></span>
             </label>
           </div>
         )}
@@ -352,7 +352,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
       {confirmFal && (
         <div className="banner" role="group" aria-label="Confirm paid provider">
           <AlertIcon className="i size-[18px] text-amber" />
-          <p className="flex-1 text-13 text-fg-2"><span className="what">Use fal for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. Creating the project costs nothing.</p>
+          <p className="flex-1 text-13 text-fg-2"><span className="what">Use paid AI generation (fal.ai) for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. Creating the project costs nothing.</p>
           <Button variant="text" size="sm" onClick={() => setConfirmFal(false)}>Keep mock</Button>
           <Button size="sm" onClick={() => { setProviderMode('fal'); setConfirmFal(false); }}>Use fal · paid</Button>
         </div>
@@ -364,7 +364,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
       )}
       <div className="flex items-center gap-4">
         <Button type="submit" variant="primary" busy={busy} estimate={providerMode === 'mock' ? '$0 · mock' : '$0 now · fal'}>{createError ? 'Try again' : 'Create project'}</Button>
-        <span className="text-12 text-fg-3">{providerMode === 'mock' ? 'You can switch to fal per project later.' : 'Nothing is charged until you press a generate button.'}</span>
+        <span className="text-12 text-fg-3">{providerMode === 'mock' ? 'You can switch a project to paid fal generation later.' : 'Nothing is charged until you press a generate button.'}</span>
       </div>
     </form>
   );

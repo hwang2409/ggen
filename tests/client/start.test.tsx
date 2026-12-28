@@ -24,6 +24,8 @@ describe('start screen', () => {
     const rows = within(list).getAllByRole('link');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveAccessibleName(/Ninety Days a Wife/);
+    // a truncated title or logline shows in full on hover, as in the project header; the link keeps its name
+    expect(within(rows[0]).getByText('Ninety Days a Wife')).toHaveAttribute('title', 'Ninety Days a Wife');
     expect(rows[0]).toHaveAttribute('href', `/projects/${ninetyDaysId}/board`);
     expect(rows[0]).toHaveTextContent(/3 production · 5\/10 clips/);
     expect(within(rows[0]).getByText('3 to review')).toBeInTheDocument();
@@ -81,11 +83,12 @@ describe('start screen', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Archive Ninety Days a Wife' }));
     const confirm = screen.getByRole('group', { name: 'Archive Ninety Days a Wife?' });
     expect(api.writes()).toEqual([]);
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    expect(within(confirm).getByRole('button', { name: 'Archive project' })).toHaveFocus();
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel archive' }));
     expect(screen.queryByRole('group', { name: /Archive Ninety/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Archive Ninety Days a Wife' }));
-    fireEvent.click(within(screen.getByRole('group', { name: 'Archive Ninety Days a Wife?' })).getByRole('button', { name: 'Archive' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Archive Ninety Days a Wife?' })).getByRole('button', { name: 'Archive project' }));
     expect(await screen.findByRole('heading', { name: 'No active projects' })).toBeInTheDocument();
     expect(api.projects[0].status).toBe('archived');
     expect(screen.getByRole('button', { name: /Archived 1/ })).toBeInTheDocument();
@@ -118,6 +121,8 @@ describe('start screen', () => {
   it('shows one empty-state action that fills the logline', async () => {
     renderAt('/', installFakeApi({ seed: false }));
     expect(await screen.findByRole('heading', { name: 'No projects yet' })).toBeInTheDocument();
+    // first-run copy explains its one production term
+    expect(screen.getByText(/story bible \(characters, places and look\)/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Use this logline' }));
     expect((screen.getByLabelText(/Logline/) as HTMLTextAreaElement).value).toContain('90-day marriage contract');
   });
@@ -170,7 +175,8 @@ describe('start screen', () => {
     const api = renderAt('/', installFakeApi({ seed: false }));
     await screen.findByRole('heading', { name: 'No projects yet' });
     const fal = screen.getByRole('radio', { name: /^fal/ });
-    expect(fal).toHaveAccessibleName(/^fal · paid\s*Spends from the \$22 plan\./);
+    // the provider name is explained as paid AI generation; paid stays explicit
+    expect(fal).toHaveAccessibleName(/^fal · paid\s*AI writing, frames and clips from fal\.ai, a paid service\. Spends from the \$22 plan;/);
     fireEvent.click(fal);
     expect(fal).not.toBeChecked();
     expect(screen.getByRole('radio', { name: /mock/ })).toBeChecked();
