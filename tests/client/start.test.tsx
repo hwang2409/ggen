@@ -122,7 +122,7 @@ describe('start screen', () => {
     renderAt('/', installFakeApi({ seed: false }));
     expect(await screen.findByRole('heading', { name: 'No projects yet' })).toBeInTheDocument();
     // first-run copy explains its one production term
-    expect(screen.getByText(/story bible \(characters, places and look\)/)).toBeInTheDocument();
+    expect(screen.getByText(/series bible \(characters, places and look\)/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Use this logline' }));
     expect((screen.getByLabelText(/Logline/) as HTMLTextAreaElement).value).toContain('90-day marriage contract');
   });

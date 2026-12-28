@@ -99,7 +99,7 @@ function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample 
   if (load.projects.length === 0) {
     return (
       <EmptyState title="No projects yet">
-        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its story bible (characters, places and look), script, shot list, frames and clips. Start with a logline — mock mode costs nothing.</p>
+        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its series bible (characters, places and look), script, shot list, frames and clips. Start with a logline — mock mode costs nothing.</p>
         <div className="flex flex-col gap-2 p-4 bg-ink-1 border border-line rounded-sm max-w-[480px]">
           <span className="text-12 text-fg-3">Example logline</span>
           <span className="serif text-[17px]/6">“{exampleLogline}”</span>
