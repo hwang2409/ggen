@@ -56,7 +56,7 @@ export function WorkshopScreen({ project, api }: Props) {
   return <Workshop project={project} api={api} data={load.data} refresh={refresh} />;
 }
 
-type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number; expectedVersion?: number };
+type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number };
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
 function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
@@ -73,6 +73,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
   const [jobState, setJobState] = useState<JobState>('queued');
+  const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
   const mutation = useMutations<Busy>(refresh);
   const busy = mutation.pending.document ?? null;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
@@ -163,17 +164,18 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   /** Queues one job (or follows `job`, already running after a reload) and waits for the server to write the version. */
   const generate = async (k: DocumentKind, price: EstimateResponse = data.estimates.documents[k], job?: RunningJob) => {
     const current = latest(data.documents, k);
-    const readyVersion = job && data.documents
-      .filter((document) => document.kind === k && Date.parse(document.createdAt) >= job.startedAt)
-      .reduce((version, document) => Math.max(version, document.version), 0);
-    const expectedVersion = readyVersion || (current?.version ?? 0) + 1;
     let queued = Boolean(job);
     setJobState(job?.state ?? 'queued');
-    const out = await write({ action: 'generate', kind: k, expectedVersion }, {
+    setJobDocumentId(job?.documentId ?? null);
+    const out = await write({ action: 'generate', kind: k }, {
       write: async () => {
         const jobId = job?.id ?? await api.generate(project.id, { kind: k, target: { scope: 'project' } });
         queued = true;
-        await api.waitForJob(jobId, setJobState);
+        const documentId = await api.waitForJob(jobId, (state, outputId) => {
+          setJobState(state);
+          if (outputId) setJobDocumentId(outputId);
+        });
+        setJobDocumentId(documentId);
       },
       committed: () => resetEdits(k, current?.id),
       written: () => `${names[k].title} v${(current?.version ?? 0) + 1} was written`,
@@ -243,7 +245,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
 
   const lockReason = <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue this: {lock}.</p>;
   const busyHere = busy?.kind === kind ? busy : null;
-  const generationReady = busyHere?.action === 'generate' && latestDoc && latestDoc.version >= (busyHere.expectedVersion ?? Infinity);
+  const generationReady = busyHere?.action === 'generate' && doc?.id === jobDocumentId;
   const failureHere = failure?.kind === kind ? failure : null;
   const next = downstreamOf[kind];
   const nextMissing = next && !latest(data.documents, next);

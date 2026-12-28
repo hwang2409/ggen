@@ -206,23 +206,24 @@ describe('story workshop', () => {
     expect(api.writes()).toEqual([]);
   });
 
-  it.each([
-    ['bible', 'bible'],
-    ['script', 'episode script'],
-    ['shot_list', 'shot list'],
-  ] as const)('does not show a stale %s job once its ready draft is visible', async (kind, noun) => {
+  const resumedDocumentJob = (kind: 'bible' | 'script' | 'shot_list', linksVisibleDocument: boolean) => {
     const api = installFakeApi();
     const previous = api.documents.filter((document) => document.kind === kind).sort((a, b) => b.version - a.version)[0];
     const startedAt = new Date(Date.now() - 1_000).toISOString();
     const job = api.queueJob(kind, [kind], startedAt);
-    Object.assign(job, { type: 'pipeline', input: { action: kind === 'shot_list' ? 'shot-list' : kind, intent: 'default', itemIds: [] } });
-    api.documents.push({
+    const document = {
       ...previous,
       id: `00000000-0000-4000-8000-0000000000${kind === 'bible' ? '01' : kind === 'script' ? '02' : '03'}`,
       version: previous.version + 1,
-      status: 'draft',
+      status: 'draft' as const,
       createdAt: new Date(Date.now()).toISOString(),
       updatedAt: new Date(Date.now()).toISOString(),
+    };
+    api.documents.push(document);
+    Object.assign(job, {
+      type: 'pipeline',
+      input: { action: kind === 'shot_list' ? 'shot-list' : kind, intent: 'default', itemIds: [] },
+      result: { items: { [`document:${kind}:initial`]: { documentId: linksVisibleDocument ? document.id : '00000000-0000-4000-8000-000000000099' } } },
     });
     const fetch = globalThis.fetch;
     vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
@@ -230,6 +231,29 @@ describe('story workshop', () => {
       api.requests.push(`GET ${input}`);
       return Promise.resolve(new Response(JSON.stringify(job), { headers: { 'content-type': 'application/json' } }));
     });
+    return { api, job };
+  };
+
+  it.each([
+    ['bible', 'bible'],
+    ['script', 'episode script'],
+    ['shot_list', 'shot list'],
+  ] as const)('keeps a resumed %s job visible when an unrelated same-kind draft was created after it started', async (kind, noun) => {
+    const { api, job } = resumedDocumentJob(kind, false);
+
+    await renderAt('/projects/ninety-days/story', api);
+    await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
+
+    expect(screen.getByRole('button', { name: `Approve ${noun}` })).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`Writing ${noun}`))).toBeInTheDocument();
+  });
+
+  it.each([
+    ['bible', 'bible'],
+    ['script', 'episode script'],
+    ['shot_list', 'shot list'],
+  ] as const)('hides a resumed %s job when its exact result document arrives', async (kind, noun) => {
+    const { api, job } = resumedDocumentJob(kind, true);
 
     await renderAt('/projects/ninety-days/story', api);
     await waitFor(() => expect(api.requests).toContain(`GET /api/jobs/${job.id}`), slow);
