@@ -38,9 +38,7 @@ describe('bootstrap server', () => {
       expect(await projectWrite.json()).toEqual({ error: 'sample project is immutable' });
       const documentWrite = await fetch(`${base}/projects/${sample.id}/documents`, { ...immutable, method: 'POST', body: JSON.stringify({ kind: 'bible', content: {} }) });
       expect(documentWrite.status).toBe(403);
-      db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at)
-        VALUES (?, ?, 'bible', 1, 'draft', '{}', ?, ?)`).run('00000000-0000-4000-8000-000000000004', sample.id, new Date().toISOString(), new Date().toISOString());
-      const statusWrite = await fetch(`${base}/documents/00000000-0000-4000-8000-000000000004/status`, { ...immutable, method: 'PATCH', body: JSON.stringify({ status: 'approved' }) });
+      const statusWrite = await fetch(`${base}/documents/00000000-0000-4000-8000-000000000004/status`, { ...immutable, method: 'PATCH', body: JSON.stringify({ status: 'draft' }) });
       expect(statusWrite.status).toBe(403);
       const approvalWrite = await fetch(`${base}/shots/00000000-0000-4000-8000-000000000011/approved-clip`, { ...immutable, method: 'PATCH', body: JSON.stringify({ assetId: '00000000-0000-4000-8000-000000000031' }) });
       expect(approvalWrite.status).toBe(403);
