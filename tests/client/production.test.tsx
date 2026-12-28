@@ -811,6 +811,20 @@ describe('delivery checks', () => {
     expect(row(list, 'Subtitles')).toHaveTextContent(expected);
   });
 
+  it('recovers both subtitle rows after a failed handoff status and production rebuild', async () => {
+    const api = await open(review, 'episode', 'normal', (fake) => fake.failNext(/^GET .*\/export\/handoff\/status$/));
+    const list = await screen.findByRole('list', { name: 'Delivery checks' });
+    await waitFor(() => expect(row(list, 'Handoff')).toHaveTextContent(/^Note.*unknown/));
+    expect(row(list, 'Subtitles')).toHaveTextContent(/^Note.*unknown/);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Rebuild edit/ }));
+    await waitFor(() => expect(writes(api, /^POST .*assemble$/)).toHaveLength(1));
+    api.finishJobs();
+
+    await waitFor(() => expect(row(list, 'Handoff')).toHaveTextContent(/^Pass.*available/), poll);
+    expect(row(list, 'Subtitles')).toHaveTextContent(/^Pass/);
+  });
+
   it('shows a known handoff failure as a warning', async () => {
     const list = await openChecks((api) => { api.handoffReason = 'episode subtitles are no longer current'; });
     expect(row(list, 'Subtitles')).toHaveTextContent(/^Warning/);

@@ -129,7 +129,23 @@ type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: Sh
  * opens at 0:00 and lands within 3 s, a last shot that carries a line, subtitles inside the caption limit, current assets,
  * and spend inside the plan. Failures are warnings: export stays available.
  */
+type SubtitlePolicy = { state: 'unknown' | 'warning' | 'pass'; value: string; reason?: string; shots: ShotView[] };
 type DeliveryState = ReturnType<typeof deliveryState>;
+
+function subtitlePolicy({ subtitleMode, subtitleSignal, subtitleFailure, long, lines, n, line }: {
+  subtitleMode: SubtitleMode | null; subtitleSignal: boolean | null; subtitleFailure: string | null;
+  long: ShotView[]; lines: ShotView[]; n: (view: ShotView) => string; line: (view: ShotView | undefined) => string | undefined;
+}): SubtitlePolicy {
+  if (subtitleMode === 'none') return { state: 'warning', value: 'not burned in', reason: 'This cut has no burned-in subtitles. Write captions, then rebuild.', shots: [] };
+  if (subtitleMode === null || subtitleSignal === null) return { state: 'unknown', value: 'unknown', shots: [] };
+  if (subtitleSignal === false) return { state: 'warning', value: 'not current', reason: `The handoff check could not pair current episode subtitles: ${subtitleFailure}. Rebuild the edit.`, shots: [] };
+  if (long.length) return {
+    state: 'warning', value: `${long.length} of ${lines.length} lines too long`,
+    reason: long.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters; the limit is ${subtitleMax}, two lines at 720 px.`).join(' '), shots: long,
+  };
+  if (!lines.length) return { state: 'warning', value: 'no lines', reason: 'No shot has a line to subtitle. Write captions, then rebuild.', shots: [] };
+  return { state: 'pass', value: `${lines.length} lines · ≤ ${subtitleMax} chars`, shots: [] };
+}
 
 function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, handoffFailed, playback }: CheckInput) {
   const [hook, last] = [views[0], views.at(-1)];
@@ -150,6 +166,7 @@ function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, hand
     lastFails: last ? [cut.at(-1) !== last && `Shot ${n(last)} has no clip, so the cut does not end on it.`, !line(last) && `Shot ${n(last)} has no line to carry the cliffhanger.`] : ['There are no shots.'],
     subtitleSignal: handoffFailed || handoff === null ? null : handoff.available,
     subtitleFailure: handoff && !handoff.available ? handoff.reason : null,
+    subtitle: subtitlePolicy({ subtitleMode, subtitleSignal: handoffFailed || handoff === null ? null : handoff.available, subtitleFailure: handoff && !handoff.available ? handoff.reason : null, long, lines, n, line }),
     plannedBreach: spent > spend.plannedCapUsdMicros,
     hardBreach: spent > spend.hardCapUsdMicros,
     missing: views.filter((v) => !v.clip),
@@ -161,20 +178,14 @@ function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, hand
 }
 
 function captionCheck(state: DeliveryState): Check {
-  const { subtitleMode, subtitleSignal, subtitleFailure, long, lines, n, line } = state;
-  const subtitleWhy = subtitleMode === null ? undefined : subtitleMode === 'none' ? 'This cut has no burned-in subtitles. Write captions, then rebuild.'
-    : subtitleSignal === false ? `The handoff check could not pair current episode subtitles: ${subtitleFailure}. Rebuild the edit.`
-    : long.length ? long.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters; the limit is ${subtitleMax}, two lines at 720 px.`).join(' ')
-    : undefined;
-  return { label: 'Subtitles', ok: subtitleMode === null ? null : subtitleMode === 'none' ? false : subtitleSignal === null ? null : !subtitleWhy && lines.length > 0,
-    value: subtitleMode === null ? 'unknown' : subtitleMode === 'none' ? 'not burned in' : subtitleSignal === null ? 'unknown' : subtitleSignal === false ? 'not current' : long.length ? `${long.length} of ${lines.length} lines too long` : lines.length ? `${lines.length} lines · ≤ ${subtitleMax} chars` : 'no lines',
-    why: subtitleWhy ?? (subtitleSignal === null ? undefined : 'No shot has a line to subtitle. Write captions, then rebuild.'), shots: long };
+  const { subtitle } = state;
+  return { label: 'Subtitles', ok: subtitle.state === 'unknown' ? null : subtitle.state === 'pass', value: subtitle.value, why: subtitle.reason, shots: subtitle.shots };
 }
 
 function handoffCheck(state: DeliveryState): Check {
-  const { subtitleSignal } = state;
-  return { label: 'Handoff', ok: subtitleSignal, value: subtitleSignal === null ? 'unknown' : subtitleSignal ? 'available' : 'not available',
-    why: subtitleSignal === false ? state.subtitleFailure ?? undefined : undefined, shots: [] };
+  const { subtitle } = state;
+  return { label: 'Handoff', ok: subtitle.state === 'unknown' ? null : subtitle.state === 'pass', value: subtitle.state === 'pass' ? 'available' : subtitle.state === 'unknown' ? 'unknown' : 'not available',
+    why: subtitle.reason, shots: [] };
 }
 
 function spendChecks(state: DeliveryState, spend: SpendSummary): Check[] {
