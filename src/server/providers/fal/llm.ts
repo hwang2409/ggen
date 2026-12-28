@@ -3,9 +3,10 @@ import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/sch
 import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
+import { requiredShotCount } from '../../pipeline/shot-list.js';
 import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
 
-export const LLM_COSTS = { bible: 372, script: 391, shotList: 700, repair: 10_000 } as const;
+export const LLM_COSTS = { bible: 372, script: 391, shotList: 1220, repair: 10_000 } as const;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
 
 type LlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
@@ -49,21 +50,55 @@ function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string
   return parsed.data as BibleInput | ScriptInput | ShotListInput;
 }
 
-function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: LlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
-  const parsed = parseJsonDocument(kind, output, repairAllowed, context);
+function normalizeDurations(durations: number[], targetSeconds: number): number[] | undefined {
+  if (targetSeconds < durations.length * 2 || targetSeconds > durations.length * 5) return undefined;
+  const originalTotal = durations.reduce((sum, duration) => sum + duration, 0);
+  type Candidate = { values: number[]; changed: number; distortion: number };
+  let totals = new Map<number, Candidate>([[0, { values: [], changed: 0, distortion: 0 }]]);
+  for (const original of durations) {
+    const next = new Map<number, Candidate>();
+    for (const [total, candidate] of totals) {
+      for (let duration = 2; duration <= 5; duration += 1) {
+        const value = {
+          values: [...candidate.values, duration],
+          changed: candidate.changed + Number(duration !== original),
+          distortion: candidate.distortion + (duration * originalTotal - original * targetSeconds) ** 2,
+        };
+        const current = next.get(total + duration);
+        if (!current || value.changed < current.changed || (value.changed === current.changed && value.distortion < current.distortion)) next.set(total + duration, value);
+      }
+    }
+    totals = next;
+  }
+  return totals.get(targetSeconds)?.values;
+}
+
+function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
+  const shots = parsed.shots;
   const issues: string[] = [];
-  if (kind === 'script' && (parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) issues.push('/targetSeconds: must equal requested targetSeconds');
-  if (kind === 'shotList') {
-    const shots = (parsed as ShotListInput).shots;
-    const shotRequest = request as Extract<GenerationRequest, { kind: 'shotList' }>;
-    const knownCharacters = new Set(shotRequest.input.bible.characters.map((character) => character.slug));
-    const knownLocations = new Set(shotRequest.input.bible.locations.map((location) => location.slug));
-    if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
-    if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
-    if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
-    if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
+  const knownCharacters = new Set(request.input.bible.characters.map((character) => character.slug));
+  const knownLocations = new Set(request.input.bible.locations.map((location) => location.slug));
+  if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
+  if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
+  if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
+  const shotCount = requiredShotCount(request.input.targetSeconds);
+  if (shots.length < shotCount.min) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots can total at most ${shots.length * 5} s`);
+  else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * 2} s`);
+  else if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) {
+    const durations = issues.length ? undefined : normalizeDurations(shots.map((shot) => shot.durationSeconds), request.input.targetSeconds);
+    if (durations) return { shots: shots.map((shot, index) => ({ ...shot, durationSeconds: durations[index] })) };
+    issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
   }
   if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
+  return parsed;
+}
+
+function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: LlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
+  const parsed = parseJsonDocument(kind, output, repairAllowed, context);
+  if (kind === 'shotList') return validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request as Extract<GenerationRequest, { kind: 'shotList' }>, context);
+  if (kind === 'script' && (parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) {
+    throw new LlmSchemaError({ invalidOutput: output, issues: ['/targetSeconds: must equal requested targetSeconds'], repairAllowed }, context);
+  }
   return parsed;
 }
 
@@ -78,6 +113,7 @@ export class FalLlmProvider implements GenerationProvider {
 
   estimate(request: GenerationRequest) {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList') {
+      if (request.kind === 'shotList') requiredShotCount(request.input.targetSeconds);
       return { usdMicros: request.input.repair ? LLM_COSTS.repair : Math.max(10_000, LLM_COSTS[request.kind]), model: MODEL, operation: request.kind, repair: Boolean(request.input.repair) };
     }
     throw new Error(`fal llm adapter does not support ${request.kind}`);
@@ -85,8 +121,8 @@ export class FalLlmProvider implements GenerationProvider {
 
   async submit(request: LlmRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
-    const client = getFalClient();
     const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
+    const client = getFalClient();
     const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never })) as unknown as { request_id: string };
     const requestId = response.request_id;
     if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
