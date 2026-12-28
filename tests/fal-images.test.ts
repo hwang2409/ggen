@@ -33,7 +33,7 @@ import { openDatabase, migrate } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
 import { FalImageProvider } from '../src/server/providers/fal/images';
-import { downloadFalImage } from '../src/server/providers/fal/media';
+import { downloadFalImage, removeDownloadedFile } from '../src/server/providers/fal/media';
 
 const character = { slug: 'maya', name: 'Maya', role: 'detective', description: 'sharp eyes', wardrobe: 'blue coat', identityRules: ['short hair'] }; 
 const visualRules = { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft light'] };
@@ -51,8 +51,17 @@ async function makeFixture(format: 'png' | 'jpg' | 'mp4', size = '720x1280'): Pr
 }
 const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'unused', motionPrompt: 'unused' };
 let directory: string;
-beforeEach(async () => { vi.clearAllMocks(); pngBytes = await makePng(); });
-afterEach(async () => { vi.restoreAllMocks(); resetFalClientForTests(); if (directory) await fsp.rm(directory, { recursive: true, force: true }); });
+let mediaRoot: string;
+beforeEach(async () => {
+  vi.clearAllMocks();
+  [pngBytes, mediaRoot] = await Promise.all([makePng(), fsp.mkdtemp(path.join(os.tmpdir(), 'fal-media-test-'))]);
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  resetFalClientForTests();
+  if (directory) await fsp.rm(directory, { recursive: true, force: true });
+  await fsp.rm(mediaRoot, { recursive: true, force: true });
+});
 
 function setup() {
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fal-images-'));
@@ -152,7 +161,7 @@ describe('fal image provider', () => {
     if (result.kind === 'keyframe') {
       expect(result.file).toMatchObject({ mime: 'image/png', width: 720, height: 1280 });
       expect(result.actualUsdMicros).toBe(9_000);
-      await fsp.rm(result.file.path, { force: true });
+      await removeDownloadedFile(result.file.path);
     }
     expect(fal.queue.status).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ requestId: 'req_image_01' }));
     expect(fal.queue.result).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ requestId: 'req_image_01' }));
@@ -212,26 +221,22 @@ describe('fal image provider', () => {
 
   it('deletes a corrupt download after the real probe rejects it', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(Buffer.from('not a png'), { status: 200, headers: { 'content-type': 'image/png' } })));
-    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
-    await expect(downloadFalImage('https://output.invalid/bad.png')).rejects.toThrow('dimensions');
-    const files = await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => []);
-    expect(files).toHaveLength(0);
+    await expect(downloadFalImage('https://output.invalid/bad.png', undefined, undefined, mediaRoot)).rejects.toThrow('dimensions');
+    expect(await fsp.readdir(mediaRoot)).toHaveLength(0);
   });
 
   it('rejects a png with wrong dimensions and cleans it up', async () => {
     const wrongSize = await makeFixture('png', '320x640');
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(wrongSize), { status: 200, headers: { 'content-type': 'image/png' } })));
-    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
-    await expect(downloadFalImage('https://output.invalid/wrong-size.png')).rejects.toThrow('dimensions');
-    expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+    await expect(downloadFalImage('https://output.invalid/wrong-size.png', undefined, undefined, mediaRoot)).rejects.toThrow('dimensions');
+    expect(await fsp.readdir(mediaRoot)).toHaveLength(0);
   });
 
   it('rejects a non-png file with a forged png content type and cleans it up', async () => {
     const jpegBytes = await makeFixture('jpg');
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(jpegBytes), { status: 200, headers: { 'content-type': 'image/png' } })));
-    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
-    await expect(downloadFalImage('https://output.invalid/not-png.jpg')).rejects.toThrow('png format');
-    expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+    await expect(downloadFalImage('https://output.invalid/not-png.jpg', undefined, undefined, mediaRoot)).rejects.toThrow('png format');
+    expect(await fsp.readdir(mediaRoot)).toHaveLength(0);
   });
 
   it('rejects an oversized stream without content length and cleans it up', async () => {
@@ -239,18 +244,29 @@ describe('fal image provider', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({
       start(controller) { controller.enqueue(oversized); controller.close(); },
     }), { status: 200, headers: { 'content-type': 'image/png' } })));
-    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
-    await expect(downloadFalImage('https://output.invalid/oversized.png')).rejects.toThrow('too large');
-    expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+    await expect(downloadFalImage('https://output.invalid/oversized.png', undefined, undefined, mediaRoot)).rejects.toThrow('too large');
+    expect(await fsp.readdir(mediaRoot)).toHaveLength(0);
   });
 
   it('deletes a partial file when the download deadline aborts a stalled stream', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({
       start(controller) { controller.enqueue(pngBytes); },
     }), { status: 200, headers: { 'content-type': 'image/png' } })));
-    await fsp.rm(path.join(os.tmpdir(), 'microdrama-fal'), { recursive: true, force: true });
-    await expect(downloadFalImage('https://output.invalid/stalled.png', undefined, 20)).rejects.toThrow('timed out');
-    expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+    await expect(downloadFalImage('https://output.invalid/stalled.png', undefined, 20, mediaRoot)).rejects.toThrow('timed out');
+    expect(await fsp.readdir(mediaRoot)).toHaveLength(0);
+  });
+
+  it('isolates concurrent downloads and removes each private directory', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(pngBytes), { status: 200, headers: { 'content-type': 'image/png' } })));
+    const files = await Promise.all([
+      downloadFalImage('https://output.invalid/first.png', undefined, undefined, mediaRoot),
+      downloadFalImage('https://output.invalid/second.png', undefined, undefined, mediaRoot),
+    ]);
+
+    expect(path.dirname(files[0].path)).not.toBe(path.dirname(files[1].path));
+    expect(await fsp.readdir(mediaRoot)).toHaveLength(2);
+    await Promise.all(files.map((file) => removeDownloadedFile(file.path)));
+    expect(await fsp.readdir(mediaRoot)).toHaveLength(0);
   });
 
   it('rejects a result without an image and maps failed status without claiming no charge', async () => {

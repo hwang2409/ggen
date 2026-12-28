@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -90,19 +89,18 @@ async function validateMedia(file: string, expected: MediaExpectation): Promise<
   return { path: file, mime: expected.mime, width: expected.width, height: expected.height, durationSeconds: duration };
 }
 
-async function downloadFalMedia(url: string, expected: MediaExpectation, deadlineMs: number): Promise<MediaFile> {
+async function downloadFalMedia(url: string, expected: MediaExpectation, deadlineMs: number, tempRoot: string): Promise<MediaFile> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), deadlineMs);
-  let output: string | undefined;
+  let directory: string | undefined;
   try {
     const response = await fetch(url, { signal: controller.signal });
     if (!response.ok) throw new Error(`fal download failed: ${response.status}`);
     const mime = (response.headers.get('content-type') ?? '').split(';', 1)[0];
     if (mime !== expected.mime) throw new Error(`unsupported fal output mime: ${mime || 'missing'}`);
     if (!response.body) throw new Error('fal download has no body');
-    const directory = path.join(os.tmpdir(), 'microdrama-fal');
-    await mkdir(directory, { recursive: true });
-    output = path.join(directory, `${randomUUID()}.${expected.kind === 'image' ? 'png' : 'mp4'}`);
+    directory = await mkdtemp(path.join(tempRoot, 'microdrama-fal-'));
+    const output = path.join(directory, `output.${expected.kind === 'image' ? 'png' : 'mp4'}`);
     let bytes = 0;
     const counting = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
@@ -113,7 +111,7 @@ async function downloadFalMedia(url: string, expected: MediaExpectation, deadlin
     await pipeline(Readable.fromWeb(response.body as unknown as NodeReadableStream), counting, createWriteStream(output, { flags: 'wx' }), { signal: controller.signal });
     return await validateMedia(output, expected);
   } catch (error) {
-    if (output) await rm(output, { force: true }).catch(() => undefined);
+    if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     if (controller.signal.aborted) throw new Error('fal download timed out');
     throw error;
   } finally {
@@ -125,19 +123,21 @@ export function downloadFalImage(
   url: string,
   expected = { width: WIDTH, height: HEIGHT },
   deadlineMs = DOWNLOAD_DEADLINE_MS,
+  tempRoot = os.tmpdir(),
 ): Promise<MediaFile> {
-  return downloadFalMedia(url, { kind: 'image', mime: 'image/png', ...expected }, deadlineMs);
+  return downloadFalMedia(url, { kind: 'image', mime: 'image/png', ...expected }, deadlineMs, tempRoot);
 }
 
 export function downloadFalVideo(
   url: string,
   expected: { width?: number; height?: number; durationSeconds: number },
   deadlineMs = DOWNLOAD_DEADLINE_MS,
+  tempRoot = os.tmpdir(),
 ): Promise<MediaFile> {
   return downloadFalMedia(url, {
     kind: 'video', mime: 'video/mp4', width: expected.width ?? WIDTH, height: expected.height ?? HEIGHT,
     durationSeconds: expected.durationSeconds,
-  }, deadlineMs);
+  }, deadlineMs, tempRoot);
 }
 
 export async function assertDownloadedFile(pathname: string): Promise<void> {
@@ -147,5 +147,10 @@ export async function assertDownloadedFile(pathname: string): Promise<void> {
 }
 
 export async function removeDownloadedFile(pathname: string): Promise<void> {
+  const directory = path.dirname(pathname);
+  if (path.basename(directory).startsWith('microdrama-fal-')) {
+    await rm(directory, { recursive: true, force: true });
+    return;
+  }
   await rm(pathname, { force: true });
 }

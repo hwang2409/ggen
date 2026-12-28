@@ -24,10 +24,12 @@ import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server
 import { migrate, openDatabase } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
+import { downloadFalVideo, removeDownloadedFile } from '../src/server/providers/fal/media';
 import { FalClipProvider, WAN_ENDPOINT } from '../src/server/providers/fal/video';
 
 const shot = { ordinal: 1, durationSeconds: 2, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'watchful pose', motionPrompt: 'Maya slowly raises one eyebrow' };
 let directory = '';
+let mediaRoot = '';
 let db: ReturnType<typeof openDatabase> | undefined;
 
 function ffmpeg(args: string[]): Promise<void> {
@@ -57,8 +59,9 @@ async function setup() {
   return { storage, request };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
+  mediaRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'fal-video-media-test-'));
   process.env.FAL_KEY = 'test-only';
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('unexpected network request'); }));
 });
@@ -68,6 +71,7 @@ afterEach(async () => {
   db?.close();
   db = undefined;
   if (directory) await fsp.rm(directory, { recursive: true, force: true });
+  await fsp.rm(mediaRoot, { recursive: true, force: true });
 });
 
 describe('fal clip provider', () => {
@@ -109,7 +113,7 @@ describe('fal clip provider', () => {
     expect(result).toMatchObject({ kind: 'clip', actualUsdMicros: 200_000, model: WAN_ENDPOINT, providerRequestId: 'req_clip_01', seed: 77, sourceUrl: 'https://output.invalid/clip.mp4' });
     if (result.kind === 'clip') {
       expect(result.file).toMatchObject({ mime: 'video/mp4', width: 720, height: 1280 });
-      await fsp.rm(result.file.path, { force: true });
+      await removeDownloadedFile(result.file.path);
     }
     expect(fal.queue.status).toHaveBeenCalledWith(WAN_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
     expect(fal.queue.result).toHaveBeenCalledWith(WAN_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
@@ -182,13 +186,10 @@ describe('fal clip provider', () => {
   });
 
   it('rejects wrong codec, pixel format, and duration and removes every failed download', async () => {
-    const { storage, request } = await setup();
-    const provider = new FalClipProvider(storage);
-    const submitted = { provider: 'fal' as const, requestId: 'req_clip_01', kind: 'clip' as const, reservationId: 'reservation-1', request };
     for (const bytes of [await videoFixture(2, 'mpeg4'), await videoFixture(2, 'libx264', 'yuv444p'), await videoFixture(3)]) {
       vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { status: 200, headers: { 'content-type': 'video/mp4' } })));
-      await expect(provider.collect(submitted, { state: 'completed' })).rejects.toThrow(/codec|duration/);
-      expect(await fsp.readdir(path.join(os.tmpdir(), 'microdrama-fal')).catch(() => [])).toHaveLength(0);
+      await expect(downloadFalVideo('https://output.invalid/clip.mp4', { durationSeconds: 2 }, undefined, mediaRoot)).rejects.toThrow(/codec|duration/);
+      expect(await fsp.readdir(mediaRoot)).toHaveLength(0);
     }
   });
 });
