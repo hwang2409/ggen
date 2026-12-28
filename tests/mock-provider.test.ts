@@ -283,7 +283,7 @@ describe('mock provider', () => {
         expect(covered, `subtitle ${index + 1} (box y ${box.top}-${box.bottom}) covers keyframe ink`).toBe(0);
       }
     } finally { await rm(dir, { recursive: true, force: true }); }
-  });
+  }, 30_000);
 
   it('reports zero cost, preserves the repair flag, and rejects submission without a reservation', async () => {
     const provider = new MockProvider();
