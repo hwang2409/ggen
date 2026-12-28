@@ -77,6 +77,20 @@ describe('story workshop', () => {
     expect(api.documents.find((d) => d.kind === 'shot_list')?.status).toBe('stale');
   });
 
+  it('compares an old version and restores it as a new version without deleting history', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const episodeVersions = versions('Episode');
+    fireEvent.click(within(episodeVersions).getByRole('button', { name: /v1 · approved/ }));
+    expect(await screen.findByText('Version v1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Compare with latest' }));
+    expect(screen.getByRole('table', { name: 'Changes from this version to latest' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
+    expect(await toolbarState('v3 · draft')).toBeInTheDocument();
+    expect(within(versions('Episode')).getByRole('button', { name: /v1 · approved/ })).toHaveFocus();
+    expect(within(versions('Episode')).getByRole('button', { name: /v3 · draft/ })).toBeInTheDocument();
+  });
+
   it('refuses to approve with an invalid field and focuses it with a fix', async () => {
     await renderAt('/projects/ninety-days/story');
     await doc();

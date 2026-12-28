@@ -15,6 +15,7 @@ import { BibleDoc, fieldId, FirstSeconds, ScriptDoc, sectionId, ShotListDoc, sho
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useFocusedShot, useWorkshopData } from './workshop/useWorkshop';
 import { useMutations, type Mutation } from './workshop/useMutations';
 import { clean, firstSeconds, validate, type Issues, type Jump } from './workshop/validate';
+import { versionDiff } from './workshop/versionDiff';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 const names: Record<DocumentKind, { rail: string; title: string; noun: string }> = {
@@ -65,6 +66,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   // otherwise open on the first document still waiting for approval
   const [kind, setKind] = useState<DocumentKind>(() => (focusShot ? 'shot_list' : kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list'));
   const [viewing, setViewing] = useState<Partial<Record<DocumentKind, number>>>({});
+  const [compareVersion, setCompareVersion] = useState<number | null>(null);
+  const restoreFocus = useRef<HTMLButtonElement | null>(null);
   const [drafts, setDrafts] = useState<Record<string, ContentOf<DocumentKind>>>({});
   const [touched, setTouched] = useState<Set<string>>(new Set());
   const [attempted, setAttempted] = useState(false);
@@ -97,6 +100,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const latestDoc = latest(data.documents, kind);
   const doc = docsOf(kind).find((d) => d.version === viewing[kind]) ?? latestDoc;
   const viewingOld = Boolean(doc && latestDoc && doc.version !== latestDoc.version);
+  const comparison = compareVersion === doc?.version && doc && latestDoc ? versionDiff(kind, doc.content, latestDoc.content) : [];
   const upKind = upstreamOf[kind];
   const upstream = upKind ? latest(data.documents, upKind) : undefined;
   const upstreamReady = !upKind || upstream?.status === 'approved';
@@ -124,6 +128,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const resetEdits = (k: DocumentKind, id: string | undefined) => {
     setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)));
     setViewing((v) => ({ ...v, [k]: undefined }));
+    setCompareVersion(null);
     setAttempted(false);
     setTouched(new Set());
   };
@@ -263,10 +268,15 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy)} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
   };
 
+  useEffect(() => {
+    if (!viewingOld) restoreFocus.current?.focus();
+  }, [viewingOld]);
+
   const status = (d: Document | undefined) => {
     if (!d) return <StatusMarker tone="draft">not written</StatusMarker>;
     return <StatusMarker tone={d.status}>{d.status === 'approved' ? `v${d.version} approved` : `v${d.version} ${d.status}`}</StatusMarker>;
   };
+  const source = project.providerMode === 'mock' ? 'local preview' : 'model';
 
   const continuity = <Continuity bible={bible?.content} />;
 
@@ -302,8 +312,9 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             <h2 className="text-12 text-fg-3 font-medium">{names[kind].rail} versions</h2>
             {docsOf(kind).map((d) => (
               <button key={d.id} type="button" className="rail-sub !px-0 !text-12" aria-current={d.version === doc?.version}
-                onClick={() => setViewing((v) => ({ ...v, [kind]: d === latestDoc ? undefined : d.version }))}>
-                <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {d.status}</span><span className="num">{time(d.updatedAt)}</span>
+                ref={d.version === doc?.version && d.version !== latestDoc?.version ? (element) => { if (element) restoreFocus.current = element; } : undefined}
+                onClick={() => { setCompareVersion(null); setViewing((v) => ({ ...v, [kind]: d === latestDoc ? undefined : d.version })); }}>
+                <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {d.status}</span><span className="num">{time(d.updatedAt)} · {source}</span>
               </button>
             ))}
           </div>
@@ -323,7 +334,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3">free local preview · sample text from your logline's words, not written by a model</span>}
           </div>
           <Button className="min-[1280px]:hidden" size="sm" onClick={() => setContinuityOpen(true)}>Continuity</Button>
-          {doc && viewingOld && <Button variant="text" onClick={() => setViewing((v) => ({ ...v, [kind]: undefined }))}>Back to v{latestDoc!.version}</Button>}
+          {doc && viewingOld && <Button variant="text" onClick={() => { setCompareVersion(null); setViewing((v) => ({ ...v, [kind]: undefined })); }}>Back to v{latestDoc!.version}</Button>}
           <div className="workshop-actions">
             {primary()}
             {doc && !viewingOld && (
@@ -335,6 +346,22 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             )}
           </div>
         </div>
+
+        {doc && viewingOld && (
+          <section className="w-[720px] max-w-full border border-line bg-ink-1 p-4" aria-label={`Version comparison v${doc.version} with v${latestDoc!.version}`}>
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="mr-auto"><h2 className="text-13 font-medium">Version v{doc.version}</h2><p className="text-12 text-fg-3">{doc.status} · {source} · {time(doc.updatedAt)}</p></div>
+              <Button size="sm" variant={compareVersion === doc.version ? 'primary' : 'text'} onClick={() => setCompareVersion(compareVersion === doc.version ? null : doc.version)}>Compare with latest</Button>
+            </div>
+            {compareVersion === doc.version && (
+              comparison.length ? <div className="mt-4 overflow-x-auto"><div className="grid grid-cols-2 gap-px bg-line min-w-[560px]" role="table" aria-label="Changes from this version to latest">
+                <div className="bg-ink-2 px-3 py-2 text-12 text-fg-3 font-medium">v{doc.version} · before</div><div className="bg-ink-2 px-3 py-2 text-12 text-fg-3 font-medium">v{latestDoc!.version} · latest</div>
+                {comparison.map((row) => <div key={row.label} className="contents"><div className="bg-ink-1 px-3 py-3 text-12"><strong className="block text-fg-2 mb-1">{row.label}</strong><span className="whitespace-pre-wrap break-words text-fg-3">{row.before}</span></div><div className="bg-ink-1 px-3 py-3 text-12"><strong className="block text-fg-2 mb-1">{row.label}</strong><span className="whitespace-pre-wrap break-words text-fg-3">{row.after}</span></div></div>)}
+              </div></div> : <p className="mt-4 text-12 text-fg-3">No changes. The versions have the same content.</p>
+            )}
+            {compareVersion === doc.version && comparison.length > 0 && <details className="mt-3 text-12 text-fg-3"><summary className="cursor-pointer">Unchanged fields ({Object.keys(doc.content).length - comparison.length})</summary><p className="mt-2">Unchanged fields are hidden to keep this comparison focused.</p></details>}
+          </section>
+        )}
 
         {doc && !viewingOld && lock && <div className="w-[720px] max-w-full -mt-3">{lockReason}</div>}
         {doc && !viewingOld && !upstreamReady && doc.status !== 'stale' && <p className="w-[720px] max-w-full -mt-3 text-12 text-fg-3">Regenerate needs an approved {names[upKind!].noun}; {upstream ? `v${upstream.version} is ${upstream.status}` : 'there is none yet'}.</p>}
