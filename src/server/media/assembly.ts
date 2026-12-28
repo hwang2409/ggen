@@ -93,8 +93,9 @@ export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], ou
     const tempSrtPath = join(temp, 'episode.srt');
     const srt = buildSrt(subtitles);
     await writeFile(tempSrtPath, srt);
+    // libass scales SRT sizes by 1280/288: FontSize 14 is about 62 px, two lines that stay in the lower third
     const filter = srt
-      ? "[0:v]subtitles=episode.srt:force_style='FontName=DejaVu Sans,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=20'[v]"
+      ? "[0:v]subtitles=filename=episode.srt:force_style='FontName=DejaVu Sans,FontSize=14,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=1.5,Shadow=1,Alignment=2,MarginL=24,MarginR=24,MarginV=28'[v]"
       : '[0:v]null[v]';
     const expected = clips.reduce((sum, clip) => sum + clip.durationSeconds, 0);
     await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', manifest, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-filter_complex', filter, '-map', '[v]', '-map', '1:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-t', seconds(expected), '-movflags', '+faststart', videoPath], temp);

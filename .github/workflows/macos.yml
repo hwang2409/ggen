@@ -23,4 +23,4 @@ jobs:
           cache: pnpm
       - run: brew install ffmpeg
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run tests/dev-hmr.test.ts
+      - run: pnpm exec vitest run tests/dev-hmr.test.ts tests/assembly.test.ts tests/mock-provider.test.ts
