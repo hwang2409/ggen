@@ -4,6 +4,7 @@ import { createProjectRepository } from '../db/repositories/index.js';
 import type { Job } from '../jobs/index.js';
 import { enqueuePipelinePlan, planPipelineAction, type PipelineAction, type PipelinePlan } from '../pipeline/orchestrator.js';
 import { CapExceededError, getSpendSummary } from '../spend/index.js';
+import { ShotListTargetError } from '../pipeline/shot-list.js';
 import type { GenerationRuntime } from './stages.js';
 
 export class GenerationBlockedError extends Error {
@@ -83,7 +84,7 @@ function planGeneration(
     return { pipeline, adapter, estimate: responseFor(db, input, project.providerMode, pipeline) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (message === 'fal is unavailable: set FAL_AI_KEY in .env') throw error;
+    if (error instanceof ShotListTargetError || message === 'fal is unavailable: set FAL_AI_KEY in .env') throw error;
     return { pipeline: null, adapter, estimate: responseFor(db, input, project.providerMode, null, generationBlockedReason(message)) };
   }
 }

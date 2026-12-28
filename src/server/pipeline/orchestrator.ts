@@ -14,6 +14,7 @@ import { GenerationOutputError, type CostEstimate, type GenerationProvider, type
 import { characterPrompt, keyframePrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
+import { requiredShotCount } from './shot-list.js';
 import { finalizeAssetSourceCurrency } from './staleness.js';
 
 export const PipelineActionSchema = z.enum([
@@ -438,6 +439,10 @@ export function planPipelineAction(
 ): PipelinePlan | null {
   const project = createProjectRepository(db).get(projectId);
   if (!project) return null;
+  if (action === 'shot-list') {
+    const stored = db.prepare('SELECT target_seconds FROM projects WHERE id = ?').get(projectId) as { target_seconds: number };
+    requiredShotCount(stored.target_seconds);
+  }
   const resolvedItemIds = validateAndResolveItems(db, projectId, action, itemIds) ?? [];
   const provider = pipelineProvider(deps, project.providerMode);
   const requests = action === 'bible' || action === 'script' || action === 'shot-list'
