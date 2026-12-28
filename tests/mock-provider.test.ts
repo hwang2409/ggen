@@ -1,11 +1,14 @@
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import https from 'node:https';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Bible, Script, ShotList } from '../src/shared/schema/index';
 import type { GenerationRequest } from '../src/server/providers/types';
 import { MockProvider, generate } from '../src/server/providers/mock/index';
+import { assemble } from '../src/server/media/assembly';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
 const shot = { ordinal: 1, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', framing: 'close-up', action: 'turns', continuityNotes: 'keep the eyeline', imagePrompt: 'vertical frame', motionPrompt: 'subtle push-in' };
@@ -23,9 +26,9 @@ function ffprobe(path: string, ...args: string[]) {
   });
 }
 
-function firstFrame(path: string) {
+function firstFrame(path: string, seconds = 0) {
   return new Promise<Buffer>((resolve, reject) => {
-    const child = spawn('ffmpeg', ['-v', 'error', '-i', path, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('ffmpeg', ['-v', 'error', '-ss', String(seconds), '-i', path, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks: Buffer[] = []; let error = '';
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => { error += chunk.toString(); });
@@ -34,7 +37,7 @@ function firstFrame(path: string) {
   });
 }
 
-describe('mock provider', () => {
+describe('mock provider', { timeout: 30_000 }, () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('builds the bible, script, and shots from the logline’s own people, place, and discovery', async () => {
@@ -206,43 +209,80 @@ describe('mock provider', () => {
     await expect(generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'missing', localPath: '/missing/keyframe.png' }, durationSeconds: 4 } })).rejects.toThrow('keyframe file is missing');
   });
 
-  // ink outside the caption band: the side margins, the bottom 12 px, and the gap under the subtitle line.
-  // the background there is #10151d.
-  async function captionOverflow(action: string) {
-    const result = await generate(new MockProvider(), { kind: 'keyframe', input: { shot: { ...shot, action }, referenceAssets: [], visualRules } });
+  // the card's zones: words in the top band, the portrait in the middle, and nothing in the subtitle-safe lower third.
+  // the background is #10151d; `ink` is any pixel visibly different from it.
+  const BAND = { left: 56, right: 664, top: 64, bottom: 272 };
+  const PORTRAIT = { left: 120, right: 600, top: 300, bottom: 860 };
+  const SUBTITLE_SAFE_TOP = 880;
+  const ink = (rgb: Buffer, x: number, y: number) => { const i = (y * 720 + x) * 3; return Math.abs(rgb[i] - 0x10) + Math.abs(rgb[i + 1] - 0x15) + Math.abs(rgb[i + 2] - 0x1d) > 24; };
+  const inside = (zone: typeof BAND, x: number, y: number) => x >= zone.left && x < zone.right && y >= zone.top && y < zone.bottom;
+  const keyframeFor = async (action: string, ordinal = 2) => {
+    const result = await generate(new MockProvider(), { kind: 'keyframe', input: { shot: { ...shot, ordinal, action }, referenceAssets: [], visualRules } });
     if (result.kind !== 'keyframe') throw new Error('expected keyframe result');
+    return result;
+  };
+  async function strayInk(action: string) {
+    const result = await keyframeFor(action);
     const rgb = await firstFrame(result.file.path);
-    const inked = { left: 0, right: 0, bottom: 0, top: 0 };
-    for (let y = 1160; y < 1280; y += 1) for (let x = 0; x < 720; x += 1) {
-      const i = (y * 720 + x) * 3;
-      if (Math.abs(rgb[i] - 0x10) + Math.abs(rgb[i + 1] - 0x15) + Math.abs(rgb[i + 2] - 0x1d) <= 24) continue;
-      // the text starts at x=48, and a glyph's anti-aliased edge can touch x=47 on Linux fonts
-      if (x < 47) inked.left += 1;
-      else if (x >= 672) inked.right += 1;
-      else if (y >= 1268) inked.bottom += 1;
-      else if (y < 1180) inked.top += 1;
+    const stray = { outsideZones: 0, subtitleZone: 0, bandText: 0 };
+    for (let y = 0; y < 1280; y += 1) for (let x = 0; x < 720; x += 1) {
+      if (!ink(rgb, x, y)) continue;
+      if (y >= SUBTITLE_SAFE_TOP) stray.subtitleZone += 1;
+      if (inside(BAND, x, y)) stray.bandText += 1;
+      else if (!inside(PORTRAIT, x, y)) stray.outsideZones += 1;
     }
-    return { inked, svg: await readFile(result.file.path.replace(/\.png$/, '.svg'), 'utf8') };
+    return { stray, svg: await readFile(result.file.path.replace(/\.png$/, '.svg'), 'utf8') };
   }
 
-  it('keeps a long shot action inside the keyframe: no caption pixel reaches the margins', async () => {
-    const { inked } = await captionOverflow('A phone glows in Nico’s hand; the message from his sister arrives seconds before the lights in the apartment go out completely.');
-    expect(inked, 'caption text runs into the margins').toEqual({ left: 0, right: 0, bottom: 0, top: 0 });
+  it.each([
+    ['latin', 'A phone glows in Nico’s hand; the message from his sister arrives seconds before the lights in the apartment go out completely.'],
+    ['no-space CJK', '電話在尼科手中發光姐姐的訊息在公寓燈光完全熄滅前幾秒到達這是一個非常長的動作描述需要保持在畫面內部不能裁切'],
+    ['emoji', `${'W'.repeat(34)}${'👩‍👩‍👧'.repeat(60)} she reads the text 😱 and runs`],
+  ])('keeps a long %s action inside the top band and leaves the subtitle zone empty', async (_name, action) => {
+    const { stray } = await strayInk(action);
+    expect(stray, 'keyframe ink outside the text band and portrait, or in the subtitle-safe lower third').toMatchObject({ outsideZones: 0, subtitleZone: 0 });
+    expect(stray.bandText, 'the shot metadata is drawn').toBeGreaterThan(500);
   });
 
-  it('wraps a no-space wide-glyph action inside all four caption bounds', async () => {
-    const { inked } = await captionOverflow('電話在尼科手中發光姐姐的訊息在公寓燈光完全熄滅前幾秒到達這是一個非常長的動作描述需要保持在畫面內部不能裁切');
-    expect(inked, 'wide-glyph caption runs into the margins').toEqual({ left: 0, right: 0, bottom: 0, top: 0 });
-  });
-
-  it('never cuts an emoji at a wrap boundary, and keeps emoji captions inside the bounds', async () => {
+  it('never cuts an emoji at a wrap boundary, and labels the shot above its action', async () => {
     const family = '👩‍👩‍👧';
-    const { inked, svg } = await captionOverflow(`${'A'.repeat(34)}${family.repeat(60)} she reads the text 😱 and runs`);
-    const caption = [...svg.matchAll(/<tspan[^>]*>([^<]*)<\/tspan>/g)].map((match) => match[1]).join('\n');
-    expect(caption, 'caption contains a replacement character').not.toContain('\uFFFD');
-    expect(caption, 'caption contains a partial emoji').not.toMatch(/\u200d|\p{Extended_Pictographic}/u);
-    expect(caption).toBe('MOCK ·\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nSHE READS THE TEXT AND RUNS');
-    expect(inked, 'emoji caption runs into the margins').toEqual({ left: 0, right: 0, bottom: 0, top: 0 });
+    const { svg } = await strayInk(`${'A'.repeat(31)}${family.repeat(60)} she reads the text 😱 and runs`);
+    const text = [...svg.matchAll(/<tspan[^>]*>([^<]*)<\/tspan>/g)].map((match) => match[1]).join('\n');
+    expect(text, 'text contains a replacement character').not.toContain('\uFFFD');
+    expect(text, 'text contains a partial emoji').not.toMatch(/\u200d|\p{Extended_Pictographic}/u);
+    expect(text).toBe('MOCK · SHOT 02 · KEYFRAME\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nshe reads the text and runs');
+  });
+
+  it('burns subtitles only where the mock keyframe has no ink, for latin, CJK, and emoji captions', async () => {
+    const provider = new MockProvider();
+    const subtitles = ['Nico: You said you would never come back.', '她說她永遠不會回來但是她今晚又出現在門口', 'The second message is from someone using my name 😱 and it says run.'];
+    const clips = [];
+    for (const [index, text] of subtitles.entries()) {
+      const keyframe = await keyframeFor(`Shot ${index + 1}: Nico crosses an empty cinema while the city holds its breath, and the lights go out completely.`, index + 1);
+      const clip = await generate(provider, { kind: 'clip', input: { shot: { ...shot, ordinal: index + 1 }, keyframe: { assetId: `keyframe-${index}`, localPath: keyframe.file.path }, durationSeconds: 1 } });
+      if (clip.kind !== 'clip') throw new Error('expected clip result');
+      clips.push({ path: clip.file.path, durationSeconds: 1, text });
+    }
+    const dir = await mkdtemp(join(tmpdir(), 'microdrama-subtitle-zone-'));
+    try {
+      const episode = await assemble(clips, clips, dir);
+      for (const [index, clip] of clips.entries()) {
+        const plain = await firstFrame(clip.path, 0.5);
+        const burned = await firstFrame(episode.videoPath, index + 0.5);
+        // the subtitle's box: its white glyph pixels, grown by the 12 px its outline and shadow reach
+        const box = { left: 720, right: 0, top: 1280, bottom: 0 }; let glyphs = 0;
+        for (let y = 0; y < 1280; y += 1) for (let x = 0; x < 720; x += 1) {
+          const i = (y * 720 + x) * 3;
+          if (Math.min(burned[i], burned[i + 1], burned[i + 2]) < 220 || Math.max(plain[i], plain[i + 1], plain[i + 2]) >= 120) continue;
+          glyphs += 1;
+          box.left = Math.min(box.left, x - 12); box.right = Math.max(box.right, x + 12); box.top = Math.min(box.top, y - 12); box.bottom = Math.max(box.bottom, y + 12);
+        }
+        let covered = 0;
+        for (let y = Math.max(0, box.top); y <= Math.min(1279, box.bottom); y += 1) for (let x = Math.max(0, box.left); x <= Math.min(719, box.right); x += 1) if (ink(plain, x, y)) covered += 1;
+        expect(glyphs, `subtitle ${index + 1} is burned in`).toBeGreaterThan(500);
+        expect(covered, `subtitle ${index + 1} (box y ${box.top}-${box.bottom}) covers keyframe ink`).toBe(0);
+      }
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
   it('reports zero cost, preserves the repair flag, and rejects submission without a reservation', async () => {

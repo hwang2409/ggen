@@ -208,11 +208,11 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
           <Frame width={45} />
           <div className="flex flex-col gap-1 flex-1 min-w-0">
             <div className="flex justify-between gap-3 items-baseline">
-              <span className="serif text-20 ellip group-focus-visible:whitespace-normal" title={project.title}>{project.title}</span>
+              <span className="serif text-20 ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere" title={project.title}>{project.title}</span>
               <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
             </div>
             {/* a new project's title is its logline: say it once */}
-            {project.title !== project.logline && <span className="ellip group-focus-visible:whitespace-normal text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
+            {project.title !== project.logline && <span className="ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
             {created && <span className="num text-12 text-fg-3">created {created}</span>}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
               {summary && (

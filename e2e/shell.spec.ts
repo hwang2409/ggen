@@ -17,12 +17,13 @@ test('start with projects', async ({ page }) => {
   await expect(page).toHaveScreenshot('start-projects.png', { fullPage: true });
 });
 
-// a browser asks for /favicon.ico on every page; a 404 there is a console error on the very first screen
-test('home has a favicon and loads with no console errors', async ({ page }) => {
+test('home declares its favicon and loads with no console errors', async ({ page }) => {
   const errors: string[] = [];
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
   await open(page, '/');
-  const favicon = await page.request.get('/favicon.ico');
+  const icon = await page.evaluate(() => document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? '');
+  expect(new URL(icon, page.url()).pathname, 'the document declares its icon').toBe('/favicon.ico');
+  const favicon = await page.request.get(icon);
   expect(favicon.status(), 'GET /favicon.ico').toBe(200);
   expect(favicon.headers()['content-type']).toContain('image/');
   await expect(page.getByRole('link', { name: /Ninety Days a Wife/ })).toBeVisible();
@@ -44,18 +45,38 @@ test('new project validation error', async ({ page }) => {
   await expect(page).toHaveScreenshot('start-validation-error.png', { fullPage: true });
 });
 
-test('a truncated project title reads in full while its row has keyboard focus', async ({ page }) => {
+// three projects made from one long logline: the title is the logline, so the row's only copy of it is the title line.
+// one long unbroken word (a hashtag, a pasted URL) cannot wrap at a space, so it must break inside the row.
+for (const title of [
+  'A street magician must expose her twin before midnight or lose the last memory of their mother.',
+  'A street magician must expose #herTwinBeforeMidnightOrLoseTheLastMemoryOfTheirMother tonight.',
+]) test(`keyboard focus shows a duplicate project’s whole title inside its row, with no sideways scroll: ${title.slice(31, 48)}`, async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 1200 });
   const server = await mockApi(page);
-  const title = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
-  server.projects[0] = { ...server.projects[0], title };
+  server.projects.splice(0, 1, ...[0, 1, 2].map((i) => ({ ...server.projects[0], id: crypto.randomUUID(), title, logline: title, createdAt: `2026-12-27T05:5${i}:00.000Z` })));
   await page.goto('/');
-  const name = page.getByRole('link', { name: /A street magician/ }).locator('span[title]').first();
-  const cut = () => name.evaluate((el) => el.scrollWidth > el.clientWidth);
-  expect(await cut()).toBe(true);
-  await page.getByRole('button', { name: /^Archived/ }).focus();
+  const row = page.getByRole('link', { name: /A street magician/ }).nth(1);
+  // the text's own line boxes, against the box the reader can see: the span, clipped by every ancestor up to the row
+  const geometry = () => row.locator('span[title]').first().evaluate((el) => {
+    const range = document.createRange(); range.selectNodeContents(el);
+    const lines = [...range.getClientRects()].filter((rect) => rect.width > 0);
+    let visible = el.getBoundingClientRect();
+    for (let node: Element | null = el; node && node !== el.closest('a')?.parentElement; node = node.parentElement) {
+      if (getComputedStyle(node).overflow === 'visible') continue;
+      const box = node.getBoundingClientRect();
+      visible = new DOMRect(Math.max(visible.left, box.left), Math.max(visible.top, box.top), Math.min(visible.right, box.right) - Math.max(visible.left, box.left), Math.min(visible.bottom, box.bottom) - Math.max(visible.top, box.top));
+    }
+    const hidden = lines.filter((rect) => rect.left < visible.left - 0.5 || rect.right > visible.right + 0.5 || rect.top < visible.top - 0.5 || rect.bottom > visible.bottom + 0.5);
+    return { lines: lines.length, hidden: hidden.length, visibleHeight: visible.height, lineHeight: parseFloat(getComputedStyle(el).lineHeight) };
+  });
+  expect((await geometry()).hidden, 'the long title is clipped before focus').toBeGreaterThan(0);
+  await page.getByRole('button', { name: /^Archive A street magician/ }).first().focus();
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('link', { name: /A street magician/ })).toBeFocused();
-  expect(await cut(), 'a keyboard user cannot hover for the title tooltip').toBe(false);
+  await expect(row).toBeFocused();
+  const focused = await geometry();
+  expect(focused.hidden, 'a line of the focused title is clipped').toBe(0);
+  expect(focused.visibleHeight, 'the focused title shows as wrapped lines').toBeGreaterThanOrEqual(2 * focused.lineHeight - 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 'the page scrolls sideways').toBe(0);
 });
 
 test('spend meter popover', async ({ page }) => {
