@@ -43,10 +43,10 @@ export type FakeApi = Store & {
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 /** `now`: the server's clock, for jobs and assets it creates (the e2e pins it to the page's clock). */
-export type Options = { seed?: boolean; /** Put three sample loglines on the concept bench. */ concepts?: boolean; production?: ProductionVariant; spend?: SpendVariant; now?: () => Date };
+export type Options = { seed?: boolean; /** Put three sample loglines on the concept bench. */ concepts?: boolean; production?: ProductionVariant; spend?: SpendVariant; mediaError?: string; now?: () => Date };
 
 /** The fake server's store and its request handler, without any test runner: the e2e route mocks use it too. */
-export function createFakeServer({ seed = true, concepts = false, production, spend = 'normal', now: clock = () => new Date() }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
+export function createFakeServer({ seed = true, concepts = false, production, spend = 'normal', mediaError, now: clock = () => new Date() }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
   const sample = ninetyDays();
   const made = production && ninetyDaysProduction(production);
   const api: FakeApi = {
@@ -252,6 +252,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
 
   const handle = (method: string, path: string, body: unknown): Response => {
     let m: RegExpExecArray | null;
+    if (path === '/api/health' && method === 'GET') return json(200, { ok: true, falKeyPresent: false, media: { ready: !mediaError, error: mediaError ?? null } });
     if ((m = /^\/api\/concepts(?:\?status=(\w+))?$/.exec(path)) && method === 'GET') {
       return json(200, api.concepts.filter((c) => c.status === (m![1] ?? 'active')).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
     }

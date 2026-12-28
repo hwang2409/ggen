@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import type { createAssetStorage } from '../../assets/storage.js';
 import type { MediaFile } from '../types.js';
+import { getMediaTools } from '../../media/tools.js';
 import { getFalClient } from './client.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
@@ -39,8 +40,9 @@ export async function uploadTrustedAsset(storage: Storage, assetId: string, loca
 }
 
 function probe(file: string): Promise<ProbeOutput> {
+  const tools = getMediaTools();
   return new Promise((resolve, reject) => {
-    const child = spawn('ffprobe', [
+    const child = spawn(tools.ffprobe, [
       '-v', 'error', '-select_streams', 'v:0',
       '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,duration:format=format_name,duration',
       '-of', 'json', file,

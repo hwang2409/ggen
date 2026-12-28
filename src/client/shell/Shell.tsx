@@ -10,17 +10,20 @@ const prerequisite: Partial<Record<StageKey, string>> = {
 };
 import { ModeBadge } from '../ui/ModeBadge';
 import { SpendMeter } from '../ui/SpendMeter';
+import { CrossIcon } from '../ui/icons';
 
 type Props = {
   /** Null until the ledger answers. */
   spend: SpendSummary | null;
+  /** Actionable startup failure for local media assembly. */
+  mediaError?: string | null;
   /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. `reached` is the furthest stage with work to show (null: unknown, all open). */
   project?: { project: Project; stage: StageKey; reached: StageKey | null };
   children: ReactNode;
 };
 
 /** Top bar on every screen: product mark, project crumb and stages when inside a project, persistent spend meter. */
-export function Shell({ spend, project, children }: Props) {
+export function Shell({ spend, mediaError, project, children }: Props) {
   return (
     <div className="app" data-stage={project?.stage}>
       <header className="topbar">
@@ -57,6 +60,15 @@ export function Shell({ spend, project, children }: Props) {
           {spend ? <SpendMeter spend={spend} project={project?.project} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
         </div>
       </header>
+      {mediaError && (
+        <div className="banner err mx-4 mt-4" role="alert">
+          <CrossIcon className="i size-[18px] text-red-text" />
+          <div className="flex-1 flex flex-col gap-0.5">
+            <span className="what">Episode assembly is unavailable.</span>
+            <span className="text-13 text-fg-2">{mediaError}</span>
+          </div>
+        </div>
+      )}
       {children}
     </div>
   );

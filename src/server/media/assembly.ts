@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
+import { getMediaTools, requireMediaTools, type MediaTools } from './tools.js';
 
 export type ProbeResult = { width: number; height: number; duration: number; formatDuration: number; audioDuration: number; codec: string; hasAudio: boolean; audioCodec: string | null };
 export type SubtitleItem = { text: string; durationSeconds: number };
@@ -17,8 +18,9 @@ const run = (command: string, args: string[], cwd?: string): Promise<{ stdout: s
   child.on('close', (code) => code === 0 ? resolve({ stdout, stderr }) : reject(new Error(`${command} failed (${code}): ${stderr.slice(-2000)}`)));
 });
 
-export async function probe(path: string): Promise<ProbeResult> {
-  const { stdout } = await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', path]);
+export async function probe(path: string, tools = getMediaTools()): Promise<ProbeResult> {
+  requireMediaTools(tools);
+  const { stdout } = await run(tools.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', path]);
   const data = JSON.parse(stdout) as { streams?: Array<Record<string, unknown>>; format?: Record<string, unknown> };
   const video = data.streams?.find((stream) => stream.codec_type === 'video');
   if (!video) throw new Error('ffprobe found no video stream');
@@ -28,11 +30,12 @@ export async function probe(path: string): Promise<ProbeResult> {
 
 const seconds = (value: number): string => value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '') || '0';
 
-export async function normalizeClip(input: string | ClipInput, durationSeconds: number, out: string): Promise<void> {
+export async function normalizeClip(input: string | ClipInput, durationSeconds: number, out: string, tools = getMediaTools()): Promise<void> {
+  requireMediaTools(tools);
   const source = typeof input === 'string' ? input : input.path;
   const d = seconds(durationSeconds);
   const filter = `scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,trim=duration=${d},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${d},trim=duration=${d},setpts=PTS-STARTPTS`;
-  await run('ffmpeg', ['-y', '-i', source, '-vf', filter, '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', '30', '-t', d, out]);
+  await run(tools.ffmpeg, ['-y', '-i', source, '-vf', filter, '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', '30', '-t', d, out]);
 }
 
 const formatTime = (value: number): string => {
@@ -74,7 +77,8 @@ export function buildSrt(items: SubtitleItem[]): string {
 }
 
 const escapeConcatPath = (path: string): string => path.replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/\n/g, '\\n');
-export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], outDir: string, onClipProgress?: (current:number, total:number) => void): Promise<AssemblyResult> {
+export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], outDir: string, onClipProgress?: (current:number, total:number) => void, tools: MediaTools = getMediaTools()): Promise<AssemblyResult> {
+  requireMediaTools(tools);
   if (clips.length === 0) throw new Error('cannot assemble an episode without clips');
   await mkdir(outDir, { recursive: true });
   const temp = await mkdtemp(join(outDir, '.assembly-'));
@@ -84,7 +88,7 @@ export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], ou
     const normalized: string[] = [];
     for (let i = 0; i < clips.length; i += 1) {
       const path = join(temp, `clip-${i}.mp4`);
-      await normalizeClip(clips[i].path, clips[i].durationSeconds, path);
+      await normalizeClip(clips[i].path, clips[i].durationSeconds, path, tools);
       normalized.push(path);
       onClipProgress?.(i + 1, clips.length);
     }
@@ -98,9 +102,9 @@ export async function assemble(clips: ClipInput[], subtitles: SubtitleItem[], ou
       ? "[0:v]subtitles=filename=episode.srt:force_style='FontName=DejaVu Sans,FontSize=14,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=1.5,Shadow=1,Alignment=2,MarginL=24,MarginR=24,MarginV=28'[v]"
       : '[0:v]null[v]';
     const expected = clips.reduce((sum, clip) => sum + clip.durationSeconds, 0);
-    await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', manifest, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-filter_complex', filter, '-map', '[v]', '-map', '1:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-t', seconds(expected), '-movflags', '+faststart', videoPath], temp);
+    await run(tools.ffmpeg, ['-y', '-f', 'concat', '-safe', '0', '-i', manifest, '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-filter_complex', filter, '-map', '[v]', '-map', '1:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-t', seconds(expected), '-movflags', '+faststart', videoPath], temp);
     await writeFile(srtPath, await readFile(tempSrtPath));
-    const result = await probe(videoPath);
+    const result = await probe(videoPath, tools);
     const durations = [result.formatDuration, result.duration, result.audioDuration];
     if (result.width !== 720 || result.height !== 1280 || durations.some((duration) => Math.abs(duration - expected) > 0.15)) throw new Error(`assembled episode probe failed: ${result.width}x${result.height}, video=${result.duration}s, format=${result.formatDuration}s, audio=${result.audioDuration}s (expected ${expected}s)`);
     return { videoPath, srtPath, probe: result };

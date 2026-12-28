@@ -61,8 +61,8 @@ describe('bootstrap server', () => {
     expect(process.env.FAL_KEY).toBe('mapped-secret');
   });
 
-  it('checks ffmpeg and ffprobe and reports missing tools', () => {
-    expect(() => checkMediaTools({ ffmpeg: 'not-a-real-ffmpeg', ffprobe: 'not-a-real-ffprobe' })).toThrow('missing ffmpeg');
+  it('checks ffmpeg subtitle capability and reports the install action', () => {
+    expect(() => checkMediaTools({ ffmpeg: 'not-a-real-ffmpeg', ffprobe: 'not-a-real-ffprobe' })).toThrow('install ffmpeg-full: brew install ffmpeg-full');
   });
 
   it('does not replace an existing FAL_KEY', () => {
@@ -72,8 +72,8 @@ describe('bootstrap server', () => {
     expect(process.env.FAL_KEY).toBe('existing');
   });
 
-  it('names ffprobe when ffmpeg exists but ffprobe is missing', () => {
-    expect(() => checkMediaTools({ ffmpeg: 'true', ffprobe: 'not-a-real-ffprobe' })).toThrow('missing ffprobe');
+  it('rejects ffmpeg without the subtitles filter', () => {
+    expect(() => checkMediaTools({ ffmpeg: 'true', ffprobe: 'true' })).toThrow('install ffmpeg-full: brew install ffmpeg-full');
   });
 
   it('allows mock mode without a fal key', () => {

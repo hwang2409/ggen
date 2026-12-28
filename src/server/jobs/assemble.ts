@@ -2,7 +2,9 @@ import type Database from 'better-sqlite3';
 import { SubtitleMode, type SubtitleMode as SubtitleModeType } from '../../shared/captions.js';
 import { createAssetStorage } from '../assets/storage.js';
 import { createAssetRepository, createProjectRepository, createShotRepository } from '../db/repositories/index.js';
+import { assemble as assembleMedia } from '../media/assembly.js';
 import { assembleEpisode } from '../media/episode.js';
+import { getMediaTools, type MediaTools } from '../media/tools.js';
 import { isAssetSourceCurrent } from '../pipeline/staleness.js';
 import { createJob, getJob, updateJob, type Job } from './store.js';
 import type { JobRegistry } from './worker.js';
@@ -44,7 +46,7 @@ export function enqueueAssemblyJob(db: Database.Database, projectId: string, sub
   })();
 }
 
-export function registerAssemblyHandler(registry: JobRegistry, assetsRoot?: string): void {
+export function registerAssemblyHandler(registry: JobRegistry, assetsRoot?: string, mediaTools: MediaTools = getMediaTools()): void {
   registry.register('assemble', async (job, context) => {
     const storage = createAssetStorage(context.db, assetsRoot);
     const subtitleMode = SubtitleMode.parse((job.input as { subtitleMode?: unknown }).subtitleMode ?? 'required');
@@ -59,6 +61,7 @@ export function registerAssemblyHandler(registry: JobRegistry, assetsRoot?: stri
         const mark = context.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?');
         for (const assetId of assetIds) mark.run(timestamp, assetId);
       },
+      assemble: (clips, subtitles, outDir, onProgress) => assembleMedia(clips, subtitles, outDir, onProgress, mediaTools),
     }, job.projectId, {
       subtitleMode,
       onProgress: ({ phase, current, total }) => {

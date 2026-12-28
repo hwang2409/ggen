@@ -4,10 +4,11 @@ import { AssembleRequest } from '../../shared/schema/jobs.js';
 import { hasReadableCaption } from '../../shared/captions.js';
 import { AssemblyModeConflictError, enqueueAssemblyJob, missingApprovedClipOrdinals } from '../jobs/assemble.js';
 import { EpisodeAssemblyError } from '../media/episode.js';
+import { getMediaTools, type MediaTools } from '../media/tools.js';
 import { exportRouter } from './export.js';
 import type { createAssetStorage } from '../assets/storage.js';
 
-export function assembleRouter(db: Database.Database, storage: ReturnType<typeof createAssetStorage>): Router {
+export function assembleRouter(db: Database.Database, storage: ReturnType<typeof createAssetStorage>, mediaTools: MediaTools = getMediaTools()): Router {
   const router = Router();
   router.use(exportRouter(db, storage));
 
@@ -15,6 +16,7 @@ export function assembleRouter(db: Database.Database, storage: ReturnType<typeof
     const body = AssembleRequest.safeParse(request.body);
     if (!body.success) return response.status(400).json({ error: 'body must contain only subtitleMode "required" or "none"' });
     const subtitleMode = body.data.subtitleMode ?? 'required';
+    if (!mediaTools.ready) return response.status(503).json({ error: mediaTools.error });
     if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(request.params.id)) {
       return response.status(404).json({ error: 'project not found' });
     }

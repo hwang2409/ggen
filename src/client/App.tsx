@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Project, UpdateProjectRequest } from '../shared';
-import { createProject, listProjects, listProjectSummaries, onPatch, updateProject } from './data/api';
+import { createProject, listProjects, listProjectSummaries, loadHealth, onPatch, updateProject } from './data/api';
 import type { NewProjectInput, SpendSummary } from './data/fixtures';
 import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
 import { Link, navigate, stagePath, useRoute } from './route';
@@ -18,12 +18,14 @@ const fetchProjects = () => Promise.all([listProjects(), listProjectSummaries().
 export default function App() {
   // the meter reads the server ledger; the board and review replace it with every poll
   const [spend, setSpend] = useState<SpendSummary | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   // a failed read leaves the meter empty; the board and review load it again with every poll
   const spendLoaded = useRef(false);
   useEffect(() => {
     if (spendLoaded.current) return;
     spendLoaded.current = true;
     loadSpend().then(setSpend, () => undefined);
+    loadHealth().then(({ media }) => setMediaError(media.ready ? null : media.error), () => undefined);
   }, []);
   // one API per project for the life of the page
   const [productions] = useState(() => new Map<string, ProductionApi>());
@@ -69,7 +71,7 @@ export default function App() {
 
   if (route.screen === 'start') {
     return (
-      <Shell spend={spend}>
+      <Shell spend={spend} mediaError={mediaError}>
         <StartScreen load={load} onRetry={reload} onCreate={create} onUpdate={update} onOpened={opened} plannedCapUsdMicros={spend?.plannedCapUsdMicros ?? null} />
       </Shell>
     );
@@ -80,10 +82,10 @@ export default function App() {
       : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
       : <StageScreen project={project} stage={route.screen} />;
     const reached = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id)?.stage ?? null : null;
-    return <Shell spend={spend} project={{ project, stage: route.screen, reached }}>{screen}</Shell>;
+    return <Shell spend={spend} mediaError={mediaError} project={{ project, stage: route.screen, reached }}>{screen}</Shell>;
   }
   return (
-    <Shell spend={spend}>
+    <Shell spend={spend} mediaError={mediaError}>
       <main className="flex-1 px-16 py-16 flex flex-col gap-4 items-start">
         {load.status === 'loading' ? <p role="status" className="text-fg-3">Loading…</p> : (
           <>
