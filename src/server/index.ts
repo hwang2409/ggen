@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import express, { type Express } from 'express';
 import { spawnSync } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -152,9 +153,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const generation = createGenerationRuntime(createAssetStorage(db));
     const app = createApp({ db, generation });
     const worker = createDefaultWorker(db,generation);
-    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
+    const server = createHttpServer(app);
+    const vite = await createViteServer({ server: { middlewareMode: true, hmr: { server } }, appType: 'spa' });
     app.use(vite.middlewares);
-    const server = app.listen(port, () => console.log(`microdrama studio: http://localhost:${port}`));
+    server.listen(port, () => {
+      const address = server.address();
+      console.log(`microdrama studio: http://localhost:${typeof address === 'object' && address ? address.port : port}`);
+    });
     worker.start();
     const shutdown = async () => {
       await worker.stop();
