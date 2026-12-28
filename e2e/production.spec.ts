@@ -325,3 +325,36 @@ test.describe('phone 390 px', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 });
+
+// a 45 s cut labels every 5 s interval at each width without crowding; where the track scrolls, its right edge fades
+// until the end is in reach, and the page never widens
+for (const width of [390, 900, 1440]) {
+  test(`every 5 s of a 45 s cut is on the ruler at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const server = await mockApi(page, { production: 'episode' });
+    server.shots[0].durationSeconds = 5;
+    await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+    await page.goto(review);
+    await page.evaluate(() => document.fonts.ready);
+    const ruler = page.locator('.ruler span');
+    await expect(ruler).toHaveText(Array.from({ length: 10 }, (_, i) => `0:${String(i * 5).padStart(2, '0')}`));
+    expect(await crowdedTicks(page)).toEqual([]);
+    expect(await overflow(page)).toBe(0);
+    const strip = page.locator('.strip-track');
+    if (width > 390) {
+      await expect(strip).not.toHaveAttribute('data-more');
+      return;
+    }
+    // initial, middle, and rightmost: the fade stays until the end label can be reached, then lifts
+    const end = ruler.filter({ hasText: '0:45' });
+    await expect(strip).toHaveAttribute('data-more', 'true');
+    await expect(end).not.toBeInViewport();
+    await strip.evaluate((el) => { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; });
+    await expect(strip).toHaveAttribute('data-more', 'true');
+    await strip.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+    await expect(strip).not.toHaveAttribute('data-more');
+    await expect(end).toBeInViewport({ ratio: 1 });
+    await expect(ruler.filter({ hasText: '0:40' })).toBeInViewport({ ratio: 1 });
+    expect(await overflow(page)).toBe(0);
+  });
+}
