@@ -227,7 +227,7 @@ export function ShotListDoc(props: ShotListProps) {
                 {field(`shots.${i}.continuityNotes`, `Shot ${n} continuity`, shot.continuityNotes, (d, v) => { d.shots[i].continuityNotes = v; }, { look: 'small', caption: 'continuity' })}
                 <details className="prompts" open={focused || Boolean(props.issues[`shots.${i}.imagePrompt`] || props.issues[`shots.${i}.motionPrompt`]) || undefined}>
                   <summary>Image and motion prompts</summary>
-                  <div className="grid grid-cols-2 gap-4 pt-2">
+                  <div className="workshop-prompt-fields grid grid-cols-2 gap-4 pt-2">
                     {field(`shots.${i}.imagePrompt`, `Shot ${n} image prompt`, shot.imagePrompt, (d, v) => { d.shots[i].imagePrompt = v; }, { look: 'mono', caption: 'image prompt' })}
                     {field(`shots.${i}.motionPrompt`, `Shot ${n} motion prompt`, shot.motionPrompt, (d, v) => { d.shots[i].motionPrompt = v; }, { look: 'mono', caption: 'motion prompt' })}
                   </div>

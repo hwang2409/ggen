@@ -271,7 +271,13 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const continuity = <Continuity bible={bible?.content} />;
 
   return (
-    <div className="flex flex-1 min-h-0 items-stretch">
+    <div className="workshop flex flex-1 min-h-0 items-stretch">
+      <div className="workshop-mobile-nav" aria-label="Story document">
+        <label htmlFor="workshop-document">Document</label>
+        <select id="workshop-document" value={kind} onChange={(event) => select(event.target.value as DocumentKind)}>
+          {kinds.map((k) => <option key={k} value={k}>{names[k].title}</option>)}
+        </select>
+      </div>
       <div className="flex-none bg-ink-1 border-r border-line">
       <nav className="rail rail-sticky !border-0 !gap-6 max-[1279px]:!w-32 max-[1279px]:!px-2" aria-label="Story outline">
         {kinds.map((k) => {
@@ -306,7 +312,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
       </div>
 
       <main className="flex-1 min-w-0 px-8 pt-6 pb-12 flex flex-col items-center gap-6">
-        <div className="w-[720px] max-w-full flex items-center gap-4 flex-wrap">
+        <div className="workshop-toolbar w-[720px] max-w-full flex items-center gap-4 flex-wrap">
           <div className="flex flex-col mr-auto min-w-0">
             <h1 className="text-14 font-medium">{names[kind].title}</h1>
             <span className="text-12 text-fg-3 num">
@@ -318,14 +324,16 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           </div>
           <Button className="min-[1280px]:hidden" size="sm" onClick={() => setContinuityOpen(true)}>Continuity</Button>
           {doc && viewingOld && <Button variant="text" onClick={() => setViewing((v) => ({ ...v, [kind]: undefined }))}>Back to v{latestDoc!.version}</Button>}
-          {doc && !viewingOld && (
-            <>
-              <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
-                title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>
-              <Button onClick={() => void save()} disabled={!dirty || Boolean(busy)} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
-            </>
-          )}
-          {primary()}
+          <div className="workshop-actions">
+            {primary()}
+            {doc && !viewingOld && (
+              <>
+                <Button onClick={() => void save()} disabled={!dirty || Boolean(busy)} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
+                <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+                  title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>
+              </>
+            )}
+          </div>
         </div>
 
         {doc && !viewingOld && lock && <div className="w-[720px] max-w-full -mt-3">{lockReason}</div>}

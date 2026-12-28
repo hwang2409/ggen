@@ -34,6 +34,16 @@ beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('jest', { advanceTimersByTi
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 describe('story workshop', () => {
+  it('offers a compact document control and keeps continuity in a sheet trigger', async () => {
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const picker = screen.getByRole('combobox', { name: 'Document' });
+    expect(picker).toHaveValue('script');
+    fireEvent.change(picker, { target: { value: 'shot_list' } });
+    expect(await doc()).toHaveAccessibleName('Shot list v1');
+    expect(screen.getByRole('button', { name: 'Continuity' })).toBeInTheDocument();
+  });
+
   it('shows a loading state, then opens the first document waiting for approval with hook and cliffhanger tagged', async () => {
     vi.useRealTimers(); // fake time flushes the load in one step; real time lets the DOM observer see the loading paint
     await renderAt('/projects/ninety-days/story');
