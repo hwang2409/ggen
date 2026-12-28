@@ -1,4 +1,4 @@
-import { CaptionOutput, hasReadableCaption } from '../../../shared/captions.js';
+import { CaptionOutput, captionCoverageIssues, hasReadableCaption } from '../../../shared/captions.js';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
 import { GenerationOutputError } from '../types.js';
@@ -117,6 +117,7 @@ function parseCaptions(output: string, request: Extract<GenerationRequest, { kin
     if (expected.some((id) => !actual.includes(id))) issues.push('/captions/shotId: missing shot id');
     if (actual.some((id) => !expected.includes(id))) issues.push('/captions/shotId: unknown shot id');
     if (!hasReadableCaption(parsed.data.captions)) issues.push('/captions: at least one dialogue or subtitle line is required');
+    issues.push(...captionCoverageIssues(expected, parsed.data.captions));
   }
   if (!parsed.success || issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed: false }, context);
   return parsed.data.captions;
