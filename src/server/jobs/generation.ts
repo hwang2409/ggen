@@ -55,13 +55,13 @@ export type RunGenerationOptions = {
 
 const delay = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-async function beforeDeadline<T>(promise: Promise<T>, deadline: number, providerRequestId: string): Promise<T> {
+async function beforeDeadline<T>(operation: () => Promise<T>, deadline: number, providerRequestId: string): Promise<T> {
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new ProviderTimeoutError(providerRequestId);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      promise,
+      operation(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new ProviderTimeoutError(providerRequestId)), remaining);
       }),
@@ -132,7 +132,7 @@ async function collectAttempt(
   try {
     let status: GenerationStatus;
     do {
-      status = await beforeDeadline(provider.poll(submitted), deadline, attempt.providerRequestId);
+      status = await beforeDeadline(() => provider.poll(submitted), deadline, attempt.providerRequestId);
       if (status.state === 'failed') {
         const error = new Error(status.error ?? 'provider request failed');
         markProviderTerminalFailure(db, attempt.id, error, status.confirmedNoCharge === true);
@@ -141,7 +141,7 @@ async function collectAttempt(
       }
       if (status.state !== 'completed') await delay(Math.min(250, Math.max(1, deadline - Date.now())));
     } while (status.state !== 'completed');
-    const result = await beforeDeadline(provider.collect(submitted, status), deadline, attempt.providerRequestId);
+    const result = await beforeDeadline(() => provider.collect(submitted, status), deadline, attempt.providerRequestId);
     validateResult(result, attempt.providerRequestId);
     const collected = markCollected(db, attempt.id, result);
     checkpoint?.('collected');

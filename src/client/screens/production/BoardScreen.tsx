@@ -384,7 +384,7 @@ function CaptionAction({ provider, spend, busy, api, onStart }: {
       </Button>
       <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`} onToggle={onToggle}>
         <h2 id={`${id}-h`} className="text-14 font-semibold">Write captions</h2>
-        <p className="text-12 text-fg-3">1 call · {provider === 'mock' ? 'mock · $0' : 'gpt-oss-20b'}</p>
+        <p className="text-12 text-fg-3">1 call · {estimate ? `${modelLabel(estimate.model)}${provider === 'mock' ? ' · $0' : ''}` : 'loading model…'}</p>
         <p className="text-13 text-fg-2">Writes concise dialogue and subtitles from the approved script. Existing shots and visual assets stay unchanged.</p>
         {lock && <p className="lock-reason" role="alert"><LockIcon className="i size-3.5" />{lock}</p>}
         {estimateError && <p className="lock-reason" role="alert">The estimate did not load: {estimateError}. <Button size="sm" variant="text" onClick={estimateCaptions}>Try again</Button></p>}

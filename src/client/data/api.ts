@@ -1,6 +1,6 @@
 // Every call to the local server's /api routes. Responses are parsed with the shared schemas, so a contract drift
 // fails here with a named error instead of somewhere in a screen.
-import type { ZodType } from 'zod';
+import { z, type ZodType } from 'zod';
 import {
   Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, FinishEstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
   ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
@@ -37,6 +37,9 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
 }
 
 export const id = (value: string) => encodeURIComponent(value);
+
+const HealthResponse = z.object({ media: z.object({ ready: z.boolean(), error: z.string().nullable() }) });
+export const loadHealth = () => call('/health', HealthResponse);
 
 export const listProjects = () => call('/projects', ListProjectsResponse);
 export const listProjectSummaries = () => call('/projects/summaries', ListProjectSummariesResponse);

@@ -1,6 +1,5 @@
 import dotenv from 'dotenv';
 import express, { type Express } from 'express';
-import { spawnSync } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +18,7 @@ import { MockProvider } from './providers/mock/index';
 import { FalProvider } from './providers/fal/index';
 import { registerPipelineHandler } from './pipeline/orchestrator';
 import { createProjectRepository } from './db/repositories/projects';
+import { getMediaTools, resolveMediaTools, type MediaTools } from './media/tools.js';
 
 dotenv.config();
 
@@ -29,10 +29,8 @@ export function configureFalKey(): void {
 configureFalKey();
 
 export function checkMediaTools(commands = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' }): void {
-  for (const [name, command] of Object.entries(commands)) {
-    const result = spawnSync(command, ['-version'], { stdio: 'ignore' });
-    if (result.error || result.status !== 0) throw new Error(`missing ${name}; install with: brew install ffmpeg (macOS) or apt-get install ffmpeg (Linux)`);
-  }
+  const tools = resolveMediaTools({ env: { GGEN_FFMPEG: commands.ffmpeg, GGEN_FFPROBE: commands.ffprobe } });
+  if (!tools.ready) throw new Error(tools.error!);
 }
 
 export function checkFalConfiguration(mode = process.env.GENERATION_PROVIDER ?? 'mock'): void {
@@ -68,19 +66,24 @@ export function createGenerationRuntime(storage:ReturnType<typeof createAssetSto
   } };
 }
 
-export function createApp(options: { db?: ReturnType<typeof openDatabase>; assetsRoot?:string; generation?:GenerationRuntime } = {}): Express {
+export function createApp(options: { db?: ReturnType<typeof openDatabase>; assetsRoot?:string; generation?:GenerationRuntime; mediaTools?:MediaTools } = {}): Express {
   const app = express();
+  const mediaTools = options.mediaTools ?? getMediaTools();
   const db = options.db ?? openDatabase();
   migrate(db);
   const assets = options.generation?.storage ?? createAssetStorage(db,options.assetsRoot);
   const generation = options.generation ?? createGenerationRuntime(assets);
   const projects = createProjectRepository(db);
   app.use(express.json({ limit: '2mb' }));
-  app.get('/api/health', (_request, response) => response.json({ ok: true, falKeyPresent: Boolean(process.env.FAL_KEY) }));
+  app.get('/api/health', (_request, response) => response.json({
+    ok: true,
+    falKeyPresent: Boolean(process.env.FAL_KEY),
+    media: { ready: mediaTools.ready, error: mediaTools.error },
+  }));
   app.use('/api', apiRouter(db,generation));
   app.use('/api', jobsRouter(db));
   app.use('/api', spendRouter(db, generation));
-  app.use('/api', assembleRouter(db, assets));
+  app.use('/api', assembleRouter(db, assets, mediaTools));
   app.use('/api', pipelineRouter(db, generation));
   app.use('/api', conceptsRouter(db));
   app.get('/api/assets/:id', (request, response) => {
@@ -127,6 +130,7 @@ function createAvailableFalProvider(storage: ReturnType<typeof createAssetStorag
 export function createDefaultWorker(
   db: ReturnType<typeof openDatabase>,
   generationOrAssetsRoot: GenerationRuntime | string = createGenerationRuntime(createAssetStorage(db)),
+  mediaTools = getMediaTools(),
 ): JobWorker {
   const assetsRoot = typeof generationOrAssetsRoot === 'string' ? generationOrAssetsRoot : undefined;
   const generation = typeof generationOrAssetsRoot === 'string'
@@ -138,21 +142,21 @@ export function createDefaultWorker(
     providers: { mock: mockAdapter, fal: generation.providers.fal ?? (() => createAvailableFalProvider(generation.storage)) },
     storage: generation.storage,
   });
-  registerAssemblyHandler(registry, assetsRoot);
+  registerAssemblyHandler(registry, assetsRoot, mediaTools);
   return new JobWorker(db, registry);
 }
 
 const port = Number(process.env.PORT || 5173);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  checkMediaTools();
+  const mediaTools = getMediaTools();
   checkFalConfiguration();
   const start = async () => {
     const db = openDatabase();
     migrate(db);
     const generation = createGenerationRuntime(createAssetStorage(db));
-    const app = createApp({ db, generation });
-    const worker = createDefaultWorker(db,generation);
+    const app = createApp({ db, generation, mediaTools });
+    const worker = createDefaultWorker(db, generation, mediaTools);
     const server = createHttpServer(app);
     const vite = await createViteServer({ server: { middlewareMode: true, hmr: { server } }, appType: 'spa' });
     app.use(vite.middlewares);

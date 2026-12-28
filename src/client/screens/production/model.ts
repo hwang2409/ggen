@@ -49,7 +49,7 @@ export const modelLabel = (model: string | null) => model === null ? '—' : ({
   'fal-ai/wan/v2.7/image-to-video': 'wan 2.7 i2v',
   'blackforestlabs/flux-3/klein/edit-image': 'flux-3 klein',
   'blackforestlabs/flux-3/klein/text-to-image': 'flux-3 klein',
-  'openai/gpt-oss-20b': 'gpt-oss-20b',
+  'google/gemini-3.8-flash': 'gemini 3.8 flash',
   'mock/ffmpeg-push': 'mock push-in',
   'mock/keyframe': 'mock card',
   ffmpeg: 'ffmpeg',

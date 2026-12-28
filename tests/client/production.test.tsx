@@ -264,6 +264,14 @@ describe('production board', () => {
     expect(within(inspector()).getByRole('button', { name: 'Use clip v2' })).toBeInTheDocument();
   });
 
+  it('shows the media startup action before an assembly attempt', async () => {
+    const api = installFakeApi({ production: 'ready', mediaError: 'install ffmpeg-full: brew install ffmpeg-full' });
+    await render$(board);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Episode assembly is unavailable.install ffmpeg-full: brew install ffmpeg-full');
+    expect(writes(api, /^POST .*assemble$/)).toHaveLength(0);
+  });
+
   it('names the shots without a clip when assembly is refused, with one recovery action', async () => {
     await open(board);
     fireEvent.click(await screen.findByRole('button', { name: /^Assemble/ }));
@@ -289,11 +297,16 @@ describe('production board', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Write captions/ }));
     const confirm = document.getElementById('confirm-write-captions')!;
     expect(confirm).toBeInTheDocument();
+    await waitFor(() => expect(confirm).toHaveTextContent('gemini 3.8 flash'));
+    expect(confirm).not.toHaveTextContent('gpt-oss-20b');
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
     await startFrom(confirm, /Reserve up to .* and start/);
     await waitFor(() => expect(writes(api, /^POST .*\/estimate$/)).toHaveLength(2));
     await waitFor(() => expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1));
-    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Writing captions');
+    const runningJob = await screen.findByRole('region', { name: 'Running job' });
+    expect(runningJob).toHaveTextContent('Writing captions');
+    expect(runningJob).toHaveTextContent('gemini 3.8 flash');
+    expect(runningJob).not.toHaveTextContent('gpt-oss-20b');
     api.finishJobs();
     await waitFor(() => expect(screen.getByRole('button', { name: /^Assemble/ })).toBeInTheDocument(), poll);
   });

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
+import { getMediaTools } from '../../media/tools.js';
 import { GenerationOutputError } from '../types.js';
 import type {
   GenerationProvider,
@@ -178,7 +179,7 @@ function wrap(text: string, max: number, count: number) {
 }
 
 const run = (args: string[]) => new Promise<void>((resolve, reject) => {
-  const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(getMediaTools().ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = ''; child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
   child.once('error', reject); child.once('close', (code) => code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}: ${stderr}`)));
 });

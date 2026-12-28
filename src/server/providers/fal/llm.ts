@@ -1,13 +1,18 @@
-import { CaptionOutput, captionCoverageIssues, hasReadableCaption } from '../../../shared/captions.js';
+import { CaptionOutput, captionCoverageIssues, hasReadableCaption, readableCaption } from '../../../shared/captions.js';
+import type { CaptionLine } from '../../../shared/captions.js';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
 import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
-import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
+import { buildPrompt, ENDPOINT, WRITING_MODEL } from './prompts.js';
 
-export const LLM_COSTS = { bible: 372, script: 391, shotList: 1220, captions: 372, repair: 10_000 } as const;
+// Every model input token contains at least one UTF-8 byte, so byte length is a conservative token upper bound.
+const modeledMaximum = (systemPrompt: string, prompt: string, maxTokens: number) => Math.ceil(
+  (Buffer.byteLength(systemPrompt) + Buffer.byteLength(prompt)) * WRITING_MODEL.inputUsdPerMillion
+  + maxTokens * WRITING_MODEL.outputUsdPerMillion,
+);
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
 
 type DocumentLlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
@@ -105,9 +110,32 @@ function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, re
   return parsed;
 }
 
+const schemaKeys = new Set(['$schema', 'type', 'properties', 'required', 'additionalProperties']);
+const captionWords = (text: string) => text.toLowerCase().replace(/[’']s\b/g, '').match(/[a-z0-9]+/g) ?? [];
+const commonWords = new Set(['a', 'an', 'and', 'as', 'at', 'from', 'her', 'his', 'in', 'into', 'of', 'on', 'the', 'to', 'up', 'with']);
+
+function stageDirectionIssues(request: Extract<GenerationRequest, { kind: 'captions' }>, captions: readonly CaptionLine[]): string[] {
+  const shots = new Map(request.input.shots.map((shot) => [shot.id, shot]));
+  return captions.flatMap((caption, index) => {
+    const shot = shots.get(caption.shotId);
+    const line = readableCaption(caption);
+    if (!shot || !line) return [];
+    const lineWords = captionWords(line);
+    const speakerLabel = caption.dialogue?.match(/^[\p{L}\p{N}][\p{L}\p{N} .’'-]{0,39}:\s*\S/u);
+    const subjects = new Set(['he', 'she', 'they', 'it', ...shot.content.castSlugs.flatMap(captionWords)]);
+    if (speakerLabel || !subjects.has(lineWords[0] ?? '')) return [];
+    const actionWords = new Set(captionWords(shot.content.action).filter((word) => !commonWords.has(word)));
+    const overlap = new Set(lineWords.filter((word) => !commonWords.has(word) && actionWords.has(word))).size;
+    return overlap >= 3 ? [`/captions/${index}: write dialogue or short on-screen text, not a third-person stage direction copied from shot action`] : [];
+  });
+}
+
 function parseCaptions(output: string, request: Extract<GenerationRequest, { kind: 'captions' }>, context: SchemaErrorContext) {
   let value: unknown;
   try { value = JSON.parse(stripFence(output)); } catch { throw new LlmSchemaError({ invalidOutput: output, issues: ['output is not valid JSON'], repairAllowed: false }, context); }
+  if (value && typeof value === 'object' && Object.keys(value).some((key) => schemaKeys.has(key))) {
+    throw new LlmSchemaError({ invalidOutput: output, issues: ['/captions: output echoes a JSON schema instead of caption rows'], repairAllowed: false }, context);
+  }
   const parsed = CaptionOutput.safeParse(value);
   const issues = parsed.success ? [] : parsed.error.issues.map((issue) => `${issue.path.length ? `/${issue.path.join('/')}` : '/'}: ${issue.message}`);
   if (parsed.success) {
@@ -118,6 +146,7 @@ function parseCaptions(output: string, request: Extract<GenerationRequest, { kin
     if (actual.some((id) => !expected.includes(id))) issues.push('/captions/shotId: unknown shot id');
     if (!hasReadableCaption(parsed.data.captions)) issues.push('/captions: at least one dialogue or subtitle line is required');
     issues.push(...captionCoverageIssues(expected, parsed.data.captions));
+    issues.push(...stageDirectionIssues(request, parsed.data.captions));
   }
   if (!parsed.success || issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed: false }, context);
   return parsed.data.captions;
@@ -135,8 +164,9 @@ export class FalLlmProvider implements GenerationProvider {
   estimate(request: GenerationRequest) {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') {
       if (request.kind === 'shotList') requiredShotCount(request.input.targetSeconds);
+      const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
       const repair = 'repair' in request.input && Boolean(request.input.repair);
-      return { usdMicros: repair ? LLM_COSTS.repair : Math.max(10_000, LLM_COSTS[request.kind]), model: MODEL, operation: request.kind, repair };
+      return { usdMicros: modeledMaximum(config.systemPrompt, config.prompt, config.maxTokens), model: WRITING_MODEL.id, operation: request.kind, repair };
     }
     throw new Error(`fal llm adapter does not support ${request.kind}`);
   }
@@ -145,7 +175,7 @@ export class FalLlmProvider implements GenerationProvider {
     if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
     const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
     const client = getFalClient();
-    const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: { model: MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never })) as unknown as { request_id: string };
+    const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: { model: WRITING_MODEL.id, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never })) as unknown as { request_id: string };
     const requestId = response.request_id;
     if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
     return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
@@ -168,11 +198,11 @@ export class FalLlmProvider implements GenerationProvider {
     if (typeof data.output !== 'string') throw new FalEnvelopeError('fal returned no complete output');
     const actualUsdMicros = actualCost(data);
     const request = submitted.request as LlmRequest;
-    const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: MODEL };
+    const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: WRITING_MODEL.id };
     if (request.kind === 'captions') {
-      return { kind: 'captions', captions: parseCaptions(data.output, request, context), actualUsdMicros, model: MODEL, providerRequestId: context.providerRequestId };
+      return { kind: 'captions', captions: parseCaptions(data.output, request, context), actualUsdMicros, model: WRITING_MODEL.id, providerRequestId: context.providerRequestId };
     }
     const content = parseDocument(request.kind, data.output, !request.input.repair, request, context);
-    return { kind: request.kind, content: content as never, actualUsdMicros, model: MODEL, providerRequestId: context.providerRequestId } as GenerationResult;
+    return { kind: request.kind, content: content as never, actualUsdMicros, model: WRITING_MODEL.id, providerRequestId: context.providerRequestId } as GenerationResult;
   }
 }

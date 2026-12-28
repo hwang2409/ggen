@@ -4,7 +4,7 @@ import { GenerationOutputError } from '../src/server/providers/types';
 import type { GenerationProvider, GenerationRequest, GenerationResult, SubmittedGeneration } from '../src/server/providers/types';
 import { openDatabase, migrate } from '../src/server/db';
 import { createJob, getJob, recoverStaleJobs, requestCancellation, updateJob } from '../src/server/jobs/store';
-import { runGeneration } from '../src/server/jobs/generation';
+import { ProviderTimeoutError, runGeneration } from '../src/server/jobs/generation';
 import { getSpendSummary } from '../src/server/spend';
 import { JobRegistry, JobWorker, RecoverableHandlerError, registerGenerationHandler } from '../src/server/jobs/worker';
 import { jobAttempts, reconcileAttempt } from '../src/server/jobs/attempts';
@@ -40,6 +40,39 @@ it('restarts a submitted request without submitting it twice', async () => {
   await expect(runGeneration(db, job.id, provider, request, { timeoutMs: 50 })).rejects.toThrow('simulated process stop after submit');
   await expect(runGeneration(db, job.id, provider, request, { timeoutMs: 50 })).resolves.toMatchObject({ providerRequestId: 'request-1' });
   expect(submitCount, 'restart must poll the saved request instead of creating another paid call').toBe(1);
+});
+
+it('does not start a provider call after its deadline has expired', async () => {
+  db = openDatabase(':memory:');
+  migrate(db);
+  db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
+  const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 1 });
+  const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
+  const unhandledRejections: unknown[] = [];
+  const recordUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
+  process.on('unhandledRejection', recordUnhandledRejection);
+  let pollCount = 0;
+  const provider: GenerationProvider = {
+    name: 'mock',
+    estimate: () => ({ usdMicros: 10, model: 'fake', operation: 'bible', repair: false }),
+    submit: async (submittedRequest, options) => ({
+      provider: 'mock', requestId: 'request-1', kind: submittedRequest.kind, reservationId: options.reservationId, request: submittedRequest,
+    }),
+    poll: async () => {
+      pollCount += 1;
+      throw new Error('transient poll failure');
+    },
+    collect: async () => { throw new Error('collect must not run'); },
+  };
+
+  try {
+    await expect(runGeneration(db, job.id, provider, request, { timeoutMs: 0 })).rejects.toBeInstanceOf(ProviderTimeoutError);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(unhandledRejections, 'an expired deadline must not abandon a rejecting provider promise').toEqual([]);
+    expect(pollCount, 'an expired deadline must not start a provider call').toBe(0);
+  } finally {
+    process.off('unhandledRejection', recordUnhandledRejection);
+  }
 });
 
 it('keeps cancellation durable while submitted batch work recovers', async () => {
