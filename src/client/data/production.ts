@@ -3,7 +3,7 @@
 import {
   AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
   type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
-  type ShotListInput,
+  type ShotListInput, type SubtitleMode,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
 import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs } from './api';
@@ -39,6 +39,7 @@ export type JobType = GenerationKind | 'assemble';
 export type Job = {
   id: string;
   type: JobType;
+  subtitleMode: SubtitleMode;
   provider: string;
   /** `complete` with failed items is a partial batch. */
   status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
@@ -74,8 +75,8 @@ export type Production = {
   entries: SpendEntry[];
 };
 
-/** The board only generates shot media. */
-export type ShotGenerateRequest = GenerateRequest & { kind: 'keyframe' | 'clip' };
+/** Generation actions available from the production board. */
+export type ShotGenerateRequest = GenerateRequest & { kind: 'keyframe' | 'clip' | 'captions' };
 
 export type ProductionApi = {
   load(): Promise<Production>;
@@ -84,7 +85,7 @@ export type ProductionApi = {
   /** `POST /api/projects/:id/generate`: reserves and enqueues one job; 409 when it is blocked or over the cap. */
   generate(request: ShotGenerateRequest): Promise<GenerateResponse>;
   /** `POST /api/projects/:id/assemble {}`: a $0 ffmpeg cut. Returns the running assembly when one exists; 409 when a shot has no approved clip. */
-  assemble(): Promise<Job>;
+  assemble(subtitleMode: SubtitleMode): Promise<Job>;
   /**
    * `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId, expectedApprovedId?}`: one write; the server marks what goes stale.
    * With `expectedApprovedId` it writes only while that is still the approved one (null: none), else 409 `approval changed`.
@@ -131,7 +132,7 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
 const generationKind = EstimateResponse.shape.kind;
 // lane a's pipeline jobs (`type: 'pipeline'`) name their stage in `input.action`
 const pipelineKinds: Record<string, GenerationKind> = {
-  bible: 'bible', script: 'script', 'shot-list': 'shot_list', 'character-references': 'character_ref', keyframes: 'keyframe', clips: 'clip',
+  bible: 'bible', script: 'script', 'shot-list': 'shot_list', captions: 'captions', 'character-references': 'character_ref', keyframes: 'keyframe', clips: 'clip',
 };
 
 /** The board kind of a server job type: `generate:<kind>`, `pipeline`, or `assemble`; null for anything else. */
@@ -181,7 +182,7 @@ export function jobView(job: ServerJob): Job | null {
     ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
     : job.items.map((item) => itemView(item, cancelled));
   return {
-    id: job.id, type, provider: job.provider, status,
+    id: job.id, type, subtitleMode: job.type === 'assemble' && (job.input as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required', provider: job.provider, status,
     progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),
     items, attempt: job.attempt, reservedUsdMicros: job.reservedUsdMicros, createdAt: job.createdAt,
     finishedAt: status === 'complete' || status === 'failed' || status === 'cancelled' ? job.updatedAt : null,
@@ -229,8 +230,8 @@ export function createProductionApi(projectId: string): ProductionApi {
     },
     estimate: (request) => estimateGeneration(projectId, request),
     generate: (request) => generate(projectId, request),
-    async assemble() {
-      const { job } = await call(`/projects/${p}/assemble`, AssembleResponse, { method: 'POST', body: {} });
+    async assemble(subtitleMode) {
+      const { job } = await call(`/projects/${p}/assemble`, AssembleResponse, { method: 'POST', body: { subtitleMode } });
       return jobView(job)!;
     },
     async useVersion(shotId, kind, assetId, expectedApprovedId) {

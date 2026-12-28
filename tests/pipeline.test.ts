@@ -6,12 +6,12 @@ import { sampleBible } from '../src/shared/schema/fixtures';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, runGeneration } from '../src/server/jobs';
+import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, releaseReservedAttempts, runGeneration } from '../src/server/jobs';
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { MockProvider } from '../src/server/providers/mock';
-import type { GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
+import type { CostEstimate, GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
 import { LlmSchemaError } from '../src/server/providers/fal/llm';
 import { createApp } from '../src/server';
 
@@ -445,6 +445,151 @@ describe('microdrama pipeline', () => {
     expect(settled.find((entry) => entry.providerRequestId === 'charged-invalid-1')?.actualUsdMicros).toBe(7_000);
     expect(settled.find((entry) => entry.providerRequestId === 'repair-2')?.actualUsdMicros).toBe(9_000);
     expect(getSpendSummary(context.db)).toMatchObject({ settledUsdMicros: 16_000, reservedUsdMicros: 0 });
+  });
+
+  it('repairs captions once while preserving every visual source and staling only episode outputs', { timeout: 60_000 }, async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    await approveGeneratedAssets(context, 'keyframes');
+    await approveGeneratedAssets(context, 'clips');
+    const assembly = enqueuePipelineAction(context, 'assembly');
+    await run(context.worker, context.db, assembly.id);
+
+    const rows = context.db.prepare('SELECT * FROM shots WHERE project_id = ? ORDER BY ordinal').all(context.project.id) as Array<Record<string, unknown> & { id: string; content_json: string }>;
+    for (const row of rows) {
+      const content = JSON.parse(row.content_json) as Record<string, unknown>;
+      delete content.dialogue;
+      delete content.subtitle;
+      context.db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify(content), row.id);
+    }
+    const before = context.db.prepare('SELECT id, ordinal, duration_seconds, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, content_json FROM shots WHERE project_id = ? ORDER BY ordinal').all(context.project.id);
+    const visualBefore = createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip');
+
+    const first = enqueuePipelineAction(context, 'captions');
+    const duplicate = enqueuePipelineAction(context, 'captions');
+    expect(duplicate.id).toBe(first.id);
+    await run(context.worker, context.db, first.id);
+
+    const after = context.db.prepare('SELECT id, ordinal, duration_seconds, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, content_json FROM shots WHERE project_id = ? ORDER BY ordinal').all(context.project.id) as Array<Record<string, unknown> & { content_json: string }>;
+    const withoutContent = (rows: Array<Record<string, unknown> & { content_json: string }>) => rows.map((row) => {
+      const value = { ...row } as Record<string, unknown>;
+      delete value.content_json;
+      return value;
+    });
+    expect(withoutContent(after)).toEqual(withoutContent(before as Array<Record<string, unknown> & { content_json: string }>));
+    expect(after.some(({ content_json }) => {
+      const content = JSON.parse(content_json) as { subtitle?: string; dialogue?: string };
+      return Boolean(content.subtitle?.trim() || content.dialogue?.trim());
+    })).toBe(true);
+    expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip')).toEqual(visualBefore);
+    expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'episode' || kind === 'subtitle').every(({ staleAt }) => staleAt !== null)).toBe(true);
+    expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
+    expect(activeReservationsForJob(context.db, first.id)).toHaveLength(0);
+  });
+
+  it('reuses only the exact active caption snapshot', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    const first = enqueuePipelineAction(context, 'captions');
+    expect(enqueuePipelineAction(context, 'captions').id).toBe(first.id);
+
+    const row = context.db.prepare('SELECT id, content_json FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 1').get(context.project.id) as { id: string; content_json: string };
+    context.db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(row.content_json), framing: 'changed before duplicate' }), row.id);
+    expect(() => enqueuePipelineAction(context, 'captions')).toThrow('another captions job is running for this project');
+    expect(context.db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'pipeline' AND json_extract(input_json, '$.action') = 'captions'").get()).toEqual({ count: 1 });
+  });
+
+  it('does not reserve or submit stale captions after a released pre-submit attempt', async () => {
+    const submit = vi.fn();
+    const context = setup('mock', undefined, () => {
+      const base = new MockProvider();
+      return { ...base, name: 'mock' as const, estimate: base.estimate.bind(base), submit: async (...args: Parameters<MockProvider['submit']>) => { submit(); return base.submit(...args); }, poll: base.poll.bind(base), collect: base.collect.bind(base) };
+    });
+    await prepareThroughShots(context);
+    submit.mockClear();
+    const job = enqueuePipelineAction(context, 'captions');
+    const input = job.input as { requests: GenerationRequest[]; estimates: CostEstimate[] };
+    await expect(runGeneration(context.db, job.id, context.pipeline.providers.mock as GenerationProvider, input.requests[0], {
+      itemKey: 'document:captions:initial', plannedEstimate: input.estimates[0],
+      onDurableTransitionForTest: (state) => { if (state === 'reserved') throw new Error('stop before submit'); },
+    })).rejects.toThrow('stop before submit');
+    expect(releaseReservedAttempts(context.db, job.id, 'simulated recovery')).toBe(1);
+    const shot = context.db.prepare('SELECT id, content_json FROM shots ORDER BY ordinal LIMIT 1').get() as { id: string; content_json: string };
+    context.db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(shot.content_json), framing: 'new source' }), shot.id);
+
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, job.id)?.status).toBe('failed');
+    expect(submit).not.toHaveBeenCalled();
+    expect(activeReservationsForJob(context.db, job.id)).toHaveLength(0);
+    expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(job.id)).toEqual({ count: 1 });
+  });
+
+  it.each(['submitted', 'settled'] as const)('reconciles a %s caption attempt after restart without another submit', async (crashState) => {
+    const submit = vi.fn();
+    let provider: GenerationProvider;
+    const context = setup('mock', undefined, () => {
+      const base = new MockProvider();
+      provider = { name: 'mock', estimate: base.estimate.bind(base), submit: async (...args: Parameters<MockProvider['submit']>) => { submit(); return base.submit(...args); }, poll: base.poll.bind(base), collect: base.collect.bind(base) };
+      return provider;
+    });
+    await prepareThroughShots(context);
+    submit.mockClear();
+    context.db.prepare("UPDATE shots SET content_json = json_remove(content_json, '$.dialogue', '$.subtitle') WHERE project_id = ?").run(context.project.id);
+    const job = enqueuePipelineAction(context, 'captions');
+    const input = job.input as { requests: GenerationRequest[]; estimates: CostEstimate[] };
+    await expect(runGeneration(context.db, job.id, provider!, input.requests[0], {
+      itemKey: 'document:captions:initial', plannedEstimate: input.estimates[0],
+      onDurableTransitionForTest: (state) => { if (state === crashState) throw new Error(`stop after ${crashState}`); },
+    })).rejects.toThrow(`stop after ${crashState}`);
+
+    await run(context.worker, context.db, job.id);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(context.db.prepare("SELECT count(*) AS count FROM generation_attempts WHERE job_id = ? AND state = 'settled'").get(job.id)).toEqual({ count: 1 });
+    const published = context.db.prepare("SELECT count(*) AS count FROM shots WHERE project_id = ? AND (trim(coalesce(json_extract(content_json, '$.dialogue'), '')) <> '' OR trim(coalesce(json_extract(content_json, '$.subtitle'), '')) <> '')").get(context.project.id) as { count: number };
+    expect(published.count).toBeGreaterThan(0);
+  });
+
+  it('settles one caption call but publishes nothing when a shot changes during the provider await', async () => {
+    let db: ReturnType<typeof openDatabase>;
+    let armed = false;
+    const submit = vi.fn();
+    const context = setup('mock', undefined, ({ db: database }) => {
+      db = database;
+      const base = new MockProvider();
+      return {
+        name: 'mock',
+        estimate: (request) => base.estimate(request),
+        submit: async (request, options) => {
+          const submitted = await base.submit(request, options);
+          if (request.kind === 'captions') submit();
+          return submitted;
+        },
+        poll: async (submitted) => {
+          if (armed && submitted.request.kind === 'captions') {
+            armed = false;
+            const row = db.prepare('SELECT id, content_json FROM shots ORDER BY ordinal LIMIT 1').get() as { id: string; content_json: string };
+            db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(row.content_json), framing: 'changed during await' }), row.id);
+          }
+          return base.poll(submitted);
+        },
+        collect: (submitted, status) => base.collect(submitted, status),
+      };
+    });
+    await prepareThroughShots(context);
+    context.db.prepare("UPDATE shots SET content_json = json_remove(content_json, '$.dialogue', '$.subtitle') WHERE project_id = ?").run(context.project.id);
+    const before = context.db.prepare('SELECT id, content_json FROM shots ORDER BY ordinal').all() as Array<{ id: string; content_json: string }>;
+    armed = true;
+    const job = enqueuePipelineAction(context, 'captions');
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, job.id)?.status).toBe('failed');
+    expect(submit).toHaveBeenCalledOnce();
+    expect(activeReservationsForJob(context.db, job.id)).toHaveLength(0);
+    const after = context.db.prepare('SELECT id, content_json FROM shots ORDER BY ordinal').all() as Array<{ id: string; content_json: string }>;
+    expect(after.slice(1)).toEqual(before.slice(1));
+    expect(JSON.parse(after[0].content_json)).not.toHaveProperty('subtitle');
+    expect(JSON.parse(after[0].content_json)).not.toHaveProperty('dialogue');
+    expect(JSON.parse(after[0].content_json)).toHaveProperty('framing', 'changed during await');
   });
 
   it('registers collected fal provenance only after an active reservation', async () => {

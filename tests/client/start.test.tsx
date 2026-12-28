@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../src/client/App';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId } from '../support/ninetyDays';
@@ -42,6 +42,61 @@ describe('start screen', () => {
     renderAt('/', api);
     const row = within(await screen.findByRole('list')).getByRole('link');
     expect(within(row).getAllByText(logline)).toHaveLength(1);
+  });
+
+  // each pair shares a title; the label grows only as far as the rendered text needs: seconds, milliseconds, then an id tail
+  const twinCases: { scenario: string; created: [string, string]; quiet: Record<string, 'seconds' | 'millis' | 'id'> }[] = [
+    { scenario: 'different seconds', created: ['2026-12-27T10:58:08.000Z', '2026-12-27T10:58:21.271Z'], quiet: { UTC: 'seconds', 'America/New_York': 'seconds' } },
+    { scenario: 'same displayed second', created: ['2026-12-27T10:58:21.271Z', '2026-12-27T10:58:21.999Z'], quiet: { UTC: 'millis', 'America/New_York': 'millis' } },
+    { scenario: 'same displayed millisecond', created: ['2026-12-27T10:58:29.4621Z', '2026-12-27T10:58:29.4624Z'], quiet: { UTC: 'id', 'America/New_York': 'id' } },
+    { scenario: 'exact timestamp (a double submit)', created: ['2026-12-27T10:58:29.462Z', '2026-12-27T10:58:29.462Z'], quiet: { UTC: 'id', 'America/New_York': 'id' } },
+    // New York prints both as Nov 1, 01:30:00.123 across the fall-back fold
+    { scenario: 'DST fold: distinct instants, same local label', created: ['2026-11-01T05:30:00.123Z', '2026-11-01T06:30:00.123Z'], quiet: { UTC: 'seconds', 'America/New_York': 'id' } },
+    // the label has no year
+    { scenario: 'a year apart: same visible label', created: ['2025-12-27T10:58:21.271Z', '2026-12-27T10:58:21.271Z'], quiet: { UTC: 'id', 'America/New_York': 'id' } },
+  ];
+  const zones = ['UTC', 'America/New_York'];
+  const formOf = (stamp: string) => (stamp.includes(' · ') ? 'id' : stamp.includes('.') ? 'millis' : 'seconds');
+
+  describe.each(zones)('rows with the same title in %s', (zone) => {
+    const savedZone = process.env.TZ;
+    beforeEach(() => { process.env.TZ = zone; });
+    afterEach(() => { process.env.TZ = savedZone; });
+
+    it.each(twinCases)('$scenario: unique, quiet labels in the row and in every action name', async ({ created, quiet }) => {
+      const api = installFakeApi();
+      const title = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
+      const copy = (n: number, createdAt: string, status: 'active' | 'archived') =>
+        ({ ...api.projects[0], id: `00000000-0000-4000-8000-0000000${status === 'active' ? 1 : 2}000${n}`, title, logline: title, status, createdAt, updatedAt: createdAt });
+      api.projects.push(...created.map((at, n) => copy(n, at, 'active')), ...created.map((at, n) => copy(n, at, 'archived')),
+        { ...api.projects[0], id: '00000000-0000-4000-8000-000000030000', title: 'Quiet archived', logline: 'Quiet archived', status: 'archived' });
+      renderAt('/', api);
+      const twinRows = async () => {
+        const rows = within(await screen.findByRole('list')).getAllByRole('listitem').filter((row) => within(row).queryByText(/^created /));
+        expect(rows).toHaveLength(2);
+        const stamps = rows.map((row) => within(row).getByText(/^created /).textContent!.replace(/^created /, ''));
+        expect(new Set(stamps).size, `visible labels ${JSON.stringify(stamps)}`).toBe(2);
+        expect(stamps.map(formOf)).toEqual([quiet[zone], quiet[zone]]);
+        return { rows, stamps };
+      };
+
+      const active = await twinRows();
+      const activeNames = active.rows.flatMap((row, i) => {
+        fireEvent.click(within(row).getByRole('button', { name: /^Archive / }));
+        const actions = ['Rename', 'Archive'].map((verb) => within(row).getByRole('button', { name: `${verb} ${title} (created ${active.stamps[i]})` }).getAttribute('aria-label')!);
+        return [...actions, within(row).getByRole('group').getAttribute('aria-label')!];
+      });
+      expect(new Set(activeNames).size, `action names ${JSON.stringify(activeNames)}`).toBe(6);
+      // a unique title keeps its plain name and no created line
+      expect(screen.getByRole('button', { name: 'Archive Ninety Days a Wife' })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: /^Archived/ }));
+      const archived = await twinRows();
+      const archivedNames = archived.rows.flatMap((row, i) => ['Rename', 'Restore']
+        .map((verb) => within(row).getByRole('button', { name: `${verb} ${title} (created ${archived.stamps[i]})` }).getAttribute('aria-label')!));
+      expect(new Set(archivedNames).size, `action names ${JSON.stringify(archivedNames)}`).toBe(4);
+      expect(screen.getByRole('button', { name: 'Restore Quiet archived' })).toBeInTheDocument();
+    });
   });
 
   it('still lists and opens projects when the progress read fails', async () => {

@@ -44,6 +44,20 @@ test('new project validation error', async ({ page }) => {
   await expect(page).toHaveScreenshot('start-validation-error.png', { fullPage: true });
 });
 
+test('a truncated project title reads in full while its row has keyboard focus', async ({ page }) => {
+  const server = await mockApi(page);
+  const title = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
+  server.projects[0] = { ...server.projects[0], title };
+  await page.goto('/');
+  const name = page.getByRole('link', { name: /A street magician/ }).locator('span[title]').first();
+  const cut = () => name.evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(await cut()).toBe(true);
+  await page.getByRole('button', { name: /^Archived/ }).focus();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: /A street magician/ })).toBeFocused();
+  expect(await cut(), 'a keyboard user cannot hover for the title tooltip').toBe(false);
+});
+
 test('spend meter popover', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('button', { name: /^Spend / }).click();
