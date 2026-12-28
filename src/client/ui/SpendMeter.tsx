@@ -7,10 +7,10 @@ import { ChevronDownIcon } from './icons';
 
 export type SpendLevel = 'ok' | 'warn' | 'stop';
 
-/** Settled + reserved counts, never settled alone. Amber at 80% of the planned cap ($17.60 of $22), red at the cap. */
+/** Settled + reserved counts, never settled alone. Amber at 80% of the planned cap ($17.60 of $22), red at the cap or while paid work is paused. */
 export function spendLevel(spend: SpendSummary): SpendLevel {
   const used = spend.settledUsdMicros + spend.reservedUsdMicros;
-  if (used >= spend.plannedCapUsdMicros) return 'stop';
+  if (spend.paidDisabled || used >= spend.plannedCapUsdMicros) return 'stop';
   if (used * 5 >= spend.plannedCapUsdMicros * 4) return 'warn';
   return 'ok';
 }
@@ -18,6 +18,14 @@ export function spendLevel(spend: SpendSummary): SpendLevel {
 /** `$3.42`; `whole` drops `.00` for caps (`$22`). */
 export function usd(micros: number, { whole = false } = {}): string {
   return `$${(micros / 1_000_000).toFixed(whole && micros % 1_000_000 === 0 ? 0 : 2)}`;
+}
+
+/** Why every paid action is off, or null. The server's safety pause can hold under the cap, so it is named before the cap. */
+export function paidStop(spend: SpendSummary): string | null {
+  if (spend.paidDisabled) return 'Paid generation is paused: a provider charged more than its reserved estimate.';
+  const used = spend.settledUsdMicros + spend.reservedUsdMicros;
+  if (used >= spend.plannedCapUsdMicros) return `Planned spend reached: ${usd(used)} of ${usd(spend.plannedCapUsdMicros, { whole: true })}. Paid generation is off.`;
+  return null;
 }
 
 /** `blackforestlabs/flux-3/klein/edit-image` -> `flux-3/klein/edit-image`: the vendor prefix does not fit the 340 px popover. */
@@ -50,7 +58,7 @@ export function SpendMeter({ spend, project }: { spend: SpendSummary; project?: 
   return (
     <>
       <button type="button" className="meter" data-level={level} popoverTarget={popoverId}
-        aria-label={`Spend ${usd(used)} of ${plannedLabel} planned${levelWords[level]}. Show details`}>
+        aria-label={`Spend ${usd(used)} of ${plannedLabel} planned${spend.paidDisabled ? ', paid generation paused' : levelWords[level]}. Show details`}>
         <span className="row">
           <span aria-live="polite"><span className="v">{usd(used)}</span> <span className="cap">/ {plannedLabel} planned</span></span>
           <ChevronDownIcon className="i size-3.5 text-fg-3" />
@@ -107,7 +115,8 @@ function TonightPanel({ spend }: { spend: SpendSummary }) {
       )}
       {spend.unattributedUsdMicros > 0 && <p className="text-12 text-fg-3">{usd(spend.unattributedUsdMicros)} of this is not tied to any project.</p>}
       <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
-        {level === 'stop' ? `Planned stop reached. Paid actions are off; mock actions and assembly still work.`
+        {spend.paidDisabled ? 'Paid generation is paused: a provider charged more than its reserved estimate, so no new paid call starts. Mock actions and assembly still work.'
+          : level === 'stop' ? `Planned stop reached. Paid actions are off; mock actions and assembly still work.`
           : level === 'warn' ? `Near the planned stop. Paid controls turn off at ${plannedLabel}.`
           : `Paid controls turn off at ${plannedLabel}. The last ${usd(spend.hardCapUsdMicros - planned, { whole: true })} is never used for retries.`}
       </p>

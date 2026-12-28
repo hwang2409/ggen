@@ -121,7 +121,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     const reserved = api.spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id) && !closed.has(l.reservationId)).reduce((sum, l) => sum + l.estimatedUsdMicros, 0);
     Object.assign(api.spend, {
       settledUsdMicros: settled, reservedUsdMicros: reserved,
-      availableToPlannedUsdMicros: Math.max(0, 22_000_000 - settled - reserved), availableToHardUsdMicros: Math.max(0, 25_000_000 - settled - reserved),
+      availableToPlannedUsdMicros: Math.max(0, api.spend.plannedCapUsdMicros - settled - reserved), availableToHardUsdMicros: Math.max(0, api.spend.hardCapUsdMicros - settled - reserved),
     });
   };
   /** Closes an item's reservation; `actual` -1 settles at the estimate. Returns what was settled. A job put straight into the store reserved nothing. */
@@ -179,8 +179,9 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     if (blockedReason) items = [];
     const perCallUsdMicros = items.map((i) => i.usd);
     const max = perCallUsdMicros.reduce((a, b) => a + b, 0);
-    const { lineItems, paidDisabled, ...spend } = api.spend;
-    void lineItems; void paidDisabled;
+    // the estimate carries the server's narrower spend shape (src/server/generation/enqueue.ts `spend`)
+    const { settledUsdMicros, reservedUsdMicros, availableToPlannedUsdMicros, availableToHardUsdMicros } = api.spend;
+    const spend = { settledUsdMicros, reservedUsdMicros, availableToPlannedUsdMicros, availableToHardUsdMicros };
     const model = !fal ? 'mock' : kind === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : kind === 'keyframe' ? 'blackforestlabs/flux-3/klein/edit-image'
       : kind === 'character_ref' ? 'blackforestlabs/flux-3/klein/text-to-image' : 'google/gemini-3.8-flash';
     return {
