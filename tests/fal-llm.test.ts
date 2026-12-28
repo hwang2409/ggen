@@ -452,6 +452,26 @@ describe('fal llm behavior table', () => {
     });
   });
 
+  it.each([
+    ['one-shot', [{ shotId: 'shot-1', subtitle: 'The note is mine.' }]],
+    ['two-shot', [{ shotId: 'shot-1', subtitle: 'The note is mine.' }, { shotId: 'shot-2', dialogue: 'The door opens on Ava.' }]],
+  ])('rejects %s exact-id caption output without an interior shot', async (_case, captions) => {
+    const provider = new FalLlmProvider();
+    const captionRequest = { kind: 'captions' as const, input: {
+      scriptDocumentId: 'script-1', shotListDocumentId: 'shots-1', script,
+      shots: shots.shots.slice(0, captions.length).map((content, index) => ({ id: `shot-${index + 1}`, ordinal: index + 1, durationSeconds: content.durationSeconds, content })),
+    } };
+    submit.mockResolvedValue({ request_id: 'caption-missing-interior' });
+    result.mockResolvedValue({ data: { output: JSON.stringify({ captions }), usage: { cost: 0.001 } } });
+
+    const submitted = await provider.submit(captionRequest, { reservationId: 'r' });
+
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({
+      name: 'LlmSchemaError', repairAllowed: false,
+      issues: ['/captions: at least one interior shot requires readable story dialogue or subtitle'],
+    });
+  });
+
   it('rejects only an unknown cast slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }, '/shots/castSlugs: unknown character slug'));
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));

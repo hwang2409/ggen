@@ -30,7 +30,7 @@ export function captionCoverageIssues(shotIds: readonly string[], captions: read
   const byShotId = new Map(captions.map((caption) => [caption.shotId, caption]));
   const issues: string[] = [];
   if (!readableCaption(byShotId.get(shotIds[0]))) issues.push('/captions: first supplied shot requires readable hook dialogue or subtitle');
-  if (shotIds.length > 2 && !shotIds.slice(1, -1).some((id) => readableCaption(byShotId.get(id)))) issues.push('/captions: at least one interior shot requires readable story dialogue or subtitle');
+  if (!shotIds.slice(1, -1).some((id) => readableCaption(byShotId.get(id)))) issues.push('/captions: at least one interior shot requires readable story dialogue or subtitle');
   if (!readableCaption(byShotId.get(shotIds.at(-1)!))) issues.push('/captions: last supplied shot requires readable unresolved cliffhanger dialogue or subtitle');
   return issues;
 }
