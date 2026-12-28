@@ -44,6 +44,23 @@ describe('start screen', () => {
     expect(within(row).getAllByText(logline)).toHaveLength(1);
   });
 
+  it('tells rows with the same title apart by when each was made, in the row and in its action names', async () => {
+    const api = installFakeApi();
+    const title = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
+    const copy = (n: number, createdAt: string) => ({ ...api.projects[0], id: `00000000-0000-4000-8000-00000000010${n}`, title, logline: title, createdAt, updatedAt: createdAt });
+    api.projects.push(copy(1, '2026-12-27T10:58:21.271Z'), copy(2, '2026-12-27T10:58:29.462Z'));
+    renderAt('/', api);
+    const list = await screen.findByRole('list');
+    const archives = within(list).getAllByRole('button', { name: new RegExp(`^Archive ${title}`) });
+    expect(archives).toHaveLength(2);
+    const names = archives.map((button) => button.getAttribute('aria-label'));
+    expect(new Set(names).size).toBe(2);
+    // the difference a screen reader hears is on screen too
+    for (const [i, row] of within(list).getAllByRole('link').slice(1).entries()) expect(row).toHaveTextContent(/\((.+)\)$/.exec(names[i]!)![1]);
+    // a unique title keeps its plain name
+    expect(within(list).getByRole('button', { name: 'Archive Ninety Days a Wife' })).toBeInTheDocument();
+  });
+
   it('still lists and opens projects when the progress read fails', async () => {
     const api = installFakeApi();
     api.failNext(/\/api\/projects\/summaries$/);

@@ -138,13 +138,15 @@ function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample 
     );
   }
   const summaryOf = (id: string) => load.summaries?.find((s) => s.projectId === id);
+  // rows that share a title show when each was made, so their actions can be told apart
+  const shared = (project: Project) => shown.some((other) => other !== project && other.title === project.title);
   return (
     <>
       {undo}
       <ul className="m-0 p-0 list-none flex flex-col gap-2">
         {shown.map((project) => (
           <li key={project.id}>
-            <ProjectRow project={project} summary={summaryOf(project.id)} onUpdate={onUpdate}
+            <ProjectRow project={project} summary={summaryOf(project.id)} created={shared(project) ? createdStamp(project.createdAt) : undefined} onUpdate={onUpdate}
               onArchived={() => { setArchived(project); setUndoError(undefined); }} />
           </li>
         ))}
@@ -153,10 +155,10 @@ function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample 
   );
 }
 
-type RowProps = { project: Project; summary: ProjectSummary | undefined; onUpdate: Props['onUpdate']; onArchived: () => void };
+type RowProps = { project: Project; summary: ProjectSummary | undefined; /** Set when another row has the same title. */ created: string | undefined; onUpdate: Props['onUpdate']; onArchived: () => void };
 
 /** One project: a link into its furthest stage, plus rename and archive (or restore) beside it. */
-function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
+function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProps) {
   const [mode, setMode] = useState<'view' | 'rename' | 'archive'>('view');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -165,6 +167,7 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
   const confirmRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (mode === 'archive') confirmRef.current?.focus(); }, [mode]);
   const archived = isArchived(project);
+  const name = created ? `${project.title} (created ${created})` : project.title;
 
   const run = async (input: UpdateProjectRequest, after: () => void) => {
     setBusy(true);
@@ -187,15 +190,16 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
   return (
     <div>
       <div className="flex gap-2">
-        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="flex gap-4 p-4 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
+        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex gap-4 p-4 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
           <Frame width={45} />
           <div className="flex flex-col gap-1 flex-1 min-w-0">
             <div className="flex justify-between gap-3 items-baseline">
-              <span className="serif text-20 ellip" title={project.title}>{project.title}</span>
+              <span className="serif text-20 ellip group-focus-visible:whitespace-normal" title={project.title}>{project.title}</span>
               <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
             </div>
             {/* a new project's title is its logline: say it once */}
-            {project.title !== project.logline && <span className="ellip text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
+            {project.title !== project.logline && <span className="ellip group-focus-visible:whitespace-normal text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
+            {created && <span className="num text-12 text-fg-3">created {created}</span>}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
               {summary && (
                 <span className="text-12 text-fg-2 num">
@@ -211,14 +215,14 @@ function ProjectRow({ project, summary, onUpdate, onArchived }: RowProps) {
           </div>
         </Link>
         <div className="flex flex-col justify-center gap-4 flex-none">
-          <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${project.title}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
+          <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${name}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
           {archived
-            ? <Button variant="text" size="sm" busy={busy} aria-label={`Restore ${project.title}`} onClick={() => void run({ status: 'active' }, () => undefined)}>Restore</Button>
-            : <Button ref={archiveRef} variant="text" size="sm" aria-label={`Archive ${project.title}`} aria-expanded={mode === 'archive'} onClick={() => { setMode(mode === 'archive' ? 'view' : 'archive'); setError(undefined); }}>Archive</Button>}
+            ? <Button variant="text" size="sm" busy={busy} aria-label={`Restore ${name}`} onClick={() => void run({ status: 'active' }, () => undefined)}>Restore</Button>
+            : <Button ref={archiveRef} variant="text" size="sm" aria-label={`Archive ${name}`} aria-expanded={mode === 'archive'} onClick={() => { setMode(mode === 'archive' ? 'view' : 'archive'); setError(undefined); }}>Archive</Button>}
         </div>
       </div>
       {mode === 'archive' && (
-        <div role="group" aria-label={`Archive ${project.title}?`} className="flex flex-wrap items-center gap-3 mx-4 mb-4 pt-3 border-t border-line">
+        <div role="group" aria-label={`Archive ${name}?`} className="flex flex-wrap items-center gap-3 mx-4 mb-4 pt-3 border-t border-line">
           <span className="flex-1 min-w-[240px] text-13 text-fg-2">Archive this project? It leaves the active list. Nothing is deleted, and you can restore it.</span>
           <Button ref={confirmRef} size="sm" busy={busy} onClick={() => void run({ status: 'archived' }, onArchived)}>Archive project</Button>
           <Button variant="text" size="sm" disabled={busy} onClick={() => back(archiveRef)}>Cancel archive</Button>
@@ -254,6 +258,9 @@ function RenameForm({ project, busy, error, onCancel, onSave }: { project: Proje
     </form>
   );
 }
+
+// to the second: a retried create often lands in the same minute
+const createdStamp = (iso: string) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
 export function relativeTime(iso: string, now = Date.now()): string {
   const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
