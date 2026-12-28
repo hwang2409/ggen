@@ -1,8 +1,8 @@
 // Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam the screens use; every call goes
 // to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
-import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot } from '../../shared';
+import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot, StalenessImpact } from '../../shared';
 import {
-  approveCharacterAsset, createDocument, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
+  approveCharacterAsset, characterReferenceImpact, createDocument, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
   setDocumentStatus, type Job,
 } from './api';
 import { generationJobKind } from './production';
@@ -43,6 +43,8 @@ export type WorkshopApi = {
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
   setDocumentStatus(documentId: string, status: DocumentStatus): Promise<void>;
+  documentImpact(projectId: string, documentId: string): Promise<StalenessImpact>;
+  characterReferenceImpact(projectId: string, characterId: string, assetId: string): Promise<StalenessImpact>;
   /** Points the character at one reference version; older versions stay. `expectedApprovedId`: see `approveCharacterAsset`. */
   approveReference(characterId: string, assetId: string, expectedApprovedId?: string | null): Promise<void>;
 };
@@ -117,6 +119,8 @@ export function createWorkshopApi(): WorkshopApi {
     async setDocumentStatus(documentId, status) {
       await setDocumentStatus(documentId, status);
     },
+    documentImpact,
+    characterReferenceImpact,
     async approveReference(characterId, assetId, expectedApprovedId) {
       await approveCharacterAsset(characterId, assetId, expectedApprovedId);
     },

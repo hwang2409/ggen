@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { BibleInput, Document, DocumentKind, EstimateResponse, Project } from '../../shared';
+import type { BibleInput, Document, DocumentKind, EstimateResponse, Project, StalenessImpact } from '../../shared';
 import {
   approvedOf, downstreamOf, latest, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
 } from '../data/workshop';
@@ -25,6 +25,13 @@ const names: Record<DocumentKind, { rail: string; title: string; noun: string }>
 };
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const impactCount = (impact: StalenessImpact) => {
+  const parts = Object.entries(impact.stale.assets).filter(([, bucket]) => bucket.count).map(([kind, bucket]) => `${bucket.count} ${kind.replace('_', ' ')}${bucket.count === 1 ? '' : 's'}`);
+  if (impact.stale.documents.count) parts.unshift(`${impact.stale.documents.count} document${impact.stale.documents.count === 1 ? '' : 's'}`);
+  if (impact.stale.characters.count) parts.unshift(`${impact.stale.characters.count} character${impact.stale.characters.count === 1 ? '' : 's'}`);
+  if (impact.stale.shots.count) parts.unshift(`${impact.stale.shots.count} shot${impact.stale.shots.count === 1 ? '' : 's'}`);
+  return parts.join(' and ') || 'no downstream work';
+};
 /** Opens, scrolls to, and focuses one document field (a collapsed prompt section opens first). */
 const reveal = (field: HTMLElement) => {
   field.closest('details')?.setAttribute('open', '');
@@ -75,6 +82,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
+  const [impactPreview, setImpactPreview] = useState<{ document: Document; impact: StalenessImpact } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [jobState, setJobState] = useState<JobState>('queued');
   const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
   const mutation = useMutations<Busy>(refresh);
@@ -217,8 +226,23 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
 
   const approve = async () => {
     if (!doc || !content || !checkValid()) return;
-    if (!dirty) return approveVersion(doc, false);
-    const saved = await saveAs(kind, doc, content, 'approve');
+    setPreviewing(true);
+    try {
+      const impact = await api.documentImpact(project.id, doc.id);
+      if (impact.stale.documents.count || impact.stale.characters.count || impact.stale.shots.count || Object.values(impact.stale.assets).some((bucket) => bucket.count)) setImpactPreview({ document: doc, impact });
+      else await approveVersion(doc, false);
+    } catch (error) {
+      setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read.'}`, retry: () => void approve(), retryLabel: 'Try again' });
+    } finally { setPreviewing(false); }
+  };
+
+  const confirmImpact = async () => {
+    if (!impactPreview) return;
+    const target = impactPreview.document;
+    setImpactPreview(null);
+    if (!dirty || !content) return approveVersion(target, false);
+
+    const saved = await saveAs(kind, target, content, 'approve');
     if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
     // the edits are stored now: approve that version, and a later failure retries only the approval
     if (saved.status === 'written') await approveVersion(saved.result, true);
@@ -265,7 +289,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     const nextPrice = next ? data.estimates.documents[next] : undefined;
     const writes = nextMissing && nextPrice?.provider === 'mock';
     const label = doc.status === 'stale' && !dirty ? `Keep v${doc.version} and approve` : writes ? `Approve & write ${names[next!].noun}` : `Approve ${names[kind].noun}`;
-    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy)} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
+    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy) || previewing || Boolean(impactPreview)} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
   };
 
   useEffect(() => {
@@ -456,6 +480,9 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
         <aside className="rail-sticky w-[var(--rail-context)] p-6 flex flex-col gap-6" aria-label="Continuity">{continuity}</aside>
       </div>
       <SideSheet open={continuityOpen} title="Continuity" onClose={() => setContinuityOpen(false)}><div className="flex flex-col gap-6">{continuity}</div></SideSheet>
+      <SideSheet open={Boolean(impactPreview)} title="Confirm approval impact" onClose={() => setImpactPreview(null)}>
+        {impactPreview && <div className="flex flex-col gap-5" onKeyDown={(event) => { if (event.key === 'Escape') setImpactPreview(null); if (event.key === 'Enter') void confirmImpact(); }}><p className="text-14 text-fg-2">This approval will make {impactCount(impactPreview.impact)} stale; the current episode {impactPreview.impact.episodePlayable ? 'stays playable' : 'may need rebuilding'}.</p><div className="flex gap-2 justify-end"><Button variant="text" onClick={() => setImpactPreview(null)}>Cancel</Button><Button variant="primary" onClick={() => void confirmImpact()}>Confirm approval</Button></div></div>}
+      </SideSheet>
     </div>
   );
 }

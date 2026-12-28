@@ -3,7 +3,7 @@
 import { z, type ZodType } from 'zod';
 import {
   Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, FinishEstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
-  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
+  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, StalenessImpactResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest, type UpdateProjectRequest,
 } from '../../shared';
 
@@ -47,6 +47,8 @@ export const listProjectSummaries = () => call('/projects/summaries', ListProjec
 export const updateProject = (projectId: string, input: UpdateProjectRequest) => call(`/projects/${id(projectId)}`, UpdateProjectResponse, { method: 'PATCH', body: input });
 export const createProject = (input: CreateProjectRequest) => call('/projects', CreateProjectResponse, { method: 'POST', body: input });
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
+export const documentImpact = (projectId: string, documentId: string) => call(`/projects/${id(projectId)}/documents?impactDocumentId=${id(documentId)}`, StalenessImpactResponse);
+export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) => call(`/projects/${id(projectId)}/documents?impactCharacterId=${id(characterId)}&impactAssetId=${id(assetId)}`, StalenessImpactResponse);
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
 export const setDocumentStatus = (documentId: string, status: DocumentStatus) => call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status } });
 /**

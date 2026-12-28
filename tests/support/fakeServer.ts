@@ -431,9 +431,21 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       }
       return json(200, shot);
     }
-    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets)(?:\?kind=(\w+))?$/.exec(path))) {
-      const [, projectId, what, kind] = m;
+    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets)(?:\?(.*))?$/.exec(path))) {
+      const [, projectId, what, query] = m;
+      const params = new URLSearchParams(query ?? '');
+      const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
+      if (what === 'documents' && method === 'GET' && (params.has('impactDocumentId') || params.has('impactCharacterId'))) {
+        const shots = api.shots.filter((shot) => shot.projectId === projectId);
+        const assets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
+        const byKind = (assetKind: Asset['kind']) => { const rows = assets.filter((asset) => asset.kind === assetKind); return { count: rows.length, ids: rows.map((asset) => asset.id) }; };
+        return json(200, { stale: {
+          documents: { count: params.has('impactDocumentId') ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== params.get('impactDocumentId') && (doc.kind === 'script' || doc.kind === 'shot_list')).length : 0, ids: [] },
+          characters: { count: 0, ids: [] }, shots: { count: shots.length, ids: shots.map((shot) => shot.id) },
+          assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
+        }, episodePlayable: assets.some((asset) => asset.kind === 'episode') });
+      }
       if (what === 'documents' && method === 'POST') {
         const input = CreateDocument.safeParse(body);
         if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
