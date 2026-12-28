@@ -217,7 +217,7 @@ describe('mock provider', () => {
       const i = (y * 720 + x) * 3;
       if (Math.abs(rgb[i] - 0x10) + Math.abs(rgb[i + 1] - 0x15) + Math.abs(rgb[i + 2] - 0x1d) <= 24) continue;
       // the text starts at x=48, and a glyph's anti-aliased edge can touch x=47 on Linux fonts
-      if (x < 44) inked.left += 1;
+      if (x < 47) inked.left += 1;
       else if (x >= 672) inked.right += 1;
       else if (y >= 1268) inked.bottom += 1;
       else if (y < 1180) inked.top += 1;
