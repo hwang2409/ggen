@@ -29,11 +29,11 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
 .brand-mark::after { content: ""; position: absolute; width: 4px; height: 4px; background: var(--red); right: -1.5px; top: -1.5px; }
 .brand-word { font-family: var(--font-serif); font-size: 19px; line-height: 24px; font-style: italic; letter-spacing: -0.01em; }
 .brand-word span { font-family: var(--font-sans); font-style: normal; font-size: 13px; color: var(--fg-3); margin-left: 6px; letter-spacing: 0; }
-.crumb { padding: 0 24px; display: flex; flex-direction: column; justify-content: center; flex: 0 1 auto; min-width: 120px; max-width: 560px; border-right: 1px solid var(--line); height: var(--target); position: relative; cursor: default; }
-.crumb:focus-visible { box-shadow: inset 0 0 0 2px var(--lime); }
-/* keyboard and touch users get the full logline that the native title gives a pointer (a tap focuses the crumb);
-   generated text keeps it out of the dom text */
-.crumb:focus::before { content: attr(title); position: absolute; top: calc(100% + 8px); left: 16px; width: max-content; max-width: 420px; padding: 8px 12px; background: var(--ink-1); border-radius: var(--r-3); box-shadow: var(--shadow-float); font-size: 13px; line-height: 18px; color: var(--fg-2); }
+.crumb { display: flex; flex: 0 1 auto; min-width: 120px; max-width: 560px; border-right: 1px solid var(--line); height: var(--target); position: relative; }
+.crumb > button { flex: 1; min-width: 0; padding: 0 24px; display: flex; flex-direction: column; justify-content: center; border: 0; background: none; text-align: left; }
+.crumb > button:focus-visible { box-shadow: inset 0 0 0 2px var(--lime); }
+/* the whole title, under the bar and inside the viewport */
+.crumb-full { position: absolute; top: calc(100% + 8px); left: 16px; z-index: 11; width: max-content; max-width: min(420px, calc(100vw - 32px)); padding: 8px 12px; background: var(--ink-1); border-radius: var(--r-3); box-shadow: var(--shadow-float); font-size: 13px; line-height: 18px; color: var(--fg-2); }
 .crumb .t { font-family: var(--font-serif); font-size: 17px; line-height: 22px; }
 .crumb .s { font-size: 12px; line-height: 16px; color: var(--fg-3); }
 .stages { display: flex; height: 100%; margin-left: 8px; }
@@ -52,7 +52,7 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
 @media (max-width: 1279px) {
   .brand { width: auto; padding: 0 16px; }
   .brand-word { display: none; }
-  .crumb { padding: 0 16px; }
+  .crumb > button { padding: 0 16px; }
   .stages { margin-left: 0; flex: none; }
   .stage { padding: 0 10px; }
   .stage .n { display: none; }
@@ -64,10 +64,11 @@ body:has(.app:is([data-stage="review"], [data-stage="board"])) { min-width: 0; }
 @media (max-width: 899px) {
   :is([data-stage="review"], [data-stage="board"]) .topbar { padding-right: 16px; }
   /* the project stays named: up to two lines of title in whatever room the bar has left; a tap shows all of it */
-  :is([data-stage="review"], [data-stage="board"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; padding: 0 12px; }
+  :is([data-stage="review"], [data-stage="board"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; }
+  :is([data-stage="review"], [data-stage="board"]) .crumb > button { padding: 0 12px; }
   :is([data-stage="review"], [data-stage="board"]) .crumb .s { display: none; }
   :is([data-stage="review"], [data-stage="board"]) .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb:focus::before { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
+  :is([data-stage="review"], [data-stage="board"]) .crumb-full { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
   :is([data-stage="review"], [data-stage="board"]) .stages { margin-left: 0; }
   :is([data-stage="review"], [data-stage="board"]) .stage { padding: 0 12px; }
   :is([data-stage="review"], [data-stage="board"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
