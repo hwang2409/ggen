@@ -35,6 +35,18 @@ describe('start screen', () => {
     expect(within(screen.getByRole('region', { name: 'Projects' })).queryByText(/hard stop/)).not.toBeInTheDocument();
   });
 
+  it('makes the new episode primary and renders one read-only sample action', async () => {
+    const api = installFakeApi({ production: 'episode' });
+    api.projects[0] = { ...api.projects[0], isSample: true };
+    renderAt('/', api);
+
+    expect(await screen.findByRole('button', { name: 'Start a new episode' })).toHaveClass('primary');
+    expect(screen.getAllByRole('button', { name: 'Open sample episode' })).toHaveLength(1);
+    expect(screen.queryByRole('link', { name: /Ninety Days a Wife/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Rename Ninety Days/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Archive Ninety Days/ })).not.toBeInTheDocument();
+  });
+
   it('says a new project’s logline once when its title is still the logline', async () => {
     const api = installFakeApi();
     const logline = 'A night-shift florist discovers every bouquet predicts a customer’s death.';
@@ -206,7 +218,7 @@ describe('start screen', () => {
     await screen.findByRole('heading', { name: 'No projects yet' });
     const logline = screen.getByLabelText(/Logline/);
     fireEvent.change(logline, { target: { value: 'Rich guy marries girl.' } });
-    fireEvent.click(screen.getByRole('button', { name: /Create project/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start a new episode/ }));
 
     expect(logline).toHaveAttribute('aria-invalid', 'true');
     expect(logline).toHaveAccessibleDescription(/Too short to write a hook from/);
@@ -226,7 +238,7 @@ describe('start screen', () => {
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
     fireEvent.click(screen.getByRole('button', { name: 'revenge' }));
     expect(screen.getByRole('button', { name: 'revenge' })).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(screen.getByRole('button', { name: /Create project/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start a new episode/ }));
 
     await waitFor(() => expect(window.location.pathname).toMatch(/^\/projects\/[^/]+\/story$/));
     expect(await screen.findByRole('link', { name: /story/, current: 'page' })).toBeInTheDocument();
@@ -251,7 +263,7 @@ describe('start screen', () => {
     fireEvent.click(within(screen.getByRole('group', { name: 'Confirm paid provider' })).getByRole('button', { name: 'Use fal · paid' }));
     expect(fal).toBeChecked();
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
-    fireEvent.click(screen.getByRole('button', { name: /Create project/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start a new episode/ }));
     await waitFor(() => expect(api.projects).toEqual([expect.objectContaining({ providerMode: 'fal' })]));
   });
 });

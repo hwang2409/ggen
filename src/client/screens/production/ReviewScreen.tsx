@@ -212,6 +212,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
   const label = (t: number) => timecode(t).replace(/\.0$/, '');
   const at = (t: number, index: number) => `calc(${(t / total) * 100}% - ${((t / total) * (cut.length - 1) * gap).toFixed(2)}px + ${index * gap}px)`;
   const rebuildingLabel = assemblyMode === 'none' ? 'Rebuilding without subtitles' : 'Rebuilding edit';
+  const readOnly = Boolean(project.isSample);
 
   return (
     <main className="review">
@@ -241,7 +242,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
         {active && (
           <div className="strip-head">
             <span className="text-13 num"><span className="text-fg">Shot {pad2(active.shot.ordinal)}</span><span className="text-fg-3"> · {current + 1} of {cut.length}<span className="times"> · {label(starts[current])} to {label(starts[current] + active.shot.durationSeconds)}</span></span></span>
-            <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(active.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(active.shot.ordinal)} in production<ArrowRightIcon /></Link>
+            {!readOnly && <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(active.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(active.shot.ordinal)} in production<ArrowRightIcon /></Link>}
           </div>
         )}
         <div className="strip-view" data-paged={more || less || undefined}>
@@ -275,7 +276,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
         <dl className="review-facts num">
           <div><dt>Length</dt><dd>{seconds(total)}</dd></div>
           <div><dt>Shots</dt><dd>{cut.length}{cut.length < views.length && ` of ${views.length}`}</dd></div>
-          <div><dt>Video</dt><dd>720×1280 · H.264</dd></div>
+          <div><dt>Video</dt><dd>{readOnly ? '360×640' : '720×1280'} · H.264</dd></div>
           <div><dt>Subtitles</dt><dd>{subtitleMode === 'none' ? 'none' : 'burned in + .srt'}</dd></div>
           <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
         </dl>
@@ -290,16 +291,18 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
           <p id="handoff-note" className="text-12 text-fg-3">{!handoff ? 'Checking the package…' : handoff.available ? `ZIP · episode.mp4${subtitleMode === 'required' ? ', subtitles.srt' : ''}, a poster image, metadata.json · $0`
             : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
         </div>
-        {notice}
-        {captionReady ? (
-          <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild edit'}</Button>
-        ) : (
-          <>
-            <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Write captions</Link>
-            <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild without subtitles · $0'}</Button>
-          </>
-        )}
-        <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
+        {!readOnly && <>
+          {notice}
+          {captionReady ? (
+            <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild edit'}</Button>
+          ) : (
+            <>
+              <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Write captions</Link>
+              <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild without subtitles · $0'}</Button>
+            </>
+          )}
+          <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
+        </>}
       </section>
 
       <section className="review-right" aria-labelledby="provenance-h">

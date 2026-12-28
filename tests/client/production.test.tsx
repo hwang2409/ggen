@@ -62,6 +62,17 @@ const allAnimatable = (api: FakeApi) => {
   Object.assign(api.shots.find((s) => s.id === shotId(10))!, { staleAt: null });
 };
 
+describe('read-only sample', () => {
+  it('keeps playback usable without production navigation or mutation controls', async () => {
+    await open(review, 'episode', 'normal', (api) => { api.projects[0] = { ...api.projects[0], isSample: true }; });
+
+    expect(await screen.findByLabelText('Ninety Days a Wife, episode 1')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /production/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /rebuild/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /generate|assemble|cancel/i })).not.toBeInTheDocument();
+  });
+});
+
 describe('production board', () => {
   it('gives every card its full continuity note as its description and hover title, even when two lines cut it short', async () => {
     const note = 'Keep the amber scarf and rose pin visible when they face each other, and match the rain on the window from shot 02 so the cut does not jump.';

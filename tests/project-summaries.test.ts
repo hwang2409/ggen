@@ -127,7 +127,9 @@ describe('project summaries', () => {
     try {
       const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/summaries`);
       expect(response.status).toBe(200);
-      expect(ProjectSummary.array().parse(await response.json())).toEqual([]);
+      const summaries = ProjectSummary.array().parse(await response.json());
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]).toMatchObject({ projectId: '00000000-0000-4000-8000-000000000001', stage: 'review', episodeReady: true });
     } finally {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
