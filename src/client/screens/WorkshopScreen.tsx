@@ -230,7 +230,12 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     try {
       const impact = await api.documentImpact(project.id, doc.id);
       if (impact.stale.documents.count || impact.stale.characters.count || impact.stale.shots.count || Object.values(impact.stale.assets).some((bucket) => bucket.count)) setImpactPreview({ document: doc, impact });
-      else await approveVersion(doc, false);
+      else if (!dirty || !content) await approveVersion(doc, false);
+      else {
+        const saved = await saveAs(kind, doc, content, 'approve');
+        if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
+        else if (saved.status === 'written') await approveVersion(saved.result, true);
+      }
     } catch (error) {
       setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read.'}`, retry: () => void approve(), retryLabel: 'Try again' });
     } finally { setPreviewing(false); }
