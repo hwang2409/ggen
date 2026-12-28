@@ -78,11 +78,12 @@ export default function App() {
   }
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
-    const screen = route.screen === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} onSpend={setSpend} />
-      : route.screen === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
-      : <StageScreen project={project} stage={route.screen} />;
+    const stage = project.isSample ? 'review' : route.screen;
+    const screen = stage === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} onSpend={setSpend} />
+      : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+      : <StageScreen project={project} stage={stage} />;
     const reached = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id)?.stage ?? null : null;
-    return <Shell spend={spend} mediaError={mediaError} project={{ project, stage: route.screen, reached }}>{screen}</Shell>;
+    return <Shell spend={spend} mediaError={mediaError} project={{ project, stage, reached }}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend} mediaError={mediaError}>

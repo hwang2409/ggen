@@ -3,11 +3,14 @@ import type Database from 'better-sqlite3';
 import {
   AttemptReconcileConflictError, createJob, getJob, getProjectJobs, reconcileAttempt, requestCancellation,
 } from '../jobs/index.js';
+import { createProjectWriteGuard } from '../project-writes.js';
 
 export function jobsRouter(db: Database.Database): Router {
   const router = Router();
+  const rejectProjectWrite = createProjectWriteGuard(db);
 
   router.post('/projects/:id/jobs', (request, response) => {
+    if (rejectProjectWrite(request.params.id, response)) return;
     if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(request.params.id)) return response.status(404).json({ error: 'project not found' });
     const body = request.body as Record<string, unknown>;
     if (typeof body.type !== 'string' || !body.type || typeof body.provider !== 'string' || !body.provider) {
@@ -34,12 +37,16 @@ export function jobsRouter(db: Database.Database): Router {
   router.get('/projects/:id/jobs', (request, response) => response.json(getProjectJobs(db, request.params.id)));
 
   router.post('/jobs/:id/cancel', (request, response) => {
+    const owner = db.prepare('SELECT project_id FROM jobs WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;
+    if (owner && rejectProjectWrite(owner.project_id, response)) return;
     const job = requestCancellation(db, request.params.id);
     return job ? response.status(202).json({ jobId: job.id, status: job.status }) : response.status(404).json({ error: 'job not found' });
   });
 
   router.post('/attempts/:id/reconcile', (request, response) => {
-    if (!db.prepare('SELECT 1 FROM generation_attempts WHERE id = ?').get(request.params.id)) {
+    const owner = db.prepare('SELECT jobs.project_id FROM generation_attempts JOIN jobs ON jobs.id = generation_attempts.job_id WHERE generation_attempts.id = ?').get(request.params.id) as { project_id: string } | undefined;
+    if (owner && rejectProjectWrite(owner.project_id, response)) return;
+    if (!owner) {
       return response.status(404).json({ error: 'attempt not found' });
     }
     const body = request.body as Record<string, unknown>;

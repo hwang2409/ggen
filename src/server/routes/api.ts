@@ -13,6 +13,7 @@ import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '.
 import type { GenerationRuntime } from '../generation/stages.js';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
+import { createProjectWriteGuard } from '../project-writes.js';
 
 type HttpError = Error & { status?:number; issues?:unknown };
 const parse = <T>(value:unknown, schema:ZodType<T>):T => {
@@ -33,9 +34,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const characters=createCharacterRepository(db);
   const shots=createShotRepository(db);
   const assets=createAssetRepository(db);
-  const sampleProjectIds = (projectId: string) => Boolean(db.prepare('SELECT 1 FROM projects WHERE id = ? AND is_sample = 1').get(projectId));
-  const rejectSample = (response: Response) => response.status(403).json({ error: 'sample project is immutable' });
-  const rejectSampleProject = (projectId: string, response: Response) => sampleProjectIds(projectId) ? rejectSample(response) : undefined;
+  const rejectProjectWrite = createProjectWriteGuard(db);
   router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
   router.get('/projects',(_request,response) => response.json(projects.list()));
   router.get('/projects/summaries',(_request,response) => response.json(summaries.list()));
@@ -44,7 +43,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     return project ? response.json(project) : notFound(response);
   });
   router.patch('/projects/:id',(request,response) => {
-    if (rejectSampleProject(request.params.id, response)) return;
+    if (rejectProjectWrite(request.params.id, response)) return;
     const project=projects.update(request.params.id,parse(request.body,UpdateProject));
     return project ? response.json(project) : notFound(response);
   });
@@ -55,13 +54,13 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   });
   router.post('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
-    if (rejectSampleProject(request.params.id, response)) return;
+    if (rejectProjectWrite(request.params.id, response)) return;
     return response.status(201).json(documents.create(request.params.id,parse(request.body,CreateDocument)));
   });
   router.patch('/documents/:id/status',(request,response) => {
     const document=documents.get(request.params.id);
     if (!document) return notFound(response);
-    if (rejectSampleProject(document.projectId, response)) return;
+    if (rejectProjectWrite(document.projectId, response)) return;
     const {status}=parse(request.body,UpdateDocumentStatus);
     const updated=setDocumentStatus(db,request.params.id,status);
     return updated ? response.json(updated) : notFound(response);
@@ -69,7 +68,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   router.patch('/characters/:id/approved-asset',(request,response) => {
     const characterProject = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;
     if (!characterProject) return notFound(response);
-    if (rejectSampleProject(characterProject.project_id, response)) return;
+    if (rejectProjectWrite(characterProject.project_id, response)) return;
     const {assetId, expectedApprovedId}=parse(request.body,z.object({
       assetId:z.string().uuid(), expectedApprovedId:z.string().uuid().nullable().optional(),
     }).strict());
@@ -86,7 +85,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   function updateShotAsset(kind:'keyframe'|'clip',request:Request<{id:string}>,response:Response) {
     const shotProject = db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;
     if (!shotProject) return notFound(response);
-    if (rejectSampleProject(shotProject.project_id, response)) return;
+    if (rejectProjectWrite(shotProject.project_id, response)) return;
     const {assetId, expectedApprovedId}=parse(request.body,z.object({
       assetId:z.string().uuid(), expectedApprovedId:z.string().uuid().nullable().optional(),
     }).strict());
@@ -116,6 +115,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     return result ? response.json(result) : notFound(response);
   });
   router.post('/projects/:id/generate',(request,response) => {
+    if (rejectProjectWrite(request.params.id, response)) return;
     try {
       const result = enqueueGeneration(db, generation, request.params.id, parse(request.body, GenerateRequest));
       return result ? response.status(202).json({ jobId: result.job.id, estimate: result.estimate }) : notFound(response);
