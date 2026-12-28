@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { SubtitleMode, type SubtitleMode as SubtitleModeType } from '../../shared/captions.js';
 import { createAssetStorage } from '../assets/storage.js';
 import { createAssetRepository, createProjectRepository, createShotRepository } from '../db/repositories/index.js';
 import { assembleEpisode } from '../media/episode.js';
@@ -22,22 +23,31 @@ export function missingApprovedClipOrdinals(db: Database.Database, projectId: st
   }).map((shot) => shot.ordinal);
 }
 
-export function enqueueAssemblyJob(db: Database.Database, projectId: string): Job {
+export class AssemblyModeConflictError extends Error {
+  constructor() { super('another assembly job is running with a different subtitle mode'); this.name = 'AssemblyModeConflictError'; }
+}
+
+export function enqueueAssemblyJob(db: Database.Database, projectId: string, subtitleMode: SubtitleModeType = 'required'): Job {
   return db.transaction(() => {
     const existing = db.prepare(`
-      SELECT id FROM jobs
+      SELECT id, input_json FROM jobs
       WHERE project_id = ? AND type = 'assemble' AND status IN ('queued', 'running')
       ORDER BY created_at LIMIT 1
-    `).get(projectId) as { id: string } | undefined;
-    if (existing) return getJob(db, existing.id)!;
+    `).get(projectId) as { id: string; input_json: string } | undefined;
+    if (existing) {
+      const activeMode = SubtitleMode.parse((JSON.parse(existing.input_json) as { subtitleMode?: unknown }).subtitleMode ?? 'required');
+      if (activeMode !== subtitleMode) throw new AssemblyModeConflictError();
+      return getJob(db, existing.id)!;
+    }
     const { count } = db.prepare('SELECT count(*) AS count FROM shots WHERE project_id = ?').get(projectId) as { count: number };
-    return createJob(db, { type: 'assemble', projectId, provider: 'local', input: {}, progressTotal: count });
+    return createJob(db, { type: 'assemble', projectId, provider: 'local', input: { subtitleMode }, progressTotal: count });
   })();
 }
 
 export function registerAssemblyHandler(registry: JobRegistry, assetsRoot?: string): void {
   registry.register('assemble', async (job, context) => {
     const storage = createAssetStorage(context.db, assetsRoot);
+    const subtitleMode = SubtitleMode.parse((job.input as { subtitleMode?: unknown }).subtitleMode ?? 'required');
     const result = await assembleEpisode({
       projects: createProjectRepository(context.db),
       shots: createShotRepository(context.db),
@@ -50,6 +60,7 @@ export function registerAssemblyHandler(registry: JobRegistry, assetsRoot?: stri
         for (const assetId of assetIds) mark.run(timestamp, assetId);
       },
     }, job.projectId, {
+      subtitleMode,
       onProgress: ({ phase, current, total }) => {
         context.heartbeat(phase);
         updateJob(context.db, job.id, { phase, progressCurrent: current, progressTotal: total });

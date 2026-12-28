@@ -99,13 +99,26 @@ describe('POST /api/projects/:id/assemble', () => {
       });
       approveShotAsset(db, shotIds[0], replacementClip.id, 'clip');
       db.prepare('UPDATE settings SET paid_disabled = 1 WHERE id = 1').run();
+      db.prepare("UPDATE shots SET content_json = '{\"action\":\"silent\"}' WHERE project_id = ?").run(project.id);
 
-      const [firstResponse, secondResponse] = await Promise.all([post(base, project.id), post(base, project.id)]);
+      for (const body of [{}, { subtitleMode: 'required' }]) {
+        const response = await post(base, project.id, body);
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({ error: 'assembly requires at least one readable subtitle or dialogue line' });
+      }
+      expect((db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'assemble'").get() as { count: number }).count).toBe(0);
+
+      const [firstResponse, secondResponse] = await Promise.all([post(base, project.id, { subtitleMode: 'none' }), post(base, project.id, { subtitleMode: 'none' })]);
       expect([firstResponse.status, secondResponse.status]).toEqual([202, 202]);
       const [{ job: first }, { job: second }] = await Promise.all([firstResponse.json(), secondResponse.json()]);
       expect(first).toMatchObject({ type: 'assemble', provider: 'local', status: 'queued', phase: 'queued', progressCurrent: 0, progressTotal: 2 });
       expect(second.id).toBe(first.id);
+      expect(first.input).toEqual({ subtitleMode: 'none' });
       expect((db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'assemble'").get() as { count: number }).count).toBe(1);
+      db.prepare("UPDATE shots SET content_json = '{\"subtitle\":\"new caption\"}' WHERE project_id = ?").run(project.id);
+      const conflict = await post(base, project.id, { subtitleMode: 'required' });
+      expect(conflict.status).toBe(409);
+      expect(await conflict.json()).toEqual({ error: 'another assembly job is running with a different subtitle mode' });
 
       const worker = createDefaultWorker(db, assetsRoot);
       expect(await worker.runOnce()).toBe(true);
@@ -124,7 +137,12 @@ describe('POST /api/projects/:id/assemble', () => {
       expect((await episodeResponse.arrayBuffer()).byteLength).toBeGreaterThan(0);
       expect(subtitleResponse.status).toBe(200);
       expect(subtitleResponse.headers.get('content-type')).toContain('application/x-subrip');
-      expect(await subtitleResponse.text()).toContain('shot 1');
+      expect(await subtitleResponse.text()).toBe('');
+      const metadataRows = db.prepare("SELECT metadata_json FROM assets WHERE id IN (?, ?)").all(job.result.episodeAssetId, job.result.subtitleAssetId) as Array<{ metadata_json: string }>;
+      expect(metadataRows.map(({ metadata_json }) => JSON.parse(metadata_json))).toEqual([
+        expect.objectContaining({ subtitleMode: 'none' }),
+        expect.objectContaining({ subtitleMode: 'none' }),
+      ]);
       expect((db.prepare('SELECT count(*) AS count FROM spend_entries').get() as { count: number }).count).toBe(0);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -1,3 +1,4 @@
+import { CaptionOutput, hasReadableCaption } from '../../../shared/captions.js';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
 import { GenerationOutputError } from '../types.js';
@@ -6,10 +7,11 @@ import { falCall, getFalClient } from './client.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
 import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
 
-export const LLM_COSTS = { bible: 372, script: 391, shotList: 1220, repair: 10_000 } as const;
+export const LLM_COSTS = { bible: 372, script: 391, shotList: 1220, captions: 372, repair: 10_000 } as const;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
 
-type LlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
+type DocumentLlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
+type LlmRequest = DocumentLlmRequest | Extract<GenerationRequest, { kind: 'captions' }>;
 type FalResult = { requestId?: string; data?: { output?: string; partial?: boolean; error?: string | null; usage?: { cost?: number | null } } };
 type FalStatus = { status: string; logs?: Array<{ message?: string }> };
 
@@ -89,17 +91,35 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
     if (durations) return { shots: shots.map((shot, index) => ({ ...shot, durationSeconds: durations[index] })) };
     issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
   }
+  if (!hasReadableCaption(shots)) issues.push('/shots: at least one dialogue or subtitle line is required');
   if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
   return parsed;
 }
 
-function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: LlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
+function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: DocumentLlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
   const parsed = parseJsonDocument(kind, output, repairAllowed, context);
   if (kind === 'shotList') return validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request as Extract<GenerationRequest, { kind: 'shotList' }>, context);
   if (kind === 'script' && (parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) {
     throw new LlmSchemaError({ invalidOutput: output, issues: ['/targetSeconds: must equal requested targetSeconds'], repairAllowed }, context);
   }
   return parsed;
+}
+
+function parseCaptions(output: string, request: Extract<GenerationRequest, { kind: 'captions' }>, context: SchemaErrorContext) {
+  let value: unknown;
+  try { value = JSON.parse(stripFence(output)); } catch { throw new LlmSchemaError({ invalidOutput: output, issues: ['output is not valid JSON'], repairAllowed: false }, context); }
+  const parsed = CaptionOutput.safeParse(value);
+  const issues = parsed.success ? [] : parsed.error.issues.map((issue) => `${issue.path.length ? `/${issue.path.join('/')}` : '/'}: ${issue.message}`);
+  if (parsed.success) {
+    const expected = request.input.shots.map(({ id }) => id);
+    const actual = parsed.data.captions.map(({ shotId }) => shotId);
+    if (new Set(actual).size !== actual.length) issues.push('/captions/shotId: duplicate shot id');
+    if (expected.some((id) => !actual.includes(id))) issues.push('/captions/shotId: missing shot id');
+    if (actual.some((id) => !expected.includes(id))) issues.push('/captions/shotId: unknown shot id');
+    if (!hasReadableCaption(parsed.data.captions)) issues.push('/captions: at least one dialogue or subtitle line is required');
+  }
+  if (!parsed.success || issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed: false }, context);
+  return parsed.data.captions;
 }
 
 function actualCost(data: FalResult['data']): number {
@@ -112,9 +132,10 @@ export class FalLlmProvider implements GenerationProvider {
   readonly name = 'fal' as const;
 
   estimate(request: GenerationRequest) {
-    if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList') {
+    if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') {
       if (request.kind === 'shotList') requiredShotCount(request.input.targetSeconds);
-      return { usdMicros: request.input.repair ? LLM_COSTS.repair : Math.max(10_000, LLM_COSTS[request.kind]), model: MODEL, operation: request.kind, repair: Boolean(request.input.repair) };
+      const repair = 'repair' in request.input && Boolean(request.input.repair);
+      return { usdMicros: repair ? LLM_COSTS.repair : Math.max(10_000, LLM_COSTS[request.kind]), model: MODEL, operation: request.kind, repair };
     }
     throw new Error(`fal llm adapter does not support ${request.kind}`);
   }
@@ -145,10 +166,12 @@ export class FalLlmProvider implements GenerationProvider {
     if (data.error != null) throw new FalEnvelopeError(`fal returned an error: ${data.error}`);
     if (typeof data.output !== 'string') throw new FalEnvelopeError('fal returned no complete output');
     const actualUsdMicros = actualCost(data);
-    const kind = submitted.kind as 'bible' | 'script' | 'shotList';
     const request = submitted.request as LlmRequest;
     const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: MODEL };
-    const content = parseDocument(kind, data.output, !request.input.repair, request, context);
-    return { kind, content: content as never, actualUsdMicros, model: MODEL, providerRequestId: result.requestId ?? submitted.requestId } as GenerationResult;
+    if (request.kind === 'captions') {
+      return { kind: 'captions', captions: parseCaptions(data.output, request, context), actualUsdMicros, model: MODEL, providerRequestId: context.providerRequestId };
+    }
+    const content = parseDocument(request.kind, data.output, !request.input.repair, request, context);
+    return { kind: request.kind, content: content as never, actualUsdMicros, model: MODEL, providerRequestId: context.providerRequestId } as GenerationResult;
   }
 }

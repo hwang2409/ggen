@@ -274,12 +274,45 @@ describe('production board', () => {
     expect(await screen.findByRole('heading', { name: 'Shot 06' })).toBeInTheDocument();
   });
 
+  it('offers caption repair or an explicit subtitle-free assembly when clips are ready', async () => {
+    const api = await open(board, 'ready', 'normal', (server) => {
+      for (const shot of server.shots) {
+        const content = shot.content as Record<string, unknown>;
+        delete content.subtitle;
+        delete content.dialogue;
+      }
+    });
+    expect(await screen.findByRole('button', { name: /^Write captions/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Assemble without subtitles/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Assemble ·/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Write captions/ }));
+    const confirm = document.getElementById('confirm-write-captions')!;
+    expect(confirm).toBeInTheDocument();
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
+    await startFrom(confirm, /Reserve up to .* and start/);
+    await waitFor(() => expect(writes(api, /^POST .*\/estimate$/)).toHaveLength(2));
+    await waitFor(() => expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1));
+    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Writing captions');
+    api.finishJobs();
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Assemble/ })).toBeInTheDocument(), poll);
+  });
+
+  it('sends the explicit none mode for subtitle-free assembly', async () => {
+    const api = await open(board, 'ready', 'normal', (server) => {
+      for (const shot of server.shots) shot.content = { ...(shot.content as object), subtitle: undefined, dialogue: undefined };
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /^Assemble without subtitles/ }));
+    await waitFor(() => expect(api.jobs.find((job) => job.type === 'assemble')?.input).toEqual({ subtitleMode: 'none' }));
+  });
+
   it('assembles once every shot has a clip, and the running job shows once', async () => {
     const api = await open(board, 'ready');
     fireEvent.click(await screen.findByRole('button', { name: /^Assemble/ }));
     expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Assembling episode · ffmpeg · $0');
     expect(screen.getAllByRole('region', { name: 'Running job' })).toHaveLength(1);
     expect(writes(api, /^POST .*assemble$/)).toHaveLength(1);
+    expect(api.jobs.find((job) => job.type === 'assemble')?.input).toEqual({ subtitleMode: 'required' });
     api.finishJobs();
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument(), poll);
   });

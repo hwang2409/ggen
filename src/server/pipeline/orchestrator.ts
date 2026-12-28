@@ -18,7 +18,7 @@ import { requiredShotCount } from './shot-list.js';
 import { finalizeAssetSourceCurrency } from './staleness.js';
 
 export const PipelineActionSchema = z.enum([
-  'bible', 'script', 'shot-list', 'character-references', 'keyframes', 'clips', 'assembly',
+  'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'clips', 'assembly',
 ]);
 export type PipelineAction = z.infer<typeof PipelineActionSchema>;
 
@@ -124,6 +124,13 @@ function validateAndResolveItems(
   if (action === 'shot-list') {
     approvedDocument(db, projectId, 'bible');
     approvedDocument(db, projectId, 'script');
+    return undefined;
+  }
+  if (action === 'captions') {
+    if (requested) throw new Error('captions is a project-wide action');
+    approvedDocument(db, projectId, 'script');
+    approvedDocument(db, projectId, 'shot_list');
+    if (!shots(db, projectId).some((shot) => shot.stale_at === null)) throw new Error('current shots are required');
     return undefined;
   }
   if (action === 'character-references') return resolveCharacterReferenceIds(db, projectId, requested);
@@ -274,6 +281,80 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
       : { kind: 'shotList', input: { bible: approvedDocument(db, projectId, 'bible').content, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
 }
 
+function captionRequest(db: Database.Database, projectId: string): Extract<GenerationRequest, { kind: 'captions' }> {
+  const script = approvedDocument(db, projectId, 'script');
+  const shotList = approvedDocument(db, projectId, 'shot_list');
+  const currentShots = shots(db, projectId).filter((shot) => shot.stale_at === null);
+  if (!currentShots.length) throw new Error('current shots are required');
+  return {
+    kind: 'captions',
+    input: {
+      scriptDocumentId: script.id,
+      shotListDocumentId: shotList.id,
+      script: script.content,
+      shots: currentShots.map((shot) => ({
+        id: shot.id,
+        ordinal: shot.ordinal,
+        durationSeconds: shot.duration_seconds,
+        content: JSON.parse(shot.content_json) as ShotListInput['shots'][number],
+      })),
+    },
+  };
+}
+
+function captionSourceIsCurrent(db: Database.Database, projectId: string, request: Extract<GenerationRequest, { kind: 'captions' }>): boolean {
+  try {
+    if (approvedDocument(db, projectId, 'script').id !== request.input.scriptDocumentId
+      || approvedDocument(db, projectId, 'shot_list').id !== request.input.shotListDocumentId) return false;
+    const current = shots(db, projectId).filter((shot) => shot.stale_at === null);
+    return current.length === request.input.shots.length && current.every((shot, index) => {
+      const planned = request.input.shots[index];
+      return planned?.id === shot.id && planned.ordinal === shot.ordinal && planned.durationSeconds === shot.duration_seconds
+        && JSON.stringify(planned.content) === shot.content_json;
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function runCaptions(
+  job: Job,
+  context: JobContext,
+  provider: GenerationProvider,
+  request: Extract<GenerationRequest, { kind: 'captions' }>,
+  estimate: CostEstimate,
+) {
+  const itemKey = 'document:captions:initial';
+  if (context.completedItemIds().has(itemKey)) return;
+  if (!hasAttempt(context.db, job.id, itemKey) && !captionSourceIsCurrent(context.db, job.projectId, request)) throw new Error('caption source changed before submission');
+  const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
+  if (result.kind !== 'captions') throw new Error('caption generation returned the wrong result kind');
+  return context.db.transaction(() => {
+    if (!captionSourceIsCurrent(context.db, job.projectId, request)) throw new Error('caption source changed during generation');
+    const byId = new Map(result.captions.map((caption) => [caption.shotId, caption]));
+    const update = context.db.prepare('UPDATE shots SET content_json = ?, updated_at = ? WHERE id = ?');
+    const timestamp = new Date().toISOString();
+    let changed = false;
+    for (const shot of request.input.shots) {
+      const caption = byId.get(shot.id)!;
+      const content = { ...shot.content } as Record<string, unknown>;
+      delete content.dialogue;
+      delete content.subtitle;
+      if (caption.dialogue) content.dialogue = caption.dialogue;
+      if (caption.subtitle) content.subtitle = caption.subtitle;
+      const contentJson = JSON.stringify(content);
+      if (contentJson !== JSON.stringify(shot.content)) {
+        changed = true;
+        update.run(contentJson, timestamp, shot.id);
+      }
+    }
+    if (changed) context.db.prepare("UPDATE assets SET stale_at = ? WHERE project_id = ? AND kind IN ('episode', 'subtitle') AND stale_at IS NULL").run(timestamp, job.projectId);
+    const saved = { shotIds: request.input.shots.map(({ id }) => id) };
+    context.saveItemResult(itemKey, saved);
+    return saved;
+  })();
+}
+
 async function runDocument(
   job: Job,
   context: JobContext,
@@ -411,7 +492,7 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
     if (!hasAttempt(context.db, job.id, work.itemKey) && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
     try {
       const request = input.requests[index];
-      if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList') throw new Error('media plan contains a document request');
+      if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') throw new Error('media plan contains a non-media request');
       const result = await runGeneration(context.db, job.id, provider, request, { itemKey: work.itemKey, plannedEstimate: input.estimates[index] });
       if (!('file' in result)) throw new Error('media generation returned a document');
       const asset = await publishMedia(job, context, deps, provider, request, result, work.itemKey, work.identity);
@@ -447,6 +528,7 @@ export function planPipelineAction(
   const provider = pipelineProvider(deps, project.providerMode);
   const requests = action === 'bible' || action === 'script' || action === 'shot-list'
     ? [documentRequest(db, projectId, action)]
+    : action === 'captions' ? [captionRequest(db, projectId)]
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const characterRows = characters(db, projectId);
@@ -467,7 +549,11 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
     if (job.provider !== 'mock' && job.provider !== 'fal') throw new Error(`unsupported persisted provider ${job.provider}`);
     const provider = pipelineProvider(deps, job.provider);
     context.heartbeat('generating');
-    if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
+    if (input.action === 'captions') {
+      const request = input.requests[0];
+      if (request.kind !== 'captions') throw new Error('captions action requires a captions request');
+      await runCaptions(job, context, provider, request, input.estimates[0]);
+    } else if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
       const itemKey = `document:${input.requests[0].kind}:initial`;
       if (!hasAttempt(context.db, job.id, itemKey)
         && JSON.stringify(documentRequest(context.db, job.projectId, input.action)) !== JSON.stringify(input.requests[0])) return undefined;

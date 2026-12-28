@@ -6,13 +6,13 @@ import { usd } from '../../ui/SpendMeter';
 import { clock, pad2, type ShotView } from './model';
 
 const nouns: Record<Job['type'], [string, string]> = {
-  bible: ['bible', 'bibles'], script: ['script', 'scripts'], shot_list: ['shot list', 'shot lists'], character_ref: ['reference', 'references'],
+  bible: ['bible', 'bibles'], script: ['script', 'scripts'], shot_list: ['shot list', 'shot lists'], captions: ['caption set', 'caption sets'], character_ref: ['reference', 'references'],
   keyframe: ['keyframe', 'keyframes'], clip: ['clip', 'clips'], assemble: ['episode', 'episodes'],
 };
 const title = (job: Job) => {
   const n = job.progressTotal;
   if (job.type === 'assemble') return <>Assembling episode<span className="text-fg-3"> · ffmpeg · $0</span></>;
-  const what = `${job.type === 'keyframe' ? 'Draw' : 'Generate'} ${n} ${nouns[job.type][n === 1 ? 0 : 1]}`;
+  const what = job.type === 'captions' ? 'Writing captions' : `${job.type === 'keyframe' ? 'Draw' : 'Generate'} ${n} ${nouns[job.type][n === 1 ? 0 : 1]}`;
   const detail = job.provider === 'mock' ? 'mock · $0' : job.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : job.type === 'keyframe' || job.type === 'character_ref' ? 'flux-3 klein · 1K' : 'gpt-oss-20b';
   return <>{what}<span className="text-fg-3"> · {detail}</span></>;
 };

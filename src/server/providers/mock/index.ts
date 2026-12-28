@@ -183,6 +183,21 @@ export class MockProvider implements GenerationProvider {
     if (request.kind === 'bible') return { kind: 'bible', content: makeBible(request.input), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'shotList') return { kind: 'shotList', content: makeShotList(request.input.bible, request.input.script, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'captions') {
+      const lines: Array<{ subtitle?: string; dialogue?: string }> = [];
+      for (const beat of request.input.script.beats) {
+        if (beat.caption) lines.push({ subtitle: beat.caption });
+        else if (beat.dialogue) lines.push({ dialogue: beat.dialogue });
+      }
+      const fallback = { subtitle: request.input.script.hook.text };
+      return {
+        kind: 'captions',
+        captions: request.input.shots.map(({ id }, index) => ({ shotId: id, ...(lines[index] ?? (index === 0 ? fallback : {})) })),
+        actualUsdMicros: 0,
+        model: 'mock',
+        providerRequestId,
+      };
+    }
     const root = await this.rootPromise;
     const seedText = JSON.stringify(request);
     const requestedSeed = request.kind === 'clip' ? undefined : request.input.seed;

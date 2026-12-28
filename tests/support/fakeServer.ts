@@ -168,6 +168,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     } else {
       prerequisite = kind === 'script' ? (!has('bible') ? 'an approved bible is required' : null)
         : kind === 'shot_list' ? (!has('script') ? 'an approved script is required' : !has('bible') ? 'an approved bible is required' : null)
+        : kind === 'captions' ? (!has('script') ? 'an approved script is required' : !has('shot_list') ? 'an approved shot list is required' : null)
         : kind === 'character_ref' ? (!has('bible') ? 'an approved bible is required'
           : target.scope === 'character' && !api.characters.some((c) => c.id === target.characterId) ? 'character not found' : null)
         : null;
@@ -202,6 +203,12 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const version = api.assets.filter((a) => a.shotId === shot.id && a.kind === kind).length + 1;
       api.assets.push({ ...file, id: id(), projectId: job.projectId, characterId: null, shotId: shot.id, kind, version, model: kind === 'clip' ? 'mock/ffmpeg-push' : 'mock/keyframe',
         mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', durationSeconds: kind === 'clip' ? shot.durationSeconds : null });
+      return;
+    }
+    if (kind === 'captions') {
+      for (const [index, shot] of api.shots.filter((value) => value.projectId === project.id).sort((a, b) => a.ordinal - b.ordinal).entries()) {
+        shot.content = { ...(shot.content as object), ...(index === 0 ? { subtitle: 'Tonight, the truth comes out.' } : {}) };
+      }
       return;
     }
     if (kind === 'character_ref') {
@@ -354,11 +361,18 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       // src/server/routes/assemble.ts: 409 names the shots without an approved clip; a running assembly is returned, not doubled
       const projectId = m[1];
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'project not found' });
+      const subtitleMode = (body as { subtitleMode?: unknown } | undefined)?.subtitleMode ?? 'required';
+      if (subtitleMode !== 'required' && subtitleMode !== 'none') return json(400, { error: 'invalid subtitle mode' });
       const missing = api.shots.filter((x) => x.projectId === projectId && !x.approvedClipAssetId).map((x) => x.ordinal).sort((a, b) => a - b);
       if (missing.length) return json(409, { error: `missing approved clips for shot ordinals: ${missing.join(', ')}`, missingShotOrdinals: missing });
+      const captionReady = api.shots.some((shot) => {
+        const content = shot.content as { subtitle?: unknown; dialogue?: unknown };
+        return [content.subtitle, content.dialogue].some((value) => typeof value === 'string' && value.trim());
+      });
+      if (subtitleMode === 'required' && !captionReady) return json(409, { error: 'assembly requires at least one readable subtitle or dialogue line' });
       const running = api.jobs.find((j) => j.projectId === projectId && j.type === 'assemble' && (j.status === 'queued' || j.status === 'running'));
       if (running) return json(202, { job: running });
-      const job = { ...assembleJob(id(), 'queued', api.shots.filter((x) => x.projectId === projectId).length), projectId, createdAt: now(), updatedAt: now() };
+      const job = { ...assembleJob(id(), 'queued', api.shots.filter((x) => x.projectId === projectId).length), projectId, input: { subtitleMode }, createdAt: now(), updatedAt: now() };
       api.jobs.push(job);
       return json(202, { job });
     }

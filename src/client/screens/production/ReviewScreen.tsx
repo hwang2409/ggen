@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import type { Asset, HandoffStatusResponse, Project } from '../../../shared';
+import { hasReadableCaption, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath } from '../../route';
@@ -22,7 +22,7 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
   const { load, reload, retry } = useProduction(api, onSpend);
   const writes = useWrites(reload);
   // the route returns the running assembly when one exists; the owner's key stops a double click before it
-  const rebuild = () => void writes.run('assemble', () => api.assemble(), () => 'Rebuild started');
+  const rebuild = (subtitleMode: SubtitleMode) => void writes.run('assemble', () => api.assemble(subtitleMode), () => 'Rebuild started');
   const rebuilding = writes.isPending('assemble');
   // the server owns the export rule: ask it on every load (a finished rebuild is one), keep the last answer meanwhile
   const [handoff, setHandoff] = useState<HandoffStatusResponse | null>(null);
@@ -69,10 +69,10 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
       </main>
     );
   }
-  return <Review project={project} data={data} views={views} episode={episode} handoff={handoff} assembling={Boolean(assembling) || rebuilding} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
+  return <Review project={project} data={data} views={views} episode={episode} handoff={handoff} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
 }
 
-type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; handoff: HandoffStatusResponse | null; assembling: boolean; onRebuild: () => void; notice: ReactNode };
+type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; handoff: HandoffStatusResponse | null; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode };
 
 /** A refused rebuild: 409 names the shots without a clip and opens the first; anything else is shown as is. */
 function RebuildFailure({ failure, views, project }: { failure: WriteFailure; views: ShotView[]; project: Project }) {
@@ -108,7 +108,7 @@ export function rulerTicks(total: number, pxPerSecond: number): number[] {
   return Array.from({ length: Math.floor(total / step) + 1 }, (_, i) => i * step).filter((t) => t === 0 || (total - t) * pxPerSecond >= 64);
 }
 
-function Review({ project, data, views, episode, handoff, assembling, onRebuild, notice }: ReviewProps) {
+function Review({ project, data, views, episode, handoff, assembling, captionReady, onRebuild, notice }: ReviewProps) {
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
   const starts = cut.reduce<number[]>((acc, v, i) => [...acc, i === 0 ? 0 : acc[i - 1] + cut[i - 1].shot.durationSeconds], []);
@@ -278,7 +278,14 @@ function Review({ project, data, views, episode, handoff, assembling, onRebuild,
             : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
         </div>
         {notice}
-        <Button estimate="$0" busy={assembling} onClick={onRebuild}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>
+        {captionReady ? (
+          <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>
+        ) : (
+          <>
+            <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Write captions</Link>
+            <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild without subtitles · $0'}</Button>
+          </>
+        )}
         <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
       </section>
 

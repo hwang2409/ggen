@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type ToggleEvent } from 'react';
 import { flushSync } from 'react-dom';
-import type { Asset, EstimateResponse, Project, ProviderMode } from '../../../shared';
+import { hasReadableCaption, type Asset, type EstimateResponse, type Project, type ProviderMode, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { isActive, type Job, type Production, type ProductionApi, type ShotGenerateRequest } from '../../data/production';
 import { Link, stagePath } from '../../route';
@@ -89,7 +89,7 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, r
         setFailure({ message: `Started ${outcome.result.started} of ${requests.length}. The rest did not start: ${outcome.result.error}` });
       }
     },
-    assemble: () => run('assemble', () => api.assemble(), () => 'Assembly started'),
+    assemble: (subtitleMode: SubtitleMode) => run('assemble', () => api.assemble(subtitleMode), () => 'Assembly started'),
     useVersion: (shotId: string, asset: Asset) => {
       const kind = asset.kind === 'clip' ? 'clip' : 'keyframe';
       return run(`version:${shotId}:${kind}`, () => api.useVersion(shotId, kind, asset.id), () => `Now using ${kind} v${asset.version}`);
@@ -213,6 +213,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const stopped = level === 'stop' && provider === 'fal';
   const noClip = views.filter((v) => !v.clip);
   const missing = noClip.length;
+  const captionReady = hasReadableCaption(views.map((view) => view.shot.content));
+  const captioning = running.find((job) => job.type === 'captions');
   const ready = readyApprovals(views, provider, api);
 
   // one filled primary per view: the inspector's when open, else the board's next step
@@ -221,10 +223,10 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     : keyframesBlocked ? 'cast'
     : missingKeyframes.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'keyframes'
     : missingClips.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'clips'
-    : missing === 0 ? 'assemble' : 'approve';
+    : missing === 0 ? (captionReady ? 'assemble' : 'captions') : 'approve';
 
   // $0 and allowed at the stop; the route refuses (409) while a shot has no clip, and the board names which
-  const assemble = () => void writes.assemble();
+  const assemble = (subtitleMode: SubtitleMode) => void writes.assemble(subtitleMode);
 
   const summary = [
     `${views.length} shots`,
@@ -258,9 +260,18 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             </>
           )}
           <ApproveActions ready={ready} primary={primary === 'approve'} disabled={busy} onApprove={(noun) => void review.approve(noun, ready[noun])} />
-          <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch)} busy={Boolean(assembling)} onClick={assemble}>
-            {assembling ? 'Assembling' : 'Assemble'}
-          </Button>
+          {missing === 0 && !captionReady ? (
+            <>
+              <CaptionAction provider={provider} spend={data.spend} busy={busy || Boolean(batch) || Boolean(captioning)} api={api} onStart={start} />
+              <Button variant="secondary" disabled={busy || Boolean(batch) || Boolean(captioning)} busy={Boolean(assembling)} onClick={() => assemble('none')}>
+                {assembling ? 'Assembling' : 'Assemble without subtitles · $0'}
+              </Button>
+            </>
+          ) : (
+            <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch)} busy={Boolean(assembling)} onClick={() => assemble('required')}>
+              {assembling ? 'Assembling' : 'Assemble'}
+            </Button>
+          )}
         </BoardHeader>
 
         <div className="board-body">
@@ -345,6 +356,39 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
         </>
       )}
     </div>
+  );
+}
+
+function CaptionAction({ provider, spend, busy, api, onStart }: {
+  provider: ProviderMode; spend: SpendSummary; busy: boolean; api: ProductionApi; onStart: (requests: ShotGenerateRequest[]) => void;
+}) {
+  const request = { kind: 'captions', target: { scope: 'project' } } as const;
+  const [estimate, setEstimate] = useState<EstimateResponse | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.estimate(request).then((value) => { if (live) setEstimate(value); }, () => undefined);
+    return () => { live = false; };
+  }, [api]);
+  const id = 'confirm-write-captions';
+  const lock = estimate?.blockedReason ?? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null);
+  return (
+    <>
+      <Button variant="primary" estimate={estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider)} disabled={busy || Boolean(lock)} title={lock ?? undefined} popoverTarget={id}>
+        {lock && <LockIcon />}Write captions
+      </Button>
+      <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`}>
+        <h2 id={`${id}-h`} className="text-14 font-semibold">Write captions</h2>
+        <p className="text-12 text-fg-3">1 call · {provider === 'mock' ? 'mock · $0' : 'gpt-oss-20b'}</p>
+        <p className="text-13 text-fg-2">Writes concise dialogue and subtitles from the approved script. Existing shots and visual assets stay unchanged.</p>
+        {lock && <p className="lock-reason" role="alert"><LockIcon className="i size-3.5" />{lock}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
+          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" disabled={busy || !estimate || Boolean(lock)} onClick={() => onStart([request])}>
+            {provider === 'mock' ? 'Start mock captions' : `Reserve up to ${usd(estimate?.maxReservationUsdMicros ?? 0)} and start`}
+          </Button>
+        </div>
+      </div>
+    </>
   );
 }
 
