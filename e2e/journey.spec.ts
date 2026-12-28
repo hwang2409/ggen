@@ -37,7 +37,7 @@ test('opens the read-only sample and plays its silent captioned cut', async ({ p
   await expect(video).toBeVisible();
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThan(0);
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).duration)).toBe(45);
-  await expect(page.getByText('no audio')).toBeVisible();
+  await expect(page.getByText('intentionally silent episode')).toBeVisible();
   await expect(page.getByText('Subtitles are burned in.')).toBeVisible();
   await expect(page.getByRole('link', { name: /production/i })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /rebuild|generate|assemble/i })).toHaveCount(0);
