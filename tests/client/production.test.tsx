@@ -289,7 +289,7 @@ describe('production board', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Write captions/ }));
     const confirm = document.getElementById('confirm-write-captions')!;
     expect(confirm).toBeInTheDocument();
-    expect(confirm).toHaveTextContent('gemini 3.8 flash');
+    await waitFor(() => expect(confirm).toHaveTextContent('gemini 3.8 flash'));
     expect(confirm).not.toHaveTextContent('gpt-oss-20b');
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
     await startFrom(confirm, /Reserve up to .* and start/);
