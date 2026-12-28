@@ -56,7 +56,7 @@ export function WorkshopScreen({ project, api }: Props) {
   return <Workshop project={project} api={api} data={load.data} refresh={refresh} />;
 }
 
-type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number };
+type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number; expectedVersion?: number };
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
 function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
@@ -163,9 +163,13 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   /** Queues one job (or follows `job`, already running after a reload) and waits for the server to write the version. */
   const generate = async (k: DocumentKind, price: EstimateResponse = data.estimates.documents[k], job?: RunningJob) => {
     const current = latest(data.documents, k);
+    const readyVersion = job && data.documents
+      .filter((document) => document.kind === k && Date.parse(document.createdAt) >= job.startedAt)
+      .reduce((version, document) => Math.max(version, document.version), 0);
+    const expectedVersion = readyVersion || (current?.version ?? 0) + 1;
     let queued = Boolean(job);
     setJobState(job?.state ?? 'queued');
-    const out = await write({ action: 'generate', kind: k }, {
+    const out = await write({ action: 'generate', kind: k, expectedVersion }, {
       write: async () => {
         const jobId = job?.id ?? await api.generate(project.id, { kind: k, target: { scope: 'project' } });
         queued = true;
@@ -239,6 +243,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
 
   const lockReason = <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue this: {lock}.</p>;
   const busyHere = busy?.kind === kind ? busy : null;
+  const generationReady = busyHere?.action === 'generate' && latestDoc && latestDoc.version >= (busyHere.expectedVersion ?? Infinity);
   const failureHere = failure?.kind === kind ? failure : null;
   const next = downstreamOf[kind];
   const nextMissing = next && !latest(data.documents, next);
@@ -333,7 +338,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           </div>
         )}
 
-        {busyHere?.action === 'generate' && (
+        {busyHere?.action === 'generate' && !generationReady && (
           <div className="banner scan w-[720px] max-w-full" role="status" aria-live="polite">
             <StatusMarker tone="generating">{`Writing ${names[kind].noun} v${(latestDoc?.version ?? 0) + 1}`}</StatusMarker>
             <span className="text-12 text-fg-3 num ml-auto">{[jobState, `${elapsed} elapsed`, estimateLabel(estimate)].filter(Boolean).join(' · ')}</span>
