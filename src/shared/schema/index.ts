@@ -171,6 +171,18 @@ export type Shot = z.infer<typeof Shot>;
 
 export const AssetKind = z.enum(['character_ref', 'keyframe', 'clip', 'episode', 'subtitle']);
 export type AssetKind = z.infer<typeof AssetKind>;
+const StalenessIds = z.object({ count: z.number().int().min(0), ids: z.array(Id) }).strict();
+export const StalenessImpact = z.object({
+  stale: z.object({
+    documents: StalenessIds,
+    characters: StalenessIds,
+    shots: StalenessIds,
+    assets: z.record(AssetKind, StalenessIds),
+  }).strict(),
+  episodePlayable: z.boolean(),
+}).strict();
+export type StalenessImpact = z.infer<typeof StalenessImpact>;
+
 export const Asset = z.object({
   id: Id,
   projectId: Id,
@@ -210,6 +222,7 @@ export const CreateDocumentRequest = CreateDocument;
 export const CreateDocumentResponse = Document;
 export const UpdateDocumentStatusRequest = UpdateDocumentStatus;
 export const UpdateDocumentStatusResponse = Document;
+export const StalenessImpactResponse = StalenessImpact;
 export const ListCharactersResponse = z.array(Character);
 export const ListShotsResponse = z.array(Shot);
 export const ListAssetsResponse = z.array(Asset);

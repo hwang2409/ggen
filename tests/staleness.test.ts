@@ -391,3 +391,55 @@ describe('approval compare-and-set precondition', () => {
     } finally { await fixture.close(); }
   });
 });
+
+describe('staleness impact planning', () => {
+  it('reads the exact downstream impact without changing database rows', async () => {
+    const fixture = await createFixture();
+    try {
+      const candidate = await fixture.postDocument(fixture.project.id, 'script', { ...sampleScript, title: 'planned script' });
+      const before = {
+        documents: fixture.db.prepare('SELECT id, status, updated_at FROM documents').all(),
+        characters: fixture.db.prepare('SELECT id, stale_at, updated_at FROM characters').all(),
+        shots: fixture.db.prepare('SELECT id, stale_at, updated_at FROM shots').all(),
+        assets: fixture.db.prepare('SELECT id, stale_at FROM assets').all(),
+      };
+      const response = await fixture.request(`/projects/${fixture.project.id}/documents/${candidate.id}/impact`);
+      expect(response.status).toBe(200);
+      const impact = await response.json() as { stale: { documents: { ids: string[] }; shots: { ids: string[] } }; episodePlayable: boolean };
+      expect(impact.stale.documents.ids).toContain(fixture.firstShotList.id);
+      expect(impact.stale.shots.ids).toHaveLength(7);
+      expect(impact.episodePlayable).toBe(false);
+      expect({
+        documents: fixture.db.prepare('SELECT id, status, updated_at FROM documents').all(),
+        characters: fixture.db.prepare('SELECT id, stale_at, updated_at FROM characters').all(),
+        shots: fixture.db.prepare('SELECT id, stale_at, updated_at FROM shots').all(),
+        assets: fixture.db.prepare('SELECT id, stale_at FROM assets').all(),
+      }).toEqual(before);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('plans a character reference candidate through the same read-only route', async () => {
+    const fixture = await createFixture();
+    try {
+      const candidate = await fixture.storage.put(Buffer.from('candidate'), {
+        projectId: fixture.project.id,
+        characterId: fixture.characters[0].id,
+        kind: 'character_ref',
+        mime: 'image/png',
+        provider: 'mock',
+      });
+      const response = await fixture.request(`/projects/${fixture.project.id}/documents/impact?characterId=${fixture.characters[0].id}&assetId=${candidate.id}`);
+      expect(response.status).toBe(200);
+      const impact = await response.json() as { stale: { shots: { count: number }; assets: { keyframe: { count: number }; clip: { count: number }; episode: { count: number } } }; episodePlayable: boolean };
+      expect(impact.stale.shots.count).toBeGreaterThan(0);
+      expect(impact.stale.assets.keyframe.count).toBeGreaterThan(0);
+      expect(impact.stale.assets.clip.count).toBeGreaterThan(0);
+      expect(impact.stale.assets.episode.count).toBe(1);
+      expect(impact.episodePlayable).toBe(false);
+    } finally {
+      await fixture.close();
+    }
+  });
+});

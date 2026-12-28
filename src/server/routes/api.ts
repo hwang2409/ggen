@@ -11,7 +11,7 @@ import {
 } from '../db/repositories';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 
 type HttpError = Error & { status?:number; issues?:unknown };
@@ -48,6 +48,22 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if (!projects.exists(request.params.id)) return notFound(response);
     const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
     return response.json(documents.list(request.params.id,kind));
+  });
+  router.get('/projects/:projectId/documents/impact',(request,response) => {
+    const { projectId } = request.params;
+    if (!projects.exists(projectId)) return notFound(response);
+    const characterId = typeof request.query.characterId === 'string' ? request.query.characterId : undefined;
+    const assetId = typeof request.query.assetId === 'string' ? request.query.assetId : undefined;
+    if (!characterId || !assetId) return response.status(400).json({ error: 'characterId and assetId are required' });
+    const impact = planCharacterReferenceStaleness(db, characterId, assetId);
+    return impact ? response.json(impact) : notFound(response);
+  });
+  router.get('/projects/:projectId/documents/:documentId/impact',(request,response) => {
+    if (!projects.exists(request.params.projectId)) return notFound(response);
+    const row = db.prepare('SELECT * FROM documents WHERE id = ? AND project_id = ?').get(request.params.documentId, request.params.projectId);
+    if (!row) return notFound(response);
+    const document = documents.get(request.params.documentId);
+    return document ? response.json(planDocumentStaleness(db, document)) : notFound(response);
   });
   router.post('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);

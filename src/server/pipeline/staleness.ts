@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { Document, DocumentKind } from '../../shared/schema';
+import type { Document, DocumentKind, AssetKind, StalenessImpact } from '../../shared/schema';
 
 const now = () => new Date().toISOString();
 
@@ -181,6 +181,94 @@ function staleDocumentDependents(
     return;
   }
   staleEpisode(db, timestamp, document.projectId);
+}
+
+type ImpactBucket = { count: number; ids: string[] };
+const bucket = (ids: string[]): ImpactBucket => ({ count: ids.length, ids });
+const emptyImpact = (): StalenessImpact => ({
+  stale: {
+    documents: bucket([]), characters: bucket([]), shots: bucket([]),
+    assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as AssetKind[]).map((kind) => [kind, bucket([])])) as Record<AssetKind, ImpactBucket>,
+  },
+  episodePlayable: true,
+});
+
+function addAssets(db: Database.Database, impact: StalenessImpact, where: string, values: unknown[]): void {
+  const rows = db.prepare(`SELECT id, kind FROM assets WHERE ${where}`).all(...values) as Array<{ id: string; kind: AssetKind }>;
+  for (const row of rows) impact.stale.assets[row.kind].ids.push(row.id);
+  for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) impact.stale.assets[kind].count = impact.stale.assets[kind].ids.length;
+}
+function finishImpact(impact: StalenessImpact): StalenessImpact {
+  impact.episodePlayable = impact.stale.assets.episode.count === 0;
+  return impact;
+}
+function addDocumentKinds(db: Database.Database, impact: StalenessImpact, projectId: string, kinds: DocumentKind[]): void {
+  if (kinds.length === 0) return;
+  const rows = db.prepare(`SELECT id FROM documents WHERE project_id = ? AND kind IN (${kinds.map(() => '?').join(',')})`).all(projectId, ...kinds) as Array<{ id: string }>;
+  impact.stale.documents.ids.push(...rows.map((row) => row.id));
+  impact.stale.documents.count = impact.stale.documents.ids.length;
+}
+
+/** Pure read-only forecast shared by the impact endpoint and approval's stale rules. */
+export function planDocumentStaleness(db: Database.Database, document: Document): StalenessImpact {
+  const impact = emptyImpact();
+  if (document.kind === 'bible') {
+    addDocumentKinds(db, impact, document.projectId, ['script', 'shot_list']);
+    addAssets(db, impact, 'project_id = ? AND kind IN (\'keyframe\', \'clip\', \'episode\')', [document.projectId]);
+    const current = db.prepare('SELECT id, slug, description_json FROM characters WHERE project_id = ?').all(document.projectId) as Array<{ id: string; slug: string; description_json: string }>;
+    const bySlug = new Map(current.map((row) => [row.slug, row]));
+    const seen = new Set<string>();
+    for (const character of document.content.characters) {
+      seen.add(character.slug);
+      const row = bySlug.get(character.slug);
+      if (row && row.description_json !== JSON.stringify(character)) {
+        impact.stale.characters.ids.push(row.id);
+        addAssets(db, impact, "character_id = ? AND kind = 'character_ref'", [row.id]);
+      }
+    }
+    for (const row of current) if (!seen.has(row.slug)) {
+      impact.stale.characters.ids.push(row.id);
+      addAssets(db, impact, "character_id = ? AND kind = 'character_ref'", [row.id]);
+    }
+  } else if (document.kind === 'script') {
+    addDocumentKinds(db, impact, document.projectId, ['shot_list']);
+    addAssets(db, impact, 'project_id = ? AND kind IN (\'keyframe\', \'clip\', \'episode\')', [document.projectId]);
+    const rows = db.prepare('SELECT id FROM shots WHERE project_id = ?').all(document.projectId) as Array<{ id: string }>;
+    impact.stale.shots.ids.push(...rows.map((row) => row.id));
+  } else {
+    addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
+    const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json FROM shots WHERE project_id = ?').all(document.projectId) as Array<{ id: string; ordinal: number; duration_seconds: number; content_json: string }>;
+    const byOrdinal = new Map(current.map((row) => [row.ordinal, row]));
+    const seen = new Set<number>();
+    for (const shot of document.content.shots) {
+      seen.add(shot.ordinal);
+      const row = byOrdinal.get(shot.ordinal);
+      if (row && (row.duration_seconds !== shot.durationSeconds || row.content_json !== JSON.stringify(shot))) {
+        impact.stale.shots.ids.push(row.id);
+        addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
+      }
+    }
+    for (const row of current) if (!seen.has(row.ordinal)) {
+      impact.stale.shots.ids.push(row.id);
+      addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
+    }
+  }
+  impact.stale.shots.count = impact.stale.shots.ids.length;
+  impact.stale.characters.count = impact.stale.characters.ids.length;
+  return finishImpact(impact);
+}
+
+export function planCharacterReferenceStaleness(db: Database.Database, characterId: string, assetId: string): StalenessImpact | undefined {
+  const character = db.prepare('SELECT project_id, slug FROM characters WHERE id = ?').get(characterId) as { project_id: string; slug: string } | undefined;
+  const asset = db.prepare("SELECT id FROM assets WHERE id = ? AND project_id = ? AND character_id = ? AND kind = 'character_ref'").get(assetId, character?.project_id, characterId) as { id: string } | undefined;
+  if (!character || !asset) return undefined;
+  const impact = emptyImpact();
+  const shots = db.prepare('SELECT id FROM shots WHERE project_id = ? AND EXISTS (SELECT 1 FROM json_each(shots.content_json, \'$.castSlugs\') WHERE json_each.value = ?)').all(character.project_id, character.slug) as Array<{ id: string }>;
+  impact.stale.shots.ids.push(...shots.map((shot) => shot.id));
+  for (const shot of shots) addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [shot.id]);
+  addAssets(db, impact, "project_id = ? AND kind = 'episode'", [character.project_id]);
+  impact.stale.shots.count = impact.stale.shots.ids.length;
+  return finishImpact(impact);
 }
 
 export function setDocumentStatus(
