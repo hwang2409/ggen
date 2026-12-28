@@ -33,6 +33,9 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const characters=createCharacterRepository(db);
   const shots=createShotRepository(db);
   const assets=createAssetRepository(db);
+  const sampleProjectIds = (projectId: string) => Boolean(db.prepare('SELECT 1 FROM projects WHERE id = ? AND is_sample = 1').get(projectId));
+  const rejectSample = (response: Response) => response.status(403).json({ error: 'sample project is immutable' });
+  const rejectSampleProject = (projectId: string, response: Response) => sampleProjectIds(projectId) ? rejectSample(response) : undefined;
   router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
   router.get('/projects',(_request,response) => response.json(projects.list()));
   router.get('/projects/summaries',(_request,response) => response.json(summaries.list()));
@@ -41,6 +44,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     return project ? response.json(project) : notFound(response);
   });
   router.patch('/projects/:id',(request,response) => {
+    if (rejectSampleProject(request.params.id, response)) return;
     const project=projects.update(request.params.id,parse(request.body,UpdateProject));
     return project ? response.json(project) : notFound(response);
   });
@@ -51,14 +55,21 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   });
   router.post('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
+    if (rejectSampleProject(request.params.id, response)) return;
     return response.status(201).json(documents.create(request.params.id,parse(request.body,CreateDocument)));
   });
   router.patch('/documents/:id/status',(request,response) => {
+    const document=documents.get(request.params.id);
+    if (!document) return notFound(response);
+    if (rejectSampleProject(document.projectId, response)) return;
     const {status}=parse(request.body,UpdateDocumentStatus);
-    const document=setDocumentStatus(db,request.params.id,status);
-    return document ? response.json(document) : notFound(response);
+    const updated=setDocumentStatus(db,request.params.id,status);
+    return updated ? response.json(updated) : notFound(response);
   });
   router.patch('/characters/:id/approved-asset',(request,response) => {
+    const characterProject = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;
+    if (!characterProject) return notFound(response);
+    if (rejectSampleProject(characterProject.project_id, response)) return;
     const {assetId, expectedApprovedId}=parse(request.body,z.object({
       assetId:z.string().uuid(), expectedApprovedId:z.string().uuid().nullable().optional(),
     }).strict());
@@ -73,6 +84,9 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   router.patch('/shots/:id/approved-keyframe',(request,response) => updateShotAsset('keyframe',request,response));
   router.patch('/shots/:id/approved-clip',(request,response) => updateShotAsset('clip',request,response));
   function updateShotAsset(kind:'keyframe'|'clip',request:Request<{id:string}>,response:Response) {
+    const shotProject = db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;
+    if (!shotProject) return notFound(response);
+    if (rejectSampleProject(shotProject.project_id, response)) return;
     const {assetId, expectedApprovedId}=parse(request.body,z.object({
       assetId:z.string().uuid(), expectedApprovedId:z.string().uuid().nullable().optional(),
     }).strict());
