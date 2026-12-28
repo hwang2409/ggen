@@ -802,7 +802,16 @@ describe('delivery checks', () => {
     expect(row(list, 'Duration')).toHaveTextContent(/^Pass/);
   });
 
-  it('keeps a failed handoff check unknown instead of passing subtitles', async () => {
+  it.each([
+    ['null subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = null; }, /^Note.*Subtitlesunknown/],
+    ['malformed subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = { subtitleMode: 'maybe' }; }, /^Note.*Subtitlesunknown/],
+    ['known handoff failure', (api: FakeApi) => { api.handoffReason = 'episode subtitles are no longer current'; }, /^Warning/],
+  ] as const)('derives the public subtitle state for %s', async (_, mutate, expected) => {
+    const list = await openChecks(mutate);
+    expect(row(list, 'Subtitles')).toHaveTextContent(expected);
+  });
+
+  it('shows a known handoff failure as a warning', async () => {
     const list = await openChecks((api) => { api.handoffReason = 'episode subtitles are no longer current'; });
     expect(row(list, 'Subtitles')).toHaveTextContent(/^Warning/);
     expect(row(list, 'Handoff')).toHaveTextContent(/^Warning/);

@@ -28,5 +28,6 @@ export const deliveryFailures: [name: string, mutate: Mutate, label: string, why
   ['a stale clip', (api) => { asset(api, shot(api, 6).approvedClipAssetId!).staleAt = at; }, 'Assets', /06 stale/, 6],
   ['a missing clip', (api) => { shot(api, 6).approvedClipAssetId = null; }, 'Assets', /06 missing/, 6],
   ['a stale cut', (api) => { asset(api, episodeId).staleAt = at; }, 'Assets', /cut is stale/, null],
-  ['spend past the planned cap', (api) => { api.spend.settledUsdMicros = 22_000_001; api.spend.reservedUsdMicros = 0; }, 'Spend plan', /over the planned \$22/, null],
+  ['reserved spend past the planned cap', (api) => { api.spend.settledUsdMicros = 21_000_000; api.spend.reservedUsdMicros = 1_000_001; }, 'Spend plan', /over the planned \$22/, null],
+  ['spend past the hard cap', (api) => { api.spend.settledUsdMicros = 25_000_001; api.spend.reservedUsdMicros = 0; }, 'Spend hard stop', /over the hard stop of \$25/, null],
 ];

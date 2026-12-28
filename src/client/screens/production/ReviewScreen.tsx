@@ -19,7 +19,6 @@ type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSumma
 
 const newest = (assets: Asset[], kind: Asset['kind']) => assets.filter((a) => a.kind === kind).sort((a, b) => b.version - a.version)[0] ?? null;
 const assetSubtitleMode = (asset: Asset): SubtitleMode | null => {
-  if (asset.metadata === null) return 'required';
   const mode = (asset.metadata as { subtitleMode?: unknown } | null)?.subtitleMode;
   return mode === 'none' || mode === 'required' ? mode : null;
 };
@@ -29,7 +28,11 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
   const { load, reload, retry } = useProduction(api, onSpend);
   const writes = useWrites(reload);
   // the route returns the running assembly when one exists; the owner's key stops a double click before it
-  const rebuild = (subtitleMode: SubtitleMode) => void writes.run('assemble', () => api.assemble(subtitleMode), () => 'Rebuild started');
+  const rebuild = (subtitleMode: SubtitleMode) => {
+    setHandoffFailed(false);
+    setHandoff(null);
+    void writes.run('assemble', () => api.assemble(subtitleMode), () => 'Rebuild started');
+  };
   const rebuilding = writes.isPending('assemble');
   // the server owns the export rule: ask it on every load (a finished rebuild is one), keep the last answer meanwhile
   const [handoff, setHandoff] = useState<HandoffStatusResponse | null>(null);
@@ -39,7 +42,7 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
     if (!loaded) return;
     let live = true;
     api.handoffStatus().then(
-      (status) => { if (live) setHandoff(status); },
+      (status) => { if (live) { setHandoff(status); setHandoffFailed(false); } },
       () => { if (live) setHandoffFailed(true); },
     );
     return () => { live = false; };
@@ -126,59 +129,76 @@ type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: Sh
  * opens at 0:00 and lands within 3 s, a last shot that carries a line, subtitles inside the caption limit, current assets,
  * and spend inside the plan. Failures are warnings: export stays available.
  */
-function deliveryChecks({ episode, subtitleMode, views, cut, spend, handoff, handoffFailed, playback }: CheckInput): Check[] {
+type DeliveryState = ReturnType<typeof deliveryState>;
+
+function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, handoffFailed, playback }: CheckInput) {
   const [hook, last] = [views[0], views.at(-1)];
   const n = (v: ShotView) => pad2(v.shot.ordinal);
   const line = (v: ShotView | undefined) => readableCaption(v?.shot.content);
   const fix = (reasons: (string | false)[]) => reasons.filter(Boolean).join(' ');
-  const size = `${episode.width ?? '?'}×${episode.height ?? '?'}`;
-  // only the ffmpeg assembly writes episodes, and it always encodes libx264 (media/assembly.ts)
-  const vertical = episode.width !== null && episode.height !== null && episode.width * 16 === episode.height * 9;
-  const mp4 = episode.mime === 'video/mp4' && episode.model === 'ffmpeg';
   const planned = views.reduce((sum, v) => sum + v.shot.durationSeconds, 0);
-  const exact = episode.durationSeconds !== null && Math.abs(episode.durationSeconds - planned) <= 5;
-  const hookFails = hook ? [cut[0] !== hook && `Shot ${n(hook)} has no clip in the cut, so the hook is not at 0:00.`,
-    hook.shot.durationSeconds > 3 && `Shot ${n(hook)} runs ${seconds(hook.shot.durationSeconds)}; the hook must land within 3 s.`,
-    !line(hook) && `Shot ${n(hook)} has no line to carry the hook.`] : ['There are no shots.'];
-  const lastFails = last ? [cut.at(-1) !== last && `Shot ${n(last)} has no clip, so the cut does not end on it.`,
-    !line(last) && `Shot ${n(last)} has no line to carry the cliffhanger.`] : ['There are no shots.'];
   const lines = views.filter((v) => line(v));
   const long = lines.filter((v) => line(v)!.length > subtitleMax);
-  const subtitleSignal = handoffFailed || handoff === null ? null : handoff.available;
-  const subtitleFailure = handoff && !handoff.available ? handoff.reason : null;
+  const spent = spend.settledUsdMicros + spend.reservedUsdMicros;
+  return {
+    n, line, fix, hook, last, planned, lines, long, spent,
+    size: `${episode.width ?? '?'}×${episode.height ?? '?'}`,
+    vertical: episode.width !== null && episode.height !== null && episode.width * 16 === episode.height * 9,
+    mp4: episode.mime === 'video/mp4' && episode.model === 'ffmpeg',
+    exact: episode.durationSeconds !== null && Math.abs(episode.durationSeconds - planned) <= 5,
+    hookFails: hook ? [cut[0] !== hook && `Shot ${n(hook)} has no clip in the cut, so the hook is not at 0:00.`, hook.shot.durationSeconds > 3 && `Shot ${n(hook)} runs ${seconds(hook.shot.durationSeconds)}; the hook must land within 3 s.`, !line(hook) && `Shot ${n(hook)} has no line to carry the hook.`] : ['There are no shots.'],
+    lastFails: last ? [cut.at(-1) !== last && `Shot ${n(last)} has no clip, so the cut does not end on it.`, !line(last) && `Shot ${n(last)} has no line to carry the cliffhanger.`] : ['There are no shots.'],
+    subtitleSignal: handoffFailed || handoff === null ? null : handoff.available,
+    subtitleFailure: handoff && !handoff.available ? handoff.reason : null,
+    plannedBreach: spent > spend.plannedCapUsdMicros,
+    hardBreach: spent > spend.hardCapUsdMicros,
+    missing: views.filter((v) => !v.clip),
+    staleShots: views.filter((v) => v.clip && (v.stale || v.clip.staleAt !== null)),
+    staleCut: episode.staleAt !== null,
+    subtitleMode,
+    playback,
+  };
+}
+
+function captionCheck(state: DeliveryState): Check {
+  const { subtitleMode, subtitleSignal, subtitleFailure, long, lines, n, line } = state;
   const subtitleWhy = subtitleMode === null ? undefined : subtitleMode === 'none' ? 'This cut has no burned-in subtitles. Write captions, then rebuild.'
     : subtitleSignal === false ? `The handoff check could not pair current episode subtitles: ${subtitleFailure}. Rebuild the edit.`
     : long.length ? long.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters; the limit is ${subtitleMax}, two lines at 720 px.`).join(' ')
     : undefined;
-  const spent = spend.settledUsdMicros + spend.reservedUsdMicros;
-  const plannedBreach = spent > spend.plannedCapUsdMicros;
-  const hardBreach = spent > spend.hardCapUsdMicros;
-  const missing = views.filter((v) => !v.clip);
-  const staleShots = views.filter((v) => v.clip && (v.stale || v.clip.staleAt !== null));
-  const staleCut = episode.staleAt !== null;
-  const assetWhy = fix([staleCut && 'The cut is stale: a source changed after it was assembled. Rebuild the edit.',
-    missing.length > 0 && `No approved clip: ${missing.map((v) => `${n(v)} missing`).join(', ')}.`,
-    staleShots.length > 0 && `Changed since the clip: ${staleShots.map((v) => `${n(v)} stale`).join(', ')}.`]);
+  return { label: 'Subtitles', ok: subtitleMode === null ? null : subtitleMode === 'none' ? false : subtitleSignal === null ? null : !subtitleWhy && lines.length > 0,
+    value: subtitleMode === null ? 'unknown' : subtitleMode === 'none' ? 'not burned in' : subtitleSignal === null ? 'unknown' : subtitleSignal === false ? 'not current' : long.length ? `${long.length} of ${lines.length} lines too long` : lines.length ? `${lines.length} lines · ≤ ${subtitleMax} chars` : 'no lines',
+    why: subtitleWhy ?? (subtitleSignal === null ? undefined : 'No shot has a line to subtitle. Write captions, then rebuild.'), shots: long };
+}
+
+function handoffCheck(state: DeliveryState): Check {
+  const { subtitleSignal } = state;
+  return { label: 'Handoff', ok: subtitleSignal, value: subtitleSignal === null ? 'unknown' : subtitleSignal ? 'available' : 'not available',
+    why: subtitleSignal === false ? state.subtitleFailure ?? undefined : undefined, shots: [] };
+}
+
+function spendChecks(state: DeliveryState, spend: SpendSummary): Check[] {
   return [
-    { label: 'Format', ok: vertical && mp4, value: vertical && mp4 ? `${size} · H.264 MP4` : `${size} · ${episode.mime}`,
-      why: 'Short-video apps take a 9:16 H.264 MP4. Rebuild the edit.', shots: [] },
-    { label: 'Duration', ok: exact, value: episode.durationSeconds === null ? 'unknown' : seconds(episode.durationSeconds),
-      why: `The cut runs ${episode.durationSeconds === null ? 'an unknown length' : seconds(episode.durationSeconds)}; the shot list adds to ${seconds(planned)}. Rebuild the edit.`, shots: [] },
+    { label: 'Spend plan', ok: !state.plannedBreach, value: `${usd(state.spent)} of ${usd(spend.plannedCapUsdMicros, { whole: true })} planned`, why: `Settled and reserved spend is ${usd(state.spent)}, over the planned ${usd(spend.plannedCapUsdMicros, { whole: true })}.`, shots: [] },
+    { label: 'Spend hard stop', ok: !state.hardBreach, value: `${usd(state.spent)} of ${usd(spend.hardCapUsdMicros, { whole: true })} hard stop`, why: `Settled and reserved spend is ${usd(state.spent)}, over the hard stop of ${usd(spend.hardCapUsdMicros, { whole: true })}.`, shots: [] },
+  ];
+}
+
+export function deliveryChecks(input: CheckInput): Check[] {
+  const state = deliveryState(input);
+  const { episode, views, cut, n, fix, hook, last, planned, exact, size, vertical, mp4, hookFails, lastFails, missing, staleShots, staleCut, playback } = { ...input, ...state };
+  const assetWhy = fix([staleCut && 'The cut is stale: a source changed after it was assembled. Rebuild the edit.', missing.length > 0 && `No approved clip: ${missing.map((v) => `${n(v)} missing`).join(', ')}.`, staleShots.length > 0 && `Changed since the clip: ${staleShots.map((v) => `${n(v)} stale`).join(', ')}.`]);
+  return [
+    { label: 'Format', ok: vertical && mp4, value: vertical && mp4 ? `${size} · H.264 MP4` : `${size} · ${episode.mime}`, why: 'Short-video apps take a 9:16 H.264 MP4. Rebuild the edit.', shots: [] },
+    { label: 'Duration', ok: exact, value: episode.durationSeconds === null ? 'unknown' : seconds(episode.durationSeconds), why: `The cut runs ${episode.durationSeconds === null ? 'an unknown length' : seconds(episode.durationSeconds)}; the shot list adds to ${seconds(planned)}. Rebuild the edit.`, shots: [] },
     { label: 'Hook', ok: !fix(hookFails), value: !hook ? 'none' : cut[0] !== hook ? `shot ${n(hook)} · not in the cut` : `shot ${n(hook)} · 0:00 to ${seconds(hook.shot.durationSeconds)}`, why: fix(hookFails), shots: hook ? [hook] : [] },
-    { label: 'Cliffhanger', ok: !fix(lastFails), value: !last ? 'none' : cut.at(-1) !== last ? `shot ${n(last)} · not in the cut` : line(last) ? `shot ${n(last)} ends on a line` : `shot ${n(last)} · no line`, why: fix(lastFails), shots: last ? [last] : [] },
-    { label: 'Subtitles', ok: subtitleMode === null ? null : subtitleMode === 'none' ? false : subtitleSignal === null ? null : !subtitleWhy && lines.length > 0, value: subtitleMode === null ? 'unknown' : subtitleMode === 'none' ? 'not burned in' : subtitleSignal === null ? 'unknown' : subtitleSignal === false ? 'not current' : long.length ? `${long.length} of ${lines.length} lines too long` : lines.length ? `${lines.length} lines · ≤ ${subtitleMax} chars` : 'no lines',
-      why: subtitleWhy ?? (subtitleSignal === null ? undefined : 'No shot has a line to subtitle. Write captions, then rebuild.'), shots: long },
+    { label: 'Cliffhanger', ok: !fix(lastFails), value: !last ? 'none' : cut.at(-1) !== last ? `shot ${n(last)} · not in the cut` : state.line(last) ? `shot ${n(last)} ends on a line` : `shot ${n(last)} · no line`, why: fix(lastFails), shots: last ? [last] : [] },
+    captionCheck(state),
     { label: 'Assets', ok: !assetWhy, value: `${views.length - missing.length - staleShots.length} of ${views.length} clips current`, why: assetWhy, shots: [...missing, ...staleShots] },
-    // the assembly lays a silent stereo track under every cut (anullsrc in media/assembly.ts); clip audio is not kept
     { label: 'Audio', ok: null, value: 'silent track', shots: [] },
-    { label: 'Spend plan', ok: !plannedBreach, value: `${usd(spent)} of ${usd(spend.plannedCapUsdMicros, { whole: true })} planned`,
-      why: `Settled and reserved spend is ${usd(spent)}, over the planned ${usd(spend.plannedCapUsdMicros, { whole: true })}.`, shots: [] },
-    { label: 'Spend hard stop', ok: !hardBreach, value: `${usd(spent)} of ${usd(spend.hardCapUsdMicros, { whole: true })} hard stop`,
-      why: `Settled and reserved spend is ${usd(spent)}, over the hard stop of ${usd(spend.hardCapUsdMicros, { whole: true })}.`, shots: [] },
-    { label: 'Handoff', ok: handoffFailed || handoff === null ? null : handoff.available, value: handoffFailed ? 'unknown' : handoff === null ? 'checking' : handoff.available ? 'available' : 'not available',
-      why: handoff && !handoff.available ? handoff.reason : undefined, shots: [] },
-    { label: 'Playback', ok: playback, value: playback === null ? 'checking' : playback ? 'playable' : 'video failed to load',
-      why: playback === false ? 'The episode video reported a load error.' : undefined, shots: [] },
+    ...spendChecks(state, input.spend),
+    handoffCheck(state),
+    { label: 'Playback', ok: playback, value: playback === null ? 'checking' : playback ? 'playable' : 'video failed to load', why: playback === false ? 'The episode video reported a load error.' : undefined, shots: [] },
   ];
 }
 
