@@ -225,7 +225,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
 
       <section className="review-center" aria-label="Player">
         <div className="player">
-          <video ref={video} src={assetUrl(episode)} muted playsInline preload="auto" poster={cut[0]?.keyframe ? assetUrl(cut[0].keyframe) : undefined} aria-label={`${project.title}, episode 1`}
+          <video ref={video} src={assetUrl(episode)} muted playsInline disableRemotePlayback preload="auto" poster={cut[0]?.keyframe ? assetUrl(cut[0].keyframe) : undefined} aria-label={`${project.title}, episode 1`}
             onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} onClick={toggle} />
         </div>
