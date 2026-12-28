@@ -19,7 +19,7 @@ import { createJob } from '../src/server/jobs/store.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
 
-const bible = { premise: 'A secret changes everything.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
+const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const run5Fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'run5', `${name}.json`), 'utf8').trim();
 const request = { kind: 'bible' as const, input: { logline: 'A secret changes everything.', targetSeconds: 45 } };
 const databases: Database.Database[] = [];
@@ -359,6 +359,27 @@ describe('fal llm behavior table', () => {
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ issues: ['/targetSeconds: must equal requested targetSeconds'] });
   });
 
+  it('accepts unicode and ordinary english inflections when grounding a script', async () => {
+    submit.mockResolvedValue({ request_id: 'script-grounding' });
+    result.mockResolvedValue({ data: { output: JSON.stringify({ title: '秘密', targetSeconds: 48, hook: { text: '小林发现秘密。', tag: 'hook' }, beats: [{ visual: '小林发现秘密。秘密被揭示。' }], cliffhanger: { text: '秘密被揭示。', tag: 'cliffhanger' } }), usage: { cost: 0 } } });
+    const provider = new FalLlmProvider();
+    const groundedBible = { ...bible, premise: '小林发现秘密。', characters: [{ ...bible.characters[0], name: '小林', slug: 'xiaolin' }] };
+    const submitted = await provider.submit({ kind: 'script', input: { bible: groundedBible, targetSeconds: 48 } }, { reservationId: 'r' });
+    await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ kind: 'script' });
+
+    result.mockResolvedValue({ data: { output: JSON.stringify({ title: 'last door', targetSeconds: 48, hook: { text: 'Ava uncovers a secret.', tag: 'hook' }, beats: [{ visual: 'Ava uncovered a secret.' }], cliffhanger: { text: 'The secret was revealed.', tag: 'cliffhanger' } }), usage: { cost: 0 } } });
+    const inflected = await provider.submit({ kind: 'script', input: { bible: { ...bible, premise: 'Ava uncovers a secret.' }, targetSeconds: 48 } }, { reservationId: 'r' });
+    await expect(provider.collect(inflected, { state: 'completed' })).resolves.toMatchObject({ kind: 'script' });
+  });
+
+  it('rejects a correctly named character when the central conflict is absent', async () => {
+    submit.mockResolvedValue({ request_id: 'script-wrong-conflict' });
+    result.mockResolvedValue({ data: { output: JSON.stringify({ ...script, hook: { text: 'Ava waits.', tag: 'hook' }, beats: [{ visual: 'Ava waits.' }], cliffhanger: { text: 'Ava waits.', tag: 'cliffhanger' } }), usage: { cost: 0 } } });
+    const provider = new FalLlmProvider();
+    const submitted = await provider.submit({ kind: 'script', input: { bible, targetSeconds: 48 } }, { reservationId: 'r' });
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ issues: expect.arrayContaining(['/beats: must include the premise character and central conflict']) });
+  });
+
   it.each([
     ['omits the premise character and conflict', { ...script, hook: { text: 'A stranger enters.', tag: 'hook' }, beats: [{ visual: 'A stranger enters.' }, { visual: 'A stranger waits.' }], cliffhanger: { text: 'A stranger leaves.', tag: 'cliffhanger' } }, '/beats: must include the premise character and central conflict'],
     ['does not stage the hook in shot 1', { ...script, beats: [{ visual: 'Ava walks through the station.' }, { visual: 'The door opens on Ava.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, '/beats/0: must stage the hook in shot 1 within 3 seconds'],
@@ -377,6 +398,22 @@ describe('fal llm behavior table', () => {
     const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'shotList', input: { bible, script, targetSeconds: 48 } }, { reservationId: 'r' });
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', issues: [issue] });
   };
+  it('accepts unicode and inflected grounding in shot lists', async () => {
+    submit.mockResolvedValue({ request_id: 'shot-grounding' });
+    const provider = new FalLlmProvider();
+    const groundedBible = { ...bible, characters: [{ ...bible.characters[0], name: '小林', slug: 'xiaolin' }] };
+    const groundedScript = { ...script, hook: { text: '小林发现秘密。', tag: 'hook' }, cliffhanger: { text: '秘密被揭示。', tag: 'cliffhanger' }, targetSeconds: 12 };
+    const groundedShots = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[index], castSlugs: ['xiaolin'], ordinal: index + 1, durationSeconds: 2, action: index === 0 ? '小林发现秘密。' : index === 5 ? '秘密被揭示。' : `小林移动${index + 1}`, subtitle: index === 0 || index === 5 ? '秘密' : undefined })) };
+    result.mockResolvedValue({ data: { output: JSON.stringify(groundedShots), usage: { cost: 0 } } });
+    const cjk = await provider.submit({ kind: 'shotList', input: { bible: groundedBible, script: groundedScript, targetSeconds: 12 } }, { reservationId: 'r' });
+    await expect(provider.collect(cjk, { state: 'completed' })).resolves.toMatchObject({ kind: 'shotList' });
+
+    const inflectedScript = { ...script, hook: { text: 'Ava uncovers a secret.', tag: 'hook' }, cliffhanger: { text: 'The secret is revealed.', tag: 'cliffhanger' }, targetSeconds: 12 };
+    const inflectedShots = { shots: groundedShots.shots.map((shot, index) => ({ ...shot, castSlugs: ['ava'], action: index === 0 ? 'Ava uncovered a secret.' : index === 5 ? 'The secret was revealed.' : `Ava moved ${index + 1}`, subtitle: index === 0 || index === 5 ? 'The secret.' : undefined })) };
+    result.mockResolvedValue({ data: { output: JSON.stringify(inflectedShots), usage: { cost: 0 } } });
+    const inflected = await provider.submit({ kind: 'shotList', input: { bible, script: inflectedScript, targetSeconds: 12 } }, { reservationId: 'r' });
+    await expect(provider.collect(inflected, { state: 'completed' })).resolves.toMatchObject({ kind: 'shotList' });
+  });
   it('accepts the six-shot schema minimum for a 12-second target', async () => {
     submit.mockResolvedValue({ request_id: 'minimum-shot-count' });
     const output = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[index], ordinal: index + 1, durationSeconds: 2, ...(index === 5 ? { action: 'Ava opens the door.', subtitle: 'The door opens on Ava.' } : {}) })) };
