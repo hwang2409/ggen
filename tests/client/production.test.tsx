@@ -705,13 +705,11 @@ describe('episode review', () => {
     expect(await screen.findByRole('heading', { name: 'Shot 07' }, poll)).toBeInTheDocument();
   });
 
-  it('labels each time on the ruler once in a 45 s cut', async () => {
+  it('labels every 5 s interval of a 45 s cut once, 0:40 included, on the narrowest track', async () => {
     await open(review, 'episode', 'normal', (api) => { api.shots[0] = { ...api.shots[0], durationSeconds: 5 }; });
     const strip = await screen.findByRole('region', { name: 'Shot strip' });
     const labels = [...strip.querySelectorAll('.ruler span')].map((span) => span.textContent);
-    expect(labels.at(-1)).toBe('0:45');
-    expect(labels.filter((label) => label === '0:45')).toHaveLength(1);
-    expect(new Set(labels).size).toBe(labels.length);
+    expect(labels).toEqual(['0:00', '0:05', '0:10', '0:15', '0:20', '0:25', '0:30', '0:35', '0:40', '0:45']);
   });
 
   it('shows provenance and cost per shot', async () => {
@@ -750,10 +748,11 @@ describe('episode review', () => {
 });
 
 describe('ruler ticks', () => {
-  // the drawn width of a 30, 45, or 60 s track at 1440, 900, and 390 px (the 390 strip keeps its 44 px-per-shot minimum)
-  it.each([30, 45, 60].flatMap((total) => [1376, 852, 495].map((width) => ({ total, pxPerSecond: width / total }))))(
-    '$total s at $pxPerSecond px/s: labels never crowd each other or the end label', ({ total, pxPerSecond }) => {
+  // the drawn width of a 30, 45, or 60 s track at 1440 and 900 px, and the 64 px-per-5 s track minimum that scrolls at 390
+  it.each([30, 45, 60].flatMap((total) => [1376 / total, 852 / total, 64 / 5].map((pxPerSecond) => ({ total, pxPerSecond }))))(
+    '$total s at $pxPerSecond px/s: every 5 s is labeled, and labels never crowd each other or the end label', ({ total, pxPerSecond }) => {
       const ticks = rulerTicks(total, pxPerSecond);
+      expect(ticks).toEqual(Array.from({ length: total / 5 }, (_, i) => i * 5));
       expect(ticks[0]).toBe(0);
       expect(ticks).not.toContain(total);
       ticks.slice(1).forEach((t, i) => expect((t - ticks[i]) * pxPerSecond).toBeGreaterThanOrEqual(48));

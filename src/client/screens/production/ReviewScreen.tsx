@@ -128,7 +128,7 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
   const provenanceOpen = chosenOpen ?? !narrow;
   const current = Math.max(0, starts.filter((start) => start <= time + 1e-6).length - 1);
   const active = cut[current];
-  // the ruler spaces its labels by its drawn width (no ResizeObserver in tests: the 44 px-per-shot minimum stands in);
+  // the ruler spaces its labels by its drawn width (no ResizeObserver in tests: the track minimum stands in);
   // the track fades each edge while shots continue past it, and paging buttons sit beside it
   const ruler = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -206,7 +206,8 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
   const episodeCost = views.reduce((sum, v) => sum + clipCost(v), 0) + extras.reduce((sum, e) => sum + e.usdMicros, 0);
   const assembledAt = new Date(episode.createdAt).toISOString().slice(11, 16);
   const gap = 3;
-  const track = Math.ceil(44 * total / Math.min(...cut.map((v) => v.shot.durationSeconds)) + (cut.length - 1) * gap);
+  // each shot keeps a 44 px target, and every 5 s keeps its label: 64 px per 5 s clears the right-anchored end label too
+  const track = Math.ceil(Math.max(44 / Math.min(...cut.map((v) => v.shot.durationSeconds)), 64 / 5) * total + (cut.length - 1) * gap);
   const ticks = rulerTicks(total, (Math.max(rulerWidth, track) - (cut.length - 1) * gap) / total);
   const label = (t: number) => timecode(t).replace(/\.0$/, '');
   const at = (t: number, index: number) => `calc(${(t / total) * 100}% - ${((t / total) * (cut.length - 1) * gap).toFixed(2)}px + ${index * gap}px)`;
