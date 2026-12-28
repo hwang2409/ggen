@@ -105,11 +105,6 @@ const scriptWords = (text: string): string[] => [...(text.toLowerCase().match(/[
 const scriptStopWords = new Set(['a', 'an', 'and', 'are', 'at', 'before', 'by', 'for', 'from', 'her', 'his', 'in', 'into', 'is', 'of', 'on', 'or', 'the', 'to', 'with']);
 const meaningfulScriptWords = (text: string) => scriptWords(text).filter((word) => word.length > 2 && !scriptStopWords.has(word));
 const scriptText = (script: ScriptInput) => [script.hook.text, ...script.beats.flatMap((beat) => [beat.visual, beat.dialogue, beat.caption].filter((value): value is string => Boolean(value))), script.cliffhanger.text].join(' ');
-const overlap = (left: string, right: string) => {
-  const rightWords = new Set(meaningfulScriptWords(right));
-  return meaningfulScriptWords(left).filter((word) => rightWords.has(word));
-};
-
 function validateScript(script: ScriptInput, request: Extract<GenerationRequest, { kind: 'script' }>, output: string, repairAllowed: boolean, context: SchemaErrorContext): ScriptInput {
   const issues: string[] = [];
   const allText = scriptText(script);
