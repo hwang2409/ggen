@@ -9,7 +9,7 @@
   h1, h2, h3 { font-weight: 500; text-wrap: balance; margin: 0; }
   p { text-wrap: pretty; margin: 0; }
   ::selection { background: var(--lime); color: var(--ink); }
-  :focus-visible { outline: none; box-shadow: var(--focus); }
+  :focus-visible { outline: 3px solid var(--lime); outline-offset: 2px; box-shadow: 0 0 0 1px var(--ink); }
   button { font: inherit; color: inherit; cursor: pointer; }
   button:disabled { cursor: not-allowed; }
 }
