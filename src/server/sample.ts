@@ -6,6 +6,7 @@ import type Database from 'better-sqlite3';
 const projectId = '00000000-0000-4000-8000-000000000001';
 const episodeId = '00000000-0000-4000-8000-000000000002';
 const subtitleId = '00000000-0000-4000-8000-000000000003';
+const bibleId = '00000000-0000-4000-8000-000000000004';
 const at = '2026-01-01T00:00:00.000Z';
 const fixture = fileURLToPath(new URL('./fixtures/sample/mock-episode.mp4', import.meta.url));
 const captions = [
@@ -50,6 +51,16 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
     db.transaction(() => {
       db.prepare(`INSERT INTO projects (id,title,logline,genre,tropes_json,provider_mode,target_seconds,status,created_at,updated_at,is_sample)
         VALUES (?, ?, ?, ?, '[]', 'mock', 45, 'active', ?, ?, 1)`).run(projectId, 'The Last Voicemail', 'A woman receives a voicemail from the husband who faked his death.', null, at, at);
+      db.prepare(`INSERT INTO documents
+        (id,project_id,kind,version,status,content_json,source_document_id,created_at,updated_at)
+        VALUES (?, ?, 'bible', 1, 'approved', ?, NULL, ?, ?)`)
+        .run(bibleId, projectId, JSON.stringify({
+          premise: 'A courier receives a voicemail from a dead man warning her not to open her own door.', genre: 'Thriller', tropes: ['impossible message'],
+          visualRules: { aspect: '9:16', palette: ['ink black', 'signal red'], lensLighting: ['phone glow', 'hard hallway light'] },
+          characters: [{ slug: 'maya', name: 'Maya', role: 'courier', description: 'A night courier who trusts evidence over instinct.', wardrobe: 'dark delivery jacket', identityRules: ['short dark hair'] }],
+          relationships: [], locations: [{ slug: 'kitchen', name: 'Kitchen', description: 'A dark apartment kitchen beside one locked door.' }],
+          promises: ['Reveal who sent the voicemail.'], continuityNotes: ['The red phone stays in Maya’s right hand.'],
+        }), at, at);
       db.prepare(`INSERT INTO characters (id,project_id,slug,name,description_json,approved_asset_id,created_at,updated_at) VALUES (?, ?, 'maya', 'Maya', '{}', NULL, ?, ?)`)
         .run('00000000-0000-4000-8000-000000000010', projectId, at, at);
       for (let ordinal = 1; ordinal <= 9; ordinal++) {

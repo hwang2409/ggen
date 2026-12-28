@@ -92,10 +92,9 @@ describe('sample write boundary', () => {
     const app = await setup();
     const now = new Date().toISOString();
     const userDocument = '10000000-0000-4000-8000-000000000001';
-    const sampleDocument = '10000000-0000-4000-8000-000000000002';
-    for (const [id, projectId] of [[userDocument, app.userId], [sampleDocument, sampleId]]) {
-      app.db.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at) VALUES (?,?,'bible',1,'draft',?, ?,?)").run(id, projectId, JSON.stringify(sampleBible), now, now);
-    }
+    const sampleDocument = '00000000-0000-4000-8000-000000000004';
+    app.db.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at) VALUES (?,?,'bible',1,'draft',?, ?,?)")
+      .run(userDocument, app.userId, JSON.stringify(sampleBible), now, now);
     const userCharacter = '10000000-0000-4000-8000-000000000007';
     const userShot = '10000000-0000-4000-8000-000000000008';
     const userKeyframe = '10000000-0000-4000-8000-000000000009';
