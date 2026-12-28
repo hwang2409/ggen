@@ -156,29 +156,33 @@ function deliveryChecks({ episode, subtitles, subtitleMode, views, cut, episodeC
       why: `The cut runs ${episode.durationSeconds === null ? 'an unknown length' : seconds(episode.durationSeconds)}; the shot list adds to ${seconds(planned)}. Rebuild the edit.`, shots: [] },
     { label: 'Hook', ok: !fix(hookFails), value: !hook ? 'none' : cut[0] !== hook ? `shot ${n(hook)} · not in the cut` : `shot ${n(hook)} · 0:00 to ${seconds(hook.shot.durationSeconds)}`, why: fix(hookFails), shots: hook ? [hook] : [] },
     { label: 'Cliffhanger', ok: !fix(lastFails), value: !last ? 'none' : cut.at(-1) !== last ? `shot ${n(last)} · not in the cut` : line(last) ? `shot ${n(last)} ends on a line` : `shot ${n(last)} · no line`, why: fix(lastFails), shots: last ? [last] : [] },
-    { label: 'Subtitles', ok: !subtitleWhy && lines.length > 0, value: subtitleMode === 'none' ? 'none' : !subtitles ? 'no .srt' : long.length ? `${long.length} of ${lines.length} lines too long` : lines.length ? `${lines.length} lines · ≤ ${subtitleMax} chars` : 'no lines',
+    { label: 'Subtitles', ok: !subtitleWhy && lines.length > 0, value: subtitleMode === 'none' ? 'not burned in' : !subtitles ? 'no .srt' : long.length ? `${long.length} of ${lines.length} lines too long` : lines.length ? `${lines.length} lines · ≤ ${subtitleMax} chars` : 'no lines',
       why: subtitleWhy ?? 'No shot has a line to subtitle. Write captions, then rebuild.', shots: long },
     { label: 'Assets', ok: !assetWhy, value: `${views.length - missing.length - staleShots.length} of ${views.length} clips current`, why: assetWhy, shots: [...missing, ...staleShots] },
     // the assembly lays a silent stereo track under every cut (anullsrc in media/assembly.ts); clip audio is not kept
-    { label: 'Audio', ok: null, value: 'silent track · no voice or music', shots: [] },
+    { label: 'Audio', ok: null, value: 'silent track', shots: [] },
     { label: 'Spend', ok: episodeCost <= plannedCap, value: `${usd(episodeCost)} of ${usd(plannedCap, { whole: true })} planned`,
       why: `This episode cost ${usd(episodeCost)}, over the planned ${usd(plannedCap, { whole: true })}.`, shots: [] },
   ];
 }
 
-/** The checklist: a mark and a word per row (never color alone); a warning says why and opens each shot it names. */
+/**
+ * The checklist: warnings first, each a full row that says why and opens every shot it names; passes and notes follow as
+ * one compact line, their values kept for screen readers and on hover. A mark and a word per check, never color alone.
+ */
 function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project }) {
-  const warnings = checks.filter((c) => c.ok === false).length;
+  const warnings = checks.filter((c) => c.ok === false);
+  const rest = checks.filter((c) => c.ok !== false);
   return (
     <div className="checks">
-      <h2 className="text-14 font-medium">Delivery checks<span className="text-12 font-normal text-fg-3 num">{warnings ? `${warnings} ${warnings === 1 ? 'warning' : 'warnings'}` : `All ${checks.filter((c) => c.ok).length} pass`}</span></h2>
+      <h2 className="text-14 font-medium">Delivery checks<span className="text-12 font-normal text-fg-3 num">{warnings.length ? `${warnings.length} ${warnings.length === 1 ? 'warning' : 'warnings'}` : `All ${checks.filter((c) => c.ok).length} pass`}</span></h2>
       <ul aria-label="Delivery checks">
-        {checks.map((c) => (
-          <li key={c.label} data-state={c.ok === null ? 'note' : c.ok ? 'pass' : 'warn'}>
+        {[...warnings, ...rest].map((c) => (
+          <li key={c.label} data-state={c.ok === null ? 'note' : c.ok ? 'pass' : 'warn'} title={c.ok === false ? undefined : c.value}>
             <span className="sr-only">{c.ok === null ? 'Note' : c.ok ? 'Pass' : 'Warning'}: </span>
             <span className="mark" aria-hidden="true">{c.ok === null ? <SpeakerIcon /> : c.ok ? <CheckIcon /> : <AlertIcon />}</span>
             <span className="name">{c.label}</span>
-            <span className="value num">{c.value}</span>
+            <span className={c.ok ? 'value sr-only' : 'value num'}>{c.ok ? `, ${c.value}` : c.value}</span>
             {c.ok === false && (
               <div className="why">
                 <p className="text-12 text-fg-2 num">{c.why}</p>
@@ -338,10 +342,12 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
 
       <section className="review-left" aria-label="Episode">
         <dl className="review-facts num">
+          <div><dt>Length</dt><dd>{seconds(total)}</dd></div>
           <div><dt>Shots</dt><dd>{cut.length}{cut.length < views.length && ` of ${views.length}`}</dd></div>
+          <div><dt>Video</dt><dd>720×1280 · H.264</dd></div>
+          <div><dt>Subtitles</dt><dd>{subtitleMode === 'none' ? 'none' : 'burned in + .srt'}</dd></div>
           <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
         </dl>
-        <DeliveryChecks project={project} checks={deliveryChecks({ episode, subtitles, subtitleMode, views, cut, episodeCost, plannedCap: data.spend.plannedCapUsdMicros })} />
         <div className="review-downloads">
           <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
           {subtitleMode === 'required' && subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
@@ -389,6 +395,8 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
             </tbody>
           </table>
         </details>
+        {/* beside provenance: wide, the column has room under the table, so the strip stays near the fold */}
+        <DeliveryChecks project={project} checks={deliveryChecks({ episode, subtitles, subtitleMode, views, cut, episodeCost, plannedCap: data.spend.plannedCapUsdMicros })} />
       </section>
 
     </main>

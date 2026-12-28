@@ -736,9 +736,9 @@ describe('ruler ticks', () => {
 describe('delivery checks', () => {
   const openChecks = async (mutate?: (api: FakeApi) => void) => {
     await open(review, 'episode', 'normal', (api) => { deliveryReady(api); mutate?.(api); });
-    const delivery = await screen.findByRole('region', { name: 'Episode' });
-    const list = within(delivery).queryByRole('list', { name: 'Delivery checks' });
-    expect(list, 'the review lists its delivery checks beside the export').toBeInTheDocument();
+    await screen.findByRole('region', { name: 'Episode' });
+    const list = screen.queryByRole('list', { name: 'Delivery checks' });
+    expect(list, 'the review lists its delivery checks').toBeInTheDocument();
     return list!;
   };
   const row = (list: HTMLElement, label: string) => within(list).getByText(label, { selector: '.name' }).closest('li')!;
