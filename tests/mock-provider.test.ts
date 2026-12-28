@@ -206,18 +206,42 @@ describe('mock provider', () => {
     await expect(generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'missing', localPath: '/missing/keyframe.png' }, durationSeconds: 4 } })).rejects.toThrow('keyframe file is missing');
   });
 
-  it('keeps a long shot action inside the keyframe: no caption pixel reaches the right margin', async () => {
-    const action = 'A phone glows in Nico’s hand; the message from his sister arrives seconds before the lights in the apartment go out completely.';
+  // ink outside the caption band: the 48 px side margins, the bottom 12 px, and the gap under the subtitle line.
+  // the background there is #10151d.
+  async function captionOverflow(action: string) {
     const result = await generate(new MockProvider(), { kind: 'keyframe', input: { shot: { ...shot, action }, referenceAssets: [], visualRules } });
     if (result.kind !== 'keyframe') throw new Error('expected keyframe result');
     const rgb = await firstFrame(result.file.path);
-    const inked: number[] = [];
-    // the caption band, right of a 48 px margin that mirrors the left one; the background there is #10151d
-    for (let y = 1060; y < 1280; y += 1) for (let x = 672; x < 720; x += 1) {
+    const inked = { left: 0, right: 0, bottom: 0, top: 0 };
+    for (let y = 1160; y < 1280; y += 1) for (let x = 0; x < 720; x += 1) {
       const i = (y * 720 + x) * 3;
-      if (Math.abs(rgb[i] - 0x10) + Math.abs(rgb[i + 1] - 0x15) + Math.abs(rgb[i + 2] - 0x1d) > 24) inked.push(x);
+      if (Math.abs(rgb[i] - 0x10) + Math.abs(rgb[i + 1] - 0x15) + Math.abs(rgb[i + 2] - 0x1d) <= 24) continue;
+      if (x < 48) inked.left += 1;
+      else if (x >= 672) inked.right += 1;
+      else if (y >= 1268) inked.bottom += 1;
+      else if (y < 1180) inked.top += 1;
     }
-    expect(inked, 'caption text runs into the right margin').toEqual([]);
+    return { inked, svg: await readFile(result.file.path.replace(/\.png$/, '.svg'), 'utf8') };
+  }
+
+  it('keeps a long shot action inside the keyframe: no caption pixel reaches the margins', async () => {
+    const { inked } = await captionOverflow('A phone glows in Nico’s hand; the message from his sister arrives seconds before the lights in the apartment go out completely.');
+    expect(inked, 'caption text runs into the margins').toEqual({ left: 0, right: 0, bottom: 0, top: 0 });
+  });
+
+  it('wraps a no-space wide-glyph action inside all four caption bounds', async () => {
+    const { inked } = await captionOverflow('電話在尼科手中發光姐姐的訊息在公寓燈光完全熄滅前幾秒到達這是一個非常長的動作描述需要保持在畫面內部不能裁切');
+    expect(inked, 'wide-glyph caption runs into the margins').toEqual({ left: 0, right: 0, bottom: 0, top: 0 });
+  });
+
+  it('never cuts an emoji at a wrap boundary, and keeps emoji captions inside the bounds', async () => {
+    const family = '👩‍👩‍👧';
+    const { inked, svg } = await captionOverflow(`${'A'.repeat(34)}${family.repeat(60)} she reads the text 😱 and runs`);
+    const caption = [...svg.matchAll(/<tspan[^>]*>([^<]*)<\/tspan>/g)].map((match) => match[1]).join('\n');
+    expect(caption, 'caption contains a replacement character').not.toContain('\uFFFD');
+    expect(caption, 'caption contains a partial emoji').not.toMatch(/\u200d|\p{Extended_Pictographic}/u);
+    expect(caption).toBe('MOCK ·\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nSHE READS THE TEXT AND RUNS');
+    expect(inked, 'emoji caption runs into the margins').toEqual({ left: 0, right: 0, bottom: 0, top: 0 });
   });
 
   it('reports zero cost, preserves the repair flag, and rejects submission without a reservation', async () => {
