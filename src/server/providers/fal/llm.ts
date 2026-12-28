@@ -6,18 +6,13 @@ import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
-import { buildPrompt, ENDPOINT, PROMPT_CONFIG, WRITING_MODEL } from './prompts.js';
+import { buildPrompt, ENDPOINT, WRITING_MODEL } from './prompts.js';
 
-const modeledMaximum = (kind: keyof typeof PROMPT_CONFIG) => Math.ceil(
-  PROMPT_CONFIG[kind].inputTokenCeiling * WRITING_MODEL.inputUsdPerMillion
-  + PROMPT_CONFIG[kind].maxTokens * WRITING_MODEL.outputUsdPerMillion,
+// Every model input token contains at least one UTF-8 byte, so byte length is a conservative token upper bound.
+const modeledMaximum = (systemPrompt: string, prompt: string, maxTokens: number) => Math.ceil(
+  (Buffer.byteLength(systemPrompt) + Buffer.byteLength(prompt)) * WRITING_MODEL.inputUsdPerMillion
+  + maxTokens * WRITING_MODEL.outputUsdPerMillion,
 );
-export const LLM_COSTS = {
-  bible: modeledMaximum('bible'),
-  script: modeledMaximum('script'),
-  shotList: modeledMaximum('shotList'),
-  captions: modeledMaximum('captions'),
-} as const;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
 
 type DocumentLlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
@@ -126,8 +121,9 @@ function stageDirectionIssues(request: Extract<GenerationRequest, { kind: 'capti
     const line = readableCaption(caption);
     if (!shot || !line) return [];
     const lineWords = captionWords(line);
+    const speakerLabel = caption.dialogue?.match(/^[\p{L}\p{N}][\p{L}\p{N} .’'-]{0,39}:\s*\S/u);
     const subjects = new Set(['he', 'she', 'they', 'it', ...shot.content.castSlugs.flatMap(captionWords)]);
-    if (!subjects.has(lineWords[0] ?? '')) return [];
+    if (speakerLabel || !subjects.has(lineWords[0] ?? '')) return [];
     const actionWords = new Set(captionWords(shot.content.action).filter((word) => !commonWords.has(word)));
     const overlap = new Set(lineWords.filter((word) => !commonWords.has(word) && actionWords.has(word))).size;
     return overlap >= 3 ? [`/captions/${index}: write dialogue or short on-screen text, not a third-person stage direction copied from shot action`] : [];
@@ -168,8 +164,9 @@ export class FalLlmProvider implements GenerationProvider {
   estimate(request: GenerationRequest) {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') {
       if (request.kind === 'shotList') requiredShotCount(request.input.targetSeconds);
+      const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
       const repair = 'repair' in request.input && Boolean(request.input.repair);
-      return { usdMicros: LLM_COSTS[request.kind], model: WRITING_MODEL.id, operation: request.kind, repair };
+      return { usdMicros: modeledMaximum(config.systemPrompt, config.prompt, config.maxTokens), model: WRITING_MODEL.id, operation: request.kind, repair };
     }
     throw new Error(`fal llm adapter does not support ${request.kind}`);
   }

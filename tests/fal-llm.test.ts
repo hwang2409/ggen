@@ -8,9 +8,9 @@ import type Database from 'better-sqlite3';
 const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), status: vi.fn(), result: vi.fn(), config: vi.fn() }));
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
-import { FalLlmProvider, LlmSchemaError, LLM_COSTS } from '../src/server/providers/fal/llm.js';
+import { FalLlmProvider, LlmSchemaError } from '../src/server/providers/fal/llm.js';
 import { GenerationOutputError } from '../src/server/providers/types.js';
-import { buildPrompt, PROMPT_CONFIG, WRITING_MODEL } from '../src/server/providers/fal/prompts.js';
+import { buildPrompt, WRITING_MODEL } from '../src/server/providers/fal/prompts.js';
 import { FalKeyMissingError, resetFalClientForTests } from '../src/server/providers/fal/client.js';
 import { createAssetStorage } from '../src/server/assets/storage.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
@@ -133,6 +133,7 @@ describe('fal llm provider', () => {
     db.prepare("INSERT INTO projects (id, title, logline, provider_mode, target_seconds, created_at, updated_at) VALUES ('p1', 'Project', 'Logline', 'fal', 45, 'now', 'now')").run();
     const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'fal', input: request, progressTotal: 1 });
     const provider = new FalLlmProvider();
+    const reservedUsdMicros = provider.estimate(request).usdMicros;
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', provider);
     const worker = new JobWorker(db, registry);
@@ -149,7 +150,7 @@ describe('fal llm provider', () => {
 
     await worker.runOnce();
     const stuck = await fetch(`${url}/api/jobs/${job.id}`).then((response) => response.json());
-    expect(stuck).toMatchObject({ status: 'recovering', items: [{ state: 'submitted', providerRequestId: 'req-stuck' }], reservedUsdMicros: LLM_COSTS.bible });
+    expect(stuck).toMatchObject({ status: 'recovering', items: [{ state: 'submitted', providerRequestId: 'req-stuck' }], reservedUsdMicros: reservedUsdMicros });
 
     db.prepare("UPDATE jobs SET next_attempt_at = '0000-01-01T00:00:00.000Z' WHERE id = ?").run(job.id);
     await worker.runOnce();
@@ -160,17 +161,17 @@ describe('fal llm provider', () => {
       error: {
         code: 'reconciled',
         action: 'settle',
-        actualUsdMicros: LLM_COSTS.bible,
+        actualUsdMicros: reservedUsdMicros,
         message: 'fal rejected the request: Reasoning is mandatory for this endpoint and cannot be disabled.',
       },
-      items: [{ state: 'failed', error: { code: 'reconciled', action: 'settle', actualUsdMicros: LLM_COSTS.bible } }],
+      items: [{ state: 'failed', error: { code: 'reconciled', action: 'settle', actualUsdMicros: reservedUsdMicros } }],
       reservedUsdMicros: 0,
     });
     expect(spend).toMatchObject({
-      settledUsdMicros: LLM_COSTS.bible,
+      settledUsdMicros: reservedUsdMicros,
       reservedUsdMicros: 0,
       lineItems: expect.arrayContaining([
-        expect.objectContaining({ state: 'settled', actualUsdMicros: LLM_COSTS.bible, reason: 'provider charge unknown after terminal error; settled at reserved amount' }),
+        expect.objectContaining({ state: 'settled', actualUsdMicros: reservedUsdMicros, reason: 'provider charge unknown after terminal error; settled at reserved amount' }),
       ]),
     });
   });
@@ -284,15 +285,21 @@ describe('prompt format contract', () => {
     expect(prompt).toContain('no third-person stage directions');
   });
 
-  it.each([
-    ['bible', { logline: 'A secret changes everything.', targetSeconds: 48, repair: { invalidOutput: '{}', issues: ['/premise'] } }],
-    ['script', { bible, targetSeconds: 48, repair: { invalidOutput: '{}', issues: ['/beats'] } }],
-    ['shotList', { bible, script, targetSeconds: 48, repair: { invalidOutput: '{}', issues: ['/shots'] } }],
-  ] as const)('keeps raw schema text out of the %s repair prompt', (kind, input) => {
-    const prompt = buildPrompt(kind, input).prompt;
+  it('omits the recorded full schema echo from repair while retaining repair guidance', () => {
+    const prompt = buildPrompt('script', {
+      bible,
+      targetSeconds: 48,
+      repair: { invalidOutput: run5Fixture('schema-echo-full'), issues: ['/beats: output echoes a schema'] },
+    }).prompt;
+
+    expect(prompt).toContain('[omitted because the model copied a JSON schema]');
+    expect(prompt).toContain('Validation issues');
+    expect(prompt).toContain('Authoritative source documents');
+    expect(prompt).toContain(JSON.stringify(bible));
     expect(prompt).toContain('Output fields:');
     expect(prompt).toContain('Worked output example:');
     expect(prompt).not.toContain('"$schema"');
+    expect(prompt).not.toContain('"properties"');
     expect(prompt).not.toContain('"additionalProperties"');
   });
 
@@ -519,8 +526,8 @@ describe('fal llm behavior table', () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
-  it('accepts terse dialogue and on-screen text that do not narrate shot action', async () => {
-    const captions = run5CaptionIds.map((shotId, index) => ({ shotId, ...(index === 0 ? { dialogue: 'You called me.' } : index === 4 ? { subtitle: "Time's ticking." } : index === 9 ? { dialogue: 'Marry me—or lose everything.' } : {}) }));
+  it('accepts terse and speaker-labelled dialogue even when words overlap shot action', async () => {
+    const captions = run5CaptionIds.map((shotId, index) => ({ shotId, ...(index === 0 ? { dialogue: 'You called me.' } : index === 3 ? { dialogue: "ELENA: Open the hidden door. Find Victor's contracts." } : index === 9 ? { dialogue: 'Marry me—or lose everything.' } : {}) }));
     submit.mockResolvedValue({ request_id: 'terse-captions' });
     result.mockResolvedValue({ requestId: 'terse-captions', data: { output: JSON.stringify({ captions }), usage: { cost: 0.001 } } });
     const provider = new FalLlmProvider();
@@ -533,7 +540,7 @@ describe('fal llm behavior table', () => {
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));
 
-  it('reserves every writing call at its modeled token maximum and keeps four calls under ten cents', () => {
+  it('reserves each exact prompt maximum and keeps four representative initial calls under ten cents', () => {
     const provider = new FalLlmProvider();
     const requests = [
       request,
@@ -542,12 +549,30 @@ describe('fal llm behavior table', () => {
       run5CaptionRequest,
     ];
     const estimates = requests.map((value) => provider.estimate(value));
-    const modeledMaximums = (Object.keys(PROMPT_CONFIG) as Array<keyof typeof PROMPT_CONFIG>).map((kind) =>
-      Math.ceil(PROMPT_CONFIG[kind].inputTokenCeiling * WRITING_MODEL.inputUsdPerMillion + PROMPT_CONFIG[kind].maxTokens * WRITING_MODEL.outputUsdPerMillion));
+    const exactMaximums = requests.map((value) => {
+      const built = buildPrompt(value.kind, value.input);
+      const conservativeInputTokens = Buffer.byteLength(built.systemPrompt) + Buffer.byteLength(built.prompt);
+      return Math.ceil(conservativeInputTokens * WRITING_MODEL.inputUsdPerMillion + built.maxTokens * WRITING_MODEL.outputUsdPerMillion);
+    });
 
-    expect(estimates.map(({ usdMicros }) => usdMicros)).toEqual(modeledMaximums);
+    expect(estimates.map(({ usdMicros }) => usdMicros)).toEqual(exactMaximums);
     expect(estimates.reduce((sum, estimate) => sum + estimate.usdMicros, 0)).toBeLessThanOrEqual(100_000);
-    expect(provider.estimate({ ...request, input: { ...request.input, repair: { invalidOutput: '{}', issues: ['bad'] } } })).toMatchObject({ usdMicros: LLM_COSTS.bible, repair: true });
+  });
+
+  it('includes bounded repair content in its conservative reservation', () => {
+    const provider = new FalLlmProvider();
+    const repairRequest = {
+      ...request,
+      input: { ...request.input, repair: { invalidOutput: 'x'.repeat(30_000), issues: ['y'.repeat(15_000)] } },
+    };
+    const built = buildPrompt(repairRequest.kind, repairRequest.input);
+    const maximumUsdMicros = Math.ceil(
+      (Buffer.byteLength(built.systemPrompt) + Buffer.byteLength(built.prompt)) * WRITING_MODEL.inputUsdPerMillion
+      + built.maxTokens * WRITING_MODEL.outputUsdPerMillion,
+    );
+
+    expect(provider.estimate(repairRequest)).toMatchObject({ usdMicros: maximumUsdMicros, repair: true });
+    expect(provider.estimate(repairRequest).usdMicros).toBeGreaterThan(provider.estimate(request).usdMicros);
   });
 
   it('maps FAL_AI_KEY and rejects a missing key', async () => {

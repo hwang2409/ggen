@@ -8,10 +8,10 @@ export const WRITING_MODEL = {
 } as const;
 export const ENDPOINT = 'openrouter/router';
 export const PROMPT_CONFIG = {
-  bible: { temperature: 0.5, maxTokens: 2400, inputTokenCeiling: 1193 },
-  script: { temperature: 0.55, maxTokens: 2200, inputTokenCeiling: 1644 },
-  shotList: { temperature: 0.4, maxTokens: 8000, inputTokenCeiling: 2432 },
-  captions: { temperature: 0.4, maxTokens: 4000, inputTokenCeiling: 4327 },
+  bible: { temperature: 0.5, maxTokens: 2400 },
+  script: { temperature: 0.55, maxTokens: 2200 },
+  shotList: { temperature: 0.4, maxTokens: 8000 },
+  captions: { temperature: 0.4, maxTokens: 4000 },
 } as const;
 
 const systems = {
@@ -62,6 +62,10 @@ const users = {
 } as const;
 
 const repairSystem = 'You repair JSON at a validation seam. Return one complete corrected JSON object only. No markdown, explanation, diff, or extra keys. Preserve valid creative content unless a listed issue or output rule requires a change. Do not invent facts outside the source documents. This is the only repair attempt, so satisfy every issue and all output rules.';
+const schemaMarker = /"(?:\$schema|properties|additionalProperties)"\s*:/;
+const repairOutput = (output: string) => schemaMarker.test(output)
+  ? '[omitted because the model copied a JSON schema]'
+  : output.slice(0, 20_000);
 type PromptInput = { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } | { bible: BibleInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } | { bible: BibleInput; script: ScriptInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } | { script: ScriptInput; shots: Array<{ id: string; ordinal: number; durationSeconds: number; content: ShotListInput['shots'][number] }> };
 export function buildPrompt(kind: 'bible' | 'script' | 'shotList' | 'captions', input: unknown): { systemPrompt: string; prompt: string; temperature: number; maxTokens: number } {
   const config = PROMPT_CONFIG[kind];
@@ -69,7 +73,7 @@ export function buildPrompt(kind: 'bible' | 'script' | 'shotList' | 'captions', 
   const shotCount = kind === 'shotList' ? requiredShotCount((value as { targetSeconds: number }).targetSeconds) : null;
   if ('repair' in value && value.repair) {
     const source = kind === 'bible' ? null : kind === 'script' ? (value as { bible: BibleInput }).bible : { bible: (value as { bible: BibleInput }).bible, script: (value as { script: ScriptInput }).script };
-    return { systemPrompt: repairSystem, temperature: 0, maxTokens: config.maxTokens, prompt: `Document kind: ${kind}\n${shotCount ? `\nShot count requirement:\n- produce ${shotCount.text} shots in contiguous ordinal order.\n` : ''}\nInvalid model output:\n${String(value.repair.invalidOutput).slice(0, 20_000)}\n\nValidation issues (JSON Pointer-like paths):\n${JSON.stringify(value.repair.issues).slice(0, 10_000)}\n\nAuthoritative source documents, if any:\n${source ? JSON.stringify(source) : 'none'}\n\n${lineRequirements}\n\n${formatGuides[kind]}\n\nReturn the complete corrected object only.` };
+    return { systemPrompt: repairSystem, temperature: 0, maxTokens: config.maxTokens, prompt: `Document kind: ${kind}\n${shotCount ? `\nShot count requirement:\n- produce ${shotCount.text} shots in contiguous ordinal order.\n` : ''}\nInvalid model output:\n${repairOutput(String(value.repair.invalidOutput))}\n\nValidation issues (JSON Pointer-like paths):\n${JSON.stringify(value.repair.issues).slice(0, 10_000)}\n\nAuthoritative source documents, if any:\n${source ? JSON.stringify(source) : 'none'}\n\n${lineRequirements}\n\n${formatGuides[kind]}\n\nReturn the complete corrected object only.` };
   }
   return { systemPrompt: systems[kind], prompt: users[kind](value as never), temperature: config.temperature, maxTokens: config.maxTokens };
 }
