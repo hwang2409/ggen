@@ -3,7 +3,8 @@ import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/sch
 import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
-import { buildPrompt, ENDPOINT, MODEL, requiredShotCount } from './prompts.js';
+import { requiredShotCount } from '../../pipeline/shot-list.js';
+import { buildPrompt, ENDPOINT, MODEL } from './prompts.js';
 
 export const LLM_COSTS = { bible: 372, script: 391, shotList: 1220, repair: 10_000 } as const;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;

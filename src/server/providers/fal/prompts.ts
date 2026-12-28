@@ -1,6 +1,7 @@
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput } from '../../../shared/schema/index.js';
 import { z } from 'zod';
+import { requiredShotCount } from '../../pipeline/shot-list.js';
 
 export const MODEL = 'openai/gpt-oss-20b';
 export const ENDPOINT = 'openrouter/router';
@@ -18,22 +19,6 @@ export const PROMPT_SCHEMAS = {
 const bibleSchema = JSON.stringify(PROMPT_SCHEMAS.bible);
 const scriptSchema = JSON.stringify(PROMPT_SCHEMAS.script);
 const shotListSchema = JSON.stringify(PROMPT_SCHEMAS.shotList);
-
-export class ShotListTargetError extends Error {
-  readonly status = 422;
-
-  constructor(targetSeconds: number) {
-    super(`shot list targetSeconds ${targetSeconds} cannot fit 6-12 shots of 2-5 seconds`);
-    this.name = 'ShotListTargetError';
-  }
-}
-
-export function requiredShotCount(targetSeconds: number): { min: number; max: number; text: string } {
-  const min = Math.max(6, Math.ceil(targetSeconds / 5));
-  const max = Math.min(12, Math.floor(targetSeconds / 2));
-  if (min > max) throw new ShotListTargetError(targetSeconds);
-  return { min, max, text: min === max ? String(min) : `${min}-${max}` };
-}
 
 const systems = {
   bible: 'You are the story editor for a vertical microdrama studio. Return one JSON object only, with no markdown, commentary, or keys outside the supplied schema. Write concrete production facts, not generic advice. The series must be legible on a phone in 9:16, start from conflict, support short visual beats, and create repeatable reversals and withheld promises. Keep identity, wardrobe, location, and relationship facts stable enough for later image generation. Never invent a schema field.',

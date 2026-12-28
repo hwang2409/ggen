@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { GenerationRuntime } from '../generation/stages.js';
 import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, PipelineActionSchema } from '../pipeline/orchestrator.js';
+import { ShotListTargetError } from '../pipeline/shot-list.js';
 
 const Body = z.object({ itemIds: z.array(z.string().uuid()).min(1).optional() }).strict();
 
@@ -23,7 +24,7 @@ export function pipelineRouter(db: Database.Database, generation: GenerationRunt
       return response.status(202).json({ jobId: job.id });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const status = message === 'project not found' ? 404 : 409;
+      const status = error instanceof ShotListTargetError ? error.status : message === 'project not found' ? 404 : 409;
       return response.status(status).json({ error: message });
     }
   });

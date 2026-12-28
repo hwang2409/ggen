@@ -4,7 +4,7 @@ import { createProjectRepository } from '../db/repositories/index.js';
 import type { Job } from '../jobs/index.js';
 import { enqueuePipelinePlan, planPipelineAction, type PipelineAction, type PipelinePlan } from '../pipeline/orchestrator.js';
 import { CapExceededError, getSpendSummary } from '../spend/index.js';
-import { requiredShotCount, ShotListTargetError } from '../providers/fal/prompts.js';
+import { ShotListTargetError } from '../pipeline/shot-list.js';
 import type { GenerationRuntime } from './stages.js';
 
 export class GenerationBlockedError extends Error {
@@ -78,10 +78,6 @@ function planGeneration(
 ): GenerationPlan | null {
   const project = createProjectRepository(db).get(projectId);
   if (!project) return null;
-  if (input.kind === 'shot_list') {
-    const stored = db.prepare('SELECT target_seconds FROM projects WHERE id = ?').get(projectId) as { target_seconds: number };
-    requiredShotCount(stored.target_seconds);
-  }
   const adapter = adapterInput(input);
   try {
     const pipeline = planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, projectId, adapter.action, adapter.itemIds);

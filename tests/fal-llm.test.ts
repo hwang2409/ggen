@@ -27,6 +27,26 @@ const databases: Database.Database[] = [];
 const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
 const temporaryDirectories: string[] = [];
 
+function infeasibleShotListApp() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-infeasible-shot-list-'));
+  temporaryDirectories.push(directory);
+  const db = openDatabase(path.join(directory, 'db.sqlite'));
+  migrate(db);
+  databases.push(db);
+  const project = createProjectRepository(db).create({ logline: 'A secret changes everything.', targetSeconds: 60, providerMode: 'fal' });
+  const documents = createDocumentRepository(db);
+  const bibleDocument = documents.create(project.id, { kind: 'bible', content: bible });
+  documents.setStatus(bibleDocument.id, 'approved');
+  const scriptDocument = documents.create(project.id, { kind: 'script', content: { title: 'x', targetSeconds: 60, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } }, sourceDocumentId: bibleDocument.id });
+  documents.setStatus(scriptDocument.id, 'approved');
+  db.prepare('UPDATE projects SET target_seconds = 61 WHERE id = ?').run(project.id);
+  const storage = createAssetStorage(db, path.join(directory, 'assets'));
+  const constructProvider = vi.fn(() => new FalLlmProvider());
+  const server = createApp({ db, generation: createGenerationRuntime(storage, { fal: constructProvider }) }).listen(0);
+  servers.push(server);
+  return { db, constructProvider, url: `http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/${project.id}` };
+}
+
 beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
 afterEach(async () => {
   while (servers.length) await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
@@ -205,30 +225,17 @@ describe('fal llm provider', () => {
     const provider = new FalLlmProvider();
     await expect(provider.submit(request, { reservationId: 'reservation-3' })).rejects.toMatchObject({ name: 'FalEnvelopeError' });
   });
-  it('rejects an impossible target at both planning routes without attempts, reservations, or fal calls', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-infeasible-shot-list-'));
-    temporaryDirectories.push(directory);
-    const db = openDatabase(path.join(directory, 'db.sqlite'));
-    migrate(db);
-    databases.push(db);
-    const project = createProjectRepository(db).create({ logline: 'A secret changes everything.', targetSeconds: 60, providerMode: 'fal' });
-    const documents = createDocumentRepository(db);
-    const bibleDocument = documents.create(project.id, { kind: 'bible', content: bible });
-    documents.setStatus(bibleDocument.id, 'approved');
-    const scriptDocument = documents.create(project.id, { kind: 'script', content: { title: 'x', targetSeconds: 60, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } }, sourceDocumentId: bibleDocument.id });
-    documents.setStatus(scriptDocument.id, 'approved');
-    db.prepare('UPDATE projects SET target_seconds = 61 WHERE id = ?').run(project.id);
-    const storage = createAssetStorage(db, path.join(directory, 'assets'));
-    const generation = createGenerationRuntime(storage, { fal: new FalLlmProvider() });
-    const server = createApp({ db, generation }).listen(0);
-    servers.push(server);
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/${project.id}`;
+  it.each([
+    ['estimate', { kind: 'shot_list', target: { scope: 'project' } }],
+    ['generate', { kind: 'shot_list', target: { scope: 'project' } }],
+    ['actions/shot-list', {}],
+  ])('rejects an impossible stored target through %s before provider construction or spend', async (route, body) => {
+    const { db, constructProvider, url } = infeasibleShotListApp();
+    const response = await fetch(`${url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-    for (const route of ['estimate', 'generate']) {
-      const response = await fetch(`${url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'shot_list', target: { scope: 'project' } }) });
-      expect(response.status, route).toBe(422);
-      expect(await response.json()).toEqual({ error: 'shot list targetSeconds 61 cannot fit 6-12 shots of 2-5 seconds' });
-    }
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: 'shot list targetSeconds 61 cannot fit 6-12 shots of 2-5 seconds' });
+    expect(constructProvider).not.toHaveBeenCalled();
     expect(db.prepare('SELECT COUNT(*) AS count FROM jobs').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM generation_attempts').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });
