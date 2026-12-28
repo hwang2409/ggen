@@ -150,6 +150,30 @@ test('the shot strip seeks the player from the keyboard and opens the shot under
   await expect(page.getByRole('heading', { name: 'Shot 02' })).toBeVisible();
 });
 
+// the strict pass pressed → right after domcontentloaded and lost it: the page was still loading the project list,
+// then the episode, and no screen was there to take it. Each row holds one of those loads until the key is down.
+for (const [loading, held, status] of [
+  ['the project list', (path: string) => path === '/api/projects', 'Loading…'],
+  ['the episode', (path: string) => path.startsWith(`/api/projects/${ninetyDaysId}/`), 'Loading the episode…'],
+] as const) {
+  test(`→ pressed while ${loading} loads steps to the next shot once the review shows`, async ({ page }) => {
+    await mockApi(page, { production: 'episode' });
+    let release!: () => void;
+    const pressed = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/api/**', async (route) => {
+      if (held(new URL(route.request().url()).pathname)) await pressed;
+      await route.fallback();
+    });
+    await page.goto(review, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('main [role=status]')).toHaveText(status);
+    await page.keyboard.press('ArrowRight');
+    release();
+    await expect(page.getByRole('button', { name: /^Shot 02,/ })).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByRole('region', { name: 'Player' }).getByText('0:04.0')).toBeVisible();
+    await expect(page.locator('body')).toBeFocused();
+  });
+}
+
 test('provenance follows a live resize until the user folds or opens it', async ({ page }) => {
   await open(page, review, 'episode');
   const table = page.getByRole('table');

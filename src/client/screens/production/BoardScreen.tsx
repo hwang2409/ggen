@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type ToggleEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type ToggleEvent } from 'react';
 import { flushSync } from 'react-dom';
 import type { Asset, EstimateResponse, Project, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { isActive, type Job, type Production, type ProductionApi, type ShotGenerateRequest } from '../../data/production';
 import { Link, stagePath } from '../../route';
+import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
 import { ArrowRightIcon, CrossIcon, LockIcon } from '../../ui/icons';
@@ -38,6 +39,7 @@ export function BoardScreen({ project, api, onSpend }: Props) {
     returnTo.current = null;
   }, [selected]);
 
+  useHoldShortcuts(load.status === 'loading');
   if (load.status !== 'ready') {
     return (
       <main className="board">
@@ -160,20 +162,13 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const index = views.findIndex((v) => v.shot.id === selected);
   const open = index >= 0 ? views[index] : null;
 
-  // Esc closes the inspector; ←/→ step shots while it is open, except while typing.
-  // a layout effect: the listener is live in the commit that shows the inspector, so a key pressed right away is not lost
-  useLayoutEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { onClose(); return; }
-      const typing = event.target instanceof HTMLElement && event.target.matches('input, textarea');
-      if (typing || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
-      const next = views[index + (event.key === 'ArrowRight' ? 1 : -1)];
-      if (next) { event.preventDefault(); onSelect(next.shot.id); }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open, index, views, onClose, onSelect]);
+  // Esc closes the inspector; ←/→ step shots while it is open, except while typing
+  useShortcuts(open ? (key) => {
+    if (key === 'Escape') { onClose(); return true; }
+    const next = key === 'ArrowRight' || key === 'ArrowLeft' ? views[index + (key === 'ArrowRight' ? 1 : -1)] : undefined;
+    if (next) onSelect(next.shot.id);
+    return Boolean(next);
+  } : null);
 
   if (data.shotList?.status !== 'approved' || views.length === 0) {
     const list = data.shotList;
