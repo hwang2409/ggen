@@ -39,7 +39,7 @@ test('start empty', async ({ page }) => {
 test('new project validation error', async ({ page }) => {
   await open(page, '/', { seed: false });
   await page.getByLabel('Logline').fill('Rich guy marries girl.');
-  await page.getByRole('button', { name: /Create project/ }).click();
+  await page.getByRole('button', { name: /Start a new episode/ }).click();
   await expect(page.getByText(/Too short to write a hook/)).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0)); // the sticky top bar would otherwise land mid-capture
   await expect(page).toHaveScreenshot('start-validation-error.png', { fullPage: true });

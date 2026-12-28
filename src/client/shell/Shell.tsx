@@ -34,7 +34,7 @@ export function Shell({ spend, mediaError, project, children }: Props) {
         {project && (
           <>
             <Crumb title={project.project.title} targetSeconds={project.project.targetSeconds} />
-            <nav className="stages" aria-label="Stages">
+            {!project.project.isSample && <nav className="stages" aria-label="Stages">
               {stages.map((stage, index) => {
                 const inner = <><span className="n" aria-hidden="true">{index + 1}</span><span className="label">{stage.label}</span></>;
                 const reached = project.reached === null || index <= stages.findIndex((s) => s.key === project.reached);
@@ -48,7 +48,7 @@ export function Shell({ spend, mediaError, project, children }: Props) {
                   </span>
                 );
               })}
-            </nav>
+            </nav>}
           </>
         )}
         <div className="right">

@@ -54,7 +54,8 @@ describe('slice 1 routes', () => {
       const created=CreateProjectResponse.parse(await createdResponse.json());
       expect(created).toMatchObject({title:'A bride learns the groom is her enemy.',genre:'romance',tropes:['hidden identity'],providerMode:'mock',targetSeconds:45});
       const list=ListProjectsResponse.parse(await (await app.request('/projects')).json());
-      expect(list).toEqual([created]);
+      expect(list.filter((project) => !project.isSample)).toEqual([created]);
+      expect(list.filter((project) => project.isSample)).toHaveLength(1);
       const read=CreateProjectResponse.parse(await (await app.request(`/projects/${created.id}`)).json());
       expect(read).toEqual(created);
       const updatedResponse=await app.request(`/projects/${created.id}`,{method:'PATCH',body:JSON.stringify({title:'Enemy Groom',targetSeconds:60})});

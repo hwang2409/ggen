@@ -378,7 +378,7 @@ describe('mock project from logline to approved cast', () => {
     const api = await renderAt('/', installFakeApi({ seed: false }));
     await screen.findByRole('heading', { name: 'No projects yet' });
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
-    fireEvent.click(screen.getByRole('button', { name: /Create project/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Start a new episode/ }));
 
     expect(await screen.findByRole('heading', { name: 'No bible yet' }, slow)).toBeInTheDocument();
     // the cast stage is empty until the bible is approved

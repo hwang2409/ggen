@@ -26,13 +26,30 @@ async function approveDocument(page: Page, name: RegExp) {
 
 // The real server gets isolated storage from the webServer command in playwright.config.ts.
 // This is intentionally not the fixture API used by shell.spec.ts.
+test('opens the read-only sample and plays its silent captioned cut', async ({ page }) => {
+  await blockExternalNetwork(page);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Start a new episode' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open sample episode' })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Open sample episode' }).click();
+
+  const video = page.locator('video');
+  await expect(video).toBeVisible();
+  await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThan(0);
+  await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).duration)).toBe(45);
+  await expect(page.getByText('no audio')).toBeVisible();
+  await expect(page.getByText('Subtitles are burned in.')).toBeVisible();
+  await expect(page.getByRole('link', { name: /production/i })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /rebuild|generate|assemble/i })).toHaveCount(0);
+});
+
 test('mock mode creates, assembles, plays, and downloads an episode', async ({ page }) => {
   test.setTimeout(120_000);
   await blockExternalNetwork(page);
   await page.goto('/');
   await page.getByLabel('Logline').fill(logline);
   await page.getByRole('radio', { name: /mock/i }).check();
-  await page.getByRole('button', { name: /create project/i }).click();
+  await page.getByRole('button', { name: 'Start a new episode' }).click();
 
   await expect(page).toHaveURL(/\/projects\/[^/]+\/story$/);
   await expect(page.getByRole('heading', { name: /series bible/i })).toBeVisible();
