@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import type Database from 'better-sqlite3';
-import { enqueueAssemblyJob, missingApprovedClipOrdinals } from '../jobs/assemble.js';
+import { AssembleRequest } from '../../shared/schema/jobs.js';
+import { hasReadableCaption } from '../../shared/captions.js';
+import { AssemblyModeConflictError, enqueueAssemblyJob, missingApprovedClipOrdinals } from '../jobs/assemble.js';
 import { EpisodeAssemblyError } from '../media/episode.js';
 import { exportRouter } from './export.js';
 import type { createAssetStorage } from '../assets/storage.js';
@@ -10,9 +12,9 @@ export function assembleRouter(db: Database.Database, storage: ReturnType<typeof
   router.use(exportRouter(db, storage));
 
   router.post('/projects/:id/assemble', (request, response) => {
-    if (!request.body || Array.isArray(request.body) || typeof request.body !== 'object' || Object.keys(request.body).length !== 0) {
-      return response.status(400).json({ error: 'body must be an empty object' });
-    }
+    const body = AssembleRequest.safeParse(request.body);
+    if (!body.success) return response.status(400).json({ error: 'body must contain only subtitleMode "required" or "none"' });
+    const subtitleMode = body.data.subtitleMode ?? 'required';
     if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(request.params.id)) {
       return response.status(404).json({ error: 'project not found' });
     }
@@ -21,7 +23,18 @@ export function assembleRouter(db: Database.Database, storage: ReturnType<typeof
       const error = new EpisodeAssemblyError(missing);
       return response.status(409).json({ error: error.message, missingShotOrdinals: error.missingShotOrdinals });
     }
-    return response.status(202).json({ job: enqueueAssemblyJob(db, request.params.id) });
+    if (subtitleMode === 'required') {
+      const contents = db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal').all(request.params.id) as Array<{ content_json: string }>;
+      if (!hasReadableCaption(contents.map(({ content_json }) => JSON.parse(content_json)))) {
+        return response.status(409).json({ error: 'assembly requires at least one readable subtitle or dialogue line' });
+      }
+    }
+    try {
+      return response.status(202).json({ job: enqueueAssemblyJob(db, request.params.id, subtitleMode) });
+    } catch (error) {
+      if (error instanceof AssemblyModeConflictError) return response.status(409).json({ error: error.message });
+      throw error;
+    }
   });
 
   return router;

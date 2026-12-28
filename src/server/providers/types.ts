@@ -1,3 +1,4 @@
+import type { CaptionLine } from '../../shared/captions.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
 
 export class ProviderTerminalError extends Error {
@@ -31,6 +32,15 @@ export type GenerationRequest =
   | {
       kind: 'shotList';
       input: { bible: BibleInput; script: ScriptInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } };
+    }
+  | {
+      kind: 'captions';
+      input: {
+        scriptDocumentId: string;
+        shotListDocumentId: string;
+        script: ScriptInput;
+        shots: Array<{ id: string; ordinal: number; durationSeconds: number; content: ShotListInput['shots'][number] }>;
+      };
     }
   | {
       kind: 'characterReference';
@@ -96,12 +106,14 @@ export type MediaFile = {
   durationSeconds?: number;
 };
 
+type CaptionResult = { kind: 'captions'; captions: CaptionLine[] } & ResultMeta;
+
 type MediaResult = {
   kind: 'characterReference' | 'keyframe' | 'clip';
   file: MediaFile;
 } & ResultMeta;
 
-export type GenerationResult = DocumentResult | MediaResult;
+export type GenerationResult = DocumentResult | CaptionResult | MediaResult;
 
 export interface GenerationProvider {
   readonly name: 'mock' | 'fal';

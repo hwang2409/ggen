@@ -44,7 +44,7 @@ export class FalProvider implements GenerationProvider {
   }
 
   private child(request: GenerationRequest): GenerationProvider {
-    if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList') return this.children.llm;
+    if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') return this.children.llm;
     if (request.kind === 'characterReference' || request.kind === 'keyframe') return this.children.image;
     return this.children.clip;
   }

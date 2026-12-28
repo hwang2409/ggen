@@ -106,6 +106,13 @@ describe('assembleEpisode validation', () => {
       } }, project.id)).rejects.toMatchObject({ missingShotOrdinals: [1] });
       expect(createAssetRepository(db).list(project.id, 'episode')).toHaveLength(0);
       db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clipAssets[0].id, shotIds[0]);
+      await expect(assembleEpisode({ ...episodeDeps, assemble: async (...args: Parameters<typeof assemble>) => {
+        const result = await assemble(...args);
+        db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ subtitle: 'Changed while assembling' }), shotIds[0]);
+        return result;
+      } }, project.id)).rejects.toMatchObject({ missingShotOrdinals: [1] });
+      expect(createAssetRepository(db).list(project.id, 'episode')).toHaveLength(0);
+      db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ subtitle: 'Caption for shot 1' }), shotIds[0]);
 
       const progress: Array<{ phase: 'assembling'; current: number; total: number }> = [];
       const first = await assembleEpisode(episodeDeps, project.id, { onProgress: (value) => progress.push(value) });

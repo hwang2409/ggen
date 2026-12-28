@@ -274,12 +274,70 @@ describe('production board', () => {
     expect(await screen.findByRole('heading', { name: 'Shot 06' })).toBeInTheDocument();
   });
 
+  it('offers caption repair or an explicit subtitle-free assembly when clips are ready', async () => {
+    const api = await open(board, 'ready', 'normal', (server) => {
+      for (const shot of server.shots) {
+        const content = shot.content as Record<string, unknown>;
+        delete content.subtitle;
+        delete content.dialogue;
+      }
+    });
+    expect(await screen.findByRole('button', { name: /^Write captions/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Assemble without subtitles/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Assemble ·/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Write captions/ }));
+    const confirm = document.getElementById('confirm-write-captions')!;
+    expect(confirm).toBeInTheDocument();
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
+    await startFrom(confirm, /Reserve up to .* and start/);
+    await waitFor(() => expect(writes(api, /^POST .*\/estimate$/)).toHaveLength(2));
+    await waitFor(() => expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1));
+    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Writing captions');
+    api.finishJobs();
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Assemble/ })).toBeInTheDocument(), poll);
+  });
+
+  it('shows a caption estimate failure, retries it, and restores popover focus', async () => {
+    const api = await open(board, 'ready', 'normal', (server) => {
+      for (const shot of server.shots) shot.content = { ...(shot.content as object), subtitle: undefined, dialogue: undefined };
+      server.failNext(/estimate$/);
+    });
+    const trigger = await screen.findByRole('button', { name: /^Write captions/ });
+    const confirm = document.getElementById('confirm-write-captions')!;
+    const opened = new Event('toggle');
+    Object.defineProperty(opened, 'newState', { value: 'open' });
+    fireEvent(confirm, opened);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(document.activeElement).toBe(within(confirm).getByRole('button', { name: 'Cancel', hidden: true }));
+    const alert = await waitFor(() => within(confirm).getByRole('alert', { hidden: true }), { timeout: 4000 });
+    expect(alert).toHaveTextContent('The estimate did not load: The local server did not answer.');
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again', hidden: true }));
+    await waitFor(() => expect(within(confirm).getByRole('button', { name: /Reserve up to .* and start/, hidden: true })).toBeEnabled());
+    const closed = new Event('toggle');
+    Object.defineProperty(closed, 'newState', { value: 'closed' });
+    fireEvent(confirm, closed);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(document.activeElement).toBe(trigger);
+    expect(writes(api, /^POST .*\/estimate$/)).toHaveLength(2);
+  });
+
+  it('sends the explicit none mode for subtitle-free assembly', async () => {
+    const api = await open(board, 'ready', 'normal', (server) => {
+      for (const shot of server.shots) shot.content = { ...(shot.content as object), subtitle: undefined, dialogue: undefined };
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /^Assemble without subtitles/ }));
+    await waitFor(() => expect(api.jobs.find((job) => job.type === 'assemble')?.input).toEqual({ subtitleMode: 'none' }));
+    expect(screen.getByRole('region', { name: 'Running job' })).toHaveTextContent('cutting approved clips without subtitles');
+  });
+
   it('assembles once every shot has a clip, and the running job shows once', async () => {
     const api = await open(board, 'ready');
     fireEvent.click(await screen.findByRole('button', { name: /^Assemble/ }));
     expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Assembling episode · ffmpeg · $0');
     expect(screen.getAllByRole('region', { name: 'Running job' })).toHaveLength(1);
     expect(writes(api, /^POST .*assemble$/)).toHaveLength(1);
+    expect(api.jobs.find((job) => job.type === 'assemble')?.input).toEqual({ subtitleMode: 'required' });
     api.finishJobs();
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument(), poll);
   });
@@ -472,6 +530,20 @@ describe('episode review', () => {
     expect((video as HTMLVideoElement).currentTime).toBe(4); // shot 02 starts after the 4 s hook
   });
 
+  it('reports a stored subtitle-free episode without subtitle claims or downloads', async () => {
+    await open(review, 'episode', 'normal', (api) => {
+      const episode = api.assets.find((asset) => asset.id === episodeId)!;
+      episode.metadata = { subtitleMode: 'none' };
+    });
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    expect(within(delivery).getByText('none')).toBeInTheDocument();
+    expect(within(delivery).queryByRole('link', { name: 'Subtitles .srt' })).not.toBeInTheDocument();
+    expect(screen.getByText(/No subtitles\./)).toBeInTheDocument();
+    const handoff = await within(delivery).findByRole('link', { name: 'Download handoff package' });
+    expect(handoff).toHaveAccessibleDescription('ZIP · episode.mp4, a poster image, metadata.json · $0');
+    expect(screen.queryByText(/Subtitles are burned in/)).not.toBeInTheDocument();
+  });
+
   it('leads with the episode title and the player, then delivery and provenance', async () => {
     await open(review, 'episode');
     const title = await screen.findByRole('heading', { level: 1 });
@@ -607,6 +679,15 @@ describe('episode review', () => {
     expect(within(table).getAllByRole('row')[2]).toHaveTextContent('02v2 1 retrymock push-in$0.00');
     // the model column names what made the work: these keyframes are mock cards, not a paid model
     expect(within(table).getByText('12 keyframes').closest('tr')).toHaveTextContent('—12 keyframesmock card$0.00');
+  });
+
+  it('names a stored subtitle-free rebuild while it runs', async () => {
+    await open(review, 'episode', 'normal', (api) => {
+      for (const shot of api.shots) shot.content = { ...(shot.content as object), subtitle: undefined, dialogue: undefined };
+      api.assets.find((asset) => asset.id === episodeId)!.metadata = { subtitleMode: 'none' };
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild without subtitles · $0' }));
+    expect(await screen.findByRole('button', { name: 'Rebuilding without subtitles' })).toBeInTheDocument();
   });
 
   it('rebuilds the edit with one server write and plays the new cut', async () => {

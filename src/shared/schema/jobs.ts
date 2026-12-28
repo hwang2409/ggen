@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SubtitleMode } from '../captions.js';
 
 // Responses of src/server/routes/jobs.ts and POST /projects/:id/assemble (src/server/routes/assemble.ts).
 // The job row is src/server/jobs/store.ts `Job`; `input`, `result`, and `error` are stored JSON whose shape depends
@@ -51,5 +52,7 @@ export const GetJobResponse = Job;
 export type GetJobResponse = z.infer<typeof GetJobResponse>;
 export const CancelJobResponse = z.object({ jobId: z.string().min(1), status: JobStatus }).strict();
 export type CancelJobResponse = z.infer<typeof CancelJobResponse>;
+export const AssembleRequest = z.object({ subtitleMode: SubtitleMode.optional() }).strict();
+export type AssembleRequest = z.infer<typeof AssembleRequest>;
 export const AssembleResponse = z.object({ job: Job }).strict();
 export type AssembleResponse = z.infer<typeof AssembleResponse>;

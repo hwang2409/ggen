@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const Kind = z.enum(['bible', 'script', 'shot_list', 'character_ref', 'keyframe', 'clip']);
+const Kind = z.enum(['bible', 'script', 'shot_list', 'captions', 'character_ref', 'keyframe', 'clip']);
 const Target = z.discriminatedUnion('scope', [
   z.object({ scope: z.literal('project') }).strict(),
   z.object({ scope: z.literal('character'), characterId: z.string().min(1) }).strict(),
@@ -9,7 +9,7 @@ const Target = z.discriminatedUnion('scope', [
 ]);
 
 export const GenerateRequest = z.object({ kind: Kind, target: Target }).strict().superRefine((value, context) => {
-  const valid = value.kind === 'bible' || value.kind === 'script' || value.kind === 'shot_list'
+  const valid = value.kind === 'bible' || value.kind === 'script' || value.kind === 'shot_list' || value.kind === 'captions'
     ? value.target.scope === 'project'
     : value.kind === 'character_ref'
       ? value.target.scope === 'character' || value.target.scope === 'missing'
