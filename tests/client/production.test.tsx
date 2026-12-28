@@ -6,6 +6,7 @@ import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId, uid } from '../support/ninetyDays';
 import { episodeId, shotId, type ProductionVariant, type SpendVariant } from '../support/ninetyDaysProduction';
 import { rulerTicks } from '../../src/client/screens/production/ReviewScreen';
+import { deliveryFailures, deliveryReady } from '../support/deliveryFixtures';
 
 // The board and review read the fake /api server (tests/support/fakeApi.ts), which estimates, reserves, and enqueues
 // generation like the real routes; tests move its jobs with `startJobs`, `failItem`, and `finishJobs`. The sample
@@ -733,17 +734,8 @@ describe('ruler ticks', () => {
 });
 
 describe('delivery checks', () => {
-  type Mutate = (api: FakeApi) => void;
-  const asset = (api: FakeApi, id: string) => api.assets.find((a) => a.id === id)!;
-  const shot = (api: FakeApi, n: number) => api.shots.find((s) => s.id === shotId(n))!;
-  const caption = (api: FakeApi, n: number, subtitle: string | undefined) => { const s = shot(api, n); s.content = { ...(s.content as object), subtitle }; };
-  /** The sample with a 3 s hook and its 43 s cut: every check passes. */
-  const ready: Mutate = (api) => {
-    Object.assign(shot(api, 1), { durationSeconds: 3, content: { ...(shot(api, 1).content as object), durationSeconds: 3 } });
-    for (const a of api.assets.filter((x) => x.kind === 'episode' || x.kind === 'subtitle')) a.durationSeconds = 43;
-  };
-  const openChecks = async (mutate?: Mutate) => {
-    await open(review, 'episode', 'normal', (api) => { ready(api); mutate?.(api); });
+  const openChecks = async (mutate?: (api: FakeApi) => void) => {
+    await open(review, 'episode', 'normal', (api) => { deliveryReady(api); mutate?.(api); });
     const delivery = await screen.findByRole('region', { name: 'Episode' });
     const list = within(delivery).queryByRole('list', { name: 'Delivery checks' });
     expect(list, 'the review lists its delivery checks beside the export').toBeInTheDocument();
@@ -762,21 +754,7 @@ describe('delivery checks', () => {
     expect(within(list).queryAllByRole('link')).toHaveLength(0);
   });
 
-  const failures: [string, Mutate, string, RegExp, number | null][] = [
-    ['a landscape cut', (api) => Object.assign(asset(api, episodeId), { width: 1280, height: 720 }), 'Format', /1280×720/, null],
-    ['a cut shorter than the shot list', (api) => { asset(api, episodeId).durationSeconds = 40; }, 'Duration', /40\.0 s.*43\.0 s/, null],
-    ['a 4 s hook', (api) => Object.assign(shot(api, 1), { durationSeconds: 4 }), 'Hook', /runs 4\.0 s/, 1],
-    ['a hook without its clip', (api) => { shot(api, 1).approvedClipAssetId = null; }, 'Hook', /not at 0:00/, 1],
-    ['a hook without a line', (api) => caption(api, 1, undefined), 'Hook', /no line/, 1],
-    ['a last shot without a line', (api) => caption(api, 10, undefined), 'Cliffhanger', /no line/, 10],
-    ['a subtitle past the caption limit', (api) => caption(api, 4, 'She won’t last a week, and everyone in this registry office already knows exactly why.'), 'Subtitles', /87 characters.*84/, 4],
-    ['a cut without subtitles', (api) => { asset(api, episodeId).metadata = { subtitleMode: 'none' }; }, 'Subtitles', /no burned-in subtitles/, null],
-    ['a stale clip', (api) => { asset(api, shot(api, 6).approvedClipAssetId!).staleAt = new Date(start).toISOString(); }, 'Assets', /06 stale/, 6],
-    ['a missing clip', (api) => { shot(api, 6).approvedClipAssetId = null; }, 'Assets', /06 missing/, 6],
-    ['a stale cut', (api) => { asset(api, episodeId).staleAt = new Date(start).toISOString(); }, 'Assets', /cut is stale/, null],
-    ['spend past the planned cap', (api) => { asset(api, shot(api, 2).approvedClipAssetId!).costUsdMicros = 23_000_000; }, 'Spend', /over the planned \$22/, null],
-  ];
-  it.each(failures)('warns on %s, names it, and keeps export available', async (_, mutate, label, why, ordinal) => {
+  it.each(deliveryFailures)('warns on %s, names it, and keeps export available', async (_, mutate, label, why, ordinal) => {
     const list = await openChecks(mutate);
     const warned = row(list, label);
     expect(warned).toHaveTextContent(/^Warning/);

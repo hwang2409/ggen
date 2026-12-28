@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
 import { shotId, type ProductionVariant, type SpendVariant } from '../tests/support/ninetyDaysProduction';
+import { deliveryFailures, deliveryReady } from '../tests/support/deliveryFixtures';
 import { mockApi } from './api';
 
 const board = `/projects/${ninetyDaysId}/board`;
@@ -356,5 +357,55 @@ for (const width of [390, 900, 1440]) {
     await expect(end).toBeInViewport({ ratio: 1 });
     await expect(ruler.filter({ hasText: '0:40' })).toBeInViewport({ ratio: 1 });
     expect(await overflow(page)).toBe(0);
+  });
+}
+
+// the delivery checklist at each width: the ready sample passes everything; each failed check warns in its row, says why,
+// opens the shot it names, and leaves the export in place, without widening the page
+for (const [width, height] of [[1440, 900], [900, 1100], [390, 844]] as const) {
+  test.describe(`delivery checks ${width} px`, () => {
+    test.use({ viewport: { width, height } });
+    const openChecks = async (page: Page, mutate?: (api: Parameters<typeof deliveryReady>[0]) => void) => {
+      const server = await mockApi(page, { production: 'episode' });
+      deliveryReady(server);
+      mutate?.(server);
+      await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+      await page.goto(review);
+      await page.evaluate(() => document.fonts.ready);
+      return page.getByRole('list', { name: 'Delivery checks' });
+    };
+    const fits = async (page: Page, locator: ReturnType<Page['locator']>) => {
+      const box = (await locator.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+    };
+
+    test('the ready sample passes every check', async ({ page }) => {
+      const list = await openChecks(page);
+      await expect(list.locator('li[data-state="pass"]')).toHaveCount(7);
+      await expect(list.locator('li[data-state="warn"]')).toHaveCount(0);
+      await expect(page.getByText('All 7 pass')).toBeVisible();
+      await fits(page, list);
+      expect(await overflow(page)).toBe(0);
+    });
+
+    for (const [name, mutate, label, why, ordinal] of deliveryFailures) {
+      test(`warns on ${name}`, async ({ page }) => {
+        const list = await openChecks(page, mutate);
+        const row = list.locator('li', { has: page.locator('.name', { hasText: new RegExp(`^${label}$`) }) });
+        await expect(row).toHaveAttribute('data-state', 'warn');
+        await expect(row).toContainText(why);
+        await fits(page, row);
+        if (ordinal !== null) {
+          const open = row.getByRole('link', { name: `Open shot ${String(ordinal).padStart(2, '0')}` });
+          await expect(open).toHaveAttribute('href', `${board}?shot=${shotId(ordinal)}`);
+          await open.scrollIntoViewIfNeeded();
+          await fits(page, open);
+          expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(32); // plus the .btn.sm 44 px hit area
+        }
+        await expect(page.getByRole('region', { name: 'Episode' }).getByRole('link', { name: 'MP4' })).toBeVisible();
+        expect(await overflow(page)).toBe(0);
+      });
+    }
   });
 }

@@ -107,6 +107,19 @@
 .review-facts { margin: 0; display: flex; flex-direction: column; }
 .review-facts div { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
 .review-facts dt { color: var(--fg-2); } .review-facts dd { margin: 0; color: var(--fg); }
+/* delivery checks: one ruled row per check, a mark and a word for its state; a warning opens under its row */
+.checks h2 { margin: 0 0 4px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.checks ul { list-style: none; margin: 0; padding: 0; }
+.checks li { display: grid; grid-template-columns: 16px auto minmax(0, 1fr); align-items: start; column-gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
+.checks .mark { display: flex; height: 20px; align-items: center; color: var(--fg-3); }
+.checks li[data-state="pass"] .mark { color: var(--lime); }
+.checks li[data-state="warn"] .mark { color: var(--amber); }
+.checks .name { color: var(--fg-2); }
+.checks .value { text-align: right; color: var(--fg); overflow-wrap: anywhere; }
+.checks li[data-state="note"] .value { color: var(--fg-2); }
+.checks .why { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; margin: 4px -8px 0 0; }
+.checks .why p { flex: 1 0 100%; margin: 0; }
+.checks .why .btn { margin-left: -8px; margin-right: 8px; }
 .review-center { grid-area: player; padding: 24px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .player { position: relative; height: clamp(480px, calc(100dvh - var(--topbar-h) - 220px - 48px), 1280px); aspect-ratio: 9 / 16; border-radius: var(--r-2); overflow: hidden; background: var(--ink-2); }
 .player video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; cursor: pointer; }

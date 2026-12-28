@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { hasReadableCaption, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
+import { hasReadableCaption, readableCaption, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
-import { ArrowRightIcon, ChevronDownIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
+import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronDownIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
 import { modelLabel, pad2, seconds, shotViews, timecode, type ShotView } from './model';
 import { shotTag } from './ShotCard';
+import { subtitleMax } from '../workshop/validate';
 import { useProduction } from './useProduction';
 import { useWrites, type WriteFailure } from './useWrites';
 
@@ -109,6 +110,86 @@ const tickSteps = [5, 10, 15, 30, 60];
 export function rulerTicks(total: number, pxPerSecond: number): number[] {
   const step = tickSteps.find((s) => s * pxPerSecond >= 48) ?? tickSteps.at(-1)!;
   return Array.from({ length: Math.floor(total / step) + 1 }, (_, i) => i * step).filter((t) => t === 0 || (total - t) * pxPerSecond >= 64);
+}
+
+/** One delivery check: `ok` true passes, false warns, null is a plain fact. `shots` are the shots a warning names. */
+type Check = { label: string; ok: boolean | null; value: string; why?: string; shots: ShotView[] };
+type CheckInput = { episode: Asset; subtitles: Asset | null; subtitleMode: SubtitleMode; views: ShotView[]; cut: ShotView[]; episodeCost: number; plannedCap: number };
+
+/**
+ * What a microdrama delivery needs, read only from stored facts: a 9:16 H.264 MP4 as long as the shot list, a hook shot that
+ * opens at 0:00 and lands within 3 s, a last shot that carries a line, subtitles inside the caption limit, current assets,
+ * and spend inside the plan. Failures are warnings: export stays available.
+ */
+function deliveryChecks({ episode, subtitles, subtitleMode, views, cut, episodeCost, plannedCap }: CheckInput): Check[] {
+  const [hook, last] = [views[0], views.at(-1)];
+  const n = (v: ShotView) => pad2(v.shot.ordinal);
+  const line = (v: ShotView | undefined) => readableCaption(v?.shot.content);
+  const fix = (reasons: (string | false)[]) => reasons.filter(Boolean).join(' ');
+  const size = `${episode.width ?? '?'}×${episode.height ?? '?'}`;
+  // only the ffmpeg assembly writes episodes, and it always encodes libx264 (media/assembly.ts)
+  const vertical = episode.width !== null && episode.height !== null && episode.width * 16 === episode.height * 9;
+  const mp4 = episode.mime === 'video/mp4' && episode.model === 'ffmpeg';
+  const planned = views.reduce((sum, v) => sum + v.shot.durationSeconds, 0);
+  const exact = episode.durationSeconds !== null && Math.abs(episode.durationSeconds - planned) < 0.05;
+  const hookFails = hook ? [cut[0] !== hook && `Shot ${n(hook)} has no clip in the cut, so the hook is not at 0:00.`,
+    hook.shot.durationSeconds > 3 && `Shot ${n(hook)} runs ${seconds(hook.shot.durationSeconds)}; the hook must land within 3 s.`,
+    !line(hook) && `Shot ${n(hook)} has no line to carry the hook.`] : ['There are no shots.'];
+  const lastFails = last ? [cut.at(-1) !== last && `Shot ${n(last)} has no clip, so the cut does not end on it.`,
+    !line(last) && `Shot ${n(last)} has no line to carry the cliffhanger.`] : ['There are no shots.'];
+  const lines = views.filter((v) => line(v));
+  const long = lines.filter((v) => line(v)!.length > subtitleMax);
+  const subtitleWhy = subtitleMode === 'none' ? 'This cut has no burned-in subtitles. Write captions, then rebuild.'
+    : !subtitles ? 'This cut has no .srt file. Rebuild the edit.'
+    : long.length ? long.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters; the limit is ${subtitleMax}, two lines at 720 px.`).join(' ')
+    : undefined;
+  const missing = views.filter((v) => !v.clip);
+  const staleShots = views.filter((v) => v.clip && (v.stale || v.clip.staleAt !== null));
+  const staleCut = episode.staleAt !== null || (subtitleMode === 'required' && subtitles?.staleAt != null);
+  const assetWhy = fix([staleCut && 'The cut is stale: a source changed after it was assembled. Rebuild the edit.',
+    missing.length > 0 && `No approved clip: ${missing.map((v) => `${n(v)} missing`).join(', ')}.`,
+    staleShots.length > 0 && `Changed since the clip: ${staleShots.map((v) => `${n(v)} stale`).join(', ')}.`]);
+  return [
+    { label: 'Format', ok: vertical && mp4, value: vertical && mp4 ? `${size} · H.264 MP4` : `${size} · ${episode.mime}`,
+      why: 'Short-video apps take a 9:16 H.264 MP4. Rebuild the edit.', shots: [] },
+    { label: 'Duration', ok: exact, value: episode.durationSeconds === null ? 'unknown' : seconds(episode.durationSeconds),
+      why: `The cut runs ${episode.durationSeconds === null ? 'an unknown length' : seconds(episode.durationSeconds)}; the shot list adds to ${seconds(planned)}. Rebuild the edit.`, shots: [] },
+    { label: 'Hook', ok: !fix(hookFails), value: !hook ? 'none' : cut[0] !== hook ? `shot ${n(hook)} · not in the cut` : `shot ${n(hook)} · 0:00 to ${seconds(hook.shot.durationSeconds)}`, why: fix(hookFails), shots: hook ? [hook] : [] },
+    { label: 'Cliffhanger', ok: !fix(lastFails), value: !last ? 'none' : cut.at(-1) !== last ? `shot ${n(last)} · not in the cut` : line(last) ? `shot ${n(last)} ends on a line` : `shot ${n(last)} · no line`, why: fix(lastFails), shots: last ? [last] : [] },
+    { label: 'Subtitles', ok: !subtitleWhy && lines.length > 0, value: subtitleMode === 'none' ? 'none' : !subtitles ? 'no .srt' : long.length ? `${long.length} of ${lines.length} lines too long` : lines.length ? `${lines.length} lines · ≤ ${subtitleMax} chars` : 'no lines',
+      why: subtitleWhy ?? 'No shot has a line to subtitle. Write captions, then rebuild.', shots: long },
+    { label: 'Assets', ok: !assetWhy, value: `${views.length - missing.length - staleShots.length} of ${views.length} clips current`, why: assetWhy, shots: [...missing, ...staleShots] },
+    // the assembly lays a silent stereo track under every cut (anullsrc in media/assembly.ts); clip audio is not kept
+    { label: 'Audio', ok: null, value: 'silent track · no voice or music', shots: [] },
+    { label: 'Spend', ok: episodeCost <= plannedCap, value: `${usd(episodeCost)} of ${usd(plannedCap, { whole: true })} planned`,
+      why: `This episode cost ${usd(episodeCost)}, over the planned ${usd(plannedCap, { whole: true })}.`, shots: [] },
+  ];
+}
+
+/** The checklist: a mark and a word per row (never color alone); a warning says why and opens each shot it names. */
+function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project }) {
+  const warnings = checks.filter((c) => c.ok === false).length;
+  return (
+    <div className="checks">
+      <h2 className="text-14 font-medium">Delivery checks<span className="text-12 font-normal text-fg-3 num">{warnings ? `${warnings} ${warnings === 1 ? 'warning' : 'warnings'}` : `All ${checks.filter((c) => c.ok).length} pass`}</span></h2>
+      <ul aria-label="Delivery checks">
+        {checks.map((c) => (
+          <li key={c.label} data-state={c.ok === null ? 'note' : c.ok ? 'pass' : 'warn'}>
+            <span className="sr-only">{c.ok === null ? 'Note' : c.ok ? 'Pass' : 'Warning'}: </span>
+            <span className="mark" aria-hidden="true">{c.ok === null ? <SpeakerIcon /> : c.ok ? <CheckIcon /> : <AlertIcon />}</span>
+            <span className="name">{c.label}</span>
+            <span className="value num">{c.value}</span>
+            {c.ok === false && (
+              <div className="why">
+                <p className="text-12 text-fg-2 num">{c.why}</p>
+                {c.shots.map((v) => <Link key={v.shot.id} href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(v.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(v.shot.ordinal)}<ArrowRightIcon /></Link>)}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function Review({ project, data, views, episode, subtitleMode, assemblyMode, handoff, assembling, captionReady, onRebuild, notice }: ReviewProps) {
@@ -257,12 +338,10 @@ function Review({ project, data, views, episode, subtitleMode, assemblyMode, han
 
       <section className="review-left" aria-label="Episode">
         <dl className="review-facts num">
-          <div><dt>Length</dt><dd>{seconds(total)}</dd></div>
           <div><dt>Shots</dt><dd>{cut.length}{cut.length < views.length && ` of ${views.length}`}</dd></div>
-          <div><dt>Video</dt><dd>720×1280 · H.264</dd></div>
-          <div><dt>Subtitles</dt><dd>{subtitleMode === 'none' ? 'none' : 'burned in + .srt'}</dd></div>
           <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
         </dl>
+        <DeliveryChecks project={project} checks={deliveryChecks({ episode, subtitles, subtitleMode, views, cut, episodeCost, plannedCap: data.spend.plannedCapUsdMicros })} />
         <div className="review-downloads">
           <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
           {subtitleMode === 'required' && subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
