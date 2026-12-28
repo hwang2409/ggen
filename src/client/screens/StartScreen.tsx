@@ -138,15 +138,28 @@ function ProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExample 
     );
   }
   const summaryOf = (id: string) => load.summaries?.find((s) => s.projectId === id);
-  // rows that share a title show when each was made, so their actions can be told apart
-  const shared = (project: Project) => shown.some((other) => other !== project && other.title === project.title);
+  // rows that share a title show when each was made, so their actions can be told apart:
+  // seconds normally, milliseconds when two land in one second, then the shortest id tail that differs
+  const createdLabel = (project: Project) => {
+    const twins = shown.filter((other) => other !== project && other.title === project.title);
+    if (twins.length === 0) return undefined;
+    const seconds = createdStamp(project.createdAt);
+    const sameSecond = twins.filter((other) => createdStamp(other.createdAt) === seconds);
+    if (sameSecond.length === 0) return seconds;
+    const millis = createdStamp(project.createdAt, 3);
+    const sameMilli = sameSecond.filter((other) => Date.parse(other.createdAt) === Date.parse(project.createdAt));
+    if (sameMilli.length === 0) return millis;
+    let n = 4;
+    while (sameMilli.some((other) => other.id.slice(-n) === project.id.slice(-n))) n++;
+    return `${millis} · ${project.id.slice(-n)}`;
+  };
   return (
     <>
       {undo}
       <ul className="m-0 p-0 list-none flex flex-col gap-2">
         {shown.map((project) => (
           <li key={project.id}>
-            <ProjectRow project={project} summary={summaryOf(project.id)} created={shared(project) ? createdStamp(project.createdAt) : undefined} onUpdate={onUpdate}
+            <ProjectRow project={project} summary={summaryOf(project.id)} created={createdLabel(project)} onUpdate={onUpdate}
               onArchived={() => { setArchived(project); setUndoError(undefined); }} />
           </li>
         ))}
@@ -260,7 +273,7 @@ function RenameForm({ project, busy, error, onCancel, onSave }: { project: Proje
 }
 
 // to the second: a retried create often lands in the same minute
-const createdStamp = (iso: string) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+const createdStamp = (iso: string, fractionalSecondDigits?: 3) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits, hourCycle: 'h23' });
 
 export function relativeTime(iso: string, now = Date.now()): string {
   const minutes = Math.floor((now - Date.parse(iso)) / 60_000);

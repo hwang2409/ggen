@@ -48,17 +48,26 @@ describe('start screen', () => {
     const api = installFakeApi();
     const title = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
     const copy = (n: number, createdAt: string) => ({ ...api.projects[0], id: `00000000-0000-4000-8000-00000000010${n}`, title, logline: title, createdAt, updatedAt: createdAt });
-    api.projects.push(copy(1, '2026-12-27T10:58:21.271Z'), copy(2, '2026-12-27T10:58:29.462Z'));
+    // one apart by seconds, two in the same second, two at the same millisecond (a double submit)
+    api.projects.push(copy(1, '2026-12-27T10:58:08.000Z'), copy(2, '2026-12-27T10:58:21.271Z'), copy(3, '2026-12-27T10:58:21.999Z'),
+      copy(4, '2026-12-27T10:58:29.462Z'), copy(5, '2026-12-27T10:58:29.462Z'));
     renderAt('/', api);
-    const list = await screen.findByRole('list');
-    const archives = within(list).getAllByRole('button', { name: new RegExp(`^Archive ${title}`) });
-    expect(archives).toHaveLength(2);
-    const names = archives.map((button) => button.getAttribute('aria-label'));
-    expect(new Set(names).size).toBe(2);
-    // the difference a screen reader hears is on screen too
-    for (const [i, row] of within(list).getAllByRole('link').slice(1).entries()) expect(row).toHaveTextContent(/\((.+)\)$/.exec(names[i]!)![1]);
+    const rows = within(await screen.findByRole('list')).getAllByRole('listitem').filter((row) => within(row).queryByText(/^created /));
+    expect(rows).toHaveLength(5);
+    const stamps = rows.map((row) => within(row).getByText(/^created /).textContent!.replace(/^created /, ''));
+    expect(new Set(stamps).size).toBe(5);
+    // a duplicate alone in its second keeps the quiet seconds stamp; only collisions grow
+    expect(stamps.filter((stamp) => !stamp.includes('.'))).toHaveLength(1);
+    expect(stamps.filter((stamp) => stamp.includes(' · '))).toHaveLength(2);
+    const names = rows.flatMap((row, i) => {
+      fireEvent.click(within(row).getByRole('button', { name: /^Archive / }));
+      const actions = ['Rename', 'Archive'].map((verb) => within(row).getByRole('button', { name: `${verb} ${title} (created ${stamps[i]})` }).getAttribute('aria-label')!);
+      return [...actions, within(row).getByRole('group').getAttribute('aria-label')!];
+    });
+    expect(names).toHaveLength(15);
+    expect(new Set(names).size).toBe(15);
     // a unique title keeps its plain name
-    expect(within(list).getByRole('button', { name: 'Archive Ninety Days a Wife' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Archive Ninety Days a Wife' })).toBeInTheDocument();
   });
 
   it('still lists and opens projects when the progress read fails', async () => {
