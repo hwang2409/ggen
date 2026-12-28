@@ -11,7 +11,7 @@ import {
 } from '../db/repositories';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
@@ -49,6 +49,21 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   });
   router.get('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
+    const impactDocumentId = typeof request.query.impactDocumentId === 'string' ? request.query.impactDocumentId : undefined;
+    const impactCharacterId = typeof request.query.impactCharacterId === 'string' ? request.query.impactCharacterId : undefined;
+    const impactAssetId = typeof request.query.impactAssetId === 'string' ? request.query.impactAssetId : undefined;
+    if (impactDocumentId) {
+      const document = documents.get(impactDocumentId);
+      if (!document || document.projectId !== request.params.id) return notFound(response);
+      return response.json(planDocumentStaleness(db, document));
+    }
+    if (impactCharacterId || impactAssetId) {
+      if (!impactCharacterId || !impactAssetId) return response.status(400).json({ error: 'impactCharacterId and impactAssetId are required' });
+      const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(impactCharacterId) as { project_id: string } | undefined;
+      if (!character || character.project_id !== request.params.id) return notFound(response);
+      const impact = planCharacterReferenceStaleness(db, impactCharacterId, impactAssetId);
+      return impact ? response.json(impact) : notFound(response);
+    }
     const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
     return response.json(documents.list(request.params.id,kind));
   });

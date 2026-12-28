@@ -391,3 +391,74 @@ describe('approval compare-and-set precondition', () => {
     } finally { await fixture.close(); }
   });
 });
+
+describe('staleness impact planning', () => {
+  it('reads the exact downstream impact without changing database rows', async () => {
+    const fixture = await createFixture();
+    try {
+      const candidate = await fixture.postDocument(fixture.project.id, 'script', { ...sampleScript, title: 'planned script' });
+      const before = {
+        documents: fixture.db.prepare('SELECT id, status, updated_at FROM documents').all(),
+        characters: fixture.db.prepare('SELECT id, stale_at, updated_at FROM characters').all(),
+        shots: fixture.db.prepare('SELECT id, stale_at, updated_at FROM shots').all(),
+        assets: fixture.db.prepare('SELECT id, stale_at FROM assets').all(),
+      };
+      const response = await fixture.request(`/projects/${fixture.project.id}/documents?impactDocumentId=${candidate.id}`);
+      expect(response.status).toBe(200);
+      const impact = await response.json() as { stale: { documents: { count: number; ids: string[] }; shots: { count: number; ids: string[] }; assets: Record<string, { count: number; ids: string[] }> }; episodePlayable: boolean };
+      expect(impact.stale.documents).toEqual({ count: 1, ids: [fixture.firstShotList.id] });
+      expect(impact.stale.shots).toEqual({ count: 7, ids: fixture.shots.map(({ id }) => id) });
+      expect([...impact.stale.assets.keyframe.ids].sort()).toEqual(fixture.shots.map(({ ordinal }) => fixture.keyframes.get(ordinal)!.id).sort());
+      expect([...impact.stale.assets.clip.ids].sort()).toEqual(fixture.shots.map(({ ordinal }) => fixture.clips.get(ordinal)!.id).sort());
+      expect(impact.stale.assets.episode).toEqual({ count: 1, ids: [fixture.episode.id] });
+      expect(impact.episodePlayable).toBe(true);
+      expect({
+        documents: fixture.db.prepare('SELECT id, status, updated_at FROM documents').all(),
+        characters: fixture.db.prepare('SELECT id, stale_at, updated_at FROM characters').all(),
+        shots: fixture.db.prepare('SELECT id, stale_at, updated_at FROM shots').all(),
+        assets: fixture.db.prepare('SELECT id, stale_at FROM assets').all(),
+      }).toEqual(before);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('plans a character reference candidate through the same read-only route', async () => {
+    const fixture = await createFixture();
+    try {
+      const candidate = await fixture.storage.put(Buffer.from('candidate'), {
+        projectId: fixture.project.id,
+        characterId: fixture.characters[0].id,
+        kind: 'character_ref',
+        mime: 'image/png',
+        provider: 'mock',
+      });
+      const affectedShots = fixture.shots.filter(({ ordinal }) => ordinal !== 2);
+      const response = await fixture.request(`/projects/${fixture.project.id}/documents?impactCharacterId=${fixture.characters[0].id}&impactAssetId=${candidate.id}`);
+      expect(response.status).toBe(200);
+      const impact = await response.json() as { stale: { shots: { count: number; ids: string[] }; assets: { keyframe: { count: number; ids: string[] }; clip: { count: number; ids: string[] }; episode: { count: number; ids: string[] } } }; episodePlayable: boolean };
+      expect(impact.stale.shots).toEqual({ count: 0, ids: [] });
+      expect(impact.stale.assets.keyframe).toEqual({ count: 6, ids: expect.arrayContaining(affectedShots.map(({ ordinal }) => fixture.keyframes.get(ordinal)!.id)) });
+      expect(impact.stale.assets.clip).toEqual({ count: 6, ids: expect.arrayContaining(affectedShots.map(({ ordinal }) => fixture.clips.get(ordinal)!.id)) });
+      expect(impact.stale.assets.episode).toEqual({ count: 1, ids: [fixture.episode.id] });
+      expect(impact.episodePlayable).toBe(true);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('rejects missing and cross-project impact targets', async () => {
+    const fixture = await createFixture();
+    try {
+      const missing = await fixture.request(`/projects/${fixture.project.id}/documents?impactDocumentId=00000000-0000-4000-8000-000000000000`);
+      expect(missing.status).toBe(404);
+      const other = await fixture.json<{ id: string }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'other' }) });
+      const mismatch = await fixture.request(`/projects/${other.id}/documents?impactDocumentId=${fixture.firstBible.id}`);
+      expect(mismatch.status).toBe(404);
+      const characterMismatch = await fixture.request(`/projects/${other.id}/documents?impactCharacterId=${fixture.characters[0].id}&impactAssetId=${fixture.characterRefs.get('ava')!.id}`);
+      expect(characterMismatch.status).toBe(404);
+    } finally {
+      await fixture.close();
+    }
+  });
+});
