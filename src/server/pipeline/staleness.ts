@@ -198,8 +198,9 @@ function addAssets(db: Database.Database, impact: StalenessImpact, where: string
   for (const row of rows) impact.stale.assets[row.kind].ids.push(row.id);
   for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) impact.stale.assets[kind].count = impact.stale.assets[kind].ids.length;
 }
-function finishImpact(impact: StalenessImpact): StalenessImpact {
-  impact.episodePlayable = impact.stale.assets.episode.count === 0;
+function finishImpact(db: Database.Database, projectId: string, impact: StalenessImpact): StalenessImpact {
+  const episode = db.prepare("SELECT stale_at FROM assets WHERE project_id = ? AND kind = 'episode' ORDER BY created_at DESC LIMIT 1").get(projectId) as { stale_at: string | null } | undefined;
+  impact.episodePlayable = impact.stale.assets.episode.count === 0 && episode?.stale_at === null;
   return impact;
 }
 function addDocumentKinds(db: Database.Database, impact: StalenessImpact, projectId: string, kinds: DocumentKind[]): void {
@@ -255,7 +256,7 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
   }
   impact.stale.shots.count = impact.stale.shots.ids.length;
   impact.stale.characters.count = impact.stale.characters.ids.length;
-  return finishImpact(impact);
+  return finishImpact(db, document.projectId, impact);
 }
 
 export function planCharacterReferenceStaleness(db: Database.Database, characterId: string, assetId: string): StalenessImpact | undefined {
@@ -268,7 +269,7 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
   for (const shot of shots) addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [shot.id]);
   addAssets(db, impact, "project_id = ? AND kind = 'episode'", [character.project_id]);
   impact.stale.shots.count = impact.stale.shots.ids.length;
-  return finishImpact(impact);
+  return finishImpact(db, character.project_id, impact);
 }
 
 export function setDocumentStatus(
