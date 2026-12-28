@@ -135,10 +135,17 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
   })) });
 }
 
-const svgCard = (title: string, subtitle: string, accent: string, scene = 'character reference') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="500" r="180" fill="${safe(accent)}" opacity=".22"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38" stroke="${safe(accent)}" stroke-width="8"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><text x="48" y="1100" fill="#f5f1e8" font-family="sans-serif" font-size="34" font-weight="bold">${safe(title)}</text><text x="48" y="1150" fill="#b7c0cc" font-family="sans-serif" font-size="24">${safe(subtitle)}</text><text fill="${safe(accent)}" font-family="sans-serif" font-size="18" letter-spacing="4">${wrap(`MOCK · ${scene.toUpperCase()}`).map((line, index) => `<tspan x="48" y="${1200 + index * 26}">${safe(line)}</tspan>`).join('')}</text></svg>`;
+// the preview card keeps every word in a top band (y 64-272, 56 px side margins) and leaves the lower third empty: burned-in
+// subtitles sit there (see assembly.ts), so they never cover the shot's metadata.
+// a monospace face makes the cell budget in wrap() exact; the clip path still bounds any wider fallback glyph.
+const MONO = `font-family="Menlo, 'DejaVu Sans Mono', monospace"`;
+const tspans = (text: string[], y: number, step: number) => text.map((line, index) => `<tspan x="56" y="${y + index * step}">${safe(line)}</tspan>`).join('');
+const svgCard = (label: string, headline: string, accent: string, kind: 'name' | 'action') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><defs><clipPath id="portrait"><rect x="150" y="330" width="420" height="520" rx="210"/></clipPath><clipPath id="band"><rect x="56" y="64" width="608" height="208"/></clipPath></defs><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="560" r="230" fill="${safe(accent)}" opacity=".16"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path clip-path="url(#portrait)" d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><rect x="150" y="330" width="420" height="520" rx="210" fill="none" stroke="${safe(accent)}" stroke-width="8"/><g clip-path="url(#band)" ${MONO}><text fill="${safe(accent)}" font-size="20" letter-spacing="2">${tspans([label.toUpperCase()], 104, 0)}</text>${kind === 'name'
+  ? `<text fill="#f5f1e8" font-size="40" font-weight="bold">${tspans(wrap(headline, 25, 2), 168, 50)}</text>`
+  : `<text fill="#f5f1e8" font-size="30">${tspans(wrap(headline, 33, 3), 160, 40)}</text>`}</g></svg>`;
 
 // SVG text never wraps: the scene line breaks at words, and inside a word too long for one line, into at most three lines
-// that fit between the 48 px margins; the last one ends in an ellipsis when the action is longer. it cuts only between
+// that fit between the 56 px margins; the last one ends in an ellipsis when the action is longer. it cuts only between
 // graphemes, so an accented letter is never split. emoji are dropped whole: resvg has no emoji font and draws their
 // whole line as wide boxes that overflow. shortcut: a cell budget where CJK counts as two cells, not measured glyph widths.
 const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff01-\uff60\uffe0-\uffe6]/u;
@@ -146,7 +153,7 @@ const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u;
 const segmenter = new Intl.Segmenter();
 const cells = (grapheme: string) => WIDE.test(grapheme) ? 2 : 1;
 
-function wrap(text: string, max = 36, count = 3) {
+function wrap(text: string, max: number, count: number) {
   const lines: string[][] = [[]];
   let used = 0;
   const add = (grapheme: string) => {
@@ -236,14 +243,12 @@ export class MockProvider implements GenerationProvider {
     const requestedSeed = request.kind === 'clip' ? undefined : request.input.seed;
     const seed = requestedSeed ?? number(hash(seedText));
     const accent = ['#d88c72', '#8eb8a5', '#d6b36a', '#9b9bd0'][seed % 4];
-    const title = request.kind === 'characterReference' ? request.input.character.name : `shot ${request.input.shot.ordinal}`;
-    const scene = request.kind === 'characterReference'
-      ? 'character reference'
-      : request.input.shot.action;
     if (request.kind !== 'clip') {
       const svgPath = path.join(root, `${hash(seedText)}.svg`);
       const pngPath = path.join(root, `${hash(seedText)}.png`);
-      const svg = svgCard(title, request.kind === 'characterReference' ? 'identity card' : 'keyframe', accent, String(scene));
+      const svg = request.kind === 'characterReference'
+        ? svgCard('mock · character reference', request.input.character.name, accent, 'name')
+        : svgCard(`mock · shot ${String(request.input.shot.ordinal).padStart(2, '0')} · keyframe`, request.input.shot.action, accent, 'action');
       await writeFile(svgPath, svg);
       await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
       return { kind: request.kind, file: { path: pngPath, mime: 'image/png', width: WIDTH, height: HEIGHT }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };

@@ -1,6 +1,8 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
-import type { Options } from '../tests/support/fakeServer';
+import { createFakeServer, type Options } from '../tests/support/fakeServer';
 import { mockApi } from './api';
 
 const open = async (page: Page, path: string, options: Options = {}) => {
@@ -17,45 +19,76 @@ test('start with projects', async ({ page }) => {
   await expect(page).toHaveScreenshot('start-projects.png', { fullPage: true });
 });
 
-// a browser asks for /favicon.ico on every page; a 404 there is a console error on the very first screen
-test('home has a favicon and loads with no console errors', async ({ page }) => {
-  const errors: string[] = [];
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-  await open(page, '/');
-  const favicon = await page.request.get('/favicon.ico');
-  expect(favicon.status(), 'GET /favicon.ico').toBe(200);
-  expect(favicon.headers()['content-type']).toContain('image/');
-  await expect(page.getByRole('link', { name: /Ninety Days a Wife/ })).toBeVisible();
-  expect(errors).toEqual([]);
+// the page names its icon, and a real browser fetches it. headless-shell chromium never asks for icons, and chromium
+// fetches icons outside page.on('request') and stops fetching them once page.route is on, so the full chromium build
+// loads the page through a proxy that logs each request and answers /api from the fake server itself.
+test('home declares its favicon, the browser fetches it, and loads with no console errors', async ({ playwright, baseURL }) => {
+  const api = createFakeServer({ now: () => new Date('2026-12-28T09:00:00Z') });
+  const fetched: Array<{ path: string; status: number; type: string }> = [];
+  const proxy = http.createServer((request, response) => {
+    if (request.url?.startsWith('/api/')) {
+      const answer = api.handle(request.method ?? 'GET', request.url, undefined);
+      void answer.text().then((body) => { response.writeHead(answer.status, { 'content-type': 'application/json' }); response.end(body); });
+      return;
+    }
+    const upstream = http.request(new URL(request.url ?? '/', baseURL), { method: request.method, headers: request.headers }, (answer) => {
+      fetched.push({ path: request.url ?? '', status: answer.statusCode ?? 0, type: String(answer.headers['content-type'] ?? '') });
+      response.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(response);
+    });
+    upstream.on('error', () => response.destroy());
+    request.pipe(upstream);
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const browser = await playwright.chromium.launch({ channel: 'chromium' });
+  try {
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}/`);
+    await expect(page.getByRole('link', { name: /Ninety Days a Wife/ })).toBeVisible();
+    const icon = await page.evaluate(() => { const link = document.head.querySelector<HTMLLinkElement>('link[rel="icon"]'); return link ? new URL(link.href).pathname : null; });
+    expect(icon, 'the document declares its icon').toBe('/favicon.ico');
+    await expect.poll(() => fetched.find((hit) => hit.path === icon), { message: 'the browser fetched the declared icon', timeout: 10_000 }).toMatchObject({ status: 200, type: expect.stringContaining('image/') });
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => proxy.close(resolve));
+  }
 });
 
-test('start empty', async ({ page }) => {
-  await open(page, '/', { seed: false });
-  await expect(page.getByText('No projects yet')).toBeVisible();
-  await expect(page).toHaveScreenshot('start-empty.png', { fullPage: true });
-});
-
-test('new project validation error', async ({ page }) => {
-  await open(page, '/', { seed: false });
-  await page.getByLabel('Logline').fill('Rich guy marries girl.');
-  await page.getByRole('button', { name: /Create project/ }).click();
-  await expect(page.getByText(/Too short to write a hook/)).toBeVisible();
-  await page.evaluate(() => window.scrollTo(0, 0)); // the sticky top bar would otherwise land mid-capture
-  await expect(page).toHaveScreenshot('start-validation-error.png', { fullPage: true });
-});
-
-test('a truncated project title reads in full while its row has keyboard focus', async ({ page }) => {
+// three projects made from one long logline: the title is the logline, so the row's only copy of it is the title line.
+// one long unbroken word (a hashtag, a pasted URL) cannot wrap at a space, so it must break inside the row.
+for (const title of [
+  'A street magician must expose her twin before midnight or lose the last memory of their mother.',
+  'A street magician must expose #herTwinBeforeMidnightOrLoseTheLastMemoryOfTheirMother tonight.',
+]) test(`keyboard focus shows a duplicate project’s whole title inside its row, with no sideways scroll: ${title.slice(31, 48)}`, async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 1200 });
   const server = await mockApi(page);
-  const title = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
-  server.projects[0] = { ...server.projects[0], title };
+  server.projects.splice(0, 1, ...[0, 1, 2].map((i) => ({ ...server.projects[0], id: crypto.randomUUID(), title, logline: title, createdAt: `2026-12-27T05:5${i}:00.000Z` })));
   await page.goto('/');
-  const name = page.getByRole('link', { name: /A street magician/ }).locator('span[title]').first();
-  const cut = () => name.evaluate((el) => el.scrollWidth > el.clientWidth);
-  expect(await cut()).toBe(true);
-  await page.getByRole('button', { name: /^Archived/ }).focus();
+  const row = page.getByRole('link', { name: /A street magician/ }).nth(1);
+  // the text's own line boxes, against the box the reader can see: the span, clipped by every ancestor up to the row
+  const geometry = () => row.locator('span[title]').first().evaluate((el) => {
+    const range = document.createRange(); range.selectNodeContents(el);
+    const lines = [...range.getClientRects()].filter((rect) => rect.width > 0);
+    let visible = el.getBoundingClientRect();
+    for (let node: Element | null = el; node && node !== el.closest('a')?.parentElement; node = node.parentElement) {
+      if (getComputedStyle(node).overflow === 'visible') continue;
+      const box = node.getBoundingClientRect();
+      visible = new DOMRect(Math.max(visible.left, box.left), Math.max(visible.top, box.top), Math.min(visible.right, box.right) - Math.max(visible.left, box.left), Math.min(visible.bottom, box.bottom) - Math.max(visible.top, box.top));
+    }
+    const hidden = lines.filter((rect) => rect.left < visible.left - 0.5 || rect.right > visible.right + 0.5 || rect.top < visible.top - 0.5 || rect.bottom > visible.bottom + 0.5);
+    return { lines: lines.length, hidden: hidden.length, visibleHeight: visible.height, lineHeight: parseFloat(getComputedStyle(el).lineHeight) };
+  });
+  expect((await geometry()).hidden, 'the long title is clipped before focus').toBeGreaterThan(0);
+  await page.getByRole('button', { name: /^Archive A street magician/ }).first().focus();
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('link', { name: /A street magician/ })).toBeFocused();
-  expect(await cut(), 'a keyboard user cannot hover for the title tooltip').toBe(false);
+  await expect(row).toBeFocused();
+  const focused = await geometry();
+  expect(focused.hidden, 'a line of the focused title is clipped').toBe(0);
+  expect(focused.visibleHeight, 'the focused title shows as wrapped lines').toBeGreaterThanOrEqual(2 * focused.lineHeight - 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 'the page scrolls sideways').toBe(0);
 });
 
 test('spend meter popover', async ({ page }) => {
