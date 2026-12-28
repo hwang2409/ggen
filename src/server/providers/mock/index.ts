@@ -135,7 +135,21 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
   })) });
 }
 
-const svgCard = (title: string, subtitle: string, accent: string, scene = 'character reference') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="500" r="180" fill="${safe(accent)}" opacity=".22"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38" stroke="${safe(accent)}" stroke-width="8"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><text x="48" y="1100" fill="#f5f1e8" font-family="sans-serif" font-size="34" font-weight="bold">${safe(title)}</text><text x="48" y="1150" fill="#b7c0cc" font-family="sans-serif" font-size="24">${safe(subtitle)}</text><text x="48" y="1210" fill="${safe(accent)}" font-family="sans-serif" font-size="18" letter-spacing="4">MOCK · ${safe(scene.toUpperCase())}</text></svg>`;
+const svgCard = (title: string, subtitle: string, accent: string, scene = 'character reference') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="500" r="180" fill="${safe(accent)}" opacity=".22"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38" stroke="${safe(accent)}" stroke-width="8"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><text x="48" y="1100" fill="#f5f1e8" font-family="sans-serif" font-size="34" font-weight="bold">${safe(title)}</text><text x="48" y="1150" fill="#b7c0cc" font-family="sans-serif" font-size="24">${safe(subtitle)}</text><text fill="${safe(accent)}" font-family="sans-serif" font-size="18" letter-spacing="4">${wrap(`MOCK · ${scene.toUpperCase()}`).map((line, index) => `<tspan x="48" y="${1200 + index * 26}">${safe(line)}</tspan>`).join('')}</text></svg>`;
+
+// SVG text never wraps: the scene line breaks at words into at most three lines that fit between the 48 px margins,
+// and the last one ends in an ellipsis when the action is longer. shortcut: a character budget, not measured glyph widths.
+function wrap(text: string, max = 36, count = 3) {
+  const lines: string[] = [];
+  for (const word of text.split(/\s+/)) {
+    const last = lines.at(-1);
+    if (last !== undefined && `${last} ${word}`.length <= max) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(word);
+  }
+  const kept = lines.slice(0, count).map((line) => line.length > max ? `${line.slice(0, max - 1)}…` : line);
+  if (lines.length > count) kept[count - 1] = `${kept[count - 1].slice(0, max - 1)}…`;
+  return kept;
+}
 
 const run = (args: string[]) => new Promise<void>((resolve, reject) => {
   const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });

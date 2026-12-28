@@ -206,6 +206,20 @@ describe('mock provider', () => {
     await expect(generate(provider, { kind: 'clip', input: { shot, keyframe: { assetId: 'missing', localPath: '/missing/keyframe.png' }, durationSeconds: 4 } })).rejects.toThrow('keyframe file is missing');
   });
 
+  it('keeps a long shot action inside the keyframe: no caption pixel reaches the right margin', async () => {
+    const action = 'A phone glows in Nico’s hand; the message from his sister arrives seconds before the lights in the apartment go out completely.';
+    const result = await generate(new MockProvider(), { kind: 'keyframe', input: { shot: { ...shot, action }, referenceAssets: [], visualRules } });
+    if (result.kind !== 'keyframe') throw new Error('expected keyframe result');
+    const rgb = await firstFrame(result.file.path);
+    const inked: number[] = [];
+    // the caption band, right of a 48 px margin that mirrors the left one; the background there is #10151d
+    for (let y = 1060; y < 1280; y += 1) for (let x = 672; x < 720; x += 1) {
+      const i = (y * 720 + x) * 3;
+      if (Math.abs(rgb[i] - 0x10) + Math.abs(rgb[i + 1] - 0x15) + Math.abs(rgb[i + 2] - 0x1d) > 24) inked.push(x);
+    }
+    expect(inked, 'caption text runs into the right margin').toEqual([]);
+  });
+
   it('reports zero cost, preserves the repair flag, and rejects submission without a reservation', async () => {
     const provider = new MockProvider();
     expect(provider.estimate(bibleRequest('x'))).toMatchObject({ usdMicros: 0, repair: false });
