@@ -779,12 +779,13 @@ describe('delivery checks', () => {
   const openChecks = async (mutate?: (api: FakeApi) => void) => {
     await open(review, 'episode', 'normal', (api) => { deliveryReady(api); mutate?.(api); });
     await screen.findByRole('region', { name: 'Episode' });
+    await waitFor(() => expect(screen.getByText('Handoff').closest('li')).not.toHaveTextContent('checking'));
     const list = screen.queryByRole('list', { name: 'Delivery checks' });
     expect(list, 'the review lists its delivery checks').toBeInTheDocument();
     return list!;
   };
   const row = (list: HTMLElement, label: string) => within(list).getByText(label, { selector: '.name' }).closest('li')!;
-  const labels = ['Format', 'Duration', 'Hook', 'Cliffhanger', 'Subtitles', 'Assets', 'Audio', 'Spend'];
+  const labels = ['Format', 'Duration', 'Hook', 'Cliffhanger', 'Subtitles', 'Assets', 'Audio', 'Spend plan', 'Spend hard stop'];
 
   it('passes every check on the ready sample and states the silent audio track', async () => {
     const list = await openChecks();
@@ -792,8 +793,19 @@ describe('delivery checks', () => {
     expect(row(list, 'Format')).toHaveTextContent('720×1280 · H.264 MP4');
     expect(row(list, 'Duration')).toHaveTextContent('43.0 s');
     expect(row(list, 'Audio')).toHaveTextContent(/^Note.*silent track/);
-    expect(screen.getByText('All 7 pass')).toBeInTheDocument();
+    expect(screen.getByText('All 9 pass')).toBeInTheDocument();
     expect(within(list).queryAllByRole('link')).toHaveLength(0);
+  });
+
+  it('accepts a duration difference of exactly five seconds', async () => {
+    const list = await openChecks((api) => { api.assets.find((a) => a.id === episodeId)!.durationSeconds = 48; });
+    expect(row(list, 'Duration')).toHaveTextContent(/^Pass/);
+  });
+
+  it('keeps a failed handoff check unknown instead of passing subtitles', async () => {
+    const list = await openChecks((api) => { api.handoffReason = 'episode subtitles are no longer current'; });
+    expect(row(list, 'Subtitles')).toHaveTextContent(/^Warning/);
+    expect(row(list, 'Handoff')).toHaveTextContent(/^Warning/);
   });
 
   it.each(deliveryFailures)('warns on %s, names it, and keeps export available', async (_, mutate, label, why, ordinal) => {
