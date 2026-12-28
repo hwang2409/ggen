@@ -65,7 +65,7 @@ export default function App() {
   };
 
   // a project screen's keys pressed while its project loads wait for that screen
-  useHoldShortcuts(route.screen !== 'start' && load.status === 'loading');
+  useHoldShortcuts('projectId' in route && load.status === 'loading' ? stagePath(route.projectId, route.screen) : null);
 
   if (route.screen === 'start') {
     return (

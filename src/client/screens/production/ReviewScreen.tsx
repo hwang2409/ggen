@@ -38,7 +38,7 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
     return () => { live = false; };
   }, [api, loaded]);
 
-  useHoldShortcuts(load.status === 'loading');
+  useHoldShortcuts(load.status === 'loading' ? stagePath(project.id, 'review') : null);
   if (load.status === 'loading') return <main className="review-empty"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the episode…</p></main>;
   if (load.status === 'error') {
     return (
@@ -177,7 +177,7 @@ function Review({ project, data, views, episode, handoff, assembling, onRebuild,
     else if (k === 'l') seek(time + 1);
     else return false;
     return true;
-  });
+  }, stagePath(project.id, 'review'));
 
   const clipsBy = (provider: string) => cut.filter((v) => v.clip?.provider === provider).length;
   const entriesFor = (ops: string[]) => data.entries.filter((e) => e.state === 'settled' && ops.includes(e.operation));

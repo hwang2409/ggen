@@ -39,7 +39,7 @@ export function BoardScreen({ project, api, onSpend }: Props) {
     returnTo.current = null;
   }, [selected]);
 
-  useHoldShortcuts(load.status === 'loading');
+  useHoldShortcuts(load.status === 'loading' ? stagePath(project.id, 'board') : null);
   if (load.status !== 'ready') {
     return (
       <main className="board">
@@ -168,7 +168,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     const next = key === 'ArrowRight' || key === 'ArrowLeft' ? views[index + (key === 'ArrowRight' ? 1 : -1)] : undefined;
     if (next) onSelect(next.shot.id);
     return Boolean(next);
-  } : null);
+  } : null, stagePath(project.id, 'board'));
 
   if (data.shotList?.status !== 'approved' || views.length === 0) {
     const list = data.shotList;
