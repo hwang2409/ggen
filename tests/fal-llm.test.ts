@@ -192,7 +192,7 @@ describe('fal llm provider', () => {
 
   it('gives initial and repair shot lists enough output budget for reasoning plus complete JSON', async () => {
     const shotRequest = { kind: 'shotList' as const, input: { bible, script: { title: 'last door', targetSeconds: 48, hook: { text: 'Ava finds the note.', tag: 'hook' }, beats: [{ visual: 'Ava opens the door.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, targetSeconds: 48 } };
-    const complete = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: 'Ava moves.', continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.', ...(index === 0 ? { subtitle: 'The note is mine.' } : {}) })) };
+    const complete = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: index === 0 ? 2 : index < 3 ? 5 : 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: index === 11 ? 'Ava opens the door.' : `Ava moves ${index + 1}.`, continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.', ...(index === 0 ? { subtitle: 'The note is mine.' } : index === 11 ? { subtitle: 'The door opens on Ava.' } : {}) })) };
     submit.mockImplementation((_endpoint, options) => Promise.resolve({ request_id: options.input.max_tokens <= 4000 ? 'truncated' : 'complete' }));
     result.mockImplementation((_endpoint, options) => Promise.resolve({ requestId: options.requestId, data: { output: options.requestId === 'truncated' ? JSON.stringify(complete).slice(0, -20) : JSON.stringify(complete), usage: { cost: 0 } } }));
     const provider = new FalLlmProvider();
@@ -250,7 +250,7 @@ describe('fal llm provider', () => {
 });
 
 const script = { title: 'last door', targetSeconds: 48, hook: { text: 'Ava finds the note.', tag: 'hook' }, beats: [{ visual: 'Ava opens the door.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } };
-const shots = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: 'Ava moves.', continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.', ...(index === 0 ? { subtitle: 'The note is mine.' } : {}) })) };
+const shots = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: index === 0 ? 2 : index < 3 ? 5 : 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: index === 11 ? 'Ava opens the door.' : `Ava moves ${index + 1}.`, continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.', ...(index === 0 ? { subtitle: 'The note is mine.' } : index === 11 ? { subtitle: 'The door opens on Ava.' } : {}) })) };
 const run5Actions = [
   'Elena holds the phone up to her face; its screen shows Victor.',
   'Elena screams as flames illuminate her face.',
@@ -379,7 +379,7 @@ describe('fal llm behavior table', () => {
   };
   it('accepts the six-shot schema minimum for a 12-second target', async () => {
     submit.mockResolvedValue({ request_id: 'minimum-shot-count' });
-    const output = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[0], ordinal: index + 1, durationSeconds: 2 })) };
+    const output = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[index], ordinal: index + 1, durationSeconds: 2, ...(index === 5 ? { action: 'Ava opens the door.', subtitle: 'The door opens on Ava.' } : {}) })) };
     result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
     const provider = new FalLlmProvider();
     const submitted = await provider.submit({ kind: 'shotList', input: { bible, script: { ...script, targetSeconds: 12 }, targetSeconds: 12 } }, { reservationId: 'r' });
@@ -394,13 +394,13 @@ describe('fal llm behavior table', () => {
     const provider = new FalLlmProvider();
     const targetScript = { ...script, targetSeconds: 50 };
     const collect = async (durations: number[]) => {
-      const output = { shots: durations.map((durationSeconds, index) => ({ ...shots.shots[0], ordinal: index + 1, durationSeconds })) };
+      const output = { shots: durations.map((durationSeconds, index) => ({ ...shots.shots[index], ordinal: index + 1, durationSeconds, ...(index === durations.length - 1 ? { action: 'Ava opens the door.', subtitle: 'The door opens on Ava.' } : {}) })) };
       result.mockResolvedValueOnce({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
       const submitted = await provider.submit({ kind: 'shotList', input: { bible, script: targetScript, targetSeconds: 50 } }, { reservationId: 'r' });
       return provider.collect(submitted, { state: 'completed' });
     };
 
-    for (const [durations, expectedChanges] of [[[5, 5, 5, 5, 5, 5, 5, 4, 4, 4], 3], [[5, 5, 5, 5, 5, 5, 5, 5, 5, 4, 4], 1]] as const) {
+    for (const [durations, expectedChanges] of [[[2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3], 0], [[2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5], 1]] as const) {
       const normalized = await collect([...durations]);
       expect(normalized.kind).toBe('shotList');
       if (normalized.kind !== 'shotList') throw new Error('expected a shot list');
@@ -414,7 +414,7 @@ describe('fal llm behavior table', () => {
 
   it('repairs a shot count that cannot reach the target with a named requirement', async () => {
     submit.mockResolvedValue({ request_id: 'shot-count' });
-    const output = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[0], ordinal: index + 1, durationSeconds: 5 })) };
+    const output = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[index], ordinal: index + 1, durationSeconds: 5 })) };
     result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
     const provider = new FalLlmProvider();
     const shotRequest = { kind: 'shotList' as const, input: { bible, script: { ...script, targetSeconds: 50 }, targetSeconds: 50 } };
@@ -423,7 +423,7 @@ describe('fal llm behavior table', () => {
 
     expect(error).toBeInstanceOf(LlmSchemaError);
     if (!(error instanceof LlmSchemaError)) throw new Error('expected a shot-list schema error');
-    expect(error.issues).toEqual(['/shots: produce 10-12 shots; 6 shots can total at most 30 s']);
+    expect(error.issues).toEqual(expect.arrayContaining(['/shots: produce 10-12 shots; 6 shots can total at most 30 s']));
     await provider.submit({ ...shotRequest, input: { ...shotRequest.input, repair: { invalidOutput: error.invalidOutput, issues: error.issues } } }, { reservationId: 'repair-r' });
     expect(submit.mock.calls[1][1].input.prompt).toContain('produce 10-12 shots; 6 shots can total at most 30 s');
     expect(submit).toHaveBeenCalledTimes(2);
@@ -441,7 +441,7 @@ describe('fal llm behavior table', () => {
     const submitted = await provider.submit({ kind: 'shotList', input: { bible, script, targetSeconds: 48 } }, { reservationId: 'r' });
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({
       name: 'LlmSchemaError',
-      issues: ['/shots: at least one dialogue or subtitle line is required'],
+      issues: expect.arrayContaining(['/shots: at least one dialogue or subtitle line is required']),
     });
 
     result.mockResolvedValue({ data: { output: JSON.stringify(shots), usage: { cost: 0 } } });
@@ -555,6 +555,10 @@ describe('fal llm behavior table', () => {
     await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ kind: 'captions', captions });
   });
 
+  it('rejects a hook shot longer than three seconds', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, durationSeconds: 4 } : i === 1 ? { ...shot, durationSeconds: 3 } : shot) }, '/shots/0/durationSeconds: hook shot must be 3 seconds or less'));
+  it('rejects a shot list that does not stage the approved hook', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, subtitle: 'Ava waits.' } : shot) }, '/shots/0: must stage the approved script hook in action or dialogue/subtitle'));
+  it('rejects repeated interior action or dialogue', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 2 ? { ...shot, action: shots.shots[1].action } : shot) }, '/shots: interior shots must not repeat the same action or dialogue'));
+  it('rejects a final shot that does not stage and caption the approved cliffhanger', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === shots.shots.length - 1 ? { ...shot, action: 'Ava waits.', subtitle: 'Stay here.' } : shot) }, '/shots/last: must stage and caption the approved script cliffhanger'));
   it('rejects only an unknown cast slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }, '/shots/castSlugs: unknown character slug'));
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));

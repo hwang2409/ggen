@@ -80,6 +80,10 @@ function normalizeDurations(durations: number[], targetSeconds: number): number[
   return totals.get(targetSeconds)?.values;
 }
 
+const scriptWords = (text: string): string[] => [...(text.toLowerCase().match(/[a-z0-9]+/g) ?? [])];
+const scriptStopWords = new Set(['a', 'an', 'and', 'are', 'at', 'before', 'by', 'for', 'from', 'her', 'his', 'in', 'into', 'is', 'of', 'on', 'or', 'the', 'to', 'with']);
+const meaningfulScriptWords = (text: string) => scriptWords(text).filter((word) => word.length > 2 && !scriptStopWords.has(word));
+
 function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
   let shots = parsed.shots;
   const issues: string[] = [];
@@ -88,6 +92,23 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
   if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
   if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
+  const storyWords = (text: string) => meaningfulScriptWords(text).filter((word) => !request.input.bible.characters.some((character) => meaningfulScriptWords(`${character.name} ${character.slug}`).includes(word)));
+  const groundedIn = (text: string, source: string) => storyWords(source).some((word) => scriptWords(text).includes(word));
+  const firstShot = shots[0];
+  const hookText = [firstShot?.action, firstShot?.dialogue, firstShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
+  if (firstShot && firstShot.durationSeconds > 3) issues.push('/shots/0/durationSeconds: hook shot must be 3 seconds or less');
+  if (firstShot && !groundedIn(hookText, request.input.script.hook.text)) issues.push('/shots/0: must stage the approved script hook in action or dialogue/subtitle');
+  const interior = shots.slice(1, -1);
+  const repeatedAction = new Set(interior.map((shot) => shot.action.trim().toLowerCase())).size !== interior.length;
+  const interiorDialogue = interior.map((shot) => (shot.dialogue ?? shot.subtitle)?.trim().toLowerCase()).filter((value): value is string => Boolean(value));
+  const repeatedDialogue = new Set(interiorDialogue).size !== interiorDialogue.length;
+  if (repeatedAction || repeatedDialogue) issues.push('/shots: interior shots must not repeat the same action or dialogue');
+  const finalShot = shots.at(-1);
+  const finalAction = finalShot?.action ?? '';
+  const finalCaption = [finalShot?.dialogue, finalShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
+  if (finalShot && (!groundedIn(finalAction, request.input.script.cliffhanger.text) || !groundedIn(finalCaption, request.input.script.cliffhanger.text))) {
+    issues.push('/shots/last: must stage and caption the approved script cliffhanger');
+  }
   const shotCount = requiredShotCount(request.input.targetSeconds);
   if (shots.length < shotCount.min) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots can total at most ${shots.length * 5} s`);
   else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * 2} s`);
@@ -101,9 +122,6 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   return { shots };
 }
 
-const scriptWords = (text: string): string[] => [...(text.toLowerCase().match(/[a-z0-9]+/g) ?? [])];
-const scriptStopWords = new Set(['a', 'an', 'and', 'are', 'at', 'before', 'by', 'for', 'from', 'her', 'his', 'in', 'into', 'is', 'of', 'on', 'or', 'the', 'to', 'with']);
-const meaningfulScriptWords = (text: string) => scriptWords(text).filter((word) => word.length > 2 && !scriptStopWords.has(word));
 const scriptText = (script: ScriptInput) => [script.hook.text, ...script.beats.flatMap((beat) => [beat.visual, beat.dialogue, beat.caption].filter((value): value is string => Boolean(value))), script.cliffhanger.text].join(' ');
 function validateScript(script: ScriptInput, request: Extract<GenerationRequest, { kind: 'script' }>, output: string, repairAllowed: boolean, context: SchemaErrorContext): ScriptInput {
   const issues: string[] = [];
