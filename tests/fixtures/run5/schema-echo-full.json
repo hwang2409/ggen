@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "captions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "shotId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "dialogue": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subtitle": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "shotId"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "captions"
+  ],
+  "additionalProperties": false,
+  "captions": [
+    {
+      "shotId": "188c8513-2762-44ba-b7e6-b46bf0a07fd2",
+      "dialogue": "Elena's phone rings, revealing Victor's photo."
+    },
+    {
+      "shotId": "209ed97c-ebc5-4e09-9af7-68559aa383ea",
+      "subtitle": "Elena screams as flames consume her home."
+    },
+    {
+      "shotId": "06235e64-6729-4768-b789-e4d1eec49d6b",
+      "subtitle": "Elena pulls a rusted key from the drawer."
+    },
+    {
+      "shotId": "1aa90608-4ba9-499b-ad07-f3286cdfc784",
+      "subtitle": "She opens the hidden door to contracts and Victor's photo."
+    },
+    {
+      "shotId": "27788662-8a25-41d0-9620-7cbb79f24027",
+      "dialogue": "Victor?"
+    },
+    {
+      "shotId": "4ac5b0b8-7673-4ccb-8dc9-52cd41b8ef0d",
+      "dialogue": "So, bride, ready?"
+    },
+    {
+      "shotId": "b7337d82-dc8b-4614-ba3e-cf1ceb9f62fb",
+      "subtitle": "Elena opens the silver locket; a glowing key appears."
+    },
+    {
+      "shotId": "95abeb2c-b2b0-4826-aa6b-24bf4ccfc84b",
+      "subtitle": "Time's ticking."
+    },
+    {
+      "shotId": "6db7bff1-d094-4f82-8af1-1423e7f61cff",
+      "subtitle": "Lock clicks; Victor smiles."
+    },
+    {
+      "shotId": "f0dcdddb-e503-413c-bea6-321676b6e743",
+      "subtitle": "The wedding bell is about to ring, but Elena's revenge plan remains unfinished."
+    }
+  ]
+}

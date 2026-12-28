@@ -41,6 +41,8 @@ export type Job = {
   type: JobType;
   subtitleMode: SubtitleMode;
   provider: string;
+  /** Model recorded by this job's spend reservation; null for local assembly or before a reservation exists. */
+  model: string | null;
   /** `complete` with failed items is a partial batch. */
   status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
   progressCurrent: number;
@@ -173,7 +175,7 @@ function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
 }
 
 /** Every job type the server creates, so a reload finds a running job again and keeps polling it. */
-export function jobView(job: ServerJob): Job | null {
+export function jobView(job: ServerJob, model: string | null = null): Job | null {
   const type = jobType(job);
   if (!type) return null;
   const status = job.status === 'cancelled' || job.status === 'complete' || job.status === 'failed' || job.status === 'queued' ? job.status : 'running';
@@ -182,7 +184,7 @@ export function jobView(job: ServerJob): Job | null {
     ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
     : job.items.map((item) => itemView(item, cancelled));
   return {
-    id: job.id, type, subtitleMode: job.type === 'assemble' && (job.input as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required', provider: job.provider, status,
+    id: job.id, type, subtitleMode: job.type === 'assemble' && (job.input as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required', provider: job.provider, model, status,
     progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),
     items, attempt: job.attempt, reservedUsdMicros: job.reservedUsdMicros, createdAt: job.createdAt,
     finishedAt: status === 'complete' || status === 'failed' || status === 'cancelled' ? job.updatedAt : null,
@@ -225,7 +227,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {
         shotList, bible, scriptTitle, entries, spend: spendView(spend), shots, assets, characters,
-        jobs: jobs.map(jobView).filter((j): j is Job => j !== null),
+        jobs: jobs.map((job) => jobView(job, spend.lineItems.find((line) => line.jobId === job.id && line.model)?.model ?? null)).filter((j): j is Job => j !== null),
       };
     },
     estimate: (request) => estimateGeneration(projectId, request),

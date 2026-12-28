@@ -182,7 +182,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     const { lineItems, paidDisabled, ...spend } = api.spend;
     void lineItems; void paidDisabled;
     const model = !fal ? 'mock' : kind === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : kind === 'keyframe' ? 'blackforestlabs/flux-3/klein/edit-image'
-      : kind === 'character_ref' ? 'blackforestlabs/flux-3/klein/text-to-image' : 'openai/gpt-oss-20b';
+      : kind === 'character_ref' ? 'blackforestlabs/flux-3/klein/text-to-image' : 'google/gemini-3.8-flash';
     return {
       itemKeys: items.map((i) => i.key),
       estimate: {
