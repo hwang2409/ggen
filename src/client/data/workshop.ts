@@ -16,7 +16,7 @@ export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 
 export type JobState = 'queued' | 'generating';
 type ScreenKind = DocumentKind | 'character_ref';
 /** A generation job still running on the server, picked up again after a reload. `itemKeys` are its character ids for references. */
-export type RunningJob = { id: string; state: JobState; kind: ScreenKind; itemKeys: string[]; startedAt: number };
+export type RunningJob = { id: string; state: JobState; kind: ScreenKind; itemKeys: string[]; startedAt: number; documentId: string | null };
 
 /** `estimates` are the server's prices, fetched before anything can be queued: one per document kind and per character. */
 export type WorkshopData = {
@@ -37,8 +37,8 @@ export type WorkshopApi = {
   load(project: Project): Promise<WorkshopData>;
   /** Queues one generation job and returns its id. The server writes the new version when the job completes. */
   generate(projectId: string, request: GenerateRequest): Promise<string>;
-  /** Polls a job until it ends: resolves on complete, throws the server's error on failed or cancelled. Writes nothing. */
-  waitForJob(jobId: string, onState?: (state: JobState) => void): Promise<void>;
+  /** Polls a job until it ends: resolves with its generated document id, if any; throws on failed or cancelled. Writes nothing. */
+  waitForJob(jobId: string, onState?: (state: JobState, documentId: string | null) => void): Promise<string | null>;
   /** Saves edits as a new draft version and returns it; versions never overwrite. */
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
@@ -55,10 +55,19 @@ const errorOf = (job: Job) => {
   return message ?? (job.status === 'cancelled' ? 'The job was cancelled' : 'The job failed');
 };
 const screenKinds = new Set<string>(['bible', 'script', 'shot_list', 'character_ref']);
+const documentIdOf = (job: Job): string | null => {
+  const result = job.result && typeof job.result === 'object' ? job.result as { documentId?: unknown; items?: unknown } : null;
+  if (typeof result?.documentId === 'string') return result.documentId;
+  if (!result?.items || typeof result.items !== 'object') return null;
+  for (const item of Object.values(result.items)) {
+    if (item && typeof item === 'object' && typeof (item as { documentId?: unknown }).documentId === 'string') return (item as { documentId: string }).documentId;
+  }
+  return null;
+};
 const asRunning = (job: Job): RunningJob | null => {
   const kind = generationJobKind(job);
   if (ended.has(job.status) || !kind || !screenKinds.has(kind)) return null;
-  return { id: job.id, state: stateOf(job), kind: kind as ScreenKind, itemKeys: job.items.map((i) => i.itemKey), startedAt: Date.parse(job.createdAt) };
+  return { id: job.id, state: stateOf(job), kind: kind as ScreenKind, itemKeys: job.items.map((i) => i.itemKey), startedAt: Date.parse(job.createdAt), documentId: documentIdOf(job) };
 };
 
 const sleep = () => new Promise((resolve) => setTimeout(resolve, 1000));
@@ -97,9 +106,10 @@ export function createWorkshopApi(): WorkshopApi {
           }
           throw error;
         }
-        if (job.status === 'complete') return;
+        const documentId = documentIdOf(job);
+        if (job.status === 'complete') return documentId;
         if (ended.has(job.status)) throw new Error(errorOf(job));
-        onState?.(stateOf(job));
+        onState?.(stateOf(job), documentId);
         await sleep();
       }
     },
