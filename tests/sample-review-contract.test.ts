@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +25,11 @@ async function setup() {
   const db = openDatabase(path.join(root, 'ggen.sqlite'));
   const server = createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools: { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null } }).listen(0);
   servers.push(server);
-  await new Promise<void>((resolve) => server.once('listening', resolve));
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => { server.closeAllConnections(); reject(new Error('server listen timed out')); }, 10_000);
+    server.once('listening', () => { clearTimeout(timer); resolve(); });
+    server.once('error', (error) => { clearTimeout(timer); server.closeAllConnections(); reject(error); });
+  });
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
   const request = (method: string, route: string, body?: unknown) => fetch(`${base}${route}`, {
     method, headers: json, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -36,7 +40,13 @@ async function setup() {
 }
 
 afterEach(async () => {
-  while (servers.length) await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
+  while (servers.length) {
+    const server = servers.pop()!;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => { server.closeAllConnections(); reject(new Error('server close timed out')); }, 10_000);
+      server.close((error) => { clearTimeout(timer); if (error) reject(error); else resolve(); });
+    });
+  }
   while (roots.length) fs.rmSync(roots.pop()!, { recursive: true, force: true });
 });
 
@@ -67,6 +77,40 @@ describe('sample fixture', () => {
     const script = `import { createApp } from ${JSON.stringify(index)}; const app = createApp({ assetsRoot: ${JSON.stringify(path.join(root, 'assets'))} }); const server = app.listen(0, () => server.close());`;
     const result = spawnSync(tsx, ['--eval', script], { cwd: root, encoding: 'utf8', timeout: 10_000 });
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+  });
+
+  it('serializes concurrent startup imports without deleting the winner', async () => {
+    const root = temporaryRoot();
+    const dbPath = path.join(root, 'ggen.sqlite');
+    const assetsRoot = path.join(root, 'assets');
+    const index = fileURLToPath(new URL('../src/server/index.ts', import.meta.url));
+    const connection = fileURLToPath(new URL('../src/server/db/connection.ts', import.meta.url));
+    const gate = path.join(root, 'startup-gate-');
+    const count = 6;
+    const script = `import fs from 'node:fs'; import { createApp } from ${JSON.stringify(index)}; import { openDatabase } from ${JSON.stringify(connection)}; fs.writeFileSync(${JSON.stringify(gate)} + process.pid, 'ready'); while (fs.readdirSync(${JSON.stringify(root)}).filter((entry) => entry.startsWith('startup-gate-')).length < ${count}) {} const db = openDatabase(${JSON.stringify(dbPath)}); createApp({ db, assetsRoot: ${JSON.stringify(assetsRoot)} }); db.close();`;
+    const children = Array.from({ length: count }, () => spawn(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, stdio: 'pipe' }));
+    const results = await Promise.race([
+      Promise.all(children.map((child) => new Promise<string>((resolve) => {
+        let stderr = '';
+        child.stderr?.on('data', (chunk) => { stderr += chunk; });
+        child.once('exit', (code) => resolve(code === 0 ? '0' : `${code ?? 1} /* ${stderr} */`));
+      }))),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('concurrent startup timed out')), 10_000)),
+    ]).catch((error) => {
+      for (const child of children) child.kill('SIGKILL');
+      throw error;
+    });
+    expect(results.every((status) => status === '0'), `startup statuses: ${results.join(', ')}`).toBe(true);
+
+    const db = openDatabase(dbPath);
+    expect((db.prepare('SELECT count(*) count FROM projects WHERE is_sample = 1').get() as { count: number }).count).toBe(1);
+    expect((db.prepare('SELECT count(*) count FROM assets WHERE project_id = ?').get(sampleId) as { count: number }).count).toBe(11);
+    expect(fs.statSync(path.join(assetsRoot, sampleId, 'episode', 'v1.mp4')).size).toBeGreaterThan(0);
+    expect(fs.statSync(path.join(assetsRoot, sampleId, 'subtitle-v1.srt')).size).toBeGreaterThan(0);
+    db.close();
+
+    const restart = spawnSync(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    expect(restart.status, `${restart.stdout}\n${restart.stderr}`).toBe(0);
   });
 
   it('rolls back rows and files after an import failure, then imports on restart', () => {

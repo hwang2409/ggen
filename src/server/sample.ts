@@ -33,13 +33,10 @@ const shotContent = (ordinal: number) => JSON.stringify({
 
 /** imports one immutable, local-only review cut, but never when a user project exists */
 export function importSample(db: Database.Database, assetsRoot: string): void {
-  if ((db.prepare('SELECT count(*) AS count FROM projects WHERE is_sample = 0').get() as { count: number }).count > 0) return;
-  if (db.prepare('SELECT 1 FROM projects WHERE is_sample = 1').get()) return;
-
   fs.mkdirSync(assetsRoot, { recursive: true });
   const projectRoot = path.join(assetsRoot, projectId);
-  fs.rmSync(projectRoot, { recursive: true, force: true });
   const staging = fs.mkdtempSync(path.join(assetsRoot, '.sample-import-'));
+  let promoted = false;
   const stagedVideo = path.join(staging, 'v1.mp4');
   const stagedSubtitles = path.join(staging, 'subtitle-v1.srt');
   const video = path.join(projectRoot, 'episode', 'v1.mp4');
@@ -49,6 +46,9 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
 
   try {
     db.transaction(() => {
+      if ((db.prepare('SELECT count(*) AS count FROM projects WHERE is_sample = 0').get() as { count: number }).count > 0) return;
+      if (db.prepare('SELECT 1 FROM projects WHERE is_sample = 1').get()) return;
+
       db.prepare(`INSERT INTO projects (id,title,logline,genre,tropes_json,provider_mode,target_seconds,status,created_at,updated_at,is_sample)
         VALUES (?, ?, ?, ?, '[]', 'mock', 45, 'active', ?, ?, 1)`).run(projectId, 'The Last Voicemail', 'A woman receives a voicemail from the husband who faked his death.', null, at, at);
       db.prepare(`INSERT INTO documents
@@ -79,9 +79,10 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
       fs.mkdirSync(path.dirname(video), { recursive: true });
       fs.renameSync(stagedVideo, video);
       fs.renameSync(stagedSubtitles, subtitles);
-    })();
+      promoted = true;
+    }).immediate();
   } catch (error) {
-    fs.rmSync(projectRoot, { recursive: true, force: true });
+    if (promoted) fs.rmSync(projectRoot, { recursive: true, force: true });
     throw error;
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
