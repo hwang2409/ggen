@@ -229,9 +229,12 @@ describe('production board', () => {
     expect(screen.getAllByText(/Planned spend reached/)[0]).toBeInTheDocument();
   });
 
-  it('locks only paid work under the cap while the server safety pause is on, and names the pause, not the cap', async () => {
-    const api = await open(`${board}?shot=${shotId(9)}`, 'board', 'paused');
-    expect(await screen.findByRole('button', { name: /^Spend \$5.38 of \$22 planned, paid generation paused/ })).toBeInTheDocument();
+  it.each([
+    ['under the cap', 'paused', '$5.38'],
+    ['after an overcharge past both caps', 'overcharged', '$25.40'],
+  ] as const)('locks only paid work %s while the server safety pause is on, and names the pause, not the cap', async (_, spend, used) => {
+    const api = await open(`${board}?shot=${shotId(9)}`, 'board', spend);
+    expect(await screen.findByRole('button', { name: `Spend ${used} of $22 planned, paid generation paused. Show details` })).toBeInTheDocument();
     const redo = await screen.findByRole('button', { name: /Redo 1 stale keyframe/ });
     expect(redo).toBeDisabled();
     // the board's stop banner and the inspector's paid actions give the same reason
@@ -246,8 +249,8 @@ describe('production board', () => {
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
   });
 
-  it('leaves a mock project unlocked while the paid safety pause is on', async () => {
-    await open(board, 'board', 'paused', (server) => { server.projects[0] = { ...server.projects[0], providerMode: 'mock' }; });
+  it.each(['paused', 'overcharged'] as const)('leaves a mock project unlocked while the paid safety pause is on (%s)', async (spend) => {
+    await open(board, 'board', spend, (server) => { server.projects[0] = { ...server.projects[0], providerMode: 'mock' }; });
     expect(await screen.findByRole('button', { name: /Redo 1 stale keyframe/ })).toBeEnabled();
     // the ledger popover still explains the pause; the board raises no stop banner for $0 work
     expect(screen.queryByText('Paid generation is paused: a provider charged more than its reserved estimate.')).not.toBeInTheDocument();

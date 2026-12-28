@@ -71,6 +71,8 @@ describe('jobs and spend routes', () => {
       reservedUsdMicros: 93,
       unattributedSettledUsdMicros: 11,
       unattributedReservedUsdMicros: 13,
+      plannedCapUsdMicros: 22_000_000,
+      hardCapUsdMicros: 25_000_000,
       availableToPlannedUsdMicros: 21_999_896,
       availableToHardUsdMicros: 24_999_896,
       paidDisabled: false,

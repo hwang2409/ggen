@@ -61,6 +61,18 @@ describe('spend meter', () => {
     expect(popover).not.toHaveTextContent(/planned stop reached/i);
   });
 
+  it('keeps the configured $22 and $25 caps after an overcharge takes spend past both, and shows nothing left', async () => {
+    const meter = await meterAt('overcharged'); // $25.40 settled, nothing reserved, paid paused
+    expect(meter).toHaveTextContent('$25.40 / $22 planned');
+    expect(meter).toHaveAccessibleName('Spend $25.40 of $22 planned, paid generation paused. Show details');
+    const popover = popoverOf(meter);
+    const value = (term: string) => within(popover).getByText(new RegExp(`^${term}`)).closest('div')!.querySelector('dd');
+    expect(value('Settled')).toHaveTextContent('$25.40');
+    expect(value('Remaining to planned \\$22')).toHaveTextContent('$0.00');
+    expect(value('Hard stop')).toHaveTextContent('$25.00');
+    expect(popover).toHaveTextContent('Paid generation is paused: a provider charged more than its reserved estimate, so no new paid call starts. Mock actions and assembly still work.');
+  });
+
   it('details settled, reserved, remaining to $22, hard stop, and calls by model', async () => {
     const meter = await meterAt();
     const popover = popoverOf(meter);
