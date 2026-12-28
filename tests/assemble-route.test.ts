@@ -116,9 +116,15 @@ describe('POST /api/projects/:id/assemble', () => {
       expect(first.input).toEqual({ subtitleMode: 'none' });
       expect((db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'assemble'").get() as { count: number }).count).toBe(1);
       db.prepare("UPDATE shots SET content_json = '{\"subtitle\":\"new caption\"}' WHERE project_id = ?").run(project.id);
+      db.prepare("UPDATE jobs SET status = 'cancel_requested', cancel_requested_at = ? WHERE id = ?").run(new Date().toISOString(), first.id);
+      const sameMode = await post(base, project.id, { subtitleMode: 'none' });
+      expect(sameMode.status).toBe(202);
+      expect((await sameMode.json()).job.id).toBe(first.id);
       const conflict = await post(base, project.id, { subtitleMode: 'required' });
       expect(conflict.status).toBe(409);
       expect(await conflict.json()).toEqual({ error: 'another assembly job is running with a different subtitle mode' });
+      expect((db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'assemble'").get() as { count: number }).count).toBe(1);
+      db.prepare("UPDATE jobs SET status = 'queued', cancel_requested_at = NULL WHERE id = ?").run(first.id);
 
       const worker = createDefaultWorker(db, assetsRoot);
       expect(await worker.runOnce()).toBe(true);

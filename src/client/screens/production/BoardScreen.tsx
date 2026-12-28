@@ -364,25 +364,37 @@ function CaptionAction({ provider, spend, busy, api, onStart }: {
 }) {
   const request = { kind: 'captions', target: { scope: 'project' } } as const;
   const [estimate, setEstimate] = useState<EstimateResponse | null>(null);
-  useEffect(() => {
-    let live = true;
-    api.estimate(request).then((value) => { if (live) setEstimate(value); }, () => undefined);
-    return () => { live = false; };
+  const [estimateError, setEstimateError] = useState<string | null>(null);
+  const estimateCaptions = useCallback(() => {
+    setEstimate(null);
+    setEstimateError(null);
+    api.estimate(request).then(setEstimate, (error: unknown) => setEstimateError(error instanceof Error ? error.message : String(error)));
   }, [api]);
+  useEffect(estimateCaptions, [estimateCaptions]);
   const id = 'confirm-write-captions';
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const onToggle = (event: ToggleEvent<HTMLDivElement>) => {
+    const next = event.newState === 'open';
+    flushSync(() => setOpen(next));
+    if (next) cancel.current?.focus();
+    else if (document.activeElement === document.body || event.currentTarget.contains(document.activeElement)) trigger.current?.focus();
+  };
   const lock = estimate?.blockedReason ?? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null);
   return (
     <>
-      <Button variant="primary" estimate={estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider)} disabled={busy || Boolean(lock)} title={lock ?? undefined} popoverTarget={id}>
+      <Button ref={trigger} variant={open ? 'secondary' : 'primary'} estimate={estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined} popoverTarget={id} aria-expanded={open}>
         {lock && <LockIcon />}Write captions
       </Button>
-      <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`}>
+      <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`} onToggle={onToggle}>
         <h2 id={`${id}-h`} className="text-14 font-semibold">Write captions</h2>
         <p className="text-12 text-fg-3">1 call · {provider === 'mock' ? 'mock · $0' : 'gpt-oss-20b'}</p>
         <p className="text-13 text-fg-2">Writes concise dialogue and subtitles from the approved script. Existing shots and visual assets stay unchanged.</p>
         {lock && <p className="lock-reason" role="alert"><LockIcon className="i size-3.5" />{lock}</p>}
+        {estimateError && <p className="lock-reason" role="alert">The estimate did not load: {estimateError}. <Button size="sm" variant="text" onClick={estimateCaptions}>Try again</Button></p>}
         <div className="flex justify-end gap-2">
-          <Button variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
+          <Button ref={cancel} variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
           <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" disabled={busy || !estimate || Boolean(lock)} onClick={() => onStart([request])}>
             {provider === 'mock' ? 'Start mock captions' : `Reserve up to ${usd(estimate?.maxReservationUsdMicros ?? 0)} and start`}
           </Button>

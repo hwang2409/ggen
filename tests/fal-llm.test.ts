@@ -375,7 +375,8 @@ describe('fal llm behavior table', () => {
       delete value.subtitle;
       return value;
     }) };
-    result.mockResolvedValue({ data: { output: JSON.stringify(captionless), usage: { cost: 0 } } });
+    const normalizableCaptionless = { shots: captionless.shots.map((shot, index) => index === 0 ? { ...shot, durationSeconds: shot.durationSeconds! + 1 } : shot) };
+    result.mockResolvedValue({ data: { output: JSON.stringify(normalizableCaptionless), usage: { cost: 0 } } });
     const submitted = await provider.submit({ kind: 'shotList', input: { bible, script, targetSeconds: 48 } }, { reservationId: 'r' });
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({
       name: 'LlmSchemaError',

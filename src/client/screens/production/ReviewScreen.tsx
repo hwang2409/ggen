@@ -16,6 +16,7 @@ import { useWrites, type WriteFailure } from './useWrites';
 type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSummary) => void };
 
 const newest = (assets: Asset[], kind: Asset['kind']) => assets.filter((a) => a.kind === kind).sort((a, b) => b.version - a.version)[0] ?? null;
+const assetSubtitleMode = (asset: Asset): SubtitleMode => (asset.metadata as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required';
 
 /** Episode review: watch the assembled 9:16 cut, see what each shot cost, and jump back to any shot. */
 export function ReviewScreen({ project, api, onSpend }: Props) {
@@ -60,7 +61,7 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
       <main className="review-empty">
         <EmptyState title={assembling ? 'Assembling the episode' : 'No episode yet'}>
           <p className="text-fg-2 max-w-[520px] -mt-4 num">
-            {assembling ? 'ffmpeg is cutting the approved clips and burning in subtitles. This takes a few seconds and costs $0.'
+            {assembling ? `ffmpeg is cutting the approved clips${assembling.subtitleMode === 'none' ? ' without subtitles' : ' and burning in subtitles'}. This takes a few seconds and costs $0.`
               : `Assembly cuts the approved clips into one 9:16 MP4 with subtitles. ${withClip} of ${views.length} shots have a clip.`}
           </p>
           {assembling ? <StatusMarker tone="generating">assembling</StatusMarker>
@@ -69,10 +70,10 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
       </main>
     );
   }
-  return <Review project={project} data={data} views={views} episode={episode} handoff={handoff} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
+  return <Review project={project} data={data} views={views} episode={episode} subtitleMode={assetSubtitleMode(episode)} assemblyMode={assembling?.subtitleMode} handoff={handoff} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
 }
 
-type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; handoff: HandoffStatusResponse | null; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode };
+type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; subtitleMode: SubtitleMode; assemblyMode?: SubtitleMode; handoff: HandoffStatusResponse | null; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode };
 
 /** A refused rebuild: 409 names the shots without a clip and opens the first; anything else is shown as is. */
 function RebuildFailure({ failure, views, project }: { failure: WriteFailure; views: ShotView[]; project: Project }) {
@@ -108,7 +109,7 @@ export function rulerTicks(total: number, pxPerSecond: number): number[] {
   return Array.from({ length: Math.floor(total / step) + 1 }, (_, i) => i * step).filter((t) => t === 0 || (total - t) * pxPerSecond >= 64);
 }
 
-function Review({ project, data, views, episode, handoff, assembling, captionReady, onRebuild, notice }: ReviewProps) {
+function Review({ project, data, views, episode, subtitleMode, assemblyMode, handoff, assembling, captionReady, onRebuild, notice }: ReviewProps) {
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
   const starts = cut.reduce<number[]>((acc, v, i) => [...acc, i === 0 ? 0 : acc[i - 1] + cut[i - 1].shot.durationSeconds], []);
@@ -205,6 +206,7 @@ function Review({ project, data, views, episode, handoff, assembling, captionRea
   const ticks = rulerTicks(total, (Math.max(rulerWidth, track) - (cut.length - 1) * gap) / total);
   const label = (t: number) => timecode(t).replace(/\.0$/, '');
   const at = (t: number, index: number) => `calc(${(t / total) * 100}% - ${((t / total) * (cut.length - 1) * gap).toFixed(2)}px + ${index * gap}px)`;
+  const rebuildingLabel = assemblyMode === 'none' ? 'Rebuilding without subtitles' : 'Rebuilding edit';
 
   return (
     <main className="review">
@@ -252,7 +254,7 @@ function Review({ project, data, views, episode, handoff, assembling, captionRea
           <div className="progress" aria-hidden="true"><span style={{ width: at(time, current) }} /></div>
           <div className="strip-foot">
             {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
-            <span className="hint text-12 text-fg-3 mx-auto">Click the strip to seek. ← → step shots, Space plays, J / L skip a second. Subtitles are burned in.</span>
+            <span className="hint text-12 text-fg-3 mx-auto">Click the strip to seek. ← → step shots, Space plays, J / L skip a second. {subtitleMode === 'none' ? 'No subtitles.' : 'Subtitles are burned in.'}</span>
             {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
           </div>
         </div>
@@ -263,27 +265,27 @@ function Review({ project, data, views, episode, handoff, assembling, captionRea
           <div><dt>Length</dt><dd>{seconds(total)}</dd></div>
           <div><dt>Shots</dt><dd>{cut.length}{cut.length < views.length && ` of ${views.length}`}</dd></div>
           <div><dt>Video</dt><dd>720×1280 · H.264</dd></div>
-          <div><dt>Subtitles</dt><dd>burned in + .srt</dd></div>
+          <div><dt>Subtitles</dt><dd>{subtitleMode === 'none' ? 'none' : 'burned in + .srt'}</dd></div>
           <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
         </dl>
         <div className="review-downloads">
           <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
-          {subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
+          {subtitleMode === 'required' && subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
         </div>
         {/* a plain link: the browser streams the ZIP to disk; it is offered only when the server says it would build it now */}
         <div className="review-handoff">
           {handoff?.available ? <a className="btn secondary" href={`/api/projects/${encodeURIComponent(project.id)}/export/handoff`} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
             : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
-          <p id="handoff-note" className="text-12 text-fg-3">{!handoff ? 'Checking the package…' : handoff.available ? 'ZIP · episode.mp4, subtitles.srt, a poster image, metadata.json · $0'
+          <p id="handoff-note" className="text-12 text-fg-3">{!handoff ? 'Checking the package…' : handoff.available ? `ZIP · episode.mp4${subtitleMode === 'required' ? ', subtitles.srt' : ''}, a poster image, metadata.json · $0`
             : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
         </div>
         {notice}
         {captionReady ? (
-          <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild edit'}</Button>
+          <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild edit'}</Button>
         ) : (
           <>
             <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Write captions</Link>
-            <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? 'Rebuilding edit' : 'Rebuild without subtitles · $0'}</Button>
+            <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild without subtitles · $0'}</Button>
           </>
         )}
         <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>

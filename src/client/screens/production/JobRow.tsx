@@ -28,7 +28,7 @@ export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; 
   const queued = job.items.filter((i) => i.status === 'queued');
   const done = job.items.filter((i) => i.status === 'complete').length;
   const phase = job.type === 'assemble'
-    ? 'now: cutting approved clips and burning subtitles'
+    ? `now: cutting approved clips${job.subtitleMode === 'none' ? ' without subtitles' : ' and burning subtitles'}`
     : inFlight.length > 0
       ? `now: ${inFlight.map((i) => `${views.some((v) => v.shot.id === i.shotId) ? `shot ${ordinal(i.shotId)}` : 'item'} ${i.status}`).join(', ')}`
       : 'waiting for the worker';

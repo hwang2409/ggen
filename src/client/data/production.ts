@@ -39,6 +39,7 @@ export type JobType = GenerationKind | 'assemble';
 export type Job = {
   id: string;
   type: JobType;
+  subtitleMode: SubtitleMode;
   provider: string;
   /** `complete` with failed items is a partial batch. */
   status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
@@ -181,7 +182,7 @@ export function jobView(job: ServerJob): Job | null {
     ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
     : job.items.map((item) => itemView(item, cancelled));
   return {
-    id: job.id, type, provider: job.provider, status,
+    id: job.id, type, subtitleMode: job.type === 'assemble' && (job.input as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required', provider: job.provider, status,
     progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),
     items, attempt: job.attempt, reservedUsdMicros: job.reservedUsdMicros, createdAt: job.createdAt,
     finishedAt: status === 'complete' || status === 'failed' || status === 'cancelled' ? job.updatedAt : null,

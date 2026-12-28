@@ -6,12 +6,12 @@ import { sampleBible } from '../src/shared/schema/fixtures';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, runGeneration } from '../src/server/jobs';
+import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, releaseReservedAttempts, runGeneration } from '../src/server/jobs';
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { MockProvider } from '../src/server/providers/mock';
-import type { GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
+import type { CostEstimate, GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
 import { LlmSchemaError } from '../src/server/providers/fal/llm';
 import { createApp } from '../src/server';
 
@@ -486,6 +486,68 @@ describe('microdrama pipeline', () => {
     expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'episode' || kind === 'subtitle').every(({ staleAt }) => staleAt !== null)).toBe(true);
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
     expect(activeReservationsForJob(context.db, first.id)).toHaveLength(0);
+  });
+
+  it('reuses only the exact active caption snapshot', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    const first = enqueuePipelineAction(context, 'captions');
+    expect(enqueuePipelineAction(context, 'captions').id).toBe(first.id);
+
+    const row = context.db.prepare('SELECT id, content_json FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 1').get(context.project.id) as { id: string; content_json: string };
+    context.db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(row.content_json), framing: 'changed before duplicate' }), row.id);
+    expect(() => enqueuePipelineAction(context, 'captions')).toThrow('another captions job is running for this project');
+    expect(context.db.prepare("SELECT count(*) AS count FROM jobs WHERE type = 'pipeline' AND json_extract(input_json, '$.action') = 'captions'").get()).toEqual({ count: 1 });
+  });
+
+  it('does not reserve or submit stale captions after a released pre-submit attempt', async () => {
+    const submit = vi.fn();
+    const context = setup('mock', undefined, () => {
+      const base = new MockProvider();
+      return { ...base, name: 'mock' as const, estimate: base.estimate.bind(base), submit: async (...args: Parameters<MockProvider['submit']>) => { submit(); return base.submit(...args); }, poll: base.poll.bind(base), collect: base.collect.bind(base) };
+    });
+    await prepareThroughShots(context);
+    submit.mockClear();
+    const job = enqueuePipelineAction(context, 'captions');
+    const input = job.input as { requests: GenerationRequest[]; estimates: CostEstimate[] };
+    await expect(runGeneration(context.db, job.id, context.pipeline.providers.mock as GenerationProvider, input.requests[0], {
+      itemKey: 'document:captions:initial', plannedEstimate: input.estimates[0],
+      onDurableTransitionForTest: (state) => { if (state === 'reserved') throw new Error('stop before submit'); },
+    })).rejects.toThrow('stop before submit');
+    expect(releaseReservedAttempts(context.db, job.id, 'simulated recovery')).toBe(1);
+    const shot = context.db.prepare('SELECT id, content_json FROM shots ORDER BY ordinal LIMIT 1').get() as { id: string; content_json: string };
+    context.db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(shot.content_json), framing: 'new source' }), shot.id);
+
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, job.id)?.status).toBe('failed');
+    expect(submit).not.toHaveBeenCalled();
+    expect(activeReservationsForJob(context.db, job.id)).toHaveLength(0);
+    expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(job.id)).toEqual({ count: 1 });
+  });
+
+  it.each(['submitted', 'settled'] as const)('reconciles a %s caption attempt after restart without another submit', async (crashState) => {
+    const submit = vi.fn();
+    let provider: GenerationProvider;
+    const context = setup('mock', undefined, () => {
+      const base = new MockProvider();
+      provider = { name: 'mock', estimate: base.estimate.bind(base), submit: async (...args: Parameters<MockProvider['submit']>) => { submit(); return base.submit(...args); }, poll: base.poll.bind(base), collect: base.collect.bind(base) };
+      return provider;
+    });
+    await prepareThroughShots(context);
+    submit.mockClear();
+    context.db.prepare("UPDATE shots SET content_json = json_remove(content_json, '$.dialogue', '$.subtitle') WHERE project_id = ?").run(context.project.id);
+    const job = enqueuePipelineAction(context, 'captions');
+    const input = job.input as { requests: GenerationRequest[]; estimates: CostEstimate[] };
+    await expect(runGeneration(context.db, job.id, provider!, input.requests[0], {
+      itemKey: 'document:captions:initial', plannedEstimate: input.estimates[0],
+      onDurableTransitionForTest: (state) => { if (state === crashState) throw new Error(`stop after ${crashState}`); },
+    })).rejects.toThrow(`stop after ${crashState}`);
+
+    await run(context.worker, context.db, job.id);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(context.db.prepare("SELECT count(*) AS count FROM generation_attempts WHERE job_id = ? AND state = 'settled'").get(job.id)).toEqual({ count: 1 });
+    const published = context.db.prepare("SELECT count(*) AS count FROM shots WHERE project_id = ? AND (trim(coalesce(json_extract(content_json, '$.dialogue'), '')) <> '' OR trim(coalesce(json_extract(content_json, '$.subtitle'), '')) <> '')").get(context.project.id) as { count: number };
+    expect(published.count).toBeGreaterThan(0);
   });
 
   it('settles one caption call but publishes nothing when a shot changes during the provider await', async () => {

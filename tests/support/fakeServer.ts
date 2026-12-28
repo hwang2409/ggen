@@ -97,7 +97,8 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         const version = api.assets.filter((a) => a.projectId === job.projectId && a.kind === 'episode').length + 1;
         const seconds = api.shots.filter((x) => x.projectId === job.projectId).reduce((sum, x) => sum + x.durationSeconds, 0);
         const output = (kind: 'episode' | 'subtitle', mime: string): Asset => ({ id: id(), projectId: job.projectId, characterId: null, shotId: null, kind, version, provider: 'local', model: 'ffmpeg',
-          sourceUrl: null, mime, width: null, height: null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0, metadata: null, staleAt: null, createdAt: now() });
+          sourceUrl: null, mime, width: null, height: null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0,
+          metadata: { subtitleMode: (job.input as { subtitleMode?: unknown }).subtitleMode === 'none' ? 'none' : 'required' }, staleAt: null, createdAt: now() });
         const episode = output('episode', 'video/mp4');
         const subtitle = output('subtitle', 'application/x-subrip');
         api.assets.push(episode, subtitle);

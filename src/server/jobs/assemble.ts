@@ -31,7 +31,7 @@ export function enqueueAssemblyJob(db: Database.Database, projectId: string, sub
   return db.transaction(() => {
     const existing = db.prepare(`
       SELECT id, input_json FROM jobs
-      WHERE project_id = ? AND type = 'assemble' AND status IN ('queued', 'running')
+      WHERE project_id = ? AND type = 'assemble' AND status IN ('queued', 'running', 'recovering', 'cancel_requested')
       ORDER BY created_at LIMIT 1
     `).get(projectId) as { id: string; input_json: string } | undefined;
     if (existing) {

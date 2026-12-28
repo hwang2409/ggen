@@ -76,7 +76,7 @@ function normalizeDurations(durations: number[], targetSeconds: number): number[
 }
 
 function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
-  const shots = parsed.shots;
+  let shots = parsed.shots;
   const issues: string[] = [];
   const knownCharacters = new Set(request.input.bible.characters.map((character) => character.slug));
   const knownLocations = new Set(request.input.bible.locations.map((location) => location.slug));
@@ -88,12 +88,12 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * 2} s`);
   else if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) {
     const durations = issues.length ? undefined : normalizeDurations(shots.map((shot) => shot.durationSeconds), request.input.targetSeconds);
-    if (durations) return { shots: shots.map((shot, index) => ({ ...shot, durationSeconds: durations[index] })) };
-    issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
+    if (durations) shots = shots.map((shot, index) => ({ ...shot, durationSeconds: durations[index] }));
+    else issues.push('/shots/durationSeconds: total must equal requested targetSeconds');
   }
   if (!hasReadableCaption(shots)) issues.push('/shots: at least one dialogue or subtitle line is required');
   if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
-  return parsed;
+  return { shots };
 }
 
 function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: DocumentLlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
