@@ -411,7 +411,7 @@ describe('staleness impact planning', () => {
       expect([...impact.stale.assets.keyframe.ids].sort()).toEqual(fixture.shots.map(({ ordinal }) => fixture.keyframes.get(ordinal)!.id).sort());
       expect([...impact.stale.assets.clip.ids].sort()).toEqual(fixture.shots.map(({ ordinal }) => fixture.clips.get(ordinal)!.id).sort());
       expect(impact.stale.assets.episode).toEqual({ count: 1, ids: [fixture.episode.id] });
-      expect(impact.episodePlayable).toBe(false);
+      expect(impact.episodePlayable).toBe(true);
       expect({
         documents: fixture.db.prepare('SELECT id, status, updated_at FROM documents').all(),
         characters: fixture.db.prepare('SELECT id, stale_at, updated_at FROM characters').all(),
@@ -433,15 +433,15 @@ describe('staleness impact planning', () => {
         mime: 'image/png',
         provider: 'mock',
       });
+      const affectedShots = fixture.shots.filter(({ ordinal }) => ordinal !== 2);
       const response = await fixture.request(`/projects/${fixture.project.id}/documents?impactCharacterId=${fixture.characters[0].id}&impactAssetId=${candidate.id}`);
       expect(response.status).toBe(200);
       const impact = await response.json() as { stale: { shots: { count: number; ids: string[] }; assets: { keyframe: { count: number; ids: string[] }; clip: { count: number; ids: string[] }; episode: { count: number; ids: string[] } } }; episodePlayable: boolean };
-      const affectedShots = fixture.shots.filter(({ ordinal }) => ordinal !== 2);
-      expect(impact.stale.shots).toEqual({ count: 6, ids: affectedShots.map(({ id }) => id) });
+      expect(impact.stale.shots).toEqual({ count: 0, ids: [] });
       expect(impact.stale.assets.keyframe).toEqual({ count: 6, ids: expect.arrayContaining(affectedShots.map(({ ordinal }) => fixture.keyframes.get(ordinal)!.id)) });
       expect(impact.stale.assets.clip).toEqual({ count: 6, ids: expect.arrayContaining(affectedShots.map(({ ordinal }) => fixture.clips.get(ordinal)!.id)) });
       expect(impact.stale.assets.episode).toEqual({ count: 1, ids: [fixture.episode.id] });
-      expect(impact.episodePlayable).toBe(false);
+      expect(impact.episodePlayable).toBe(true);
     } finally {
       await fixture.close();
     }
