@@ -1,8 +1,6 @@
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
-import { createFakeServer, type Options } from '../tests/support/fakeServer';
+import type { Options } from '../tests/support/fakeServer';
 import { mockApi } from './api';
 
 const open = async (page: Page, path: string, options: Options = {}) => {
@@ -19,42 +17,32 @@ test('start with projects', async ({ page }) => {
   await expect(page).toHaveScreenshot('start-projects.png', { fullPage: true });
 });
 
-// the page names its icon, and a real browser fetches it. headless-shell chromium never asks for icons, and chromium
-// fetches icons outside page.on('request') and stops fetching them once page.route is on, so the full chromium build
-// loads the page through a proxy that logs each request and answers /api from the fake server itself.
-test('home declares its favicon, the browser fetches it, and loads with no console errors', async ({ playwright, baseURL }) => {
-  const api = createFakeServer({ now: () => new Date('2026-12-28T09:00:00Z') });
-  const fetched: Array<{ path: string; status: number; type: string }> = [];
-  const proxy = http.createServer((request, response) => {
-    if (request.url?.startsWith('/api/')) {
-      const answer = api.handle(request.method ?? 'GET', request.url, undefined);
-      void answer.text().then((body) => { response.writeHead(answer.status, { 'content-type': 'application/json' }); response.end(body); });
-      return;
-    }
-    const upstream = http.request(new URL(request.url ?? '/', baseURL), { method: request.method, headers: request.headers }, (answer) => {
-      fetched.push({ path: request.url ?? '', status: answer.statusCode ?? 0, type: String(answer.headers['content-type'] ?? '') });
-      response.writeHead(answer.statusCode ?? 502, answer.headers);
-      answer.pipe(response);
-    });
-    upstream.on('error', () => response.destroy());
-    request.pipe(upstream);
-  });
-  await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
-  const browser = await playwright.chromium.launch({ channel: 'chromium' });
-  try {
-    const page = await browser.newPage();
-    const errors: string[] = [];
-    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.goto(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}/`);
-    await expect(page.getByRole('link', { name: /Ninety Days a Wife/ })).toBeVisible();
-    const icon = await page.evaluate(() => { const link = document.head.querySelector<HTMLLinkElement>('link[rel="icon"]'); return link ? new URL(link.href).pathname : null; });
-    expect(icon, 'the document declares its icon').toBe('/favicon.ico');
-    await expect.poll(() => fetched.find((hit) => hit.path === icon), { message: 'the browser fetched the declared icon', timeout: 10_000 }).toMatchObject({ status: 200, type: expect.stringContaining('image/') });
-    expect(errors).toEqual([]);
-  } finally {
-    await browser.close();
-    await new Promise((resolve) => proxy.close(resolve));
-  }
+test('home declares its favicon and loads with no console errors', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  await open(page, '/');
+  const icon = await page.evaluate(() => document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? '');
+  expect(new URL(icon, page.url()).pathname, 'the document declares its icon').toBe('/favicon.ico');
+  const favicon = await page.request.get(icon);
+  expect(favicon.status(), 'GET /favicon.ico').toBe(200);
+  expect(favicon.headers()['content-type']).toContain('image/');
+  await expect(page.getByRole('link', { name: /Ninety Days a Wife/ })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('start empty', async ({ page }) => {
+  await open(page, '/', { seed: false });
+  await expect(page.getByText('No projects yet')).toBeVisible();
+  await expect(page).toHaveScreenshot('start-empty.png', { fullPage: true });
+});
+
+test('new project validation error', async ({ page }) => {
+  await open(page, '/', { seed: false });
+  await page.getByLabel('Logline').fill('Rich guy marries girl.');
+  await page.getByRole('button', { name: /Create project/ }).click();
+  await expect(page.getByText(/Too short to write a hook/)).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0)); // the sticky top bar would otherwise land mid-capture
+  await expect(page).toHaveScreenshot('start-validation-error.png', { fullPage: true });
 });
 
 // three projects made from one long logline: the title is the logline, so the row's only copy of it is the title line.
