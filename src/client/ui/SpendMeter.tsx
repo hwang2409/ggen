@@ -60,7 +60,7 @@ export function SpendMeter({ spend, project }: { spend: SpendSummary; project?: 
       <button type="button" className="meter" data-level={level} popoverTarget={popoverId}
         aria-label={`Spend ${usd(used)} of ${plannedLabel} planned${spend.paidDisabled ? ', paid generation paused' : levelWords[level]}. Show details`}>
         <span className="row">
-          <span aria-live="polite"><span className="v">{usd(used)}</span> <span className="cap">/ {plannedLabel} planned</span></span>
+          <span aria-live="polite"><span className="v">{usd(used)}</span> <span className="cap-value" style={{ color: 'var(--fg-3)' }}>/ {plannedLabel} planned</span></span>
           <ChevronDownIcon className="i size-3.5 text-fg-3" />
         </span>
         <span className="bar" aria-hidden="true">
