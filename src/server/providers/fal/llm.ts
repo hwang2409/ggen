@@ -101,11 +101,52 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   return { shots };
 }
 
+const scriptWords = (text: string): string[] => [...(text.toLowerCase().match(/[a-z0-9]+/g) ?? [])];
+const scriptStopWords = new Set(['a', 'an', 'and', 'are', 'at', 'before', 'by', 'for', 'from', 'her', 'his', 'in', 'into', 'is', 'of', 'on', 'or', 'the', 'to', 'with']);
+const meaningfulScriptWords = (text: string) => scriptWords(text).filter((word) => word.length > 2 && !scriptStopWords.has(word));
+const scriptText = (script: ScriptInput) => [script.hook.text, ...script.beats.flatMap((beat) => [beat.visual, beat.dialogue, beat.caption].filter((value): value is string => Boolean(value))), script.cliffhanger.text].join(' ');
+const overlap = (left: string, right: string) => {
+  const rightWords = new Set(meaningfulScriptWords(right));
+  return meaningfulScriptWords(left).filter((word) => rightWords.has(word));
+};
+
+function validateScript(script: ScriptInput, request: Extract<GenerationRequest, { kind: 'script' }>, output: string, repairAllowed: boolean, context: SchemaErrorContext): ScriptInput {
+  const issues: string[] = [];
+  const allText = scriptText(script);
+  const characterWords: string[] = request.input.bible.characters.flatMap((character) => [character.name, character.slug]).flatMap((value: string) => meaningfulScriptWords(value));
+  const hasPremiseCharacter = characterWords.some((word) => scriptWords(allText).includes(word));
+  const premiseWords = meaningfulScriptWords(request.input.bible.premise);
+  const hasCentralConflict = premiseWords.some((word) => scriptWords(allText).includes(word))
+    || meaningfulScriptWords(allText).some((word) => ['betray', 'conflict', 'confront', 'danger', 'escape', 'find', 'lie', 'lose', 'proof', 'secret', 'threat'].some((marker) => word.includes(marker)));
+  if (!hasPremiseCharacter || !hasCentralConflict) issues.push('/beats: must include the premise character and central conflict');
+
+  const firstBeatText = [script.beats[0]?.visual, script.beats[0]?.dialogue, script.beats[0]?.caption].filter((value): value is string => Boolean(value)).join(' ');
+  const hookWords = meaningfulScriptWords(script.hook.text).filter((word) => !characterWords.includes(word));
+  if (!firstBeatText || (hookWords.length > 0 && !hookWords.some((word) => scriptWords(firstBeatText).includes(word)))) {
+    issues.push('/beats/0: must stage the hook in shot 1 within 3 seconds');
+  }
+
+  const interior = script.beats.slice(1, -1).map((beat) => meaningfulScriptWords(beat.visual).join(' ')).filter(Boolean);
+  if (new Set(interior).size !== interior.length) issues.push('/beats: interior beats must escalate instead of repeating');
+
+  const finalBeat = script.beats.at(-1);
+  const finalBeatText = [finalBeat?.visual, finalBeat?.dialogue, finalBeat?.caption].filter((value): value is string => Boolean(value)).join(' ');
+  const cliffhangerWords = meaningfulScriptWords(script.cliffhanger.text).filter((word) => !characterWords.includes(word));
+  if (!finalBeatText || (cliffhangerWords.length > 0 && !cliffhangerWords.some((word) => scriptWords(finalBeatText).includes(word)))) {
+    issues.push(`/beats/${script.beats.length - 1}: final shot must stage the unresolved cliffhanger`);
+  }
+  if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
+  return script;
+}
+
 function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: DocumentLlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
   const parsed = parseJsonDocument(kind, output, repairAllowed, context);
   if (kind === 'shotList') return validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request as Extract<GenerationRequest, { kind: 'shotList' }>, context);
-  if (kind === 'script' && (parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) {
-    throw new LlmSchemaError({ invalidOutput: output, issues: ['/targetSeconds: must equal requested targetSeconds'], repairAllowed }, context);
+  if (kind === 'script') {
+    if ((parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) {
+      throw new LlmSchemaError({ invalidOutput: output, issues: ['/targetSeconds: must equal requested targetSeconds'], repairAllowed }, context);
+    }
+    return validateScript(parsed as ScriptInput, request as Extract<GenerationRequest, { kind: 'script' }>, output, repairAllowed, context);
   }
   return parsed;
 }

@@ -315,6 +315,13 @@ describe('prompt format contract', () => {
     expect(buildPrompt('shotList', repair).prompt).toContain(`produce ${requirement}`);
   });
 
+  it('requires script structure that can be checked at the provider seam', () => {
+    const prompt = buildPrompt('script', { bible, targetSeconds: 48 }).prompt;
+    expect(prompt).toContain('include the premise character and central conflict');
+    expect(prompt).toContain('Each interior beat must escalate; do not repeat the same beat');
+    expect(prompt).toContain('keeps it unresolved');
+  });
+
   it('requires script-grounded hook, interior, and unresolved cliffhanger captions', () => {
     const input = {
       scriptDocumentId: 'script-1', shotListDocumentId: 'shots-1', script,
@@ -350,6 +357,18 @@ describe('fal llm behavior table', () => {
     result.mockResolvedValue({ data: { output: JSON.stringify({ ...script, targetSeconds: 45 }), usage: { cost: 0 } } });
     const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'script', input: { bible, targetSeconds: 48 } }, { reservationId: 'r' });
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ issues: ['/targetSeconds: must equal requested targetSeconds'] });
+  });
+
+  it.each([
+    ['omits the premise character and conflict', { ...script, hook: { text: 'A stranger enters.', tag: 'hook' }, beats: [{ visual: 'A stranger enters.' }, { visual: 'A stranger waits.' }], cliffhanger: { text: 'A stranger leaves.', tag: 'cliffhanger' } }, '/beats: must include the premise character and central conflict'],
+    ['does not stage the hook in shot 1', { ...script, beats: [{ visual: 'Ava walks through the station.' }, { visual: 'The door opens on Ava.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, '/beats/0: must stage the hook in shot 1 within 3 seconds'],
+    ['repeats an interior beat', { ...script, beats: [{ visual: 'Ava finds the note.' }, { visual: 'Ava waits.' }, { visual: 'Ava waits.' }, { visual: 'Ava opens the door.' }], cliffhanger: { text: 'Ava opens the door.', tag: 'cliffhanger' } }, '/beats: interior beats must escalate instead of repeating'],
+    ['moves the cliffhanger off the final shot', { ...script, beats: [{ visual: 'Ava finds the note.' }, { visual: 'The door opens on Ava.' }, { visual: 'Ava waits.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, '/beats/2: final shot must stage the unresolved cliffhanger'],
+  ])('rejects a script that %s', async (_case, output, issue) => {
+    submit.mockResolvedValue({ request_id: `script-structure-${_case}` }); status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
+    const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'script', input: { bible, targetSeconds: 48 } }, { reservationId: 'r' });
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', issues: [issue] });
   });
 
   const shotFailure = async (output: object, issue: string) => {
