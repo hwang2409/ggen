@@ -1,13 +1,15 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/server/index.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { reserve } from '../src/server/spend/index.js';
 import { sampleBible } from '../src/shared/schema/fixtures.js';
+import { importSample } from '../src/server/sample.js';
 
 const roots: string[] = [];
 const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
@@ -18,6 +20,33 @@ function temporaryRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-sample-review-'));
   roots.push(root);
   return root;
+}
+
+async function waitForChildren(children: ChildProcess[], timeoutMs: number): Promise<string[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const closed = children.map((child) => new Promise<string>((resolve) => {
+    let stderr = '';
+    child.stderr?.on('data', (chunk) => { stderr += chunk; });
+    child.once('close', (code) => resolve(code === 0 ? '0' : `${code ?? 1} /* ${stderr} */`));
+  }));
+  try {
+    return await Promise.race([
+      Promise.all(closed),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          for (const child of children) {
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+          }
+          reject(new Error('concurrent startup timed out'));
+        }, timeoutMs);
+      }),
+    ]);
+  } catch (error) {
+    await Promise.all(closed);
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function setup() {
@@ -89,28 +118,110 @@ describe('sample fixture', () => {
     const count = 6;
     const script = `import fs from 'node:fs'; import { createApp } from ${JSON.stringify(index)}; import { openDatabase } from ${JSON.stringify(connection)}; fs.writeFileSync(${JSON.stringify(gate)} + process.pid, 'ready'); while (fs.readdirSync(${JSON.stringify(root)}).filter((entry) => entry.startsWith('startup-gate-')).length < ${count}) {} const db = openDatabase(${JSON.stringify(dbPath)}); createApp({ db, assetsRoot: ${JSON.stringify(assetsRoot)} }); db.close();`;
     const children = Array.from({ length: count }, () => spawn(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, stdio: 'pipe' }));
-    const results = await Promise.race([
-      Promise.all(children.map((child) => new Promise<string>((resolve) => {
-        let stderr = '';
-        child.stderr?.on('data', (chunk) => { stderr += chunk; });
-        child.once('exit', (code) => resolve(code === 0 ? '0' : `${code ?? 1} /* ${stderr} */`));
-      }))),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('concurrent startup timed out')), 10_000)),
-    ]).catch((error) => {
-      for (const child of children) child.kill('SIGKILL');
-      throw error;
-    });
+    const results = await waitForChildren(children, 10_000);
     expect(results.every((status) => status === '0'), `startup statuses: ${results.join(', ')}`).toBe(true);
 
     const db = openDatabase(dbPath);
     expect((db.prepare('SELECT count(*) count FROM projects WHERE is_sample = 1').get() as { count: number }).count).toBe(1);
     expect((db.prepare('SELECT count(*) count FROM assets WHERE project_id = ?').get(sampleId) as { count: number }).count).toBe(11);
-    expect(fs.statSync(path.join(assetsRoot, sampleId, 'episode', 'v1.mp4')).size).toBeGreaterThan(0);
-    expect(fs.statSync(path.join(assetsRoot, sampleId, 'subtitle-v1.srt')).size).toBeGreaterThan(0);
+    const media = db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind IN ('episode', 'subtitle') ORDER BY kind").all(sampleId) as Array<{ local_path: string }>;
+    expect(media).toHaveLength(2);
+    expect(new Set(media.map(({ local_path }) => local_path.split(path.sep)[0])).size, 'one winning import owns one unique media directory').toBe(1);
+    for (const { local_path } of media) expect(fs.statSync(path.join(assetsRoot, local_path)).size).toBeGreaterThan(0);
     db.close();
 
     const restart = spawnSync(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, encoding: 'utf8', timeout: 10_000 });
     expect(restart.status, `${restart.stdout}\n${restart.stderr}`).toBe(0);
+  });
+
+  it('terminates and drains every child when the startup deadline expires', async () => {
+    const children = Array.from({ length: 2 }, () => spawn(process.execPath, ['--eval', 'setInterval(() => {}, 1000)'], { stdio: 'pipe' }));
+    await expect(waitForChildren(children, 50)).rejects.toThrow('concurrent startup timed out');
+    for (const child of children) {
+      expect(child.signalCode).toBe('SIGKILL');
+      expect(child.stdout?.readableEnded).toBe(true);
+      expect(child.stderr?.readableEnded).toBe(true);
+    }
+  });
+
+  it('does not leak partially promoted media when promotion completion fails', () => {
+    const root = temporaryRoot();
+    const assetsRoot = path.join(root, 'assets');
+    const db = openDatabase(path.join(root, 'ggen.sqlite'));
+    migrate(db);
+    const rename = fs.renameSync;
+    const mockedRename = vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      expect(fs.statSync(source).isDirectory(), 'the complete attempt is promoted with one directory rename').toBe(true);
+      expect(fs.existsSync(destination), 'promotion never replaces an existing path').toBe(false);
+      rename(source, destination);
+      throw new Error('injected promotion completion failure');
+    });
+    try {
+      expect(() => importSample(db, assetsRoot)).toThrow('injected promotion completion failure');
+      expect((db.prepare('SELECT count(*) count FROM projects').get() as { count: number }).count).toBe(0);
+      expect(fs.readdirSync(assetsRoot), 'failed promotion leaves no media directory').toEqual([]);
+    } finally {
+      mockedRename.mockRestore();
+      db.close();
+    }
+  });
+
+  it('never deletes a concurrent winner after its own commit fails', () => {
+    const root = temporaryRoot();
+    const assetsRoot = path.join(root, 'assets');
+    const dbPath = path.join(root, 'ggen.sqlite');
+    const db = openDatabase(dbPath);
+    migrate(db);
+    db.exec(`CREATE TRIGGER fail_sample_commit AFTER INSERT ON projects WHEN NEW.is_sample = 1 BEGIN
+      INSERT INTO assets (id, project_id, kind, version, provider, local_path, mime_type, cost_usd_micros, created_at)
+      VALUES ('injected-commit-failure', 'missing-project', 'episode', 1, 'test', 'missing', 'video/mp4', 0, '2026-01-01');
+    END`);
+    db.pragma('defer_foreign_keys = ON');
+
+    const remove = fs.rmSync;
+    let winnerPath = '';
+    let startingWinner = false;
+    const mockedRemove = vi.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+      const targetPath = target.toString();
+      const basename = path.basename(targetPath);
+      const isPromotedMedia = !basename.startsWith('.sample-import-');
+      if (!startingWinner && !winnerPath && isPromotedMedia) {
+        startingWinner = true;
+        db.exec('DROP TRIGGER fail_sample_commit');
+        const winner = openDatabase(dbPath);
+        try {
+          importSample(winner, assetsRoot);
+          winnerPath = (winner.prepare("SELECT local_path FROM assets WHERE kind = 'episode'").get() as { local_path: string }).local_path;
+        } finally {
+          winner.close();
+        }
+      }
+      remove(target, options);
+    });
+    try {
+      expect(() => importSample(db, assetsRoot)).toThrow('FOREIGN KEY constraint failed');
+      expect(winnerPath).not.toBe('');
+      expect(fs.existsSync(path.join(assetsRoot, winnerPath)), 'failed importer preserves the later winner').toBe(true);
+    } finally {
+      mockedRemove.mockRestore();
+      db.close();
+    }
+  });
+
+  it('fails a locked WAL probe within a startup-scale deadline', () => {
+    const root = temporaryRoot();
+    const dbPath = path.join(root, 'ggen.sqlite');
+    const blocker = new Database(dbPath);
+    blocker.exec('CREATE TABLE lock_probe (id INTEGER); BEGIN EXCLUSIVE');
+    const connection = fileURLToPath(new URL('../src/server/db/connection.ts', import.meta.url));
+    const tsx = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
+    const started = Date.now();
+    const result = spawnSync(tsx, ['--eval', `import { openDatabase } from ${JSON.stringify(connection)}; openDatabase(${JSON.stringify(dbPath)});`], { encoding: 'utf8', timeout: 8_000 });
+    const elapsed = Date.now() - started;
+    blocker.exec('ROLLBACK');
+    blocker.close();
+    expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
+    expect(elapsed, `locked WAL probe took ${elapsed} ms`).toBeLessThan(5_000);
   });
 
   it('rolls back rows and files after an import failure, then imports on restart', () => {
@@ -125,7 +236,8 @@ describe('sample fixture', () => {
     db.exec('DROP TRIGGER fail_sample_assets');
     const app = createApp({ db, assetsRoot });
     expect((db.prepare('SELECT count(*) count FROM projects WHERE is_sample = 1').get() as { count: number }).count, 'restart can import the sample').toBe(1);
-    expect(fs.existsSync(path.join(assetsRoot, sampleId, 'episode', 'v1.mp4'))).toBe(true);
+    const localPath = (db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind = 'episode'").get(sampleId) as { local_path: string }).local_path;
+    expect(fs.existsSync(path.join(assetsRoot, localPath))).toBe(true);
     void app;
     db.close();
   });

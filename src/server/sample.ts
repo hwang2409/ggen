@@ -34,15 +34,14 @@ const shotContent = (ordinal: number) => JSON.stringify({
 /** imports one immutable, local-only review cut, but never when a user project exists */
 export function importSample(db: Database.Database, assetsRoot: string): void {
   fs.mkdirSync(assetsRoot, { recursive: true });
-  const projectRoot = path.join(assetsRoot, projectId);
-  const staging = fs.mkdtempSync(path.join(assetsRoot, '.sample-import-'));
-  let promoted = false;
-  const stagedVideo = path.join(staging, 'v1.mp4');
-  const stagedSubtitles = path.join(staging, 'subtitle-v1.srt');
-  const video = path.join(projectRoot, 'episode', 'v1.mp4');
-  const subtitles = path.join(projectRoot, 'subtitle-v1.srt');
-  fs.copyFileSync(fixture, stagedVideo);
-  fs.writeFileSync(stagedSubtitles, captions.map((text, index) => `${index + 1}\n00:00:${String(index * 5).padStart(2, '0')},000 --> 00:00:${String((index + 1) * 5).padStart(2, '0')},000\n${text}\n`).join('\n'));
+  const attemptRoot = fs.mkdtempSync(path.join(assetsRoot, '.sample-attempt-'));
+  const staging = path.join(attemptRoot, 'staging');
+  const mediaRoot = path.join(attemptRoot, 'media');
+  const video = path.join(mediaRoot, 'episode', 'v1.mp4');
+  const subtitles = path.join(mediaRoot, 'subtitle-v1.srt');
+  fs.mkdirSync(path.join(staging, 'episode'), { recursive: true });
+  fs.copyFileSync(fixture, path.join(staging, 'episode', 'v1.mp4'));
+  fs.writeFileSync(path.join(staging, 'subtitle-v1.srt'), captions.map((text, index) => `${index + 1}\n00:00:${String(index * 5).padStart(2, '0')},000 --> 00:00:${String((index + 1) * 5).padStart(2, '0')},000\n${text}\n`).join('\n'));
 
   try {
     db.transaction(() => {
@@ -76,15 +75,13 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
       db.prepare(`INSERT INTO assets (id,project_id,kind,version,provider,model,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, 'subtitle', 1, 'sample', 'mock fixture', ?, 'application/x-subrip', 0, ?, ?)`)
         .run(subtitleId, projectId, path.relative(assetsRoot, subtitles), JSON.stringify({ sample: true }), at);
 
-      fs.mkdirSync(path.dirname(video), { recursive: true });
-      fs.renameSync(stagedVideo, video);
-      fs.renameSync(stagedSubtitles, subtitles);
-      promoted = true;
+      fs.renameSync(staging, mediaRoot);
     }).immediate();
   } catch (error) {
-    if (promoted) fs.rmSync(projectRoot, { recursive: true, force: true });
+    fs.rmSync(attemptRoot, { recursive: true, force: true });
     throw error;
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
+    if (!fs.existsSync(mediaRoot)) fs.rmSync(attemptRoot, { recursive: true, force: true });
   }
 }
