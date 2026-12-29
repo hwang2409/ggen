@@ -421,7 +421,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
                 </ul>
                 {comparison.unchanged.length > 0 && (
                   <details className="text-12 text-fg-3">
-                    <summary className="cursor-pointer min-h-11 flex items-center">{comparison.unchanged.length} unchanged {comparison.unchanged.length === 1 ? 'field' : 'fields'}</summary>
+                    <summary className="cursor-pointer min-h-11 py-3.5">{comparison.unchanged.length} unchanged {comparison.unchanged.length === 1 ? 'field' : 'fields'}</summary>
                     <dl className="flex flex-col gap-2 pt-1">{comparison.unchanged.map((row) => <div key={row.label}><dt className="text-fg-2">{row.label}</dt><dd className="whitespace-pre-wrap break-words">{row.after}</dd></div>)}</dl>
                   </details>
                 )}

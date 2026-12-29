@@ -8,7 +8,7 @@ describe('versionDiff', () => {
     expect(versionDiff(before, after)).toEqual({
       changed: [
         { label: 'Genre', before: 'thriller', after: 'noir thriller' },
-        { label: 'Visual rules', before: 'Lens lighting: soft', after: 'Lens lighting: hard\nnight' },
+        { label: 'Visual rules', before: 'Lens lighting: soft', after: 'Lens lighting: hard, night' },
       ],
       unchanged: [
         { label: 'Premise', before: 'A secret', after: 'A secret' },
@@ -33,6 +33,12 @@ describe('versionDiff', () => {
     expect(changed[0].after).toContain(`Dialogue: ${line}`);
     expect(changed[2].before).toBe('—');
     expect(unchanged.map((row) => row.label)).toEqual(['Shot 01']);
+  });
+
+  it('shows only the fields that changed inside a list item', () => {
+    const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya', 'leo'], action: 'waits' };
+    const { changed } = versionDiff({ shots: [shot] } as never, { shots: [{ ...shot, action: 'runs', castSlugs: ['maya'] }] } as never);
+    expect(changed).toEqual([{ label: 'Shot 01', before: 'Cast slugs: maya, leo\nAction: waits', after: 'Cast slugs: maya\nAction: runs' }]);
   });
 
   it('returns no changed rows when versions have the same content', () => {
