@@ -176,7 +176,7 @@ describe('production writes', () => {
       expect(screen.queryByRole('button', { name: /^Approve \d+ mock/ })).not.toBeInTheDocument();
       const assemble = screen.getByRole('button', { name: /^Assemble/ });
       expect(assemble).toBeDisabled();
-      expect(assemble).toHaveAccessibleDescription('10 shots need an approved clip');
+      expect(assemble).toHaveAccessibleName(/^Assemble\s*10 clips to go$/);
 
       fake.finishJobs();
       const batch = await screen.findByRole('button', { name: 'Approve 10 mock clips' }, { timeout: 4000 });
@@ -186,7 +186,7 @@ describe('production writes', () => {
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 10 mock clips.');
       await waitFor(() => expect(screen.getByRole('button', { name: /^Assemble/ })).toBeEnabled());
       expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveClass('primary');
-      expect(screen.queryByText(/need an approved clip/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/to go$/)).not.toBeInTheDocument();
     });
 
     it('stays secondary when another step is the primary', async () => {

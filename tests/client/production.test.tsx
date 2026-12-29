@@ -238,7 +238,7 @@ describe('production board', () => {
     expect(within(await screen.findByRole('complementary')).getByRole('button', { name: /Approve keyframe v1/ })).toBeEnabled();
     expect(screen.getByRole('button', { name: /Redo 1 stale keyframe/ })).toBeDisabled();
     // assembly waits only on clips, never on spend
-    expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveAccessibleDescription('5 shots need an approved clip');
+    expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveAccessibleName(/^Assemble\s*5 clips to go$/);
     expect(screen.getAllByText(/Planned spend reached/)[0]).toBeInTheDocument();
     cleanup();
     await open(board, 'ready', 'stop');
@@ -260,7 +260,7 @@ describe('production board', () => {
       'Paid generation is paused: a provider charged more than its reserved estimate.Assembly still works with the clips you have. The pause stays on after a restart, so no new paid call starts.');
     expect(screen.queryByText(/Planned spend reached/)).not.toBeInTheDocument();
     expect(within(inspector()).getByRole('button', { name: /Approve keyframe v1/ })).toBeEnabled();
-    expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveAccessibleDescription('5 shots need an approved clip');
+    expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveAccessibleName(/^Assemble\s*5 clips to go$/);
     fireEvent.click(redo);
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
   });
@@ -319,15 +319,15 @@ describe('production board', () => {
     const api = await open(board);
     const assemble = await screen.findByRole('button', { name: /^Assemble/ });
     expect(assemble).toBeDisabled();
-    expect(assemble).toHaveAccessibleDescription('5 shots need an approved clip');
-    expect(screen.getByText('5 shots need an approved clip')).toBeVisible();
+    expect(assemble).toHaveAccessibleName(/^Assemble\s*5 clips to go$/);
+    expect(assemble).toHaveAccessibleDescription('Assembly needs an approved clip for every shot: 5 clips to go.');
     fireEvent.click(assemble);
     expect(writes(api, /^POST .*assemble$/)).toHaveLength(0);
   });
 
   it('counts an approved clip made stale by a newer keyframe as missing', async () => {
     await open(board, 'ready', 'normal', (server) => { server.assets.find((a) => a.shotId === shotId(3) && a.kind === 'clip')!.staleAt = new Date(start).toISOString(); });
-    expect(await screen.findByRole('button', { name: /^Assemble/ })).toHaveAccessibleDescription('1 shot needs an approved clip');
+    expect(await screen.findByRole('button', { name: /^Assemble/ })).toHaveAccessibleName(/^Assemble\s*1 clip to go$/);
   });
 
   it('names the shots without a clip when assembly is refused after one went missing elsewhere, with one recovery action', async () => {

@@ -269,8 +269,9 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             </>
           ) : (
             <>
-              {assembleWait && <span id="assemble-wait" className="text-13 text-fg-3 num">{assembleWait}</span>}
-              <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch) || Boolean(assembleWait)} aria-describedby={assembleWait ? 'assemble-wait' : undefined} busy={Boolean(assembling)} onClick={() => assemble('required')}>
+              {/* while clips are missing, the count takes the price's place: it is why the button waits */}
+              <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate={assembleWait ?? '$0'} disabled={busy || Boolean(batch) || Boolean(assembleWait)}
+                title={assembleWait ? `Assembly needs an approved clip for every shot: ${assembleWait}.` : undefined} busy={Boolean(assembling)} onClick={() => assemble('required')}>
                 {assembling ? 'Assembling' : 'Assemble'}
               </Button>
             </>

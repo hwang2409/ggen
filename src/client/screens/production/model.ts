@@ -112,6 +112,6 @@ export function nextStep(s: StepInput): { primary: Step | null; approve: Noun[];
     : s.toAnimate > 0 && !s.paidLocked && idle ? 'clips'
     : s.uncut > 0 ? (approve.length > 0 ? 'approve' : null)
     : s.captionReady ? 'assemble' : 'captions';
-  const assembleWait = s.uncut === 0 ? null : `${s.uncut} ${s.uncut === 1 ? 'shot needs' : 'shots need'} an approved clip`;
+  const assembleWait = s.uncut === 0 ? null : `${s.uncut} ${s.uncut === 1 ? 'clip' : 'clips'} to go`;
   return { primary, approve, assembleWait };
 }
