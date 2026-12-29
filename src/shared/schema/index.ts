@@ -235,6 +235,9 @@ export const Shot = z.object({
   updatedAt: timestamp,
 }).strict();
 export type Shot = z.infer<typeof Shot>;
+/** A shot as `GET /projects/:id/shots` lists it. `clipCurrent`: assembly would cut its approved clip now (the server's `missingApprovedClipOrdinals` rule). */
+export const ListedShot = Shot.extend({ clipCurrent: z.boolean() }).strict();
+export type ListedShot = z.infer<typeof ListedShot>;
 
 export const AssetKind = z.enum(['character_ref', 'keyframe', 'clip', 'episode', 'subtitle']);
 export type AssetKind = z.infer<typeof AssetKind>;
@@ -293,7 +296,7 @@ export const UpdateDocumentStatusRequest = UpdateDocumentStatus;
 export const UpdateDocumentStatusResponse = Document;
 export const StalenessImpactResponse = StalenessImpact;
 export const ListCharactersResponse = z.array(Character);
-export const ListShotsResponse = z.array(Shot);
+export const ListShotsResponse = z.array(ListedShot);
 export const ListAssetsResponse = z.array(Asset);
 export const GetAssetResponse = Asset;
 /** GET /api/projects/:id/export/handoff/status: whether the handoff download would be served now; `reason` is the server's refusal. */

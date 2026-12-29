@@ -16,7 +16,7 @@ import { serve } from './support/listen.js';
 const cleanup: string[] = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map((entry) => fsp.rm(entry, { recursive: true, force: true }))); });
 
-type Shot = { id: string; ordinal: number; staleAt: string | null; approvedKeyframeAssetId: string | null; approvedClipAssetId: string | null; content: Record<string, unknown> };
+type Shot = { id: string; ordinal: number; staleAt: string | null; clipCurrent: boolean; approvedKeyframeAssetId: string | null; approvedClipAssetId: string | null; content: Record<string, unknown> };
 type Asset = { id: string; shotId: string | null; characterId: string | null; kind: string; version: number; staleAt: string | null };
 
 /** One server on the database in `directory`; `restart` closes it and opens a new one on the same files, as a process restart would. */
@@ -132,8 +132,8 @@ describe('batch redo through the public routes', () => {
         }, { stale: 0, clipsStale: true }],
         ['assembly refuses: every approved clip is stale', async () => {
           const refused = await app.call('POST', `/projects/${project.id}/assemble`, {});
-          return { status: refused.status, missing: refused.body.missingShotOrdinals };
-        }, { status: 409, missing: shots.map((s) => s.ordinal) }],
+          return { status: refused.status, missing: refused.body.missingShotOrdinals, clipCurrent: (await shotsOf(app, project.id)).map((s) => s.clipCurrent) };
+        }, { status: 409, missing: shots.map((s) => s.ordinal), clipCurrent: shots.map(() => false) }],
         ['Redo N stale clips: one request, one job', async () => {
           const started = await generate(app, project.id, batch('clip', shots));
           const job = getJob(app.db, started.jobId!);
@@ -145,8 +145,15 @@ describe('batch redo through the public routes', () => {
           const rebuilt = await app.call('POST', `/projects/${project.id}/assemble`, {});
           await drain(app);
           const episodes = await assetsOf(app, project.id, 'episode');
-          return { status: rebuilt.status, edits: episodes.length, current: episodes.filter((e) => e.staleAt === null).map((e) => e.version) };
-        }, { status: 202, edits: 2, current: [2] }],
+          return { status: rebuilt.status, edits: episodes.length, current: episodes.filter((e) => e.staleAt === null).map((e) => e.version), clipCurrent: (await shotsOf(app, project.id)).map((s) => s.clipCurrent) };
+        }, { status: 202, edits: 2, current: [2], clipCurrent: shots.map(() => true) }],
+        ['a clip that does not name its keyframe (an older row) is not current: the board says what assembly says', async () => {
+          const first = (await shotsOf(app, project.id))[0];
+          app.db.prepare("UPDATE assets SET metadata_json = json_remove(metadata_json, '$.sourceAssetId') WHERE id = ?").run(first.approvedClipAssetId);
+          const refused = await app.call('POST', `/projects/${project.id}/assemble`, {});
+          const clip = (await assetsOf(app, project.id, 'clip')).find((c) => c.id === first.approvedClipAssetId);
+          return { clipStaleAt: clip?.staleAt, missing: refused.body.missingShotOrdinals, clipCurrent: (await shotsOf(app, project.id)).map((s) => s.clipCurrent) };
+        }, { clipStaleAt: null, missing: [shots[0].ordinal], clipCurrent: shots.map((_, i) => i !== 0) }],
       ];
       for (const [name, run, expected] of steps) expect(await run(), name).toEqual(expected);
     } finally { await app.close(); }

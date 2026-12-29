@@ -64,10 +64,7 @@ export type ShotView = {
   keyframeApproved: boolean;
   /** The approved clip, current or not. */
   clip: Asset | null;
-  /**
-   * The approved clip is what assembly cuts now: neither it nor its shot went stale (approving a new keyframe stales the shot's clips).
-   * The one client copy of src/server/jobs/assemble.ts `missingApprovedClipOrdinals`; the board's clip steps and assembly count both read it.
-   */
+  /** The approved clip is what assembly cuts now, as the server says (`ListedShot.clipCurrent`); the board's clip steps and assembly count read it. */
   clipCurrent: boolean;
   /** A clip made since the shot's last approval and not approved yet. */
   pendingClip: Asset | null;
@@ -107,7 +104,7 @@ export function shotViews(production: Production): ShotView[] {
       keyframe,
       keyframeApproved: keyframe !== null && keyframe === approvedKeyframe,
       clip: approvedClip ?? null,
-      clipCurrent: Boolean(approvedClip && approvedClip.staleAt === null && shot.staleAt === null),
+      clipCurrent: shot.clipCurrent,
       pendingClip: pending(clips, approvedClip, shot),
       active: latest && item && isActive(latest) && !done ? { job: latest, item, position: index + 1 } : null,
       failure: latest && item?.status === 'failed' ? { job: latest, item } : null,
