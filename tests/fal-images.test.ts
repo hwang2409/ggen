@@ -32,8 +32,11 @@ import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server
 import { openDatabase, migrate } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { FalImageProvider } from '../src/server/providers/fal/images';
+import { characterPrompt, FalImageProvider, keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
 import { downloadFalImage, removeDownloadedFile } from '../src/server/providers/fal/media';
+
+import { motionPrompt } from '../src/server/providers/fal/video';
+import { styleFromSeed } from '../src/shared/style';
 
 const character = { slug: 'maya', name: 'Maya', role: 'detective', description: 'sharp eyes', wardrobe: 'blue coat', identityRules: ['short hair'] }; 
 const visualRules = { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft light'] };
@@ -49,7 +52,7 @@ async function makeFixture(format: 'png' | 'jpg' | 'mp4', size = '720x1280'): Pr
   await execFile('ffmpeg', args);
   try { return await fsp.readFile(file); } finally { await fsp.rm(file, { force: true }); }
 }
-const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'unused', motionPrompt: 'unused' };
+const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya'], propSlugs: [] as string[], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'unused', motionPrompt: 'unused' };
 let directory: string;
 let mediaRoot: string;
 beforeEach(async () => {
@@ -306,4 +309,100 @@ describe('fal image provider', () => {
     expect(fal.queue.submit).not.toHaveBeenCalled();
     db.close();
   });
+
+  it('sends cast then prop image_urls and binds the 2nd line to the prop name and description', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const marenRef = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const watchBytes = Buffer.concat([pngBytes, Buffer.from('watch')]);
+    const watchRef = await storage.put(watchBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    // uploads run in parallel; name each url by the bytes it received, not by call order.
+    const urlForBytes = async (...args: unknown[]) => ((args[0] as Blob).size === watchBytes.length ? 'https://upload.invalid/watch.png' : 'https://upload.invalid/maren.png');
+    fal.storage.upload.mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes);
+    const watch = { slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial, brown leather strap' };
+    const propShot = { ...shot, castSlugs: ['maren'], propSlugs: ['watch'] };
+    await new FalImageProvider(storage).submit({
+      kind: 'keyframe',
+      input: {
+        shot: propShot,
+        referenceAssets: [
+          { assetId: marenRef.id, localPath: storage.pathForTrustedAsset(marenRef.id) },
+          { assetId: watchRef.id, localPath: storage.pathForTrustedAsset(watchRef.id) },
+        ],
+        visualRules,
+        props: [watch],
+      },
+    }, { reservationId: 'reservation-1' });
+    expect(fal.queue.submit).toHaveBeenCalledWith('blackforestlabs/flux-3/klein/edit-image', {
+      input: expect.objectContaining({
+        image_urls: ['https://upload.invalid/maren.png', 'https://upload.invalid/watch.png'],
+      }),
+    });
+    const calls = fal.queue.submit.mock.calls as unknown as Array<[string, { input: { prompt: string } }]>;
+    const bindingLines = calls[0][1].input.prompt.split('\n').filter((line) => line.startsWith('- '));
+    expect(bindingLines).toHaveLength(2);
+    expect(bindingLines[1]).toBe(
+      '- the second image is the canonical design reference for the Watch (38 mm brushed steel case, cream dial, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. if the shot direction describes this object differently, this reference wins.',
+    );
+    db.close();
+  });
+
+  it('builds a product-style prop reference prompt with no person at 720x1280', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    const watch = { slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial with black arabic numerals, brown leather strap' };
+    const prompt = propPrompt(watch, visualRules);
+    await new FalImageProvider(storage).submit({ kind: 'characterReference', input: { prop: watch, visualRules } }, { reservationId: 'reservation-1' });
+    expect(fal.queue.submit).toHaveBeenCalledWith('blackforestlabs/flux-3/klein/text-to-image', {
+      input: expect.objectContaining({ prompt, image_size: { width: 720, height: 1280 } }),
+    });
+    expect(prompt).toContain('Watch');
+    expect(prompt).toContain(watch.description);
+    expect(prompt).toMatch(/product reference/i);
+    expect(prompt).toMatch(/isolated/i);
+    expect(prompt).toMatch(/centered/i);
+    expect(prompt).toMatch(/full object visible/i);
+    expect(prompt).toMatch(/markings legible/i);
+    expect(prompt).toMatch(/neutral seamless background/i);
+    expect(prompt).toMatch(/even soft light/i);
+    expect(prompt).toMatch(/no hands/i);
+    expect(prompt).toMatch(/no person/i);
+    expect(prompt).toMatch(/no added text/i);
+    expect(prompt).not.toMatch(/one person|portrait|wardrobe|facial/i);
+    db.close();
+  });
+});
+
+const promptsFor = (rules: Parameters<typeof characterPrompt>[1]) => [
+  characterPrompt(character, rules),
+  propPrompt({ slug: 'watch', name: 'Watch', description: 'brass case' }, rules),
+  keyframePrompt(shot, rules),
+  motionPrompt(shot, 3, rules),
+];
+
+it('retains the exact legacy media prompts in photoreal mode', () => {
+  const legacy = [
+    `Canonical character reference for Maya, detective. One person only. sharp eyes. Stable facial geometry and visible identity. Distinctive identity anchors: short hair. Exact canonical wardrobe: blue coat. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette blue, lens and lighting guidance soft light. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`,
+    `Canonical product reference of Watch. brass case. One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette blue, lens and lighting guidance soft light. No hands, no person, no added text, no logo, no collage, no duplicate object.`,
+    `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n- the first image is the canonical identity and wardrobe reference for maya; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.\n\nTarget frame: close-up. waits. Shot image direction: unused. Location: roof. Continuity: keep the coat. Preserve screen direction and eyelines. Palette blue; lens and lighting guidance soft light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`,
+    `Animate the supplied keyframe as one continuous 3-second shot. Preserve the exact composition, character identity, facial geometry, wardrobe, props, location, lighting, and 9:16 framing. Subject motion only: unused. Camera motion: locked off or one subtle move. Keep motion slow, physically plausible, and low amplitude. Maintain eyelines and screen direction. End in a stable clean pose for editing. No cut, transition, new person, face change, wardrobe change, object morph, location change, camera whip, zoom jump, text, subtitle, logo, lip-sync, speech, music, or audio.`,
+  ];
+  expect(promptsFor(visualRules)).toEqual(legacy);
+  expect(promptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } })).toEqual(legacy);
+});
+
+it('renders anime guidance after keyframe bindings and blocking, without leaking the title', () => {
+  const reference = 'Provenance only';
+  const prompts = promptsFor({ ...visualRules, style: styleFromSeed({ mode: 'anime', reference }) });
+  const [cast, prop, keyframe, clip] = prompts;
+  expect(keyframe).toMatch(/Reference binding:\n- the first image[\s\S]+Target frame: close-up[\s\S]+Anime rendering style:/);
+  expect(keyframe.match(/Anime rendering style:/g)).toHaveLength(1);
+  expect(keyframe).toContain('Never recolor established wardrobe or props.');
+  for (const ref of [cast, prop]) expect(ref).toContain('neutral flat backdrop, no decorative border');
+  for (const prompt of prompts) {
+    expect(prompt).not.toContain(reference);
+    expect(prompt).not.toMatch(/true-to-life skin|cinematic|lens and lighting guidance/i);
+  }
+  expect(clip).toMatch(/one small movement early, then hold[\s\S]+clean line art and flat cel shading stable; no morphing/);
+  expect(clip).not.toContain('Anime rendering style:');
 });

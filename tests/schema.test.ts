@@ -59,7 +59,7 @@ describe('shared schemas', () => {
     const id = '00000000-0000-4000-8000-000000000001';
     const concept = { id, logline: 'x', tropes: [], hookSentence: null, castCount: null, locationCount: null, targetSeconds: 45, status: 'promoted', promotedProjectId: id,
       createdAt: at, updatedAt: at, estimatedFirstEpisodeUsdMicros: null, estimateBasis: null };
-    const project = { id, title: 'x', logline: 'x', tropes: [], providerMode: 'mock', targetSeconds: 45, status: 'active', createdAt: at, updatedAt: at };
+    const project = { id, title: 'x', logline: 'x', tropes: [], providerMode: 'mock', styleSeed: { mode: 'photoreal' }, targetSeconds: 45, status: 'active', createdAt: at, updatedAt: at };
     expect(PromoteConceptResponse.safeParse({ concept, project }).success).toBe(true);
     expect(PromoteConceptResponse.safeParse({ concept, project: { id } }).success, 'a partial project is refused').toBe(false);
   });

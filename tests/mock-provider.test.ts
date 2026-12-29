@@ -8,12 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Bible, Script, ShotList } from '../src/shared/schema/index';
 import type { GenerationRequest } from '../src/server/providers/types';
 import { MockProvider, generate } from '../src/server/providers/mock/index';
-import { validateAndNormalizeShotList, validateScript } from '../src/server/providers/fal/llm';
+import { validateAndNormalizeShotList } from '../src/server/providers/fal/llm';
+import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/providers/fal/story-warnings';
 import { assemble } from '../src/server/media/assembly';
 import { requiredShotCount } from '../src/server/pipeline/shot-list';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
-const shot = { ordinal: 1, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', framing: 'close-up', action: 'turns', continuityNotes: 'keep the eyeline', imagePrompt: 'vertical frame', motionPrompt: 'subtle push-in' };
+const shot = { ordinal: 1, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', framing: 'close-up', action: 'turns', continuityNotes: 'keep the eyeline', imagePrompt: 'vertical frame', motionPrompt: 'subtle push-in', propSlugs: [] };
 const character = { slug: 'lead', name: 'Mara', role: 'lead', description: 'A guarded baker', wardrobe: 'blue coat', identityRules: ['short dark hair'] };
 const visualRules = { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft'] };
 
@@ -76,10 +77,12 @@ describe('mock provider', { timeout: 30_000 }, () => {
       expect(bible.relationships[0]).toContain(bible.characters[0].name);
       const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
       if (scriptResult.kind !== 'script') throw new Error('expected script result');
-      const script = validateScript(Script.parse(scriptResult.content), { kind: 'script', input: { bible, targetSeconds: 45 } }, JSON.stringify(scriptResult.content), false, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } });
+      const script = Script.parse(scriptResult.content);
+      expect(scriptStoryWarnings(script, bible)).toEqual([]);
       const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } });
       if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
       const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), JSON.stringify(shotsResult.content), false, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
+      expect(shotStoryWarnings({ shots }, bible, script)).toEqual([]);
       expect(shots[0].durationSeconds).toBeLessThanOrEqual(3);
       expect(shots[0].action).toContain(script.hook.text);
       expect(shots.at(-1)?.action).toContain(script.cliffhanger.text);
@@ -205,13 +208,15 @@ describe('mock provider', { timeout: 30_000 }, () => {
         const label = `${logline.slice(0, 20)} at ${targetSeconds}s`;
         const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds } });
         if (scriptResult.kind !== 'script') throw new Error('expected script result');
-        const script = validateScript(Script.parse(scriptResult.content), { kind: 'script', input: { bible, targetSeconds } }, '{}', false, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } });
+        const script = Script.parse(scriptResult.content);
+        expect(scriptStoryWarnings(script, bible), label).toEqual([]);
         const lines = (beat: { visual: string; dialogue?: string; caption?: string }) => [beat.visual, beat.dialogue, beat.caption].map(normalize);
         // the beat before the cliffhanger sets it up; it never says the cliffhanger line itself
         expect(lines(script.beats.at(-2)!), label).not.toContain(normalize(script.cliffhanger.text));
         const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds } });
         if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
         const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), '{}', false, { kind: 'shotList', input: { bible, script, targetSeconds } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
+        expect(shotStoryWarnings({ shots }, bible, script), label).toEqual([]);
         expect(shots[0].durationSeconds, label).toBeLessThanOrEqual(3);
         const interior = shots.slice(1, -1);
         expect(new Set(interior.map((s) => normalize(s.action))).size, `${label}: interior actions`).toBe(interior.length);

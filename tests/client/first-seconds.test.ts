@@ -14,7 +14,7 @@ const script: ScriptInput = {
 };
 const bible = { promises: ['The father’s debt', 'The ledger'] } as BibleInput;
 const shot = (ordinal: number, durationSeconds: number, subtitle?: string): ShotListInput['shots'][number] => ({
-  ordinal, durationSeconds, subtitle, castSlugs: [], locationSlug: 'kitchen', framing: 'CU', action: `Action ${ordinal}`, continuityNotes: '', imagePrompt: 'p', motionPrompt: 'm',
+  ordinal, durationSeconds, subtitle, castSlugs: [], locationSlug: 'kitchen', framing: 'CU', action: `Action ${ordinal}`, continuityNotes: '', imagePrompt: 'p', motionPrompt: 'm', propSlugs: [],
 });
 const list = (...durations: number[]): ShotListInput => ({ shots: durations.map((d, i) => shot(i + 1, d)) });
 

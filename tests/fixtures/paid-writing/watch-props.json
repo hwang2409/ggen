@@ -1,0 +1,173 @@
+{
+  "bible": {
+    "premise": "Working late in a locked repair shop, a solitary watchmaker watches her broken wristwatch suddenly tick backward, only for the watch to vanish completely when she closes and reopens her fist.",
+    "genre": "quiet supernatural suspense",
+    "tropes": [
+      "anomalous timekeeper",
+      "locked room supernatural",
+      "vanishing relic",
+      "midnight dread"
+    ],
+    "visualRules": {
+      "aspect": "9:16",
+      "palette": [
+        "deep amber",
+        "brass gold",
+        "shadow black",
+        "cold steel"
+      ],
+      "lensLighting": [
+        "macro probe lens for micro dial textures",
+        "high-contrast single task lamp overhead",
+        "steep falloff into pitch-black background"
+      ]
+    },
+    "characters": [
+      {
+        "slug": "maren",
+        "name": "Maren",
+        "role": "isolated watchmaker",
+        "description": "focused and quiet artisan facing the impossible",
+        "wardrobe": "rolled-sleeve navy linen work shirt, dark heavy canvas bench apron, black rubberized jeweler finger cots on dominant thumb and index finger",
+        "identityRules": [
+          "auburn hair tightly secured in a high bun with loose stray strands",
+          "brass wire-rim loupe pushed up onto forehead",
+          "small silver stud in left earlobe",
+          "delicate pale skin with faint smudge of graphite on left cheekbone"
+        ]
+      }
+    ],
+    "props": [
+      {
+        "slug": "watch",
+        "name": "Watch",
+        "description": "38 mm brushed steel case, cream dial with black arabic numerals, brown leather strap, scratched acrylic crystal"
+      }
+    ],
+    "relationships": [
+      "Maren works alone in total isolation after hours",
+      "Maren carries personal fixation on the dead mechanical watch"
+    ],
+    "locations": [
+      {
+        "slug": "repair-bench",
+        "name": "repair bench",
+        "description": "worn dark oak jeweler workbench lit by one cone of light from an articulated brass lamp, surrounded by total workshop darkness"
+      }
+    ],
+    "promises": [
+      "Shot 1 (2s): Text: “It stopped at midnight.”",
+      "Shot 2 (2s): Text: “Now it ticks backward.”",
+      "Shot 3 (2s): Text: “Cold metal against my skin.”",
+      "Shot 4 (2s): Text: “Hold it tight.”",
+      "Shot 5 (2s): Text: “Empty.”",
+      "Shot 6 (2s): Text: “What took it?”"
+    ],
+    "continuityNotes": [
+      "Sole light source is the warm brass task lamp pointed directly at the green cutting mat",
+      "Maren must keep the brass loupe parked on her forehead throughout all shots",
+      "Finger cots must remain exclusively on the right thumb and index finger",
+      "Absolute visual and auditory silence: no spoken words, no ambient track, only on-screen text overlays"
+    ]
+  },
+  "shotList": {
+    "shots": [
+      {
+        "ordinal": 1,
+        "durationSeconds": 2,
+        "castSlugs": [
+          "maren"
+        ],
+        "locationSlug": "repair-bench",
+        "framing": "medium close-up",
+        "action": "Maren peers down at the motionless steel watch resting on the green mat beneath the task lamp.",
+        "subtitle": "It stopped at midnight.",
+        "continuityNotes": "Brass loupe pushed up on forehead, graphite smudge on left cheekbone, rolled navy linen sleeves, right thumb and index wear black rubber finger cots. Brass lamp cone of light only.",
+        "imagePrompt": "Vertical 9:16 medium close-up of Maren, a focused watchmaker with auburn hair in a high bun with loose wisps, brass loupe resting on her forehead, faint graphite smudge on her left cheekbone. She wears a rolled-sleeve navy linen shirt and dark heavy canvas apron. She looks down intently at an aged steel wristwatch resting on a worn green cutting mat atop a dark oak repair bench. Lit solely by a single downward cone of warm amber light from an overhead articulated brass lamp, with steep falloff into pure black background. Deep amber, brass gold, and shadow black palette.",
+        "motionPrompt": "Maren blinks slowly, her chest rising with a shallow, cautious breath as her gaze remains locked downward.",
+        "propSlugs": [
+          "watch"
+        ]
+      },
+      {
+        "ordinal": 2,
+        "durationSeconds": 2,
+        "castSlugs": [
+          "maren"
+        ],
+        "locationSlug": "repair-bench",
+        "framing": "macro close-up",
+        "action": "The mechanical second hand jerks counterclockwise across the dial.",
+        "subtitle": "Now it ticks backward.",
+        "continuityNotes": "Same vintage steel wristwatch on the green cutting mat, brass lamp illumination from above, Maren's cot-covered right fingers resting near the edge of the mat.",
+        "imagePrompt": "Vertical 9:16 extreme macro probe lens close-up of the scratched acrylic crystal and patinated cream dial of a vintage steel wristwatch on a dark green cutting mat. The slender steel second hand points between eleven and twelve. Lit by high-contrast warm brass lamplight from directly above, casting razor-sharp shadows against micro-machined metal grooves. Out-of-focus black rubber finger cots visible at the frame edge against the dark oak bench.",
+        "motionPrompt": "The thin steel second hand snaps backward counterclockwise across two ticks with sharp mechanical vibration.",
+        "propSlugs": [
+          "watch"
+        ]
+      },
+      {
+        "ordinal": 3,
+        "durationSeconds": 2,
+        "castSlugs": [
+          "maren"
+        ],
+        "locationSlug": "repair-bench",
+        "framing": "close-up",
+        "action": "Maren scoops the ticking wristwatch into her bare left palm while her right hand recoils.",
+        "subtitle": "Cold metal against my skin.",
+        "continuityNotes": "Bare pale left hand, right hand has black rubber finger cots on thumb and index finger, rolled navy sleeve, dark oak bench surface under single brass lamp.",
+        "imagePrompt": "Vertical 9:16 close-up of Maren's pale bare left hand cupping the round steel wristwatch against her open palm on the dark oak repair bench. Her right hand, wearing black rubberized finger cots on the thumb and index finger, pulls back slightly in hesitation. Lit directly under the harsh amber task lamp beam, surrounded by pitch darkness. Palette of cold steel, deep amber, and shadow black.",
+        "motionPrompt": "Her bare left fingers slightly curl around the metal casing as her cot-gloved right fingers twitch and withdraw.",
+        "propSlugs": [
+          "watch"
+        ]
+      },
+      {
+        "ordinal": 4,
+        "durationSeconds": 2,
+        "castSlugs": [
+          "maren"
+        ],
+        "locationSlug": "repair-bench",
+        "framing": "tight close-up",
+        "action": "Maren clinches her bare left hand into a white-knuckled fist over the watch.",
+        "subtitle": "Hold it tight.",
+        "continuityNotes": "Left fist held in the center of the brass lamplight over the green mat, rolled navy linen sleeve visible, deep shadow background.",
+        "imagePrompt": "Vertical 9:16 tight close-up of Maren's pale left hand tightly clenched into a hard, white-knuckled fist suspended over the cutting mat on the dark oak repair bench. Tendons strain across the back of her hand under the warm overhead brass lamp glow, surrounded by deep shadow black. High contrast amber and dark skin tones.",
+        "motionPrompt": "The knuckles tighten further, trembling slightly under intense muscular pressure as faint frost vapors mist around the sealed fingers.",
+        "propSlugs": []
+      },
+      {
+        "ordinal": 5,
+        "durationSeconds": 2,
+        "castSlugs": [
+          "maren"
+        ],
+        "locationSlug": "repair-bench",
+        "framing": "close-up",
+        "action": "Maren opens her left hand flat to reveal an empty palm marked only by a faint rim of white frost.",
+        "subtitle": "Empty.",
+        "continuityNotes": "Left palm flat under overhead lamp, the watch has vanished, pale skin with white circular frost mark where the case back was, total background darkness.",
+        "imagePrompt": "Vertical 9:16 close-up of Maren's left hand laid completely open and flat beneath the bright warm cone of the brass task lamp. The palm is completely empty, showing only a faint, circular imprint of white rime frost on her pale skin. Surrounding oak workbench and workshop fade into pitch black. Cold steel and deep amber palette.",
+        "motionPrompt": "Her fingers extend slowly to their full span, trembling faintly as the thin frost ring begins to evaporate.",
+        "propSlugs": []
+      },
+      {
+        "ordinal": 6,
+        "durationSeconds": 2,
+        "castSlugs": [
+          "maren"
+        ],
+        "locationSlug": "repair-bench",
+        "framing": "medium close-up",
+        "action": "Maren stares down at her empty palm, brass loupe gleaming on her brow as shadows swallow the workshop behind her.",
+        "subtitle": "Empty palm. What took it?",
+        "continuityNotes": "Brass loupe stays parked on forehead, graphite smudge on left cheek, navy linen shirt, dark canvas apron, empty hand held up in the beam, deep black background.",
+        "imagePrompt": "Vertical 9:16 medium close-up of Maren standing motionless over the repair bench, staring down in disbelief at her open, empty left hand held in the brass task lamp's amber beam. Her auburn hair is pinned in a bun with loose wisps, the brass loupe gleams on her brow, and the faint graphite smudge marks her cheek. Deep shadow black engulfs the workshop around her.",
+        "motionPrompt": "Maren's eyes widen subtly while her breath catches in her throat, the scene holding frozen before a sudden cut.",
+        "propSlugs": []
+      }
+    ]
+  }
+}

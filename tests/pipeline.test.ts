@@ -91,6 +91,9 @@ describe('microdrama pipeline', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network is forbidden in pipeline tests'); }));
     const context = setup();
     await prepareThroughShots(context);
+    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')[0]).toMatchObject({
+      content: { visualRules: { style: { mode: 'anime', brief: expect.objectContaining({ shading: expect.any(String) }) } } },
+    });
     await approveGeneratedAssets(context, 'character-references');
     await approveGeneratedAssets(context, 'keyframes');
     await approveGeneratedAssets(context, 'clips');
@@ -275,7 +278,7 @@ describe('microdrama pipeline', () => {
       estimate: (request) => local.estimate(request),
       async submit(request, options) {
         assertActiveReservation(context.db, options.reservationId);
-        if (request.kind === 'characterReference') submittedSlugs.push(request.input.character.slug);
+        if (request.kind === 'characterReference') submittedSlugs.push('prop' in request.input ? request.input.prop.slug : request.input.character.slug);
         if (request.kind === 'characterReference' && !failedOnce) {
           failedOnce = true;
           throw new Error('forced first-item failure');
