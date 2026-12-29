@@ -8,6 +8,7 @@ import { getMediaTools, type MediaTools } from '../media/tools.js';
 import { exportRouter } from './export.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import { createProjectWriteGuard } from '../project-writes.js';
+import { listed } from '../db/repositories/listed.js';
 
 export function assembleRouter(db: Database.Database, storage: ReturnType<typeof createAssetStorage>, mediaTools: MediaTools = getMediaTools()): Router {
   const router = Router();
@@ -29,7 +30,7 @@ export function assembleRouter(db: Database.Database, storage: ReturnType<typeof
       return response.status(409).json({ error: error.message, missingShotOrdinals: error.missingShotOrdinals });
     }
     if (subtitleMode === 'required') {
-      const contents = db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal').all(request.params.id) as Array<{ content_json: string }>;
+      const contents = db.prepare(`SELECT content_json FROM shots WHERE project_id = ? AND ${listed()} ORDER BY ordinal`).all(request.params.id) as Array<{ content_json: string }>;
       if (!hasReadableCaption(contents.map(({ content_json }) => JSON.parse(content_json)))) {
         return response.status(409).json({ error: 'assembly requires at least one readable subtitle or dialogue line' });
       }
