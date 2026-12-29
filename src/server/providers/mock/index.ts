@@ -1,3 +1,4 @@
+import { effectiveStyle } from '../../../shared/style.js';
 import { Resvg } from '@resvg/resvg-js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -73,7 +74,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
     premise: input.logline,
     genre: input.genre ?? 'romantic suspense',
     tropes: input.tropes ?? ['secret promise', 'one last chance'],
-    visualRules: { aspect: '9:16', palette: ['midnight blue', 'warm amber', 'soft rose'], lensLighting: ['50mm close-ups', 'neon edge light'] },
+    visualRules: { aspect: '9:16', palette: ['midnight blue', 'warm amber', 'soft rose'], lensLighting: ['50mm close-ups', 'neon edge light'], style: input.style },
     characters: [
       { slug: 'lead', name: lead, role: story.who ? `the ${story.who}` : 'the person who cannot leave',
         description: story.who && story.discovery ? `${lead}, a ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
@@ -144,7 +145,9 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
 // a monospace face makes the cell budget in wrap() exact; the clip path still bounds any wider fallback glyph.
 const MONO = `font-family="Menlo, 'DejaVu Sans Mono', monospace"`;
 const tspans = (text: string[], y: number, step: number) => text.map((line, index) => `<tspan x="56" y="${y + index * step}">${safe(line)}</tspan>`).join('');
-const svgCard = (label: string, headline: string, accent: string, kind: 'name' | 'action') => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><defs><clipPath id="portrait"><rect x="150" y="330" width="420" height="520" rx="210"/></clipPath><clipPath id="band"><rect x="56" y="64" width="608" height="208"/></clipPath></defs><rect width="100%" height="100%" fill="#10151d"/><circle cx="360" cy="560" r="230" fill="${safe(accent)}" opacity=".16"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path clip-path="url(#portrait)" d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><rect x="150" y="330" width="420" height="520" rx="210" fill="none" stroke="${safe(accent)}" stroke-width="8"/><g clip-path="url(#band)" ${MONO}><text fill="${safe(accent)}" font-size="20" letter-spacing="2">${tspans([label.toUpperCase()], 104, 0)}</text>${kind === 'name'
+const svgCard = (label: string, headline: string, accent: string, kind: 'name' | 'action', anime: boolean) => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"><defs><clipPath id="portrait"><rect x="150" y="330" width="420" height="520" rx="210"/></clipPath><clipPath id="band"><rect x="56" y="64" width="608" height="208"/></clipPath></defs><rect width="100%" height="100%" fill="#10151d"/>${anime
+  ? `<g stroke="#141927" stroke-width="10" stroke-linejoin="round"><path d="M170 830 L212 670 L300 605 L420 605 L508 670 L550 830 Z" fill="${safe(accent)}"/><path d="M275 433 L320 384 L414 390 L454 445 L430 541 L368 603 L308 565 Z" fill="#f5c6a0"/><path d="M454 445 L430 541 L368 603 L387 550 L410 507 L393 457 Z" fill="#d78c75" stroke="none"/><path d="M263 470 L277 400 L320 362 L427 373 L466 435 L418 461 L408 422 L354 466 L365 419 L308 484 Z" fill="#303450"/><path d="M314 491 L340 485 M390 483 L414 489" fill="none"/></g>`
+  : `<circle cx="360" cy="560" r="230" fill="${safe(accent)}" opacity=".16"/><rect x="150" y="330" width="420" height="520" rx="210" fill="#202a38"/><circle cx="360" cy="470" r="105" fill="#d9b29a"/><path d="M255 460 Q360 350 465 460 Q440 370 360 360 Q280 370 255 460" fill="#171b25"/><path clip-path="url(#portrait)" d="M220 820 Q360 650 500 820 L540 1020 L180 1020Z" fill="${safe(accent)}"/><rect x="150" y="330" width="420" height="520" rx="210" fill="none" stroke="${safe(accent)}" stroke-width="8"/>`}<g clip-path="url(#band)" ${MONO}><text fill="${safe(accent)}" font-size="20" letter-spacing="2">${tspans([label.toUpperCase()], 104, 0)}</text>${kind === 'name'
   ? `<text fill="#f5f1e8" font-size="40" font-weight="bold">${tspans(wrap(headline, 25, 2), 168, 50)}</text>`
   : `<text fill="#f5f1e8" font-size="30">${tspans(wrap(headline, 33, 3), 160, 40)}</text>`}</g></svg>`;
 
@@ -243,26 +246,34 @@ export class MockProvider implements GenerationProvider {
       };
     }
     const root = await this.rootPromise;
-    const seedText = JSON.stringify(request);
+    const { visualRules } = request.input;
+    const anime = visualRules !== undefined && effectiveStyle(visualRules).mode === 'anime';
+    // Exclude provenance (and the new clip field) from the legacy mock seed.
+    const seedText = JSON.stringify(request, (key, value: unknown) => {
+      if (key === 'style') return undefined;
+      if (key === 'visualRules' && request.kind === 'clip') return undefined;
+      return value;
+    });
+    const fileKey = hash(anime ? `anime:${seedText}` : seedText);
     const requestedSeed = request.kind === 'clip' ? undefined : request.input.seed;
     const seed = requestedSeed ?? number(hash(seedText));
     const accent = ['#d88c72', '#8eb8a5', '#d6b36a', '#9b9bd0'][seed % 4];
     if (request.kind !== 'clip') {
-      const svgPath = path.join(root, `${hash(seedText)}.svg`);
-      const pngPath = path.join(root, `${hash(seedText)}.png`);
+      const svgPath = path.join(root, `${fileKey}.svg`);
+      const pngPath = path.join(root, `${fileKey}.png`);
       const svg = request.kind === 'characterReference'
         ? ('prop' in request.input
-          ? svgCard('mock · prop reference', request.input.prop.name, accent, 'name')
-          : svgCard('mock · character reference', request.input.character.name, accent, 'name'))
-        : svgCard(`mock · shot ${String(request.input.shot.ordinal).padStart(2, '0')} · keyframe`, request.input.shot.action, accent, 'action');
+          ? svgCard('mock · prop reference', request.input.prop.name, accent, 'name', anime)
+          : svgCard('mock · character reference', request.input.character.name, accent, 'name', anime))
+        : svgCard(`mock · shot ${String(request.input.shot.ordinal).padStart(2, '0')} · keyframe`, request.input.shot.action, accent, 'action', anime);
       await writeFile(svgPath, svg);
       await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
       return { kind: request.kind, file: { path: pngPath, mime: 'image/png', width: WIDTH, height: HEIGHT }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
     }
     const keyframePath = request.input.keyframe.localPath;
     try { await readFile(keyframePath); } catch { throw new Error(`keyframe file is missing: ${keyframePath}`); }
-    const clipPath = path.join(root, `${hash(seedText)}.mp4`);
-    await run(['-y', '-loop', '1', '-i', keyframePath, '-t', String(request.input.durationSeconds), '-vf', `zoompan=z='min(zoom+0.0008,1.08)':d=1:s=${WIDTH}x${HEIGHT}:fps=30`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
+    const clipPath = path.join(root, `${fileKey}.mp4`);
+    await run(['-y', '-loop', '1', '-i', keyframePath, '-t', String(request.input.durationSeconds), '-vf', `zoompan=z='min(zoom+${anime ? '0.0004,1.04' : '0.0008,1.08'})':d=1:s=${WIDTH}x${HEIGHT}:fps=30`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
     await readFile(clipPath);
     return { kind: 'clip', file: { path: clipPath, mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds: request.input.durationSeconds }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
   }

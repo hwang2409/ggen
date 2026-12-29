@@ -1,3 +1,4 @@
+import { effectiveStyle } from '../../../shared/style.js';
 import { referenceSlugs, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
@@ -20,11 +21,23 @@ type FalImage = { url: string; content_type?: string; width?: number; height?: n
 type QueueResult = { data: { images: FalImage[]; seed?: number; has_nsfw_concepts?: boolean[]; prompt?: string } };
 
 const list = (items: string[]) => items.join(', ');
+function animeStyleBlock(style: ReturnType<typeof effectiveStyle>): string {
+  const brief = style.brief!;
+  return `Anime rendering style:\nLinework: ${brief.linework}\nShading: ${brief.shading}\nCharacter design: ${brief.characterDesign}\nFraming: ${brief.framing}\nPalette: ${list(style.palette)}. Never recolor established wardrobe or props.`;
+}
 export function characterPrompt(character: BibleInput['characters'][number], visualRules: BibleInput['visualRules']): string {
+  const style = effectiveStyle(visualRules);
+  if (style.mode === 'anime') {
+    return `Canonical reference for the original character ${character.name}, ${character.role}. One person only. ${character.description}. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter pose with calm expression. Show the full head, hands, and wardrobe details. Vertical 9:16 with safe margins, neutral flat backdrop, no decorative border, text, logo, or collage.\n\n${animeStyleBlock(style)}`;
+  }
   return `Canonical character reference for ${character.name}, ${character.role}. One person only. ${character.description}. Stable facial geometry and visible identity. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette ${list(visualRules.palette)}, lens and lighting guidance ${list(visualRules.lensLighting)}. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`;
 }
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
+  const style = effectiveStyle(visualRules);
+  if (style.mode === 'anime') {
+    return `Canonical reference of the original prop ${prop.name}. ${prop.description}. One object only, isolated, centered, full object visible with its original markings. Vertical 9:16 with safe margins, neutral flat backdrop, no decorative border, hands, people, added text, logo, collage, or duplicates.\n\n${animeStyleBlock(style)}`;
+  }
   return `Canonical product reference of ${prop.name}. ${prop.description}. One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette ${list(visualRules.palette)}, lens and lighting guidance ${list(visualRules.lensLighting)}. No hands, no person, no added text, no logo, no collage, no duplicate object.`;
 }
 
@@ -49,6 +62,10 @@ export function keyframePrompt(
     }
     return `- the ${ordinal(index + 1)} image is an additional approved visual reference; use it only for continuity and composition.`;
   }).join('\n');
+  const style = effectiveStyle(visualRules);
+  if (style.mode === 'anime') {
+    return `Create one keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n${refs}\nReferences fix identity and design, not pose, crop, or background.\n\nTarget frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, split screen, collage, or motion blur.\n\n${animeStyleBlock(style)}`;
+  }
   return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n${refs}\n\nTarget frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`;
 }
 function ordinal(index: number): string { return ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'][index - 1] ?? `${index}th`; }

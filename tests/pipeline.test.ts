@@ -91,6 +91,9 @@ describe('microdrama pipeline', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network is forbidden in pipeline tests'); }));
     const context = setup();
     await prepareThroughShots(context);
+    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')[0]).toMatchObject({
+      content: { visualRules: { style: { mode: 'anime', brief: expect.objectContaining({ shading: expect.any(String) }) } } },
+    });
     await approveGeneratedAssets(context, 'character-references');
     await approveGeneratedAssets(context, 'keyframes');
     await approveGeneratedAssets(context, 'clips');

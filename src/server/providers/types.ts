@@ -1,3 +1,4 @@
+import type { BibleStyle } from '../../shared/style.js';
 import type { CaptionLine } from '../../shared/captions.js';
 import type { BibleCharacter, BibleInput, BibleProp, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
 
@@ -42,7 +43,7 @@ export type CharacterReferenceInput =
   | { prop: BibleProp; visualRules: BibleInput['visualRules']; seed?: number };
 
 export type GenerationRequest =
-  | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } }
+  | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; style?: BibleStyle; repair?: { invalidOutput: string; issues: string[] } } }
   | {
       kind: 'script';
       input: { bible: BibleInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } };
@@ -76,7 +77,7 @@ export type GenerationRequest =
     }
   | {
       kind: 'clip';
-      input: { shot: ShotListInput['shots'][number]; keyframe: { assetId: string; localPath: string }; durationSeconds: number };
+      input: { shot: ShotListInput['shots'][number]; keyframe: { assetId: string; localPath: string }; durationSeconds: number; visualRules?: BibleInput['visualRules'] };
     };
 
 export type GenerationKind = GenerationRequest['kind'];
