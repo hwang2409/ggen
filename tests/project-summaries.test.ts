@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { serve } from './support/listen.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -123,15 +124,15 @@ describe('project summaries', () => {
 
   it('serves summaries from the approved route', async () => {
     const app = setup();
-    const server = createApp({ db: app.db, assetsRoot: path.join(os.tmpdir(), `ggen-summary-assets-${crypto.randomUUID()}`) }).listen(0);
+    const server = await serve(createApp({ db: app.db, assetsRoot: path.join(os.tmpdir(), `ggen-summary-assets-${crypto.randomUUID()}`) }));
     try {
-      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/summaries`);
+      const response = await fetch(`${server.url}/api/projects/summaries`);
       expect(response.status).toBe(200);
       const summaries = ProjectSummary.array().parse(await response.json());
       expect(summaries).toHaveLength(1);
       expect(summaries[0]).toMatchObject({ projectId: '00000000-0000-4000-8000-000000000001', stage: 'review', episodeReady: true });
     } finally {
-      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      await server.close();
     }
   });
 

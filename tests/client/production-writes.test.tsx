@@ -31,7 +31,7 @@ const fixture = (variant: ProductionVariant, before?: (server: FakeApi) => void)
 };
 const board = (api: ProductionApi, path = `/projects/${ninetyDaysId}/board`, providerMode = project.providerMode) => {
   window.history.replaceState(null, '', path);
-  return render(<BoardScreen project={{ ...project, providerMode }} api={api} onSpend={() => undefined} />);
+  return render(<BoardScreen project={{ ...project, providerMode }} api={api} spend={null} onSpend={() => undefined} />);
 };
 const board_ = `/projects/${ninetyDaysId}/board`;
 /** Keyframes drawn for every shot and none approved, no clips; shot 01 keeps its approved v1 under a newer v2 it never chose. */
@@ -101,7 +101,7 @@ describe('production writes', () => {
   it('names the shot without a clip when a rebuild is refused', async () => {
     const api = fixture('episode');
     window.history.replaceState(null, '', `/projects/${ninetyDaysId}/review`);
-    render(<ReviewScreen project={project} api={api} onSpend={() => undefined} />);
+    render(<ReviewScreen project={project} api={api} spend={null} onSpend={() => undefined} />);
     const rebuild = await screen.findByRole('button', { name: /Rebuild edit/ });
     vi.mocked(api.assemble).mockRejectedValueOnce(new ApiError(409, '1 shot has no approved clip.'));
     fireEvent.click(rebuild);
