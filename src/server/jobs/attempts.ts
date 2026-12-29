@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { GenerationOutputError, type CostEstimate, type GenerationResult, type LlmUsage, type OutputErrorKind, type SubmittedGeneration } from '../providers/types.js';
+import { GenerationOutputError, type CostEstimate, type GenerationResult, type LlmUsage, type MediaDelivery, type OutputErrorKind, type SubmittedGeneration } from '../providers/types.js';
 import { activeReservationsForJob, markSubmitted as markSpendSubmitted, release, reserveBatch, settle, settleManually } from '../spend/index.js';
 
 export type AttemptState = 'reserved' | 'submitting' | 'submitted' | 'collected' | 'settled' | 'released' | 'ambiguous' | 'failed';
@@ -346,6 +346,7 @@ export type GenerationOutputFailure = {
   message: string;
   usage?: LlmUsage;
   outputErrorKind: OutputErrorKind;
+  media?: MediaDelivery & { seed?: number };
   repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean };
 };
 
@@ -373,6 +374,7 @@ export function commitOutputFailureSettlement(
       actualUsdMicros: failure.actualUsdMicros,
       providerRequestId: failure.providerRequestId,
       model: failure.model,
+      ...(failure.media ? { media: failure.media } : {}),
       ...(failure.usage ? { usage: failure.usage } : {}),
       ...(failure.repair ? { repair: failure.repair } : {}),
     };
