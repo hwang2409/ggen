@@ -34,7 +34,7 @@ export type FakeApi = Store & {
   capReached?: boolean;
   /** Set to make the handoff status refuse with this reason, as a stale source the board does not show would. */
   handoffReason?: string;
-  /** Requests from index `from` on that change server state: every non-GET except estimates, which only read. */
+  /** Requests from index `from` on that change server state: every non-GET except estimates and impact previews, which only read. */
   writes(from?: number): string[];
   /** Puts a queued generation job straight into the store, as one left running before a reload. It reserved nothing. */
   queueJob(kind: string, itemKeys: string[], createdAt?: string): Job;
@@ -62,7 +62,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     requests: [],
     failNext(request) { failures.push(request); },
     failNextJob(message) { jobFailures.push(message); },
-    writes(from = 0) { return api.requests.slice(from).filter((r) => !r.startsWith('GET') && !r.endsWith('/estimate')); },
+    writes(from = 0) { return api.requests.slice(from).filter((r) => !r.startsWith('GET') && !r.endsWith('/estimate') && !r.endsWith('/impact')); },
     queueJob(kind, itemKeys, createdAt = now()) {
       const job: Job = {
         id: id(), projectId: api.projects[0].id, type: `generate:${kind}`, provider: api.projects[0].providerMode, status: 'queued', phase: 'queued',
@@ -456,7 +456,8 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const params = new URLSearchParams(query ?? '');
       const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
-      if (what === 'impact' && method === 'GET') {
+      if (what === 'impact' && method === 'POST') {
+        const preview = body as { documentId?: string; content?: Document['content']; characterId?: string; assetId?: string };
         // the planner's rules (src/server/pipeline/staleness.ts), coarse: shots and descriptions compare as JSON
         const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
@@ -464,10 +465,10 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         const retiredShots: string[] = []; const retiredCharacters: string[] = [];
         const outputsOf = (shotId: string) => projectAssets.filter((asset) => asset.shotId === shotId && (asset.kind === 'keyframe' || asset.kind === 'clip')).forEach((asset) => assetIds.add(asset.id));
         const episodes = () => projectAssets.filter((asset) => asset.kind === 'episode').forEach((asset) => assetIds.add(asset.id));
-        const target = api.documents.find((doc) => doc.id === params.get('documentId'));
-        const characterId = params.get('characterId');
+        const target = api.documents.find((doc) => doc.id === preview.documentId);
+        const characterId = preview.characterId;
         if (target) {
-          const candidate = (params.has('content') ? JSON.parse(params.get('content')!) : target.content) as Document['content'];
+          const candidate = preview.content ?? target.content;
           const below = target.kind === 'bible' ? ['script', 'shot_list'] : target.kind === 'script' ? ['shot_list'] : [];
           docIds.push(...api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && below.includes(doc.kind)).map((doc) => doc.id));
           if (target.kind === 'shot_list') {
@@ -495,7 +496,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         } else if (characterId) {
           const character = api.characters.find((c) => c.id === characterId && c.projectId === projectId);
           if (!character) return json(404, { error: 'not found' });
-          if (character.approvedAssetId !== params.get('assetId')) {
+          if (character.approvedAssetId !== preview.assetId) {
             for (const shot of shots) if ([...((shot.content as { castSlugs?: string[] }).castSlugs ?? []), ...((shot.content as { propSlugs?: string[] }).propSlugs ?? [])].includes(character.slug)) outputsOf(shot.id);
             episodes();
           }

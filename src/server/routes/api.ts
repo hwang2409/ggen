@@ -17,8 +17,8 @@ import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
 const ImpactQuery = z.union([
-  // content: the unsaved candidate (JSON), so the preview counts exactly what approval will write
-  z.object({ documentId: Id, content: z.string().optional() }).strict(),
+  // content: the unsaved candidate, so the preview counts exactly what approval will write (a body: long shot lists outgrow a URL)
+  z.object({ documentId: Id, content: z.unknown().optional() }).strict(),
   z.object({ characterId: Id, assetId: Id }).strict(),
 ]);
 
@@ -67,16 +67,14 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
     return response.json(documents.list(request.params.id,kind));
   });
-  router.get('/projects/:id/impact',(request,response) => {
-    const query = parse(request.query, ImpactQuery);
+  router.post('/projects/:id/impact',(request,response) => {
+    const query = parse(request.body, ImpactQuery);
     if (!projects.exists(request.params.id)) return notFound(response);
     if ('documentId' in query) {
       const document = documents.get(query.documentId);
       if (!document || document.projectId !== request.params.id) return notFound(response);
       if (query.content === undefined) return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
-      let content: unknown;
-      try { content = JSON.parse(query.content); } catch { return response.status(400).json({ error: 'invalid content' }); }
-      const candidate = parse({ kind: document.kind, content }, CreateDocument);
+      const candidate = parse({ kind: document.kind, content: query.content }, CreateDocument);
       return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, { ...document, content: candidate.content } as typeof document)));
     }
     const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;

@@ -86,7 +86,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [jobState, setJobState] = useState<JobState>('queued');
   const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
   const mutation = useMutations<Busy>(refresh);
-  const { approvalLocked, beginApproval, endApproval } = mutation;
+  const { approvalLocked, beginApproval, endApproval, confirmApproval } = mutation;
   const busy = mutation.pending.document ?? null;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
 
@@ -261,7 +261,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     const expectedApprovedId = approvedOf(data.documents, kind)?.id ?? null;
     setPreviewing(true);
     try {
-      const impact = await api.documentImpact(project.id, doc.id, candidate);
+      // a saved document is planned by id; only unsaved edits travel as the candidate
+      const impact = await api.documentImpact(project.id, doc.id, dirty ? candidate : undefined);
       if (hasImpact(impact)) setImpactPreview({ document: doc, content: candidate, impact, expectedApprovedId });
       else if (!dirty) { await approveVersion(doc, false, expectedApprovedId); endApproval(); }
       else {
@@ -270,7 +271,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
         else if (saved.status === 'written') { await approveVersion(saved.result, true, expectedApprovedId); endApproval(); }
       }
     } catch (error) {
-      setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read.'}`, retry: () => void approve(), retryLabel: 'Try again' });
+      setFailure({ kind, title: `${names[kind].title} was not approved: its impact could not be checked.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read'}. Nothing was written.`, retry: () => void approve(), retryLabel: 'Try again' });
       endApproval();
     } finally { setPreviewing(false); }
   };
@@ -280,15 +281,17 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   approveLatest.current = approve;
 
   const cancelImpact = () => { setImpactPreview(null); endApproval(); };
-  const confirmImpact = async () => {
+  const confirmImpact = () => {
     if (!impactPreview) return;
     const { document: target, content: candidate, expectedApprovedId } = impactPreview;
-    try {
-      if (same(candidate, target.content)) { await approveVersion(target, false, expectedApprovedId); return; }
-      const saved = await saveAs(kind, target, candidate, 'approve');
-      if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
-      if (saved.status === 'written') await approveVersion(saved.result, true, expectedApprovedId);
-    } finally { setImpactPreview(null); endApproval(); }
+    return confirmApproval(async () => {
+      try {
+        if (same(candidate, target.content)) { await approveVersion(target, false, expectedApprovedId); return; }
+        const saved = await saveAs(kind, target, candidate, 'approve');
+        if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
+        if (saved.status === 'written') await approveVersion(saved.result, true, expectedApprovedId);
+      } finally { setImpactPreview(null); }
+    });
   };
 
   const approveVersion = async (target: Document, savedNow: boolean, expectedApprovedId: string | null) => {
@@ -444,8 +447,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
                     <li key={row.label} className="flex flex-col gap-1.5">
                       <h3 className="text-12 font-medium text-fg-2">{row.label}</h3>
                       <div className="grid grid-cols-2 max-[639px]:grid-cols-1 gap-px bg-line border border-line">
-                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{doc.version} · {doc.status} · {time(doc.updatedAt)}</p><p className="text-13 text-fg-3 whitespace-pre-wrap break-words">{row.before}</p></div>
-                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{latestDoc.version} latest · {latestDoc.status} · {time(latestDoc.updatedAt)}</p><p className="text-13 text-fg whitespace-pre-wrap break-words">{row.after}</p></div>
+                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{doc.version} · {versionMeta(doc)}</p><p className="text-13 text-fg-3 whitespace-pre-wrap break-words">{row.before}</p></div>
+                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{latestDoc.version} latest · {versionMeta(latestDoc)}</p><p className="text-13 text-fg whitespace-pre-wrap break-words">{row.after}</p></div>
                       </div>
                     </li>
                   ))}

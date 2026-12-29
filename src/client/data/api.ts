@@ -50,12 +50,11 @@ export const createProject = (input: CreateProjectRequest) => call('/projects', 
 export const createStyleDraft = (projectId: string, seed: Project['styleSeed']) => call(`/projects/${id(projectId)}/style-draft`,
   z.union([z.object({ documentId: z.string() }), z.object({ jobId: z.string() })]), { method: 'POST', body: seed });
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
-export const documentImpact = (projectId: string, documentId: string, candidate?: unknown) => {
-  const query = new URLSearchParams({ documentId: id(documentId) });
-  if (candidate !== undefined) query.set('content', JSON.stringify(candidate));
-  return call(`/projects/${id(projectId)}/impact?${query}`, StalenessImpactResponse);
-};
-export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) => call(`/projects/${id(projectId)}/impact?characterId=${id(characterId)}&assetId=${id(assetId)}`, StalenessImpactResponse);
+/** Plans what approving a document would mark stale; `candidate` is unsaved content to plan instead of the stored one. Nothing is written. */
+export const documentImpact = (projectId: string, documentId: string, candidate?: unknown) =>
+  call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { documentId, content: candidate } });
+export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) =>
+  call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { characterId, assetId } });
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
 /** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
 export const setDocumentStatus = (documentId: string, status: DocumentStatus, expectedApprovedId?: string | null) =>

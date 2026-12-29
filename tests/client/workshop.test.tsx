@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi } from '../support/fakeApi';
@@ -93,6 +93,9 @@ describe('story workshop', () => {
     const changes = within(panel).getByRole('list', { name: 'Changes from v1 to v2' });
     expect(within(changes).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Beat 03']);
     expect(changes).toHaveTextContent('Girls like her never do, darling');
+    // both sides name their version, status, source and time
+    expect(changes).toHaveTextContent(/v1 · approved · from series guide v3 · \d\d:\d\d/);
+    expect(changes).toHaveTextContent(/v2 latest · draft · from series guide v\d · \d\d:\d\d/);
     expect(within(panel).getByText(/^\d+ unchanged fields$/)).toBeInTheDocument();
     expect(api.writes(before)).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
@@ -484,7 +487,7 @@ describe('approval impact', () => {
     const sheet = await impactSheet();
     expect(sheet).toHaveTextContent('This approval will make 1 document, 9 shots, 12 keyframes and 6 clips stale.');
     expect(sheet).toHaveTextContent('Nothing regenerates on its own');
-    expect(api.requests.slice(before).filter((r) => r.startsWith('GET') && r.includes('/impact?'))).toHaveLength(1);
+    expect(api.requests.slice(before).filter((r) => r === `POST /api/projects/${ninetyDaysId}/impact`)).toHaveLength(1);
     fireEvent.click(within(sheet).getByText('Cancel'));
     await waitFor(() => expect(screen.queryByText(/^This approval will make/)).not.toBeInTheDocument());
     expect(api.writes(before)).toEqual([]);
@@ -498,13 +501,56 @@ describe('approval impact', () => {
   });
 
   it('previews the unsaved edits it will approve, not the stored version', async () => {
-    const api = await renderAt('/projects/ninety-days/story', installFakeApi({ production: 'board' }));
+    const api = installFakeApi({ production: 'board' });
+    const original = api.handle;
+    const previews: unknown[] = [];
+    api.handle = ((method: string, path: string, body: unknown) => {
+      if (path.endsWith('/impact')) previews.push(body);
+      return original(method, path, body);
+    }) as typeof api.handle;
+    await renderAt('/projects/ninety-days/story', api);
     await doc();
     fixLine();
     fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
     await impactSheet();
-    const preview = api.requests.find((r) => r.includes('/impact?'))!;
-    expect(new URLSearchParams(preview.split('?')[1]).get('content')).toContain('She won’t last a week.');
+    expect(previews).toHaveLength(1);
+    expect(JSON.stringify(previews[0])).toContain('She won’t last a week.');
+  });
+
+  it('keeps the approval lock through the write when Confirm is pressed twice in one tick', async () => {
+    vi.useRealTimers(); // the held save below has a real 10 s deadline
+    const api = installFakeApi({ production: 'board' });
+    const original = api.handle;
+    let release: (() => void) | undefined;
+    let held: Promise<Response> | undefined;
+    api.handle = ((method: string, path: string, body: unknown) => {
+      if (held || method !== 'POST' || !path.endsWith('/documents')) return original(method, path, body);
+      held = new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('the held save was not released within 10 s')), 10_000);
+        release = () => { clearTimeout(timer); resolve(original(method, path, body)); };
+      });
+      return held;
+    }) as typeof api.handle;
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    try {
+      fixLine();
+      const before = api.requests.length;
+      fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+      const confirm = within(await impactSheet()).getByText('Confirm approval');
+      // a synthetic double click: both land before React re-renders and disables Confirm
+      act(() => { confirm.click(); confirm.click(); });
+      await waitFor(() => expect(held).toBeDefined());
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), 'the editor must stay locked while the confirmed save runs').toBeDisabled();
+      await act(async () => { release!(); await held; });
+      expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+      const v3 = api.documents.find((d) => d.kind === 'script' && d.version === 3)!;
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`, `PATCH /api/documents/${v3.id}/status`]);
+    } finally {
+      release?.();
+      await held?.catch(() => undefined);
+    }
   });
 
   it('refuses a confirmed approval that another approval overtook, and says so', async () => {

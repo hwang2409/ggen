@@ -40,6 +40,13 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
     approvalLock.current = false;
     setApprovalLocked(false);
   };
+  const confirming = useRef(false);
+  /** Runs the confirmed approval held by the lock, then ends the lock. A second confirm in the same tick is ignored, so it cannot end the lock while the first still writes. */
+  const confirmApproval = async (write: () => Promise<void>) => {
+    if (!approvalLock.current || confirming.current) return;
+    confirming.current = true;
+    try { await write(); } finally { confirming.current = false; endApproval(); }
+  };
 
   const reload = async () => {
     setReloading(true);
@@ -91,5 +98,5 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
     </div>
   );
 
-  return { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval };
+  return { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval, confirmApproval };
 }

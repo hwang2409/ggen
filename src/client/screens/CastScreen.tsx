@@ -26,7 +26,7 @@ type Props = { project: Project; api: WorkshopApi };
 export function CastScreen({ project, api }: Props) {
   const { load, retry, refresh } = useWorkshopData(api, project);
   // per character: start time while generating, -1 while approving
-  const { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval } = useMutations<number>(refresh);
+  const { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval, confirmApproval } = useMutations<number>(refresh);
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [jobStates, setJobStates] = useState<Record<string, JobState>>({});
@@ -87,10 +87,10 @@ export function CastScreen({ project, api }: Props) {
     } finally { setPreviewing(false); }
   };
   const cancelImpact = () => { setImpactPreview(null); endApproval(); };
-  const confirmImpact = async () => {
+  const confirmImpact = () => {
     if (!impactPreview) return;
     const { character, asset } = impactPreview;
-    try { await approve(character, asset, character.approvedAssetId); } finally { setImpactPreview(null); endApproval(); }
+    return confirmApproval(async () => { try { await approve(character, asset, character.approvedAssetId); } finally { setImpactPreview(null); } });
   };
   // each item is checked against a fresh read first, so the batch never approves over a newer choice
   const review = useFastReview((noun: 'reference', items) => run(BATCH, -1, {

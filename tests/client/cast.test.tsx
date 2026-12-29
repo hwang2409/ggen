@@ -190,7 +190,7 @@ describe('cast & look', () => {
   it('approves a reference with no downstream assets without opening the impact sheet', async () => {
     const api = installFakeApi();
     const original = api.handle;
-    api.handle = ((method: string, path: string, body: unknown) => path.includes('/impact?characterId=')
+    api.handle = ((method: string, path: string, body: unknown) => path.endsWith('/impact') && (body as { characterId?: string }).characterId
       ? Promise.resolve(Response.json({ stale: {
         documents: { count: 0, ids: [] }, characters: { count: 0, ids: [] }, shots: { count: 0, ids: [] },
         assets: { character_ref: { count: 0, ids: [] }, keyframe: { count: 0, ids: [] }, clip: { count: 0, ids: [] }, episode: { count: 0, ids: [] }, subtitle: { count: 0, ids: [] } },
