@@ -399,6 +399,82 @@ describe('production board', () => {
     expect(within(card('10')).getByRole('img')).toHaveAttribute('src', expect.stringMatching(/^\/api\/assets\//));
   });
 
+  it('redoes a finished episode after a story change in batches: one job per step, a review for each redo, then the rebuild', async () => {
+    // the episode is cut from 10 approved clips; then the story changed and every shot went stale
+    const api = await open(board, 'episode', 'normal', (server) => {
+      // copies, never the shared fixture objects, so nothing leaks into the next test
+      server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+      server.shots = server.shots.map((shot) => ({ ...shot, staleAt: '2026-12-28T08:58:00.000Z' }));
+    });
+    const generated = () => writes(api, /^POST .*\/generate$/);
+    const lastJob = () => api.jobs.at(-1)!.items.map((i) => i.itemKey);
+    const all = api.shots.map((s) => s.id);
+    const redoKeyframes = await screen.findByRole('button', { name: /^Redo 10 stale keyframes/ });
+    expect(redoKeyframes, 'the next step is the one filled primary').toHaveClass('primary');
+    await waitFor(() => expect(redoKeyframes).toBeEnabled());
+    fireEvent.click(redoKeyframes);
+    await screen.findByRole('region', { name: 'Running job' });
+    expect(generated(), 'one request').toHaveLength(1);
+    expect(lastJob(), 'one job for every shot').toEqual(all);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    api.finishJobs();
+    // the redone keyframes are newer than the stale approved ones: they are offered for review
+    const reviewKeyframes = await screen.findByRole('button', { name: 'Review 10 keyframes' }, poll);
+    expect(reviewKeyframes).toHaveClass('primary');
+    fireEvent.click(reviewKeyframes);
+    fireEvent.click(screen.getByRole('button', { name: /^Approve 10 keyframes\s*\$0$/ }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Approved 10 keyframes.');
+
+    // approving a new keyframe stales the clip made from the old one: the cards and the header say so, and one step redoes them
+    expect(card('01')).toHaveAccessibleName(/clip v1 stale, open to redo/);
+    expect(screen.getByText(/^10 shots ·/)).toHaveTextContent('clips 0 of 10');
+    const redoClips = await screen.findByRole('button', { name: /^Redo 10 stale clips/ });
+    expect(redoClips).toHaveClass('primary');
+    expect(screen.getByRole('button', { name: /^Rebuild/ })).toHaveAccessibleName(/10 clips to go$/);
+    await waitFor(() => expect(redoClips).toBeEnabled());
+    fireEvent.click(redoClips);
+    await waitFor(() => expect(generated()).toHaveLength(2));
+    expect(lastJob()).toEqual(all);
+
+    vi.setSystemTime(start + 60_000); // the clips land a minute after the keyframe approvals
+    api.finishJobs();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review 10 clips' }, poll));
+    fireEvent.click(screen.getByRole('button', { name: /^Approve 10 clips\s*\$0$/ }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Approved 10 clips.');
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Rebuild/ })).toHaveClass('primary'));
+    expect(screen.getByText(/^10 shots ·/)).toHaveTextContent('clips 10 of 10');
+    // a clip redone because its keyframe changed is not a retry
+    expect(card('01')).toHaveAccessibleName(/clip v2$/);
+  }, 20_000);
+
+  it('shows a start refused because another job of its kind runs as a wait, not an error', async () => {
+    const api = await open(`${board}?shot=${shotId(6)}`, 'board', 'normal', (server) => { server.projects[0] = { ...server.projects[0], providerMode: 'mock' }; });
+    const serve = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => (init?.method === 'POST' && input.endsWith('/generate')
+      ? new Response(JSON.stringify({ error: 'job_running', activeJobId: uid(990), blockedReason: 'a clip job is already running; this one can start when it finishes' }), { status: 409 })
+      : serve(input, init)));
+    const animate = await within(await screen.findByRole('complementary')).findByRole('button', { name: /^Animate/ });
+    await waitFor(() => expect(animate).toBeEnabled());
+    fireEvent.click(animate);
+    expect(await screen.findByText('The other job has finished.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(api.jobs.filter((j) => j.status === 'queued')).toHaveLength(0);
+  });
+
+  it('shows the on-screen line in the inspector, as the shot list does', async () => {
+    await open(`${board}?shot=${shotId(4)}`, 'board', 'normal', (server) => {
+      server.shots = server.shots.map((shot) => {
+        if (shot.id !== shotId(4)) return shot;
+        const { subtitle: _drop, ...content } = shot.content as { subtitle?: string };
+        void _drop;
+        return { ...shot, content: { ...content, dialogue: 'Mara: You knew all along.' } };
+      });
+    });
+    const text = await within(await screen.findByRole('complementary')).findByRole('region', { name: 'Subtitle and prompts' });
+    expect(within(text).getByText('Line on screen').nextSibling).toHaveTextContent('Mara: You knew all along.');
+  });
+
   it('names a partial batch failure, keeps finished clips, and retries only the failure', async () => {
     const api = await open(board, 'board', 'normal', allAnimatable);
     const bulk = await screen.findByRole('button', { name: /Generate 5 missing clips/ });

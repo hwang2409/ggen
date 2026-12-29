@@ -206,7 +206,9 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const shot = api.shots.find((x) => x.id === itemKey)!;
       const version = api.assets.filter((a) => a.shotId === shot.id && a.kind === kind).length + 1;
       api.assets.push({ ...file, id: id(), projectId: job.projectId, characterId: null, shotId: shot.id, kind, version, model: kind === 'clip' ? 'mock/ffmpeg-push' : 'mock/keyframe',
-        mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', durationSeconds: kind === 'clip' ? shot.durationSeconds : null });
+        mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', durationSeconds: kind === 'clip' ? shot.durationSeconds : null,
+        // a clip records the keyframe it animates, as src/server/pipeline/orchestrator.ts publishMedia does
+        ...(kind === 'clip' ? { metadata: { sourceAssetId: shot.approvedKeyframeAssetId } } : {}) });
       return;
     }
     if (kind === 'captions') {
