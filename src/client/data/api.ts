@@ -1,3 +1,4 @@
+import type { Project } from '../../shared';
 // Every call to the local server's /api routes. Responses are parsed with the shared schemas, so a contract drift
 // fails here with a named error instead of somewhere in a screen.
 import { z, type ZodType } from 'zod';
@@ -46,6 +47,8 @@ export const listProjectSummaries = () => call('/projects/summaries', ListProjec
 /** Renames (`title`) or archives and restores (`status: 'archived' | 'active'`) a project; nothing is deleted. */
 export const updateProject = (projectId: string, input: UpdateProjectRequest) => call(`/projects/${id(projectId)}`, UpdateProjectResponse, { method: 'PATCH', body: input });
 export const createProject = (input: CreateProjectRequest) => call('/projects', CreateProjectResponse, { method: 'POST', body: input });
+export const createStyleDraft = (projectId: string, seed: Project['styleSeed']) => call(`/projects/${id(projectId)}/style-draft`,
+  z.union([z.object({ documentId: z.string() }), z.object({ jobId: z.string() })]), { method: 'POST', body: seed });
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
 export const documentImpact = (projectId: string, documentId: string, candidate?: unknown) => {
   const query = new URLSearchParams({ documentId: id(documentId) });

@@ -154,7 +154,15 @@ function addDocumentKinds(db: Database.Database, impact: StalenessImpact, projec
 export function approvedBible(db: Database.Database, projectId: string) {
   const row = db.prepare("SELECT * FROM documents WHERE project_id = ? AND kind = 'bible' AND status = 'approved'")
     .get(projectId) as DocumentRow | undefined;
-  return row ? Bible.parse(mapDocument(row).content) : undefined;
+  if (!row) return undefined;
+  let content: unknown;
+  try { content = JSON.parse(row.content_json); } catch { return undefined; }
+  const parsed = Bible.safeParse(content);
+  if (parsed.success) return parsed.data;
+  // A malformed style snapshot must not opt a historical project into anime.
+  const stored = content as { visualRules?: Record<string, unknown> } | null;
+  const legacy = Bible.safeParse({ ...stored, visualRules: { ...stored?.visualRules, style: undefined } });
+  return legacy.data;
 }
 
 function bibleNarrative(bible: Extract<Document, { kind: 'bible' }>['content']) {

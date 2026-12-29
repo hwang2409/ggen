@@ -2,7 +2,7 @@
 // to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
 import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot, StalenessImpact } from '../../shared';
 import {
-  approveCharacterAsset, characterReferenceImpact, createDocument, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
+  approveCharacterAsset, characterReferenceImpact, createDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
   setDocumentStatus, type Job,
 } from './api';
 import { generationJobKind } from './production';
@@ -40,6 +40,7 @@ export type WorkshopApi = {
   /** Polls a job until it ends: resolves with its generated document id, if any; throws on failed or cancelled. Writes nothing. */
   waitForJob(jobId: string, onState?: (state: JobState, documentId: string | null) => void): Promise<string | null>;
   /** Saves edits as a new draft version and returns it; versions never overwrite. */
+  createStyleDraft: typeof createStyleDraft;
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
   setDocumentStatus(documentId: string, status: DocumentStatus, expectedApprovedId?: string | null): Promise<void>;
@@ -123,6 +124,7 @@ export function createWorkshopApi(): WorkshopApi {
         await sleep();
       }
     },
+    createStyleDraft,
     saveDocument: (projectId, input) => createDocument(projectId, input),
     async setDocumentStatus(documentId, status, expectedApprovedId) {
       await setDocumentStatus(documentId, status, expectedApprovedId);
