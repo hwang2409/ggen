@@ -136,7 +136,7 @@ function normalizeDurations(durations: number[], targetSeconds: number): number[
   return totals.get(targetSeconds)?.values;
 }
 
-function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
+export function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
   let shots = parsed.shots;
   const issues = styleReferenceIssues(request.input.bible.visualRules.style, parsed);
   const knownCharacters = new Set(request.input.bible.characters.map((character) => character.slug));
