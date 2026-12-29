@@ -297,18 +297,18 @@ describe('microdrama pipeline', () => {
     registerPipelineHandler(registry, { providers: { mock: flaky, fal: flaky }, storage: context.storage });
     const worker = new JobWorker(context.db, registry);
     const first = enqueuePipelineAction(context, 'character-references');
-    expect(first.progressTotal).toBe(2);
+    expect(first.progressTotal).toBe(3);
     await worker.runOnce();
     const successfulAssets = createAssetRepository(context.db).list(context.project.id, 'character_ref');
-    expect(successfulAssets).toHaveLength(1);
-    expect(submittedSlugs).toHaveLength(2);
+    expect(successfulAssets).toHaveLength(2);
+    expect(submittedSlugs).toHaveLength(3);
 
     const retry = enqueuePipelineAction(context, 'character-references');
     expect(retry.progressTotal).toBe(1);
     expect(retry.input).toMatchObject({ action: 'character-references', intent: 'default', itemIds: [expect.any(String)] });
     await run(worker, context.db, retry.id);
-    expect(submittedSlugs).toHaveLength(3);
-    expect(createAssetRepository(context.db).list(context.project.id, 'character_ref')).toHaveLength(2);
+    expect(submittedSlugs).toHaveLength(4);
+    expect(createAssetRepository(context.db).list(context.project.id, 'character_ref')).toHaveLength(3);
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(retry.id)).toEqual({ count: 1 });
   }, 20_000);
 
