@@ -41,21 +41,28 @@ const PLACES: [RegExp, string][] = [
   [/ceo|boss|office|intern/i, 'the glass office'], [/subway|metro|underground/i, 'the subway platform'], [/detective|police|cop/i, 'the precinct'], [/mansion|heir|heiress|billionaire/i, 'the mansion'],
 ];
 const RELATION = /\b(?:her|his|their)\s+(?:[a-z]+\s+)?(sister|brother|mother|father|husband|wife|ex|boss|fianc[eé]e?|son|daughter|partner|best friend|twin|rival)\b/i;
+// closed lists: a role holds neither ("bride and her sister", "girl who", "mother of", "her sister", "it"); a plain "-s" verb
+// counts only when a determiner opens its object ("inherits a", "loves her"), so a plural noun ("twins swap") is no verb
+const DETERMINER = /^(?:a|an|the|her|his|their|its|my|our|your|this|that|these|those|every|each|some|no|all|both|one|two|it|he|she|they|him|them|everyone|everybody|someone|somebody|nobody|everything|something|nothing)$/;
+const LINK = /^(?:and|or|but|nor|who|whom|whose|which|when|while|where|if|as|of|at|in|on|for|with|to|from|by|into|over|after|before)$/;
+const KNOWN_VERB = /^(?:discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/;
 
 /**
  * Reads "A <who> <verb>s <discovery>, and must <stake>" loglines: who the lead is, what they find, what is at stake,
- * the person the logline names beside them, and a proper name if it gives one. Anything else leaves the generic template.
+ * the person the logline names beside them, and a proper name if it gives one. The lead is accepted only as an article and
+ * 1-2 lowercase content words, at the start ("A night-shift florist") or after a scene-setting comma ("During her wedding
+ * livestream, a bride"), followed by a full clause (verb + object); anything else leaves the generic template.
  * shortcut: english-only heuristics for the mock; the fal writer reads the logline itself.
  */
 export function readLogline(logline: string) {
   const text = logline.trim().replace(/[.!?]+$/, '');
   const words = text.split(/\s+/);
-  const verb = /^(?:discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/i;
-  const verbAt = words.findIndex((w, index) => index > 0 && index <= 9 && (verb.test(w) || /^[a-z]+s$/.test(w)) && !/ss$/.test(w));
+  const verbAt = words.findIndex((w, index) => index > 0 && index <= 9 && /^[a-z]+s$/.test(w) && !/ss$/.test(w));
   const head = verbAt > 0 ? words.slice(0, verbAt).join(' ') : '';
-  // the lead is an article and plain lowercase words, at the start ("A night-shift florist") or after a scene-setting
-  // comma ("During her wedding livestream, a bride"); anything else ("Two sisters", "At dawn, it", "Lena, a widow,") is no role
-  const who = (head.match(/^(?:[Aa]n?|[Tt]he)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*)*)$/) ?? head.match(/,\s*(?:an?|the)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*)?)$/))?.[1] ?? null;
+  const role = head.match(/(?:^(?:[Aa]n?|[Tt]he)|,\s*(?:an?|the))\s+([a-z][a-z-]{0,30}(?: [a-z][a-z-]{0,30})?)$/)?.[1];
+  const [verb, object] = words.slice(verbAt);
+  const clause = Boolean(object) && (KNOWN_VERB.test(verb) || DETERMINER.test(object));
+  const who = role && clause && !role.split(' ').some((w) => DETERMINER.test(w) || LINK.test(w)) ? role : null;
   const action = who ? words.slice(verbAt).join(' ') : null;
   const [discovery, stake] = action ? action.split(/,?\s+and\s+(?=must\b|has to\b|needs to\b|tries to\b)/i) : [];
   const first = words[0];
@@ -100,7 +107,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
 /** "The Subway Violinist" from the lead's role, else the logline's first clause ("In a Small Town"): never one fixed title. */
 function episodeTitle(logline: string, who: string | null) {
   const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/);
-  return words.map((w, index) => index > 0 && /^(?:a|an|the|of|in|on|at|to|for|and|or|by|from)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1))
+  return words.map((w, index) => index > 0 && /^(?:a|an|the|of|in|on|at|to|for|and|or|but|as|by|from|with|into|over)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1))
     .join(' ').slice(0, 120) || 'Episode 1';
 }
 

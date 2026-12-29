@@ -184,6 +184,108 @@ describe('mock provider', { timeout: 30_000 }, () => {
     }
   });
 
+  it('reads a lead from every corpus logline only as an article and 1-2 content words, with a full clause after the name', async () => {
+    const provider = new MockProvider();
+    // every logline from the PR #76 review rounds, plus common microdrama shapes; each either reads a clean role or keeps the generic lead
+    const corpus = [
+      'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
+      'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
+      'A bride and her sister swap places at the altar.',
+      'A cop and a thief swap bodies for a week.',
+      'A nurse and a patient trade lives.',
+      'A bride and her ex plan a fake wedding as rivals.',
+      'A girl who loves her boss discovers he is engaged.',
+      'A mother of twins discovers one of them is not hers.',
+      'At midnight, her sister finds a letter from the dead.',
+      'After the crash, the twins swap lives.',
+      'At dawn, it rains blood over the city.',
+      'Two sisters inherit a haunted bakery.',
+      'When the lights go out at the gala, the heiress sees her father kill a guest.',
+      'In a small town, everyone knows the mayor lies.',
+      'A man who has everything loses it all in one night.',
+      'A boy who hates girls falls for his new neighbor.',
+      'The girl that nobody sees witnesses a murder at the prom.',
+      'A billionaire and his maid trade places for a month.',
+      'A single dad and his twins move into a haunted house.',
+      'At the funeral, the widow\u2019s lover reveals himself.',
+      'At the funeral, the widow\'s lover reveals himself.',
+      'The CEO falls for the intern who is secretly his ex-wife.',
+      'In Paris, an American heiress discovers her fianc\u00e9 is a spy.',
+      'A widow finds her husband alive in the mansion, and must decide whether to forgive him.',
+      'On her first night, the maid finds a key to the forbidden suite.',
+      'On the first day of school, the new teacher discovers her student is her son.',
+      'During a blackout, a nurse sees a dead patient walk.',
+      'A lighthouse keeper finds a message in a bottle.',
+      'Lena, a widow, hides a letter.',
+      'A night-shift florist discovers every bouquet predicts a customer\u2019s death, and must break the pattern before her sister arrives.',
+      'A baker steals the moon',
+      'A diver finds a second ocean',
+      'A courier falls for her client.',
+      'The billionaire twins switch places at the gala.',
+      'The new hires at the firm discover a body.',
+      'A maid works at a mansion full of secrets.',
+      'A poor girl marries a billionaire to save her family.',
+      'The secret heiress returns to take back her company.',
+      'A divorced wife returns as a billionaire and humiliates her ex.',
+      'A pregnant intern hides her baby from the CEO.',
+      'The ex-wife the CEO abandoned comes back with his son.',
+      'A werewolf alpha rejects his mate on her birthday.',
+      'The rejected mate becomes the luna of a rival pack.',
+      'A contract bride falls in love with her cold husband.',
+      'The substitute bride discovers her groom is blind, and must keep the swap secret before the wedding night.',
+      'An orphan learns she is the lost daughter of a tycoon.',
+      'A janitor reveals he owns the whole company.',
+      'The quiet waitress is secretly a mafia queen.',
+      'A son-in-law everyone mocks is the richest man in the city.',
+      'Her husband cheats, so she marries his billionaire uncle.',
+      'Three brothers fight over one nanny.',
+      'Everyone thinks the heir is dead.',
+      'The heir fakes his death to test his fianc\u00e9e.',
+      'A surgeon saves the man who ruined her life.',
+      'A street racer steals the wrong car.',
+      'A vampire prince hunts the girl who saved him.',
+      'A shy student catches her professor cheating.',
+      'A ghost bride haunts the groom who left her.',
+      'Reborn on her wedding day, the bride takes revenge on her sister.',
+      'After a one-night stand, a waitress learns the stranger is her new boss.',
+      'Love.',
+      'Revenge',
+      'A',
+      ', a bride discovers.',
+      'Una novia descubre que su prometido es un esp\u00eda.',
+      '\u82b1\u5ac1\u304c\u79d8\u5bc6\u3092\u77e5\u308b\u3002',
+      'The twins swap lives.',
+      'A cop\u2019s daughter steals his badge.',
+      'An heiress and a bodyguard fall in love.',
+      'A nanny and the billionaire sign a fake marriage contract.',
+    ];
+    const article = /\b(?:the|a|an) (?:the|a|an|her|his|their|its)\b/i;
+    const functionWord = /^(?:a|an|the|and|or|but|who|that|which|of|at|in|on|for|with|to|her|his|their|its|it|everyone|someone|nobody|he|she|they|two|three)$/;
+    // a plural noun read as the verb ("Nico places at the altar", "Iris bodies for a week") is the failure this guards
+    const notVerb = /^(?:places|bodies|lives|twins|sisters|brothers|lights|rivals|hires|people|friends)$/;
+    for (const logline of corpus) {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const bible = Bible.parse(bibleResult.content);
+      const [lead] = bible.characters;
+      const roleWords = lead.role.split(' ').slice(1);
+      if (lead.role !== 'the person who cannot leave') {
+        expect(lead.role, logline).toMatch(/^the [a-z][a-z-]*(?: [a-z][a-z-]*)?$/);
+        expect(roleWords.filter((w) => functionWord.test(w)), logline).toEqual([]);
+      }
+      const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+      if (scriptResult.kind !== 'script') throw new Error('expected script result');
+      const script = Script.parse(scriptResult.content);
+      for (const text of [script.title, script.hook.text, lead.description]) expect(text, logline).not.toMatch(article);
+      const [name, verb, ...rest] = script.hook.text.split(' ');
+      expect(name, logline).toBe(lead.name);
+      expect(verb, `${logline} -> ${script.hook.text}`).toMatch(/^[a-z]+s$/);
+      expect(notVerb.test(verb), `${logline} -> ${script.hook.text}`).toBe(false);
+      expect(rest.length, `${logline} -> ${script.hook.text}`).toBeGreaterThan(0);
+    }
+    expect(corpus.length).toBeGreaterThanOrEqual(42);
+  });
+
   it('names the relation in a grammatical bible line and does not repeat the place in the opening shot', async () => {
     const provider = new MockProvider();
     const bibleResult = await generate(provider, bibleRequest('A widow finds her husband alive in the mansion, and must decide whether to forgive him.'));
