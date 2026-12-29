@@ -250,6 +250,7 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
             </div>
           </div>
         </Link>
+        {/* phone: 69px = 16px row padding + 45px frame + 16px gap - 8px button padding, to align the action labels with the row text. */}
         <div className="flex flex-col justify-center gap-4 flex-none max-[699px]:flex-row max-[699px]:justify-start max-[699px]:gap-2 max-[699px]:pt-1 max-[699px]:pl-[69px] max-[699px]:pb-2">
           <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${name}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
           {archived

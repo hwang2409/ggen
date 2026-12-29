@@ -308,7 +308,8 @@ function assertCancellationFinalizes(seed: number): void {
   }
 }
 
-it('preserves job and ledger invariants across 300 seeded failure sequences', async () => {
+// 300 migrated in-memory databases: under 1 s alone, but several seconds on a 2-core ci runner beside the other files
+it('preserves job and ledger invariants across 300 seeded failure sequences', { timeout: 30_000 }, async () => {
   const crashTransitions = ['reserved', 'submitting', 'submitted', 'collected', 'settled', 'failed'] as const;
   for (const [seed, transition] of crashTransitions.entries()) await assertCrashRecoveryAtTransition(transition, seed + 1);
   assertCancellationFinalizes(7);

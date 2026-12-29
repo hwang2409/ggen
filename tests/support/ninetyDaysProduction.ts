@@ -60,7 +60,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
     const output = (id: string, kind: 'episode' | 'subtitle', mime: string): Asset => ({
       id, projectId, characterId: null, shotId: null, kind, version: 1, provider: 'local', model: 'ffmpeg', sourceUrl: null, mime,
       width: kind === 'episode' ? 720 : null, height: kind === 'episode' ? 1280 : null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0,
-      metadata: null, staleAt: null, createdAt: at('08:52'),
+      metadata: kind === 'episode' ? { subtitleMode: 'required' } : null, staleAt: null, createdAt: at('08:52'),
     });
     assets.push(output(episodeId, 'episode', 'video/mp4'), output(subtitleId, 'subtitle', 'application/x-subrip'));
     jobs.push(assembleJob(uid(700), 'complete', shots.length, { episodeAssetId: episodeId, subtitleAssetId: subtitleId }));

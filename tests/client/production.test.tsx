@@ -6,6 +6,7 @@ import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId, uid } from '../support/ninetyDays';
 import { episodeId, shotId, type ProductionVariant, type SpendVariant } from '../support/ninetyDaysProduction';
 import { rulerTicks } from '../../src/client/screens/production/ReviewScreen';
+import { deliveryFailures, deliveryReady } from '../support/deliveryFixtures';
 
 // The board and review read the fake /api server (tests/support/fakeApi.ts), which estimates, reserves, and enqueues
 // generation like the real routes; tests move its jobs with `startJobs`, `failItem`, and `finishJobs`. The sample
@@ -576,7 +577,7 @@ describe('episode review', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pause (Space)' }));
     expect(screen.getByRole('button', { name: 'Play (Space)' })).toBeInTheDocument();
     // the cut is silent on purpose: the controls say so instead of a bare "no audio" that reads as a failure
-    expect(screen.getByRole('region', { name: 'Player' })).toHaveTextContent(/silent episode · subtitles burned in$/);
+    expect(screen.getByRole('region', { name: 'Player' }).querySelector('.silent')).toHaveTextContent(/^intentionally silent episode · subtitles burned in$/);
     expect(screen.queryByText(/no audio/i)).not.toBeInTheDocument();
     // subtitles are burned into the MP4; the sidecar .srt downloads with it
     expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
@@ -593,9 +594,10 @@ describe('episode review', () => {
     expect(within(delivery).getByText('none')).toBeInTheDocument();
     expect(within(delivery).queryByRole('link', { name: 'Subtitles .srt' })).not.toBeInTheDocument();
     // the silent track is named as meant, and claims no subtitles
-    expect(screen.getByRole('region', { name: 'Player' })).toHaveTextContent(/silent episode$/);
+    expect(screen.getByRole('region', { name: 'Player' }).querySelector('.silent')).toHaveTextContent(/^intentionally silent episode$/);
     const handoff = await within(delivery).findByRole('link', { name: 'Download handoff package' });
     expect(handoff).toHaveAccessibleDescription('ZIP · episode.mp4, a poster image, metadata.json · $0');
+    expect(screen.getByText('Handoff').closest('li')).toHaveTextContent(/^Pass.*available/);
     expect(screen.queryByText(/Subtitles are burned in/)).not.toBeInTheDocument();
   });
 
@@ -624,6 +626,17 @@ describe('episode review', () => {
     const rebuild = within(delivery).getByRole('button', { name: /Rebuild edit/ });
     expect(srt.compareDocumentPosition(handoff) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(handoff.compareDocumentPosition(rebuild) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps the handoff package downloadable when a rebuild write fails', async () => {
+    await open(review, 'episode', 'normal', (api) => api.failNext(/^POST .*\/assemble$/));
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    const download = { name: 'Download handoff package' };
+    await within(delivery).findByRole('link', download);
+
+    fireEvent.click(within(delivery).getByRole('button', { name: /Rebuild edit/ }));
+    expect(await screen.findByText('The edit was not rebuilt.')).toBeInTheDocument();
+    expect(within(delivery).getByRole('link', download)).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
   });
 
   it('holds the handoff package while the cut is stale, and keeps the single downloads', async () => {
@@ -685,6 +698,18 @@ describe('episode review', () => {
       release?.();
       await held?.catch(() => undefined);
     }
+  });
+
+  it('names the whole project title on a crumb button that discloses it, and closes it on Escape', async () => {
+    await open(review, 'episode');
+    const crumb = await screen.findByRole('button', { name: /^Ninety Days a Wife/ });
+    expect(crumb).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(crumb);
+    expect(crumb).toHaveAttribute('aria-expanded', 'true');
+    expect(document.querySelector('.crumb-full')).toHaveTextContent(/^Ninety Days a Wife$/);
+    fireEvent.keyDown(crumb, { key: 'Escape' });
+    expect(crumb).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelector('.crumb-full')).toBeNull();
   });
 
   it('says a new project’s logline once, in the crumb, when the title is still the logline', async () => {
@@ -772,4 +797,121 @@ describe('ruler ticks', () => {
       ticks.slice(1).forEach((t, i) => expect((t - ticks[i]) * pxPerSecond).toBeGreaterThanOrEqual(48));
       expect((total - ticks.at(-1)!) * pxPerSecond).toBeGreaterThanOrEqual(64);
     });
+});
+
+describe('delivery checks', () => {
+  const openChecks = async (mutate?: (api: FakeApi) => void) => {
+    await open(review, 'episode', 'normal', (api) => { deliveryReady(api); mutate?.(api); });
+    const list = await screen.findByRole('list', { name: 'Delivery checks' });
+    await waitFor(() => expect(row(list, 'Handoff')).not.toHaveTextContent('unknown'));
+    return list;
+  };
+  const row = (list: HTMLElement, label: string) => within(list).getByText(label, { selector: '.name' }).closest('li')!;
+  const labels = ['Format', 'Duration', 'Hook', 'Cliffhanger', 'Subtitles', 'Assets', 'Audio', 'Spend plan', 'Spend hard stop'];
+
+  it('passes every check on the ready sample and states the silent audio track', async () => {
+    const list = await openChecks();
+    for (const label of labels.filter((l) => l !== 'Audio')) expect(row(list, label), label).toHaveTextContent(/^Pass/);
+    expect(row(list, 'Format')).toHaveTextContent('720×1280 · MP4');
+    expect(row(list, 'Duration')).toHaveTextContent('43.0 s');
+    expect(row(list, 'Audio')).toHaveTextContent(/^Note.*silent track/);
+    expect(screen.getByText('All 9 pass')).toBeInTheDocument();
+    expect(within(list).queryAllByRole('link')).toHaveLength(0);
+  });
+
+  it('notes unknown dimensions without warning about the format', async () => {
+    const list = await openChecks((api) => { Object.assign(api.assets.find((a) => a.id === episodeId)!, { width: null, height: null }); });
+    expect(row(list, 'Format')).toHaveTextContent(/^Note.*MP4 · dimensions unknown/);
+  });
+
+  it('accepts a duration difference of exactly five seconds', async () => {
+    const list = await openChecks((api) => { api.assets.find((a) => a.id === episodeId)!.durationSeconds = 48; });
+    expect(row(list, 'Duration')).toHaveTextContent(/^Pass/);
+  });
+
+  it.each([
+    ['null subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = null; }, /^Note.*Subtitlesunknown/],
+    ['malformed subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = { subtitleMode: 'maybe' }; }, /^Note.*Subtitlesunknown/],
+  ] as const)('derives the public subtitle state for %s', async (_, mutate, expected) => {
+    const list = await openChecks(mutate);
+    expect(row(list, 'Subtitles')).toHaveTextContent(expected);
+  });
+
+  it('keeps the sidecar download and player label when subtitle metadata is missing', async () => {
+    await open(review, 'episode', 'normal', (api) => { api.assets.find((a) => a.id === episodeId)!.metadata = null; });
+    expect(await screen.findByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
+    expect(screen.getByRole('region', { name: 'Player' }).querySelector('.silent')).toHaveTextContent('subtitles burned in');
+  });
+
+  it('reports a failed handoff check, then recovers after a production rebuild', async () => {
+    const api = await open(review, 'episode', 'normal', (fake) => fake.failNext(/^GET .*\/export\/handoff\/status$/));
+    const list = await screen.findByRole('list', { name: 'Delivery checks' });
+    const download = screen.getByRole('button', { name: 'Download handoff package' });
+    await waitFor(() => expect(download).toHaveAccessibleDescription(/the export check did not answer/i));
+    expect(download).toBeDisabled();
+    expect(row(list, 'Handoff')).toHaveTextContent(/^Note.*unknown/);
+    expect(row(list, 'Subtitles')).toHaveTextContent(/^Note.*unknown/);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Rebuild edit/ }));
+    await waitFor(() => expect(writes(api, /^POST .*assemble$/)).toHaveLength(1));
+    api.finishJobs();
+
+    await waitFor(() => expect(row(list, 'Handoff')).toHaveTextContent(/^Pass.*available/), poll);
+    expect(row(list, 'Subtitles')).toHaveTextContent(/^Pass/);
+  });
+
+  it('disables a previously available handoff when a later check fails', async () => {
+    const api = await open(review, 'episode');
+    await screen.findByRole('link', { name: 'Download handoff package' });
+
+    fireEvent.click(screen.getByRole('button', { name: /Rebuild edit/ }));
+    // The reload after starting assembly still sees the previous, downloadable cut.
+    await screen.findByRole('link', { name: 'Download handoff package' });
+    api.failNext(/^GET .*\/export\/handoff\/status$/);
+    api.finishJobs();
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Download handoff package' })).toBeDisabled(), poll);
+    expect(screen.queryByRole('link', { name: 'Download handoff package' })).not.toBeInTheDocument();
+    expect(screen.getByText('Handoff').closest('li')).toHaveTextContent(/^Note.*unknown/);
+  });
+
+  it('resets playback when a rebuild replaces the episode', async () => {
+    const api = await open(review, 'episode');
+    const list = await screen.findByRole('list', { name: 'Delivery checks' });
+    const video = screen.getByLabelText('Ninety Days a Wife, episode 1');
+    fireEvent.error(video);
+    expect(row(list, 'Playback')).toHaveTextContent(/^Warning.*video failed to load/);
+
+    fireEvent.click(screen.getByRole('button', { name: /Rebuild edit/ }));
+    await waitFor(() => expect(writes(api, /^POST .*assemble$/)).toHaveLength(1));
+    api.finishJobs();
+    await screen.findByText(/edit v2/, {}, poll);
+    expect(row(list, 'Playback')).toHaveTextContent(/^Note.*checking/);
+    fireEvent.loadedData(screen.getByLabelText('Ninety Days a Wife, episode 1'));
+    expect(row(list, 'Playback')).toHaveTextContent(/^Pass.*playable/);
+  });
+
+  it('reports a non-subtitle refusal only in the handoff row', async () => {
+    const list = await openChecks((api) => { api.handoffReason = 'an approved script is required'; });
+    expect(row(list, 'Subtitles')).toHaveTextContent(/^Pass/);
+    expect(row(list, 'Handoff')).toHaveTextContent(/^Warning.*an approved script is required/);
+  });
+
+  it('shows a known handoff failure as a warning', async () => {
+    const list = await openChecks((api) => { api.handoffReason = 'episode subtitles are no longer current'; });
+    expect(row(list, 'Subtitles')).toHaveTextContent(/^Warning/);
+    expect(row(list, 'Handoff')).toHaveTextContent(/^Warning.*episode subtitles are no longer current/);
+  });
+
+  it.each(deliveryFailures)('warns on %s, names it, and keeps export available', async (_, mutate, label, why, ordinal) => {
+    const list = await openChecks(mutate);
+    const warned = row(list, label);
+    expect(warned).toHaveTextContent(/^Warning/);
+    expect(warned).toHaveTextContent(why);
+    const links = within(warned).queryAllByRole('link');
+    if (ordinal === null) expect(links).toHaveLength(0);
+    else expect(links.map((l) => l.getAttribute('href'))).toContain(`${board}?shot=${shotId(ordinal)}`);
+    // the warning stands beside the export; the MP4 stays downloadable
+    expect(within(screen.getByRole('region', { name: 'Episode' })).getByRole('link', { name: 'MP4' })).toBeInTheDocument();
+  });
 });

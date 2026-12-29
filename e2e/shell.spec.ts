@@ -86,6 +86,18 @@ test('spend meter popover', async ({ page }) => {
   await expect(page).toHaveScreenshot('spend-popover.png');
 });
 
+test('topbar spend meter shows a visible keyboard focus ring', async ({ page }) => {
+  await open(page, '/');
+  const header = page.getByRole('banner');
+  const meter = header.getByRole('button', { name: /^Spend / });
+  await expect(meter).toBeVisible();
+  await header.getByRole('link', { name: /all projects/ }).focus();
+  await page.keyboard.press('Tab');
+  await expect(meter).toBeFocused();
+  await expect(meter).toHaveCSS('outline-style', 'solid');
+  await expect(meter).toHaveCSS('outline-width', '3px');
+});
+
 test('project shell, keyboard to a stage', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('link', { name: /Ninety Days a Wife/ }).click();
@@ -129,22 +141,38 @@ test.describe('tablet 900 px', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth), `${path} scrolls sideways`).toBeLessThanOrEqual(900);
     }
   });
-  test('project crumb shows the title and gives the full title on hover and focus', async ({ page }) => {
+  test('project crumb shows the title; hover, keyboard focus, and a click give the whole title on screen', async ({ page }) => {
     const server = await open(page, '/');
     const logline = 'A dismissed hotel maid discovers the billionaire guest she was fired for insulting is her secret husband.';
     const title = 'The Maid Who Was Fired for Insulting the Billionaire Guest Turns Out to Be His Secret Wife, and Now He Needs Her Back Before the Board Meets';
     const created = await server.handle('POST', '/api/projects', { logline, providerMode: 'mock', targetSeconds: 45 }).json() as { id: string };
     expect(server.handle('PATCH', `/api/projects/${created.id}`, { title }).status).toBe(200);
     await page.goto(`/projects/${created.id}/story`);
-    const crumb = page.locator('.crumb');
-    await expect(crumb).toHaveAttribute('title', title);
-    await expect(crumb).toHaveAccessibleDescription(title);
+    await expect(page.locator('.crumb')).toHaveAttribute('title', title);
+    // a real control, named with the whole title, that discloses it under the bar while focused
+    const crumb = page.getByRole('button', { name: `${title} 45 s target`, exact: true });
     await page.keyboard.press('Tab'); // brand
     await page.keyboard.press('Tab');
     await expect(crumb).toBeFocused();
-    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify(title));
+    await expect(crumb).toHaveAttribute('aria-expanded', 'true');
+    const full = page.locator('.crumb-full');
+    await expect(full).toHaveText(title);
+    await expect(full).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(crumb).toHaveAttribute('aria-expanded', 'false');
+    await expect(full).toBeHidden();
+    await page.keyboard.press('Enter');
+    await expect(full).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Tab');
+    await expect(full).toBeHidden();
     // the crumb takes the room the bar has instead of a fixed 220 px
     expect((await crumb.boundingBox())!.width).toBeGreaterThan(240);
+    // desktop cuts the same title to one line and discloses it the same way
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.keyboard.press('Shift+Tab');
+    await expect(crumb).toBeFocused();
+    await expect(full).toHaveText(title);
+    await expect(full).toBeInViewport({ ratio: 1 });
   });
 });
 
