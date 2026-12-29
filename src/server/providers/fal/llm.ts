@@ -7,7 +7,7 @@ import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, LlmUsage, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
-import { buildPrompt, PROMPT_CONFIG } from './prompts.js';
+import { buildPrompt } from './prompts.js';
 
 const ENDPOINT = 'openrouter/router';
 const WRITING_MODEL = 'google/gemini-3.8-flash';
@@ -16,20 +16,32 @@ const WRITING_MODEL = 'google/gemini-3.8-flash';
 // 594 input / 28 completion = $0.001101. These are fal rates, not the upstream list price.
 const INPUT_USD_PER_MILLION = 1.50;
 const COMPLETION_USD_PER_MILLION = 7.50;
-// fal exposes no token-count API for the framed system + user prompt. Use the model's
-// hard input limit instead of assuming a tokenizer or guessing chat framing overhead.
-// https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash#token-limits
-const MAX_INPUT_TOKENS = 1_048_576;
-// fal max_tokens caps generated tokens. Reasoning is billed as completion, not in addition.
-// https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#reasoning-tokens-and-max_tokens
-// The per-kind maxTokens in PROMPT_CONFIG is sent unchanged; web search stays off.
-const modeledMaximum = (maxTokens: number) => Math.ceil(
-  MAX_INPUT_TOKENS * INPUT_USD_PER_MILLION + maxTokens * COMPLETION_USD_PER_MILLION,
-);
+// Both probes billed 594 prompt tokens for 2,634 app-sent UTF-8 bytes. Subtracting
+// the byte bound leaves no positive residual: max(594 - 2_634, 0) + 512 = 512.
+// This is headroom for fal/OpenRouter framing, not a measured provider guarantee.
+const ROUTER_FRAMING_TOKENS = 512;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
 
 type DocumentLlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
 type LlmRequest = DocumentLlmRequest | Extract<GenerationRequest, { kind: 'captions' }>;
+
+function routerInput(request: LlmRequest) {
+  const { prompt, systemPrompt, temperature, maxTokens } = buildPrompt(request.kind, request.input);
+  return {
+    model: WRITING_MODEL, prompt, system_prompt: systemPrompt, temperature,
+    // max_tokens includes billed reasoning; no separate reasoning budget or web search.
+    // https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#reasoning-tokens-and-max_tokens
+    max_tokens: maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true,
+  };
+}
+
+function modeledMaximum(input: ReturnType<typeof routerInput>): number {
+  // Each text token covers at least one UTF-8 byte. All app-sent model text, including
+  // JSON examples and format instructions, is in these two fields.
+  const sentBytes = Buffer.byteLength(input.prompt, 'utf8') + Buffer.byteLength(input.system_prompt, 'utf8');
+  return Math.ceil((sentBytes + ROUTER_FRAMING_TOKENS) * INPUT_USD_PER_MILLION + input.max_tokens * COMPLETION_USD_PER_MILLION);
+}
+
 type FalUsage = {
   cost?: number | null;
   prompt_tokens?: number;
@@ -277,16 +289,16 @@ export class FalLlmProvider implements GenerationProvider {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') {
       if (request.kind === 'shotList') requiredShotCount(request.input.targetSeconds);
       const repair = 'repair' in request.input && Boolean(request.input.repair);
-      return { usdMicros: modeledMaximum(PROMPT_CONFIG[request.kind].maxTokens), model: WRITING_MODEL, operation: request.kind, repair };
+      return { usdMicros: modeledMaximum(routerInput(request)), model: WRITING_MODEL, operation: request.kind, repair };
     }
     throw new Error(`fal llm adapter does not support ${request.kind}`);
   }
 
   async submit(request: LlmRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
-    const config = buildPrompt(request.kind, request.input);
+    const input = routerInput(request);
     const client = getFalClient();
-    const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: { model: WRITING_MODEL, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never })) as unknown as { request_id: string };
+    const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: input as never })) as unknown as { request_id: string };
     const requestId = response.request_id;
     if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
     return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };

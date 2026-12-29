@@ -4,7 +4,7 @@ import {
 } from '../../../shared/shot-limits.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
 
-export const PROMPT_CONFIG = {
+const PROMPT_CONFIG = {
   bible: { temperature: 0.5, maxTokens: 2400 },
   script: { temperature: 0.55, maxTokens: 2200 },
   shotList: { temperature: 0.4, maxTokens: 8000 },
