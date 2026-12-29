@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Asset, BibleInput, Character, EstimateResponse, Project } from '../../shared';
+import type { Asset, BibleInput, Character, EstimateResponse, Project, StalenessImpact } from '../../shared';
 import { assetUrl } from '../data/api';
 import { approvedOf, castCards, latest, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
 import { Link, stagePath } from '../route';
@@ -11,6 +11,7 @@ import { StatusMarker } from '../ui/StatusMarker';
 import { approveEach, approveLabel, BATCH, useFastReview, type Approval } from './production/useWrites';
 import { Chip } from '../ui/Tag';
 import { useMutations } from './workshop/useMutations';
+import { hasImpact, ImpactSheet } from './workshop/impact';
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
@@ -25,13 +26,15 @@ type Props = { project: Project; api: WorkshopApi };
 export function CastScreen({ project, api }: Props) {
   const { load, retry, refresh } = useWorkshopData(api, project);
   // per character: start time while generating, -1 while approving
-  const { run, pending, refreshAlert } = useMutations<number>(refresh);
+  const { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval, confirmApproval } = useMutations<number>(refresh);
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [jobStates, setJobStates] = useState<Record<string, JobState>>({});
   // the server runs one reference job per project: the characters it covers own Generate, claimed in the click itself so a second same-turn click is refused before any render
   const generators = useRef(new Set<string>());
   const [generating, setGenerating] = useState<string[]>([]);
+  const [impactPreview, setImpactPreview] = useState<{ character: Character; asset: Asset; impact: StalenessImpact } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
 
   /** Queues one reference job (or follows `job`, already running after a reload) and waits for the server to store it. */
   const generate = async (character: Character, version: number, price: EstimateResponse, job?: RunningJob) => {
@@ -58,13 +61,36 @@ export function CastScreen({ project, api }: Props) {
       setFailures((f) => ({ ...f, [character.id]: { title: `Reference v${version} was not generated.`, detail: `${out.error}. ${chargeNote(queued ? price.maxReservationUsdMicros : 0)}` } }));
     }
   };
-  const approve = async (character: Character, asset: Asset) => {
+  const approve = async (character: Character, asset: Asset, expectedApprovedId?: string | null) => {
     setFailures((f) => without(f, character.id));
     const out = await run(character.id, -1, {
-      write: () => api.approveReference(character.id, asset.id),
+      write: () => api.approveReference(character.id, asset.id, expectedApprovedId),
       written: () => `${character.name} reference v${asset.version} was approved`,
     });
-    if (out.status === 'failed') setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
+    if (out.status === 'failed' && out.error.includes('approval changed')) {
+      await refresh().catch(() => undefined);
+      setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved: ${character.name} changed elsewhere meanwhile.`, detail: 'The impact you confirmed is out of date. The card shows the current reference; approve again to see the new impact.' } }));
+    } else if (out.status === 'failed') {
+      setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
+    }
+  };
+  const requestApproval = async (character: Character, asset: Asset) => {
+    if (!beginApproval()) return;
+    setPreviewing(true);
+    try {
+      const impact = await api.characterReferenceImpact(project.id, character.id, asset.id);
+      if (hasImpact(impact)) setImpactPreview({ character, asset, impact });
+      else { await approve(character, asset, character.approvedAssetId); endApproval(); }
+    } catch (error) {
+      setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read.'} Nothing was charged.` } }));
+      endApproval();
+    } finally { setPreviewing(false); }
+  };
+  const cancelImpact = () => { setImpactPreview(null); endApproval(); };
+  const confirmImpact = () => {
+    if (!impactPreview) return;
+    const { character, asset } = impactPreview;
+    return confirmApproval(async () => { try { await approve(character, asset, character.approvedAssetId); } finally { setImpactPreview(null); } });
   };
   // each item is checked against a fresh read first, so the batch never approves over a newer choice
   const review = useFastReview((noun: 'reference', items) => run(BATCH, -1, {
@@ -139,10 +165,10 @@ export function CastScreen({ project, api }: Props) {
     <CastCard key={character.id} character={character} info={character.kind === 'prop' ? undefined : bible.characters.find((c) => c.slug === character.slug)}
       propDescription={character.kind === 'prop' ? bible.props?.find((p) => p.slug === character.slug)?.description : undefined}
       usedIn={character.kind === 'prop' ? shots.filter((shot) => shot.propSlugs?.includes(character.slug)).map((shot) => shot.ordinal) : undefined} versions={versions} shown={shown} awaiting={awaiting}
-      primary={primaryId === character.id} locked={review.busy} startedAt={pending[character.id]} waitingFor={generatingName} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
+      primary={primaryId === character.id} locked={review.busy || previewing || approvalLocked || Boolean(impactPreview)} startedAt={pending[character.id]} waitingFor={generatingName} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
       estimate={data.estimates.references[character.id]}
       onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
-      onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void approve(character, asset)} />
+      onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void requestApproval(character, asset)} />
   );
 
   return (
@@ -167,7 +193,7 @@ export function CastScreen({ project, api }: Props) {
             <p className="text-13 text-fg-3">{props.length ? 'Approve one 9:16 reference per character and prop. Each keyframe uses the references for its shot.' : 'One approved 9:16 reference per character. Every keyframe is generated from these.'}</p>
           </div>
           <span className="text-13 text-fg-3 num whitespace-nowrap">{approvedCount} of {cards.length} approved</span>
-          {readyRefs.length > 0 && <Button variant="primary" busy={review.busy} onClick={() => void review.approve('reference', readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
+          {readyRefs.length > 0 && <Button variant="primary" busy={review.busy} disabled={approvalLocked} onClick={() => void review.approve('reference', readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
         </div>
 
         {review.banner({ reference: readyRefs })}
@@ -198,6 +224,8 @@ export function CastScreen({ project, api }: Props) {
           <Link href={stagePath(project.id, 'board')} className={`btn ${allApproved ? 'primary' : 'text'} no-underline`}>Production board<ArrowRightIcon /></Link>
         </div>
       </main>
+      <ImpactSheet impact={impactPreview?.impact ?? null} subject={`${impactPreview?.character.name}’s reference change`} writing={impactPreview ? pending[impactPreview.character.id] !== undefined : false}
+        onCancel={cancelImpact} onConfirm={() => void confirmImpact()} />
     </div>
   );
 }

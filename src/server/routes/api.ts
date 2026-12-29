@@ -17,7 +17,8 @@ import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
 const ImpactQuery = z.union([
-  z.object({ documentId: Id }).strict(),
+  // content: the unsaved candidate, so the preview counts exactly what approval will write (a body: long shot lists outgrow a URL)
+  z.object({ documentId: Id, content: z.unknown().optional() }).strict(),
   z.object({ characterId: Id, assetId: Id }).strict(),
 ]);
 
@@ -66,13 +67,15 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
     return response.json(documents.list(request.params.id,kind));
   });
-  router.get('/projects/:id/impact',(request,response) => {
-    const query = parse(request.query, ImpactQuery);
+  router.post('/projects/:id/impact',(request,response) => {
+    const query = parse(request.body, ImpactQuery);
     if (!projects.exists(request.params.id)) return notFound(response);
     if ('documentId' in query) {
       const document = documents.get(query.documentId);
       if (!document || document.projectId !== request.params.id) return notFound(response);
-      return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
+      if (query.content === undefined) return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
+      const candidate = parse({ kind: document.kind, content: query.content }, CreateDocument);
+      return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, { ...document, content: candidate.content } as typeof document)));
     }
     const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;
     if (!character || character.project_id !== request.params.id) return notFound(response);
@@ -104,12 +107,13 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const document=documents.get(request.params.id);
     if (!document) return notFound(response);
     if (rejectProjectWrite(document.projectId, response)) return;
-    const {status}=parse(request.body,UpdateDocumentStatus);
+    const {status, expectedApprovedId}=parse(request.body,UpdateDocumentStatus);
     if (status === 'approved') {
       const issues = validateReference(document.projectId, document);
       if (issues.length) return response.status(400).json({ error: issues.join('; ') });
     }
-    const updated=setDocumentStatus(db,request.params.id,status);
+    const updated=setDocumentStatus(db,request.params.id,status,expectedApprovedId);
+    if (updated && 'conflict' in updated) return response.status(409).json({error:'approval changed', currentApprovedId:updated.currentApprovedId});
     return updated ? response.json(updated) : notFound(response);
   });
   router.patch('/characters/:id/approved-asset',(request,response) => {

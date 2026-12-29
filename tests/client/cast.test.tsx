@@ -16,6 +16,11 @@ const renderAt = async (path: string, api = installFakeApi()) => {
 };
 const slow = { timeout: 4000 };
 const card = (name: string) => screen.getByRole('article', { name });
+const confirmImpact = async () => {
+  const sheet = (await screen.findByText(/’s reference change will make/)).closest('dialog')!;
+  fireEvent.click(within(sheet).getByText('Confirm approval'));
+};
+
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
@@ -37,11 +42,13 @@ describe('cast & look', () => {
   });
 
   it('replaces an approved reference only on request and keeps every version', async () => {
-    await renderAt('/projects/ninety-days/cast');
+    const api = installFakeApi({ production: 'board' });
+    await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     const mara = card('Mara Quell');
     fireEvent.click(within(mara).getByRole('button', { name: 'v1' }));
     fireEvent.click(within(mara).getByRole('button', { name: 'Use v1 instead of v3' }));
+    await confirmImpact();
     await waitFor(() => expect(within(card('Mara Quell')).getByText('approved v1')).toBeInTheDocument(), slow);
     expect(within(card('Mara Quell')).getAllByRole('button', { name: /^v\d/ }).map((b) => b.textContent)).toEqual(['v1', 'v2', 'v3']);
   });
@@ -146,13 +153,54 @@ describe('cast & look', () => {
   });
 
   it('approves a stored reference through the server, which owns the stale marking', async () => {
-    const api = await renderAt('/projects/ninety-days/cast');
+    const api = installFakeApi({ production: 'board' });
+    await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    await confirmImpact();
     await waitFor(() => expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument(), slow);
     const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
     expect(api.requests).toContain(`PATCH /api/characters/${julian.id}/approved-asset`);
     expect(julian.approvedAssetId).toBe(api.assets.find((a) => a.characterId === julian.id && a.version === 2)!.id);
+  });
+
+  it('cancelling the impact sheet writes nothing, and a reference changed elsewhere meanwhile is refused with a fresh 409', async () => {
+    const api = installFakeApi({ production: 'board' });
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const before = api.requests.length;
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    let sheet = (await screen.findByText(/’s reference change will make/, {}, slow)).closest('dialog')!;
+    expect(sheet).toHaveTextContent(/^.*Julian Vance’s reference change will make \d+ keyframes and \d+ clips stale\./);
+    fireEvent.click(within(sheet).getByText('Cancel'));
+    await waitFor(() => expect(screen.queryByText(/’s reference change will make/)).not.toBeInTheDocument());
+    expect(api.writes(before)).toEqual([]);
+
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    sheet = (await screen.findByText(/’s reference change will make/, {}, slow)).closest('dialog')!;
+    // another tab approves Julian's v1 while the sheet is open
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    julian.approvedAssetId = api.assets.find((a) => a.characterId === julian.id && a.version === 1)!.id;
+    fireEvent.click(within(sheet).getByText('Confirm approval'));
+    expect(await within(card('Julian Vance')).findByText('v2 was not approved: Julian Vance changed elsewhere meanwhile.', {}, slow)).toBeInTheDocument();
+    expect(within(card('Julian Vance')).getByText(/The impact you confirmed is out of date/)).toBeInTheDocument();
+    expect(julian.approvedAssetId).toBe(api.assets.find((a) => a.characterId === julian.id && a.version === 1)!.id);
+  });
+
+  it('approves a reference with no downstream assets without opening the impact sheet', async () => {
+    const api = installFakeApi();
+    const original = api.handle;
+    api.handle = ((method: string, path: string, body: unknown) => path.endsWith('/impact') && (body as { characterId?: string }).characterId
+      ? Promise.resolve(Response.json({ stale: {
+        documents: { count: 0, ids: [] }, characters: { count: 0, ids: [] }, shots: { count: 0, ids: [] },
+        assets: { character_ref: { count: 0, ids: [] }, keyframe: { count: 0, ids: [] }, clip: { count: 0, ids: [] }, episode: { count: 0, ids: [] }, subtitle: { count: 0, ids: [] } },
+      }, retired: { characters: { count: 0, ids: [] }, shots: { count: 0, ids: [] } }, episodeHasPath: true }))
+      : original(method, path, body)) as typeof api.handle;
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    expect(screen.queryByRole('dialog', { name: 'Confirm approval impact', hidden: true })).not.toBeInTheDocument();
+    await waitFor(() => expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument(), slow);
   });
 
   describe('mock fast review', () => {

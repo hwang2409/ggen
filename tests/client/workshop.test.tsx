@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi } from '../support/fakeApi';
@@ -30,6 +30,9 @@ const doc = () => screen.findByRole('article', {}, slow);
 /** The running-job banner under the toolbar, found by its marker text. */
 const jobBanner = async (marker: string) => (await screen.findByText(marker, {}, slow)).closest('[role="status"]') as HTMLElement;
 const versions = (rail: string) => within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('heading', { name: `${rail} versions` }).parentElement!;
+/** The impact confirmation, found by its sentence (jsdom keeps a native <dialog> out of the accessibility tree). */
+const impactSheet = async () => (await screen.findByText(/^This approval will make/, {}, slow)).closest('dialog')!;
+
 
 beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('jest', { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) }); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
@@ -76,6 +79,48 @@ describe('story workshop', () => {
     // stored on the server as a new version; the shot list made from v1 stays stale
     expect(api.documents.filter((d) => d.kind === 'script').map((d) => `v${d.version} ${d.status}`)).toEqual(['v1 approved', 'v2 draft', 'v3 draft']);
     expect(api.documents.find((d) => d.kind === 'shot_list')?.status).toBe('stale');
+  });
+
+  it('compares an old version and restores it as a new version without deleting history', async () => {
+    const api = await renderAt('/projects/ninety-days/story');
+    await doc();
+    const episodeVersions = versions('Episode');
+    fireEvent.click(within(episodeVersions).getByRole('button', { name: /v1 · approved/ }));
+    const panel = await screen.findByRole('region', { name: 'Version v1' }, slow);
+    expect(panel).toHaveTextContent(/approved · from series guide v3 · \d\d:\d\d/);
+    const before = api.requests.length;
+    fireEvent.click(within(panel).getByRole('button', { name: 'Compare with latest' }));
+    const changes = within(panel).getByRole('list', { name: 'Changes from v1 to v2' });
+    expect(within(changes).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Beat 03']);
+    expect(changes).toHaveTextContent('Girls like her never do, darling');
+    // both sides name their version, status, source and time
+    expect(changes).toHaveTextContent(/v1 · approved · from series guide v3 · \d\d:\d\d/);
+    expect(changes).toHaveTextContent(/v2 latest · draft · from series guide v\d · \d\d:\d\d/);
+    expect(within(panel).getByText(/^\d+ unchanged fields$/)).toBeInTheDocument();
+    expect(api.writes(before)).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
+    expect(await toolbarState('v3 · draft')).toBeInTheDocument();
+    expect(within(versions('Episode')).getByRole('button', { name: /v1 · approved/ })).toHaveFocus();
+    expect(within(versions('Episode')).getByRole('button', { name: /v3 · draft/ })).toBeInTheDocument();
+    expect(api.documents.filter((d) => d.kind === 'script').map((d) => d.version)).toEqual([1, 2, 3]);
+
+    // v3 is a copy of v1, so comparing them says so plainly
+    fireEvent.click(within(versions('Episode')).getByRole('button', { name: /v1 · approved/ }));
+    fireEvent.click(within(await screen.findByRole('region', { name: 'Version v1' }, slow)).getByRole('button', { name: 'Compare with latest' }));
+    expect(screen.getByText('No changes: v1 and v3 have the same content.')).toBeInTheDocument();
+  });
+
+  it('below 1280 px picks old versions from the toolbar and returns focus there after a restore', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 1279px)', addEventListener: () => {}, removeEventListener: () => {} }));
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const picker = screen.getByRole('combobox', { name: 'Episode script version' });
+    expect(within(picker).getAllByRole('option').map((o) => o.textContent)).toEqual(['v2 · draft · latest', 'v1 · approved']);
+    fireEvent.change(picker, { target: { value: '1' } });
+    fireEvent.click(within(await screen.findByRole('region', { name: 'Version v1' }, slow)).getByRole('button', { name: 'Compare with latest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
+    expect(await toolbarState('v3 · draft')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Episode script version' })).toHaveFocus();
   });
 
   it('refuses to approve with an invalid field and focuses it with a fix', async () => {
@@ -427,6 +472,101 @@ describe('story workshop', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Approve v3' }));
     expect(await toolbarState('v3 · approved')).toBeInTheDocument();
     expect(api.documents.filter((d) => d.kind === 'script').map((d) => `v${d.version} ${d.status}`)).toEqual(['v1 draft', 'v2 draft', 'v3 approved']);
+  });
+});
+
+describe('approval impact', () => {
+  const fixLine = () => fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+
+  it('asks before an approval that stales downstream work; cancel writes nothing, confirm approves once and queues nothing', async () => {
+    const api = await renderAt('/projects/ninety-days/story', installFakeApi({ production: 'board' }));
+    await doc();
+    fixLine();
+    const before = api.requests.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    const sheet = await impactSheet();
+    expect(sheet).toHaveTextContent('This approval will make 1 document, 9 shots, 12 keyframes and 6 clips stale.');
+    expect(sheet).toHaveTextContent('Nothing regenerates on its own');
+    expect(api.requests.slice(before).filter((r) => r === `POST /api/projects/${ninetyDaysId}/impact`)).toHaveLength(1);
+    fireEvent.click(within(sheet).getByText('Cancel'));
+    await waitFor(() => expect(screen.queryByText(/^This approval will make/)).not.toBeInTheDocument());
+    expect(api.writes(before)).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Approve episode script' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    fireEvent.click(within(await impactSheet()).getByText('Confirm approval'));
+    expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+    const v3 = api.documents.find((d) => d.kind === 'script' && d.version === 3)!;
+    expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`, `PATCH /api/documents/${v3.id}/status`]);
+  });
+
+  it('previews the unsaved edits it will approve, not the stored version', async () => {
+    const api = installFakeApi({ production: 'board' });
+    const original = api.handle;
+    const previews: unknown[] = [];
+    api.handle = ((method: string, path: string, body: unknown) => {
+      if (path.endsWith('/impact')) previews.push(body);
+      return original(method, path, body);
+    }) as typeof api.handle;
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    fixLine();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    await impactSheet();
+    expect(previews).toHaveLength(1);
+    expect(JSON.stringify(previews[0])).toContain('She won’t last a week.');
+  });
+
+  it('keeps the approval lock through the write when Confirm is pressed twice in one tick', async () => {
+    vi.useRealTimers(); // the held save below has a real 10 s deadline
+    const api = installFakeApi({ production: 'board' });
+    const original = api.handle;
+    let release: (() => void) | undefined;
+    let held: Promise<Response> | undefined;
+    api.handle = ((method: string, path: string, body: unknown) => {
+      if (held || method !== 'POST' || !path.endsWith('/documents')) return original(method, path, body);
+      held = new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('the held save was not released within 10 s')), 10_000);
+        release = () => { clearTimeout(timer); resolve(original(method, path, body)); };
+      });
+      return held;
+    }) as typeof api.handle;
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    try {
+      fixLine();
+      const before = api.requests.length;
+      fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+      const confirm = within(await impactSheet()).getByText('Confirm approval');
+      // a synthetic double click: both land before React re-renders and disables Confirm
+      act(() => { confirm.click(); confirm.click(); });
+      await waitFor(() => expect(held).toBeDefined());
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), 'the editor must stay locked while the confirmed save runs').toBeDisabled();
+      await act(async () => { release!(); await held; });
+      expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+      const v3 = api.documents.find((d) => d.kind === 'script' && d.version === 3)!;
+      expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`, `PATCH /api/documents/${v3.id}/status`]);
+    } finally {
+      release?.();
+      await held?.catch(() => undefined);
+    }
+  });
+
+  it('refuses a confirmed approval that another approval overtook, and says so', async () => {
+    const api = await renderAt('/projects/ninety-days/story', installFakeApi({ production: 'board' }));
+    await doc();
+    fixLine();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    const sheet = await impactSheet();
+    // another tab approves script v2 while the sheet is open
+    for (const d of api.documents) if (d.kind === 'script') d.status = d.version === 2 ? 'approved' : 'draft';
+    fireEvent.click(within(sheet).getByText('Confirm approval'));
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('Saved as v3, but not approved: it changed elsewhere meanwhile.');
+    expect(alert).toHaveTextContent('The impact you confirmed is out of date. Approve again to see the new impact.');
+    expect(api.documents.find((d) => d.kind === 'script' && d.version === 3)?.status).toBe('draft');
+    expect(api.documents.find((d) => d.kind === 'script' && d.version === 2)?.status).toBe('approved');
   });
 });
 
