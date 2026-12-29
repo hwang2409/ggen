@@ -1,0 +1,11 @@
+{
+  "output": "{\"title\":\"Midnight Counterclockwise\",\"targetSeconds\":12,\"hook\":{\"text\":\"The dead watch stopped at midnight.\",\"tag\":\"hook\"},\"cliffhanger\":{\"text\":\"Maren faces the dark void of the locked shop wondering what took the watch.\",\"tag\":\"cliffhanger\"},\"beats\":[{\"visual\":\"Extreme macro shot of a tarnished mechanical wristwatch motionless on the oak bench beneath the brass lamp beam, second hand locked at",
+  "usage": {
+    "costUsd": 0.018072,
+    "promptTokens": 1068,
+    "completionTokens": 2196,
+    "totalTokens": 3264,
+    "cachedPromptTokens": 0,
+    "cacheWriteTokens": 0
+  }
+}

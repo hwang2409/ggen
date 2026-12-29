@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import { BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
+import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
 
 const now = () => new Date().toISOString();
 
@@ -16,32 +17,6 @@ function normalizeStoredJson<T>(schema: ZodType<T>, json: string): string {
   } catch {
     return json;
   }
-}
-
-type DocumentRow = {
-  id: string;
-  project_id: string;
-  kind: DocumentKind;
-  version: number;
-  status: Document['status'];
-  content_json: string;
-  source_document_id: string | null;
-  created_at: string;
-  updated_at: string;
-};
-
-function mapDocument(row: DocumentRow): Document {
-  return {
-    id: row.id,
-    projectId: row.project_id,
-    kind: row.kind,
-    version: row.version,
-    status: row.status,
-    content: JSON.parse(row.content_json),
-    sourceDocumentId: row.source_document_id,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  } as Document;
 }
 
 function staleAssets(
