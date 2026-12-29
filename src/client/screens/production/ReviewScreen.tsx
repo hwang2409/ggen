@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { hasReadableCaption, readableCaption, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
+import { hasReadableCaption, readableCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath } from '../../route';
@@ -125,9 +125,9 @@ type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: Sh
 type SubtitlePolicy = { state: 'unknown' | 'warning' | 'pass'; value: string; reason?: string; shots: ShotView[] };
 type DeliveryState = ReturnType<typeof deliveryState>;
 
-function subtitlePolicy({ subtitleMode, subtitleUnknown, subtitleFailure, long, lines, n, line }: {
+function subtitlePolicy({ subtitleMode, subtitleUnknown, subtitleFailure, long, fast, lines, n, line }: {
   subtitleMode: SubtitleMode | null; subtitleUnknown: boolean; subtitleFailure: string | null;
-  long: ShotView[]; lines: ShotView[]; n: (view: ShotView) => string; line: (view: ShotView | undefined) => string | undefined;
+  long: ShotView[]; fast: ShotView[]; lines: ShotView[]; n: (view: ShotView) => string; line: (view: ShotView | undefined) => string | undefined;
 }): SubtitlePolicy {
   if (subtitleMode === 'none') return { state: 'warning', value: 'not burned in', reason: 'This cut has no burned-in subtitles. Write captions, then rebuild.', shots: [] };
   if (subtitleMode === null || subtitleUnknown) return { state: 'unknown', value: 'unknown', shots: [] };
@@ -136,8 +136,12 @@ function subtitlePolicy({ subtitleMode, subtitleUnknown, subtitleFailure, long, 
     state: 'warning', value: `${long.length} of ${lines.length} lines too long`,
     reason: long.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters; the limit is ${subtitleMax}, two lines at 720 px.`).join(' '), shots: long,
   };
+  if (fast.length) return {
+    state: 'warning', value: `${fast.length} of ${lines.length} lines too fast to read`,
+    reason: fast.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters in ${seconds(v.shot.durationSeconds)}, ${Math.round(line(v)!.length / v.shot.durationSeconds)} a second; keep it under ${READING_CHARS_PER_SECOND_MAX} so it can be read.`).join(' '), shots: fast,
+  };
   if (!lines.length) return { state: 'warning', value: 'no lines', reason: 'No shot has a line to subtitle. Write captions, then rebuild.', shots: [] };
-  return { state: 'pass', value: `${lines.length} lines · ≤ ${subtitleMax} chars`, shots: [] };
+  return { state: 'pass', value: `${lines.length} lines · ≤ ${subtitleMax} chars · ≤ ${READING_CHARS_PER_SECOND_MAX} chars/s`, shots: [] };
 }
 
 function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, handoffFailed }: CheckInput) {
@@ -148,6 +152,7 @@ function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, hand
   const planned = views.reduce((sum, v) => sum + v.shot.durationSeconds, 0);
   const lines = views.filter((v) => line(v));
   const long = lines.filter((v) => line(v)!.length > subtitleMax);
+  const fast = lines.filter((v) => line(v)!.length > v.shot.durationSeconds * READING_CHARS_PER_SECOND_MAX);
   const spent = spend.settledUsdMicros + spend.reservedUsdMicros;
   const subtitleFailure = !handoffFailed && handoff?.available === false && handoff.reason === 'episode subtitles are no longer current' ? handoff.reason : null;
   const { width, height } = episode;
@@ -159,7 +164,7 @@ function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, hand
     exact: episode.durationSeconds !== null && Math.abs(episode.durationSeconds - planned) <= 5,
     hookFails: hook ? [cut[0] !== hook && `Shot ${n(hook)} has no clip in the cut, so the hook is not at 0:00.`, hook.shot.durationSeconds > 3 && `Shot ${n(hook)} runs ${seconds(hook.shot.durationSeconds)}; the hook must land within 3 s.`, !line(hook) && `Shot ${n(hook)} has no line to carry the hook.`] : ['There are no shots.'],
     lastFails: last ? [cut.at(-1) !== last && `Shot ${n(last)} has no clip, so the cut does not end on it.`, !line(last) && `Shot ${n(last)} has no line to carry the cliffhanger.`] : ['There are no shots.'],
-    subtitle: subtitlePolicy({ subtitleMode, subtitleUnknown: handoffFailed || handoff === null, subtitleFailure, long, lines, n, line }),
+    subtitle: subtitlePolicy({ subtitleMode, subtitleUnknown: handoffFailed || handoff === null, subtitleFailure, long, fast, lines, n, line }),
     plannedBreach: spent > spend.plannedCapUsdMicros,
     hardBreach: spent > spend.hardCapUsdMicros,
     missing: views.filter((v) => !v.clip),
@@ -189,7 +194,8 @@ function spendChecks(state: DeliveryState, spend: SpendSummary): Check[] {
 
 /**
  * What a microdrama delivery needs, read only from stored facts: a 9:16 MP4 as long as the shot list, a hook shot that
- * opens at 0:00 and lands within 3 s, a last shot that carries a line, subtitles inside the caption limit, current assets,
+ * opens at 0:00 and lands within 3 s, a last shot that carries a line, subtitles inside the caption limit and slow enough
+ * to read, current assets,
  * and spend inside the plan. Checklist warnings do not block the individual downloads.
  */
 export function deliveryChecks(input: CheckInput): Check[] {

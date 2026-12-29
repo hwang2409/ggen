@@ -73,7 +73,7 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await approveDocument(page, /approve shot list/i);
 
   const storyShots = await (await page.request.get(new URL(`/api/projects/${projectAtStory}/shots`, page.url()).toString())).json() as Array<{ content: { action: string } }>;
-  expect(storyShots.some((row) => row.content.action.includes('subway platform') && row.content.action.includes('every song predicts'))).toBe(true);
+  expect(storyShots.some((row) => row.content.action.includes('subway platform') && row.content.action.includes('the song'))).toBe(true);
 
   await page.getByRole('link', { name: /cast references/i }).click();
   await expect(page.getByRole('heading', { name: /cast references/i })).toBeVisible();

@@ -12,6 +12,7 @@ import { validateAndNormalizeShotList } from '../src/server/providers/fal/llm';
 import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/providers/fal/story-warnings';
 import { assemble } from '../src/server/media/assembly';
 import { requiredShotCount } from '../src/server/pipeline/shot-list';
+import { READING_CHARS_PER_SECOND_MAX, readableCaption } from '../src/shared/captions';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
 const shot = { ordinal: 1, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', framing: 'close-up', action: 'turns', continuityNotes: 'keep the eyeline', imagePrompt: 'vertical frame', motionPrompt: 'subtle push-in', propSlugs: [] };
@@ -40,6 +41,105 @@ function firstFrame(path: string, seconds = 0) {
   });
 }
 
+// every logline from the PR #76 review rounds, plus common microdrama shapes; each either reads a clean role or keeps the generic lead
+const corpus = [
+  'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
+  'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
+  'A bride and her sister swap places at the altar.',
+  'A cop and a thief swap bodies for a week.',
+  'A nurse and a patient trade lives.',
+  'A bride and her ex plan a fake wedding as rivals.',
+  'A girl who loves her boss discovers he is engaged.',
+  'A mother of twins discovers one of them is not hers.',
+  'At midnight, her sister finds a letter from the dead.',
+  'After the crash, the twins swap lives.',
+  'At dawn, it rains blood over the city.',
+  'Two sisters inherit a haunted bakery.',
+  'When the lights go out at the gala, the heiress sees her father kill a guest.',
+  'In a small town, everyone knows the mayor lies.',
+  'A man who has everything loses it all in one night.',
+  'A boy who hates girls falls for his new neighbor.',
+  'The girl that nobody sees witnesses a murder at the prom.',
+  'A billionaire and his maid trade places for a month.',
+  'A single dad and his twins move into a haunted house.',
+  'At the funeral, the widow\u2019s lover reveals himself.',
+  'At the funeral, the widow\'s lover reveals himself.',
+  'The CEO falls for the intern who is secretly his ex-wife.',
+  'In Paris, an American heiress discovers her fianc\u00e9 is a spy.',
+  'A widow finds her husband alive in the mansion, and must decide whether to forgive him.',
+  'On her first night, the maid finds a key to the forbidden suite.',
+  'On the first day of school, the new teacher discovers her student is her son.',
+  'During a blackout, a nurse sees a dead patient walk.',
+  'A lighthouse keeper finds a message in a bottle.',
+  'Lena, a widow, hides a letter.',
+  'A night-shift florist discovers every bouquet predicts a customer\u2019s death, and must break the pattern before her sister arrives.',
+  'A baker steals the moon',
+  'A diver finds a second ocean',
+  'A courier falls for her client.',
+  'The billionaire twins switch places at the gala.',
+  'The new hires at the firm discover a body.',
+  'A maid works at a mansion full of secrets.',
+  'A poor girl marries a billionaire to save her family.',
+  'The secret heiress returns to take back her company.',
+  'A divorced wife returns as a billionaire and humiliates her ex.',
+  'A pregnant intern hides her baby from the CEO.',
+  'The ex-wife the CEO abandoned comes back with his son.',
+  'A werewolf alpha rejects his mate on her birthday.',
+  'The rejected mate becomes the luna of a rival pack.',
+  'A contract bride falls in love with her cold husband.',
+  'The substitute bride discovers her groom is blind, and must keep the swap secret before the wedding night.',
+  'An orphan learns she is the lost daughter of a tycoon.',
+  'A janitor reveals he owns the whole company.',
+  'The quiet waitress is secretly a mafia queen.',
+  'A son-in-law everyone mocks is the richest man in the city.',
+  'Her husband cheats, so she marries his billionaire uncle.',
+  'Three brothers fight over one nanny.',
+  'Everyone thinks the heir is dead.',
+  'The heir fakes his death to test his fianc\u00e9e.',
+  'A surgeon saves the man who ruined her life.',
+  'A street racer steals the wrong car.',
+  'A vampire prince hunts the girl who saved him.',
+  'A shy student catches her professor cheating.',
+  'A ghost bride haunts the groom who left her.',
+  'Reborn on her wedding day, the bride takes revenge on her sister.',
+  'After a one-night stand, a waitress learns the stranger is her new boss.',
+  'Love.',
+  'Revenge',
+  'A',
+  ', a bride discovers.',
+  'Una novia descubre que su prometido es un esp\u00eda.',
+  '\u82b1\u5ac1\u304c\u79d8\u5bc6\u3092\u77e5\u308b\u3002',
+  'The twins swap lives.',
+  'A cop\u2019s daughter steals his badge.',
+  'An heiress and a bodyguard fall in love.',
+  'A nanny and the billionaire sign a fake marriage contract.',
+  'A lighthouse keeper\'s parrot is the only witness to a murder, and it repeats the killer\'s last words in the keeper\'s own voice.',
+];
+const lighthouse = corpus.at(-1)!;
+const [wedding, subway] = corpus;
+
+/** The bible, script, shots, and caption cues the mock writes for `logline` at `targetSeconds`. */
+async function episode(provider: MockProvider, logline: string, targetSeconds = 45) {
+  const bibleResult = await generate(provider, bibleRequest(logline));
+  if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+  const bible = Bible.parse(bibleResult.content);
+  const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds } });
+  if (scriptResult.kind !== 'script') throw new Error('expected script result');
+  const script = Script.parse(scriptResult.content);
+  const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds } });
+  if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
+  const shots = ShotList.parse(shotsResult.content).shots;
+  const captionResult = await generate(provider, { kind: 'captions', input: { scriptDocumentId: 'script', shotListDocumentId: 'shots', script, shots: shots.map((content, index) => ({ id: `shot-${index + 1}`, ordinal: content.ordinal, durationSeconds: content.durationSeconds, content })) } });
+  if (captionResult.kind !== 'captions') throw new Error('expected caption result');
+  return { bible, script, shots, cues: captionResult.captions.map((cue, index) => ({ line: readableCaption(cue)!, seconds: shots[index].durationSeconds })) };
+}
+
+// the nouns a logline names, read here independently of the mock: the word or two after an article or a possessive
+const premiseNouns = (logline: string) => new Set([...logline.replace(/\u2019/g, "'").toLowerCase()
+  .matchAll(/(?:\b(?:the|a|an|her|his|their|every)|'s)\s+([a-z-]+)(?:\s+([a-z-]+))?/g)]
+  .flatMap((m) => [m[1], m[2]]).filter((w): w is string => Boolean(w) && w.length > 1 && !/^(?:of|to|in|at|on|is|as|it|he|so|by|only|next|final|first|last|own|one|dead|new|small|quiet|whole|wrong|same|that|this|with|from|into|over|before|after|when|while|must|who|and|for|finds|discovers|sees|learns|takes|falls|reveals|steals|predicts|arrives|saves|fakes|lies|hides|cheats|discover|swap|trade|plan|move|sign|fall)$/.test(w)));
+
+
 describe('mock provider', { timeout: 30_000 }, () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -56,11 +156,12 @@ describe('mock provider', { timeout: 30_000 }, () => {
     const script = await generate(provider, { kind: 'script', input: { bible: content, targetSeconds: 45 } });
     if (script.kind !== 'script') throw new Error('expected script result');
     const scriptContent = Script.parse(script.content);
-    expect(scriptContent.hook.text).toContain('every bouquet predicts');
+    // the hook is a short event about the premise's object, not the logline read back
+    expect(scriptContent.hook.text).toBe('The bouquet knows who did it.');
     const shots = await generate(provider, { kind: 'shotList', input: { bible: content, script: scriptContent, targetSeconds: 45 } });
     if (shots.kind !== 'shotList') throw new Error('expected shot list result');
     const actions = ShotList.parse(shots.content).shots.map((shot) => shot.action);
-    expect(actions.some((action) => action.includes('bouquet') && action.includes('flower shop'))).toBe(true);
+    expect(actions[0]).toBe(`At the flower shop, ${content.characters[0].name} freezes: the bouquet has seen ${content.characters[0].name}'s sister.`);
     expect(actions.some((action) => action.includes('before her sister arrives'))).toBe(true);
   });
 
@@ -84,7 +185,7 @@ describe('mock provider', { timeout: 30_000 }, () => {
       const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), JSON.stringify(shotsResult.content), false, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
       expect(shotStoryWarnings({ shots }, bible, script)).toEqual([]);
       expect(shots[0].durationSeconds).toBeLessThanOrEqual(3);
-      expect(shots[0].action).toContain(script.hook.text);
+      expect(shots[0].subtitle).toBe(script.hook.text);
       expect(shots.at(-1)?.action).toContain(script.cliffhanger.text);
       expect(shots.at(-1)?.subtitle).toContain(script.cliffhanger.text);
       expect(shots.reduce((sum, shot) => sum + shot.durationSeconds, 0)).toBe(45);
@@ -109,14 +210,14 @@ describe('mock provider', { timeout: 30_000 }, () => {
     const shots = await generate(provider, { kind: 'shotList', input: { bible: content, script: script.content, targetSeconds: 45 } });
     if (shots.kind !== 'shotList') throw new Error('expected shot list result');
     const list = ShotList.parse(shots.content).shots;
-    expect(list.some((s) => s.action.includes('subway platform') && s.action.includes('every song predicts'))).toBe(true);
+    expect(list.some((s) => s.action.includes('subway platform') && s.action.includes('the song'))).toBe(true);
     expect(list.every((s) => content.locations.some((l) => l.slug === s.locationSlug) && s.castSlugs.every((slug) => content.characters.some((c) => c.slug === slug)))).toBe(true);
     expect(list.reduce((total, s) => total + s.durationSeconds, 0)).toBe(45);
 
     // an unknown setting still lands in the lead's own corner, and the title follows the logline when no role reads out
-    const lighthouse = await generate(provider, bibleRequest('A lighthouse keeper finds a message in a bottle.'));
-    if (lighthouse.kind !== 'bible') throw new Error('expected bible result');
-    expect(lighthouse.content.locations[0].name).toBe("the lighthouse keeper's corner");
+    const beekeeper = await generate(provider, bibleRequest('A beekeeper finds a message in a bottle.'));
+    if (beekeeper.kind !== 'bible') throw new Error('expected bible result');
+    expect(beekeeper.content.locations[0].name).toBe("the beekeeper's corner");
     const lena = await generate(provider, bibleRequest('Lena, a widow, hides a letter.'));
     if (lena.kind !== 'bible') throw new Error('expected bible result');
     const lenaScript = await generate(provider, { kind: 'script', input: { bible: lena.content, targetSeconds: 30 } });
@@ -157,9 +258,9 @@ describe('mock provider', { timeout: 30_000 }, () => {
       ['On her first night, the maid finds a key to the forbidden suite.', 'maid', 'The Maid', 'the hotel corridor', 'finds a key to the forbidden suite.'],
       ['On the first day of school, the new teacher discovers her student is her son.', 'new teacher', 'The New Teacher', 'the empty classroom', 'discovers her student is her son.'],
       ['During a blackout, a nurse sees a dead patient walk.', 'nurse', 'The Nurse', 'the hospital ward', 'sees a dead patient walk.'],
-      ['A lighthouse keeper finds a message in a bottle.', 'lighthouse keeper', 'The Lighthouse Keeper', "the lighthouse keeper's corner", 'finds a message in a bottle.'],
+      ['A lighthouse keeper finds a message in a bottle.', 'lighthouse keeper', 'The Lighthouse Keeper', 'the lighthouse', 'finds a message in a bottle.'],
       ['Two sisters inherit a haunted bakery.', null, 'Two Sisters Inherit a Haunted Bakery', 'the bakery', ''],
-      ['When the lights go out at the gala, the heiress sees her father kill a guest.', null, 'When the Lights Go Out at the Gala', 'the mansion', ''],
+      ['When the lights go out at the gala, the heiress sees her father kill a guest.', null, 'When the Lights Go Out at the Gala', 'the gala', ''],
       ['In a small town, everyone knows the mayor lies.', null, 'In a Small Town', 'the campaign office', ''],
       ['At midnight, her sister finds a letter from the dead.', null, 'At Midnight', null, ''],
       ['After the crash, the twins swap lives.', null, 'After the Crash', null, ''],
@@ -180,85 +281,16 @@ describe('mock provider', { timeout: 30_000 }, () => {
       expect(script.title, logline).toBe(title);
       // the lead's own place never doubles up ("the quietest corner of the lighthouse keeper's corner")
       expect(script.beats.map((beat) => beat.visual).join(' '), logline).not.toMatch(/corner of [^.]*corner/);
-      expect(script.hook.text, logline).toBe(`${lead.name} ${hook || `finds ${rival.name}'s promise written on the wrong door.`}`);
+      // the hook is a short line or event, never the logline's discovery read back
+      expect(script.hook.text.length, logline).toBeLessThanOrEqual(40);
+      if (hook) expect(script.hook.text, logline).not.toContain(hook.slice(0, -1));
+      expect(script.hook.text, logline).toMatch(new RegExp(`^(?:${lead.name}: |The )`));
+      expect(rival.role, logline).toBeTruthy();
     }
   });
 
   it('reads a lead from every corpus logline only as an article and 1-2 content words, with a full clause after the name', async () => {
     const provider = new MockProvider();
-    // every logline from the PR #76 review rounds, plus common microdrama shapes; each either reads a clean role or keeps the generic lead
-    const corpus = [
-      'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
-      'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
-      'A bride and her sister swap places at the altar.',
-      'A cop and a thief swap bodies for a week.',
-      'A nurse and a patient trade lives.',
-      'A bride and her ex plan a fake wedding as rivals.',
-      'A girl who loves her boss discovers he is engaged.',
-      'A mother of twins discovers one of them is not hers.',
-      'At midnight, her sister finds a letter from the dead.',
-      'After the crash, the twins swap lives.',
-      'At dawn, it rains blood over the city.',
-      'Two sisters inherit a haunted bakery.',
-      'When the lights go out at the gala, the heiress sees her father kill a guest.',
-      'In a small town, everyone knows the mayor lies.',
-      'A man who has everything loses it all in one night.',
-      'A boy who hates girls falls for his new neighbor.',
-      'The girl that nobody sees witnesses a murder at the prom.',
-      'A billionaire and his maid trade places for a month.',
-      'A single dad and his twins move into a haunted house.',
-      'At the funeral, the widow\u2019s lover reveals himself.',
-      'At the funeral, the widow\'s lover reveals himself.',
-      'The CEO falls for the intern who is secretly his ex-wife.',
-      'In Paris, an American heiress discovers her fianc\u00e9 is a spy.',
-      'A widow finds her husband alive in the mansion, and must decide whether to forgive him.',
-      'On her first night, the maid finds a key to the forbidden suite.',
-      'On the first day of school, the new teacher discovers her student is her son.',
-      'During a blackout, a nurse sees a dead patient walk.',
-      'A lighthouse keeper finds a message in a bottle.',
-      'Lena, a widow, hides a letter.',
-      'A night-shift florist discovers every bouquet predicts a customer\u2019s death, and must break the pattern before her sister arrives.',
-      'A baker steals the moon',
-      'A diver finds a second ocean',
-      'A courier falls for her client.',
-      'The billionaire twins switch places at the gala.',
-      'The new hires at the firm discover a body.',
-      'A maid works at a mansion full of secrets.',
-      'A poor girl marries a billionaire to save her family.',
-      'The secret heiress returns to take back her company.',
-      'A divorced wife returns as a billionaire and humiliates her ex.',
-      'A pregnant intern hides her baby from the CEO.',
-      'The ex-wife the CEO abandoned comes back with his son.',
-      'A werewolf alpha rejects his mate on her birthday.',
-      'The rejected mate becomes the luna of a rival pack.',
-      'A contract bride falls in love with her cold husband.',
-      'The substitute bride discovers her groom is blind, and must keep the swap secret before the wedding night.',
-      'An orphan learns she is the lost daughter of a tycoon.',
-      'A janitor reveals he owns the whole company.',
-      'The quiet waitress is secretly a mafia queen.',
-      'A son-in-law everyone mocks is the richest man in the city.',
-      'Her husband cheats, so she marries his billionaire uncle.',
-      'Three brothers fight over one nanny.',
-      'Everyone thinks the heir is dead.',
-      'The heir fakes his death to test his fianc\u00e9e.',
-      'A surgeon saves the man who ruined her life.',
-      'A street racer steals the wrong car.',
-      'A vampire prince hunts the girl who saved him.',
-      'A shy student catches her professor cheating.',
-      'A ghost bride haunts the groom who left her.',
-      'Reborn on her wedding day, the bride takes revenge on her sister.',
-      'After a one-night stand, a waitress learns the stranger is her new boss.',
-      'Love.',
-      'Revenge',
-      'A',
-      ', a bride discovers.',
-      'Una novia descubre que su prometido es un esp\u00eda.',
-      '\u82b1\u5ac1\u304c\u79d8\u5bc6\u3092\u77e5\u308b\u3002',
-      'The twins swap lives.',
-      'A cop\u2019s daughter steals his badge.',
-      'An heiress and a bodyguard fall in love.',
-      'A nanny and the billionaire sign a fake marriage contract.',
-    ];
     const article = /\b(?:the|a|an) (?:the|a|an|her|his|their|its)\b/i;
     const functionWord = /^(?:a|an|the|and|or|but|who|that|which|of|at|in|on|for|with|to|her|his|their|its|it|everyone|someone|nobody|he|she|they|two|three)$/;
     // a plural noun read as the verb ("Nico places at the altar", "Iris bodies for a week") is the failure this guards
@@ -277,13 +309,64 @@ describe('mock provider', { timeout: 30_000 }, () => {
       if (scriptResult.kind !== 'script') throw new Error('expected script result');
       const script = Script.parse(scriptResult.content);
       for (const text of [script.title, script.hook.text, lead.description]) expect(text, logline).not.toMatch(article);
-      const [name, verb, ...rest] = script.hook.text.split(' ');
-      expect(name, logline).toBe(lead.name);
-      expect(verb, `${logline} -> ${script.hook.text}`).toMatch(/^[a-z]+s$/);
-      expect(notVerb.test(verb), `${logline} -> ${script.hook.text}`).toBe(false);
-      expect(rest.length, `${logline} -> ${script.hook.text}`).toBeGreaterThan(0);
+      if (lead.role === 'the person who cannot leave') continue;
+      // a read lead's description goes on with its verb: "Mara, a bride, discovers ..." or "Mara, a keeper, whose parrot is ..."
+      expect(lead.description, logline).toMatch(new RegExp(`^${lead.name}, ${/^the [aeiou]/.test(lead.role) ? 'an' : 'a'} ${lead.role.slice(4)}, `));
+      const after = lead.description.slice(`${lead.name}, a ${lead.role.slice(4)}, `.length + (/^the [aeiou]/.test(lead.role) ? 1 : 0)).split(' ');
+      const [verb, ...rest] = after[0] === 'whose' ? after.slice(2) : after;
+      expect(verb, `${logline} -> ${lead.description}`).toMatch(/^[a-z]+s$/);
+      expect(notVerb.test(verb), `${logline} -> ${lead.description}`).toBe(false);
+      expect(rest.length, `${logline} -> ${lead.description}`).toBeGreaterThan(0);
     }
     expect(corpus.length).toBeGreaterThanOrEqual(42);
+  });
+
+  it('writes every corpus episode from its own premise nouns, with a short hook and captions a viewer can read', async () => {
+    const provider = new MockProvider();
+    const article = /\b(?:a|an|the) (?:a|an|the)\b/i;
+    for (const logline of corpus) {
+      const nouns = premiseNouns(logline);
+      for (const targetSeconds of [12, 45, 60]) {
+        const { bible, script, shots, cues } = await episode(provider, logline, targetSeconds);
+        const label = `${logline} at ${targetSeconds}s`;
+        expect(script.hook.text.length, `${label}: hook "${script.hook.text}"`).toBeLessThanOrEqual(40);
+        for (const text of [bible.locations[0].description, bible.relationships[0], ...bible.characters.map((c) => c.description), script.hook.text, script.cliffhanger.text, ...shots.flatMap((shot) => [shot.action, shot.dialogue ?? '', shot.subtitle ?? ''])]) {
+          expect(text, label).not.toMatch(article);
+        }
+        for (const [index, cue] of cues.entries()) {
+          expect(cue.line.length / cue.seconds, `${label}: shot ${index + 1} "${cue.line}" in ${cue.seconds} s`).toBeLessThanOrEqual(17);
+        }
+        // a logline the mock cannot read a lead or opponent from keeps the generic template; every other one is held to its nouns
+        if (!nouns.size || (bible.characters[0].role === 'the person who cannot leave' && bible.characters[1].role === 'the person holding the truth')) continue;
+        const beats = script.beats.map((beat) => [beat.visual, beat.dialogue, beat.caption].join(' ').toLowerCase());
+        const grounded = beats.filter((beat) => [...nouns].some((noun) => new RegExp(`\\b${noun}\\b`).test(beat)));
+        expect(grounded.length / beats.length, `${label}: beats naming one of ${[...nouns].join(', ')}:\n${beats.join('\n')}`).toBeGreaterThanOrEqual(0.6);
+      }
+    }
+    // the review screen's delivery check warns past the same reading speed
+    expect(READING_CHARS_PER_SECOND_MAX).toBe(17);
+  });
+
+  it('writes different beats for different premises, and the lighthouse, wedding, and subway stories from their own nouns', async () => {
+    const provider = new MockProvider();
+    const stories = await Promise.all([lighthouse, wedding, subway].map((logline) => episode(provider, logline)));
+    // with the names taken out, no two of the three stories share a single interior beat
+    const shapes = stories.map(({ bible, script }) => new Set(script.beats.slice(1, -1).map((beat) => bible.characters.reduce((text, c) => text.replaceAll(c.name, 'X'), beat.visual))));
+    for (const [a, b] of [[0, 1], [0, 2], [1, 2]]) expect([...shapes[a]].filter((beat) => shapes[b].has(beat)), `stories ${a} and ${b}`).toEqual([]);
+
+    const [keeper, bride, violinist] = stories;
+    const [lead, rival] = keeper.bible.characters;
+    expect(keeper.bible.locations[0].name).toBe('the lighthouse');
+    expect([lead.role, rival.role]).toEqual(['the lighthouse keeper', 'the killer']);
+    expect(keeper.script.hook.text).toBe('The parrot knows who did it.');
+    expect(keeper.shots[0].action).toBe(`At the lighthouse, ${lead.name} freezes: the parrot has seen the killer.`);
+    // the cliffhanger turns on the premise's object, not a stock line
+    expect(keeper.script.cliffhanger.text).toBe("The parrot says the killer's name.");
+    expect(bride.script.hook.text).toBe(`${bride.bible.characters[0].name}: I know what the groom did.`);
+    expect(bride.script.cliffhanger.text).toBe('The groom planned all of it.');
+    expect(bride.bible.characters[1].role).toBe('the groom');
+    expect(violinist.script.hook.text).toBe('The song knows who did it.');
+    expect(violinist.script.cliffhanger.text).toBe("The song says the killer's name.");
   });
 
   it('names the relation in a grammatical bible line and does not repeat the place in the opening shot', async () => {
