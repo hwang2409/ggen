@@ -86,6 +86,18 @@ test('spend meter popover', async ({ page }) => {
   await expect(page).toHaveScreenshot('spend-popover.png');
 });
 
+test('topbar spend meter shows a visible keyboard focus ring', async ({ page }) => {
+  await open(page, '/');
+  const header = page.getByRole('banner');
+  const meter = header.getByRole('button', { name: /^Spend / });
+  await expect(meter).toBeVisible();
+  await header.getByRole('link', { name: /all projects/ }).focus();
+  await page.keyboard.press('Tab');
+  await expect(meter).toBeFocused();
+  await expect(meter).toHaveCSS('outline-style', 'solid');
+  await expect(meter).toHaveCSS('outline-width', '3px');
+});
+
 test('project shell, keyboard to a stage', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('link', { name: /Ninety Days a Wife/ }).click();
@@ -161,6 +173,83 @@ test.describe('tablet 900 px', () => {
     await expect(crumb).toBeFocused();
     await expect(full).toHaveText(title);
     await expect(full).toBeInViewport({ ratio: 1 });
+  });
+});
+
+test.describe('phone 390 px', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+  const maid = 'The Maid Who Was Fired for Insulting the Billionaire Guest Turns Out to Be His Secret Wife, and Now He Needs Her Back Before the Board Meets';
+  const magician = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
+  const hashtag = 'A street magician must expose #herTwinBeforeMidnightOrLoseTheLastMemoryOfTheirMother tonight.';
+
+  test('start fits the phone: no sideways scroll, a stacked form, and every row action on screen', async ({ page }) => {
+    const server = await mockApi(page, { mediaError: 'ffmpeg was not found on PATH. Install ffmpeg, then restart the server.' });
+    const [seed] = server.projects;
+    server.projects.push({ ...seed, id: crypto.randomUUID(), title: 'The Last Voicemail', isSample: true },
+      ...[maid, magician, magician, hashtag].map((title, i) => ({ ...seed, id: crypto.randomUUID(), title, logline: title, createdAt: `2026-12-27T05:5${i}:00.000Z` })));
+    await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+    await page.goto('/');
+    await page.evaluate(() => document.fonts.ready);
+    await expect(page.getByRole('link', { name: /Ninety Days a Wife/ })).toBeVisible();
+
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const box = async (locator: Locator) => (await locator.boundingBox())!;
+    const onScreen = async (locator: Locator, what: string) => {
+      const { x, width } = await box(locator);
+      expect(x, `${what} starts left of the screen`).toBeGreaterThanOrEqual(0);
+      expect(x + width, `${what} ends right of the screen`).toBeLessThanOrEqual(390);
+    };
+    expect(await overflow(), 'the page scrolls sideways').toBe(0);
+    await onScreen(page.getByRole('link', { name: 'microdrama studio, all projects' }), 'the brand');
+    await onScreen(page.getByRole('button', { name: /^Spend / }), 'the spend meter');
+    await onScreen(page.getByRole('alert').filter({ hasText: 'Episode assembly is unavailable.' }), 'the media banner');
+
+    const [mock, fal] = [await box(page.locator('label.radio:not(.paid)')), await box(page.locator('label.radio.paid'))];
+    expect(fal.y, 'the provider choices sit side by side').toBeGreaterThanOrEqual(mock.y + mock.height);
+    for (const description of await page.locator('label.radio .d2').all()) await onScreen(description, 'a provider description');
+    await onScreen(page.getByRole('button', { name: 'Start a new episode' }), 'the primary action');
+    await onScreen(page.getByRole('button', { name: 'Compare up to 5 loglines' }), 'the bench action');
+
+    const sample = page.getByRole('heading', { name: 'The Last Voicemail' });
+    expect((await box(sample)).width, 'the sample title is squeezed beside its button').toBeGreaterThan(240);
+    await onScreen(page.getByRole('button', { name: 'Open sample episode' }), 'the sample action');
+
+    for (const title of [maid, magician, hashtag]) {
+      const link = page.getByRole('link', { name: new RegExp(title.slice(0, 40).replace(/[.#]/g, '\\$&')) }).first();
+      expect((await box(link)).width, `the "${title.slice(0, 20)}" row is squeezed beside its actions`).toBeGreaterThan(300);
+      await onScreen(page.getByRole('button', { name: `Rename ${title}`, exact: false }).first(), 'rename');
+      await onScreen(page.getByRole('button', { name: `Archive ${title}`, exact: false }).first(), 'archive');
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page).toHaveScreenshot('start-projects-390.png', { fullPage: true });
+
+    // keyboard: the focused row shows its whole title, then Tab reaches rename and archive, and archive confirms on screen
+    const maidLink = page.getByRole('link', { name: new RegExp(maid.slice(0, 30)) });
+    const clipped = () => maidLink.locator('span[title]').evaluate((el) => el.scrollHeight - el.clientHeight > 1);
+    expect(await clipped(), 'the long title is cut before focus').toBe(true);
+    await maidLink.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(maidLink).toBeFocused();
+    expect(await clipped(), 'the focused title is still cut').toBe(false);
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: `Rename ${maid}` })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: `Archive ${maid}` })).toBeFocused();
+    await page.keyboard.press('Enter');
+    const confirm = page.getByRole('button', { name: 'Archive project' });
+    await expect(confirm).toBeFocused();
+    await onScreen(confirm, 'the archive confirm');
+    await onScreen(page.getByRole('button', { name: 'Cancel archive' }), 'the archive cancel');
+    expect(await overflow(), 'the archive confirm scrolls sideways').toBe(0);
+
+    // the paid confirm keeps its words readable and its two buttons on screen
+    await page.locator('input[value="fal"]').click({ force: true });
+    const paid = page.getByRole('group', { name: 'Confirm paid provider' });
+    expect((await box(paid.locator('p'))).width, 'the paid confirm text is squeezed into a column').toBeGreaterThan(240);
+    await onScreen(paid.getByRole('button', { name: 'Keep mock' }), 'keep mock');
+    await onScreen(paid.getByRole('button', { name: 'Use fal · paid' }), 'use fal');
+    expect(await overflow(), 'the paid confirm scrolls sideways').toBe(0);
   });
 });
 

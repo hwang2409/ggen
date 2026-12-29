@@ -41,7 +41,7 @@ export function StartScreen({ load, onRetry, onCreate, onUpdate, onOpened, plann
   const counts = { active: projects.length - archivedCount, archived: archivedCount };
   if (bench) return <ConceptBench drafts={benchDrafts} setDrafts={setBenchDrafts} onBack={() => setBench(false)} onOpened={onOpened} />;
   return (
-    <main className="flex-1 px-16 pt-14 pb-16 max-[1180px]:px-8 max-[1180px]:pt-12">
+    <main className="start flex-1 px-16 pt-14 pb-16 max-[1180px]:px-8 max-[1180px]:pt-12 max-[699px]:px-4 max-[699px]:pt-8">
       <div className="mx-auto max-w-[1312px] grid grid-cols-[minmax(0,528px)_minmax(0,640px)] justify-between gap-x-16 gap-y-14 max-[1180px]:grid-cols-1 max-[1180px]:max-w-[640px]">
         <div className="flex flex-col gap-10">
           <div className="flex flex-col gap-3">
@@ -50,7 +50,7 @@ export function StartScreen({ load, onRetry, onCreate, onUpdate, onOpened, plann
           </div>
           <NewProjectForm logline={logline} setLogline={setLogline} onCreate={onCreate} plannedCapUsdMicros={plannedCapUsdMicros}
             offerExample={!(load.status === 'ready' && load.projects.length === 0)} />
-          <div className="flex items-center gap-4 pt-6 border-t border-line">
+          <div className="flex items-center gap-4 pt-6 border-t border-line max-[699px]:flex-wrap max-[699px]:gap-y-2">
             <Button onClick={() => setBench(true)}>Compare up to 5 loglines</Button>
             <span className="text-12 text-fg-3">{benchDrafts.length ? `${benchDrafts.length} unsaved on the bench` : 'Pick the strongest premise before you open it.'}</span>
           </div>
@@ -84,13 +84,13 @@ function ProjectList(props: ListProps) {
   return (
     <>
       {sample && (
-        <div className="mb-4 flex items-center gap-4 border border-line rounded-sm p-4">
+        <div className="mb-4 flex items-center gap-4 border border-line rounded-sm p-4 max-[699px]:grid max-[699px]:grid-cols-[auto_minmax(0,1fr)] max-[699px]:gap-y-3">
           <Frame width={45} />
           <div className="flex-1 min-w-0">
             <h3 className="serif text-20">{sample.title}</h3>
             <p className="text-13 text-fg-3">A finished, read-only 45 s mock cut. No generation or spend.</p>
           </div>
-          <Button size="sm" onClick={() => void props.onOpenSample(sample)}>Open sample episode</Button>
+          <Button size="sm" className="max-[699px]:col-start-2 max-[699px]:justify-self-start" onClick={() => void props.onOpenSample(sample)}>Open sample episode</Button>
         </div>
       )}
       <UserProjectList {...props} load={load} />
@@ -224,12 +224,13 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
   const stageIndex = summary ? stages.findIndex((s) => s.key === summary.stage) : -1;
   return (
     <div>
-      <div className="flex gap-2">
-        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex gap-4 p-4 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
+      {/* phone: the actions move under the row, so the title keeps the width */}
+      <div className="flex gap-2 max-[699px]:flex-col max-[699px]:gap-0">
+        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex gap-4 p-4 max-[699px]:pb-3 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
           <Frame width={45} />
           <div className="flex flex-col gap-1 flex-1 min-w-0">
             <div className="flex justify-between gap-3 items-baseline">
-              <span className="serif text-20 ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere" title={project.title}>{project.title}</span>
+              <span className="serif text-20 ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere max-[699px]:whitespace-normal max-[699px]:wrap-anywhere max-[699px]:line-clamp-2 max-[699px]:group-focus-visible:line-clamp-none" title={project.title}>{project.title}</span>
               <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
             </div>
             {/* a new project's title is its logline: say it once */}
@@ -249,7 +250,8 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
             </div>
           </div>
         </Link>
-        <div className="flex flex-col justify-center gap-4 flex-none">
+        {/* phone: 69px = 16px row padding + 45px frame + 16px gap - 8px button padding, to align the action labels with the row text. */}
+        <div className="flex flex-col justify-center gap-4 flex-none max-[699px]:flex-row max-[699px]:justify-start max-[699px]:gap-2 max-[699px]:pt-1 max-[699px]:pl-[69px] max-[699px]:pb-2">
           <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${name}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
           {archived
             ? <Button variant="text" size="sm" busy={busy} aria-label={`Restore ${name}`} onClick={() => void run({ status: 'active' }, () => undefined)}>Restore</Button>
@@ -378,7 +380,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
       </Field>
       <Field label="Provider" group>
         {() => (
-          <div className="flex gap-3 items-stretch">
+          <div className="flex gap-3 items-stretch max-[699px]:flex-col">
             <label className="radio">
               <input className="sr-only" type="radio" name="provider" value="mock" checked={providerMode === 'mock'} onChange={() => { setProviderMode('mock'); setConfirmFal(false); }} />
               <span className="o" aria-hidden="true" />
@@ -394,9 +396,9 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
         )}
       </Field>
       {confirmFal && (
-        <div className="banner" role="group" aria-label="Confirm paid provider">
+        <div className="banner max-[699px]:flex-wrap max-[699px]:gap-y-3" role="group" aria-label="Confirm paid provider">
           <AlertIcon className="i size-[18px] text-amber" />
-          <p className="flex-1 text-13 text-fg-2"><span className="what">Use paid AI generation (fal.ai) for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. Creating the project costs nothing.</p>
+          <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-[calc(100%-34px)]"><span className="what">Use paid AI generation (fal.ai) for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. Creating the project costs nothing.</p>
           <Button variant="text" size="sm" onClick={() => setConfirmFal(false)}>Keep mock</Button>
           <Button size="sm" onClick={() => { setProviderMode('fal'); setConfirmFal(false); }}>Use fal · paid</Button>
         </div>
@@ -406,7 +408,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
           <span className="flex-1"><span className="what">The project was not created.</span> <span className="text-fg-3">{createError}. Your logline is kept; nothing was charged.</span></span>
         </div>
       )}
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-4 max-[699px]:flex-wrap max-[699px]:gap-y-2">
         <Button type="submit" variant="primary" busy={busy} aria-label={createError ? 'Try again' : 'Start a new episode'} estimate={providerMode === 'mock' ? '$0 · mock' : '$0 now · fal'}>{createError ? 'Try again' : 'Start a new episode'}</Button>
         <span className="text-12 text-fg-3">{providerMode === 'mock' ? 'You can switch a project to paid fal generation later.' : 'Nothing is charged until you press a generate button.'}</span>
       </div>
