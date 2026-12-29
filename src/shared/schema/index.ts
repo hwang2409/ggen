@@ -180,7 +180,7 @@ export const StalenessImpact = z.object({
     shots: StalenessIds,
     assets: z.record(AssetKind, StalenessIds),
   }).strict(),
-  episodePlayable: z.boolean(),
+  episodeHasPath: z.boolean(),
 }).strict();
 export type StalenessImpact = z.infer<typeof StalenessImpact>;
 
