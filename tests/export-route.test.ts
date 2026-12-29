@@ -1,4 +1,5 @@
 import express from 'express';
+import { serve } from './support/listen.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -48,7 +49,7 @@ describe('handoff export route', () => {
     f.db.prepare('UPDATE assets SET stale_at = NULL WHERE id IN (?, ?)').run(secondKeyframe.id, secondClip.id);
     const episode = f.storage.get(f.pair[0].id)!;
     f.db.prepare('UPDATE assets SET metadata_json = ? WHERE id = ?').run(JSON.stringify({ ...(episode.metadata as object), sourceClipAssetIds: [f.clip.id, secondClip.id] }), episode.id);
-    const server = appFor(f.db, f.storage).listen(0); const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const server = await serve(appFor(f.db, f.storage)); const base = server.url;
     try {
       const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
       expect(response.status).toBe(200); expect(response.headers.get('content-type')).toContain('application/zip'); expect(response.headers.get('content-disposition')).toContain('a-courier-has-one-last-secret-episode-1-v1-handoff.zip');
@@ -60,18 +61,18 @@ describe('handoff export route', () => {
       expect(metadata.sourceClipAssetIds).toEqual([f.clip.id, secondClip.id]);
       expect(metadata.provenance.every((asset) => Number.isInteger(asset.costUsdMicros))).toBe(true);
       expect((await (await import('node:child_process')).execFileSync('unzip', ['-p', zip, 'poster.png']))).toEqual(Buffer.from('poster'));
-    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+    } finally { await server.close(); f.db.close(); }
   });
   it('mounts export through createApp with the configured asset storage', async () => {
     const f = await fixture();
-    const server = createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }).listen(0);
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const server = await serve(createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }));
+    const base = server.url;
     try {
       const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toContain('application/zip');
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.close();
       f.db.close();
     }
   });
@@ -82,9 +83,9 @@ describe('handoff export route', () => {
       { input: Buffer.from('new subtitles'), meta: { projectId: f.project.id, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip', durationSeconds: 2, metadata: {} } },
     ]);
     f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), newer[0].id);
-    const server = appFor(f.db, f.storage).listen(0); const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const server = await serve(appFor(f.db, f.storage)); const base = server.url;
     try { expect((await fetch(`${base}/api/projects/${f.project.id}/export/handoff`)).status).toBe(409); }
-    finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+    finally { await server.close(); f.db.close(); }
   });
 
   it('returns 409 and removes the temp directory when a source becomes stale during zip', async () => {
@@ -100,13 +101,13 @@ describe('handoff export route', () => {
       } finally { if (timer) clearTimeout(timer); }
     };
     let zipArgs: string[] = [];
-    const server = express().use(express.json()).use('/api', exportRouter(f.db, f.storage, async (args) => {
+    const server = await serve(express().use(express.json()).use('/api', exportRouter(f.db, f.storage, async (args) => {
       zipArgs = args;
       started();
       await waitFor(zipRelease, 'zip release timed out');
       (await import('node:child_process')).execFileSync('zip', args, { stdio: 'ignore' });
-    })).listen(0);
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    })));
+    const base = server.url;
     const responsePromise = fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
     const packaging = responsePromise.then(async (response) => ({ response, body: await response.json() as { error: string } }));
     try {
@@ -120,16 +121,16 @@ describe('handoff export route', () => {
     } finally {
       release();
       await packaging.catch(() => undefined);
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.close();
       f.db.close();
     }
   }, 15_000);
 
   it('refuses an episode when its source clip was replaced and marked stale', async () => {
     const f = await fixture(); f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), f.clip.id);
-    const server = appFor(f.db, f.storage).listen(0); const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const server = await serve(appFor(f.db, f.storage)); const base = server.url;
     try { const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`); expect(response.status).toBe(409); expect(await response.json()).toEqual({ error: 'asset source is no longer current' }); }
-    finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+    finally { await server.close(); f.db.close(); }
   });
 });
 
@@ -137,10 +138,10 @@ describe('handoff status route', () => {
   /** GET /export/handoff/status through createApp, after `change` edits the fixture. */
   const status = async (change: (f: Awaited<ReturnType<typeof fixture>>) => void, projectId?: string) => {
     const f = await fixture(); change(f);
-    const server = createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }).listen(0);
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const server = await serve(createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }));
+    const base = server.url;
     try { const response = await fetch(`${base}/api/projects/${projectId ?? f.project.id}/export/handoff/status`); return { status: response.status, body: await response.json() as unknown }; }
-    finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+    finally { await server.close(); f.db.close(); }
   };
   const staleAt = new Date().toISOString();
   it('says available for a current cut', async () => {

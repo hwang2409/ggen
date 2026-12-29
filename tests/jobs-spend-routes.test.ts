@@ -8,12 +8,13 @@ import { createApp } from '../src/server/index.js';
 import { reserve } from '../src/server/spend/index.js';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
+import { serve, type Served } from './support/listen.js';
 
 const directories: string[] = [];
-const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
+const servers: Served[] = [];
 
 afterEach(async () => {
-  while (servers.length) await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
+  while (servers.length) await servers.pop()!.close();
   while (directories.length) fs.rmSync(directories.pop()!, { recursive: true, force: true });
 });
 
@@ -35,11 +36,10 @@ describe('jobs and spend routes', () => {
     db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('jobless-active',NULL,'reserved','legacy','manual',13,?,?)").run(timestamp, timestamp);
     db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('jobless-reserved',NULL,'reserved','legacy','manual',17,?,?)").run(timestamp, timestamp);
     db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at,reservation_id,reason) VALUES ('jobless-released',NULL,'released','legacy','manual',17,?,?,'jobless-reserved','no charge')").run(timestamp, timestamp);
-    const server = createApp({ db }).listen(0);
+    const server = await serve(createApp({ db }));
     servers.push(server);
-    const port = (server.address() as { port: number }).port;
 
-    const jobResponse = await fetch(`http://127.0.0.1:${port}/api/jobs/job-1`);
+    const jobResponse = await fetch(`${server.url}/api/jobs/job-1`);
     expect(jobResponse.status, 'GET /api/jobs/:id must expose durable progress').toBe(200);
     expect(await jobResponse.json()).toMatchObject({
       phase: 'generating',
@@ -48,7 +48,7 @@ describe('jobs and spend routes', () => {
       items: [{ itemKey: 'opening', state: 'submitted', providerRequestId: 'request-1', error: { message: 'temporary poll failure' } }],
     });
 
-    const projectSpendResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-1/spend`);
+    const projectSpendResponse = await fetch(`${server.url}/api/projects/project-1/spend`);
     expect(projectSpendResponse.status, 'GET /api/projects/:id/spend must expose grouped project spend').toBe(200);
     const project1Spend = await projectSpendResponse.json() as { buckets: Array<{ settledUsdMicros: number; reservedUsdMicros: number }> };
     expect(project1Spend).toMatchObject({
@@ -57,13 +57,13 @@ describe('jobs and spend routes', () => {
       reservedUsdMicros: 10,
       buckets: [{ stage: 'story', model: 'fake', settledUsdMicros: 0, reservedUsdMicros: 10 }],
     });
-    const finishResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-1/finish-estimate`);
+    const finishResponse = await fetch(`${server.url}/api/projects/project-1/finish-estimate`);
     expect(finishResponse.status, 'GET /api/projects/:id/finish-estimate must expose a read-only estimate').toBe(200);
     expect(await finishResponse.json()).toMatchObject({ projectId: 'project-1', maxReservationUsdMicros: 0, complete: false });
 
-    const project2SpendResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-2/spend`);
+    const project2SpendResponse = await fetch(`${server.url}/api/projects/project-2/spend`);
     const project2Spend = await project2SpendResponse.json() as { buckets: Array<{ settledUsdMicros: number; reservedUsdMicros: number }> };
-    const spendResponse = await fetch(`http://127.0.0.1:${port}/api/spend`);
+    const spendResponse = await fetch(`${server.url}/api/spend`);
     expect(spendResponse.status, 'GET /api/spend must expose the cap read model').toBe(200);
     const globalSpend = await spendResponse.json() as { settledUsdMicros: number; reservedUsdMicros: number; unattributedSettledUsdMicros: number; unattributedReservedUsdMicros: number };
     expect(globalSpend).toMatchObject({
@@ -133,10 +133,9 @@ describe('jobs and spend routes', () => {
         .run(jobId, project.id, 'pipeline', 'mock', 'running', itemIds.length, JSON.stringify({ action, intent: 'default', itemIds, requests: itemIds.map(() => ({ kind: action === 'clips' ? 'clip' : 'keyframe' })), estimates: itemIds.map(() => ({ usdMicros: 7 })) }), now, now);
       reserve(db, { jobId, model: 'mock', operation: action, kind: action === 'clips' ? 'clip' : 'keyframe', estimateUsdMicros: 7 });
     }
-    const server = createApp({ db, assetsRoot }).listen(0);
+    const server = await serve(createApp({ db, assetsRoot }));
     servers.push(server);
-    const port = (server.address() as { port: number }).port;
-    const response = await fetch(`http://127.0.0.1:${port}/api/projects/${project.id}/finish-estimate`);
+    const response = await fetch(`${server.url}/api/projects/${project.id}/finish-estimate`);
     const body = await response.json() as { stages: Array<{ stage: string; itemCount: number; inFlightItemCount: number; inFlightReservationUsdMicros: number; maxReservationUsdMicros: number | null; unavailableReason: string | null }> };
     const stage = body.stages.find((entry) => entry.stage === (action === 'clips' ? 'clips' : 'keyframes'))!;
     expect(stage.inFlightItemCount).toBe(active ? (allInFlight ? 2 : 1) : 0);

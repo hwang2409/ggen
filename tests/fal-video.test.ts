@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { serve } from './support/listen.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -127,11 +128,11 @@ describe('fal clip provider', () => {
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', new FalClipProvider(storage));
     fal.queue.result.mockRejectedValueOnce(Object.assign(new Error('Unprocessable Entity'), { status: 422 }));
-    const server = createApp({ db, assetsRoot: path.join(directory, 'api-assets') }).listen(0);
+    const server = await serve(createApp({ db, assetsRoot: path.join(directory, 'api-assets') }));
 
     try {
       await new JobWorker(db!, registry).runOnce();
-      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const url = server.url;
       expect(await nativeFetch(`${url}/api/jobs/${job.id}`).then((response) => response.json())).toMatchObject({
         status: 'failed', reservedUsdMicros: 0, items: [{ state: 'failed' }],
       });
@@ -144,7 +145,7 @@ describe('fal clip provider', () => {
       });
       expect(fal.queue.submit).toHaveBeenCalledTimes(1);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.close();
     }
   });
 
@@ -159,11 +160,11 @@ describe('fal clip provider', () => {
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', new FalClipProvider(storage));
     fal.queue.result.mockRejectedValueOnce(failure);
-    const server = createApp({ db, assetsRoot: path.join(directory, 'api-assets') }).listen(0);
+    const server = await serve(createApp({ db, assetsRoot: path.join(directory, 'api-assets') }));
 
     try {
       await new JobWorker(db!, registry).runOnce();
-      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const url = server.url;
       expect(await nativeFetch(`${url}/api/jobs/${job.id}`).then((response) => response.json())).toMatchObject({
         status: 'recovering', reservedUsdMicros: 200_000, items: [{ state: 'submitted', providerRequestId: 'req_clip_01' }],
       });
@@ -172,7 +173,7 @@ describe('fal clip provider', () => {
       });
       expect(fal.queue.submit).toHaveBeenCalledTimes(1);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.close();
     }
   });
 

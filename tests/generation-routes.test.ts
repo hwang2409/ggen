@@ -1,8 +1,8 @@
 import fs from 'node:fs';
+import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server/index';
 import { createAssetStorage } from '../src/server/assets/storage';
@@ -62,12 +62,11 @@ async function setup(provider:MockProvider=new MockProvider(), falProvider?:Mock
   const db=openDatabase(path.join(directory,'db.sqlite'));
   const storage=createAssetStorage(db,path.join(directory,'assets'));
   const generation:GenerationRuntime=createGenerationRuntime(storage,{mock:provider,...(falProvider ? {fal:falProvider} : {})});
-  const server=createApp({db,generation}).listen(0);
-  await new Promise<void>((resolve) => server.once('listening',resolve));
-  const base=`http://127.0.0.1:${(server.address() as {port:number}).port}/api`;
+  const server = await serve(createApp({db,generation}));
+  const base=`${server.url}/api`;
   const request=(route:string,init?:RequestInit) => fetch(`${base}${route}`,{...init,headers:{'content-type':'application/json',...init?.headers}});
   const worker=createDefaultWorker(db,generation);
-  const close=async() => { await new Promise<void>((resolve,reject) => (server as Server).close((error) => error ? reject(error) : resolve())); db.close(); };
+  const close=async() => { await server.close(); db.close(); };
   return {db,request,worker,close};
 }
 
