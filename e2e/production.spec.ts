@@ -397,7 +397,11 @@ test('mobile spend keeps the planned denominator visible', async ({ page }) => {
   await open(page, review, 'episode');
   const spend = page.getByRole('button', { name: /Spend .* of \$22 planned/ });
   await expect(spend).toBeVisible();
-  await expect(spend.locator('.cap-value')).toHaveText('/ $22 planned');
+  const cap = spend.locator('.cap');
+  await expect(cap).toBeVisible();
+  await expect(cap).toHaveText('/ $22', { useInnerText: true });
+  await page.setViewportSize({ width: 900, height: 1100 });
+  await expect(cap).toHaveText('/ $22 planned', { useInnerText: true });
 });
 
 test('desktop review actions are 44 px targets', async ({ page }) => {
