@@ -97,9 +97,23 @@ async function validateMedia(file: string, expected: MediaExpectation): Promise<
   return { path: file, mime: expected.mime, width: expected.width, height: expected.height, durationSeconds: duration };
 }
 
+export class FalMediaContentError extends Error {}
+
+const FAL_MEDIA_HOSTS = ['fal.media'];
+
+function trustedMediaUrl(url: string, hosts: readonly string[]): string {
+  if (!URL.canParse(url)) throw new FalMediaContentError('untrusted fal media URL');
+  const source = new URL(url);
+  if (source.protocol !== 'https:' || source.username || source.password || source.port
+    || !hosts.some((host) => source.hostname === host || source.hostname.endsWith(`.${host}`))) {
+    throw new FalMediaContentError('untrusted fal media URL');
+  }
+  return url;
+}
+
 async function downloadFalMedia(
   url: string,
-  media: { extension: string; mimes: readonly string[]; normalize?: (source: string, mime: string) => Promise<string> },
+  media: { extension: string; mimes: readonly string[]; trustedHosts?: readonly string[]; normalize?: (source: string, mime: string) => Promise<string> },
   expected: MediaExpectation,
   deadlineMs: number,
   tempRoot: string,
@@ -108,17 +122,12 @@ async function downloadFalMedia(
   const timer = setTimeout(() => controller.abort(), deadlineMs);
   let directory: string | undefined;
   try {
-    if (media.normalize) {
-      const source = new URL(url);
-      if (source.protocol !== 'https:' || source.username || source.password || source.port
-        || (source.hostname !== 'fal.media' && !source.hostname.endsWith('.fal.media'))) {
-        throw new Error('untrusted fal media URL');
-      }
-    }
-    const response = await fetch(url, { signal: controller.signal, ...(media.normalize ? { redirect: 'error' } : {}) });
+    const response = media.trustedHosts
+      ? await fetch(trustedMediaUrl(url, media.trustedHosts), { signal: controller.signal, redirect: 'error' })
+      : await fetch(url, { signal: controller.signal });
     if (!response.ok) throw new Error(`fal download failed: ${response.status}`);
     const mime = (response.headers.get('content-type') ?? '').split(';', 1)[0];
-    if (!media.mimes.includes(mime)) throw new Error(`unsupported fal output mime: ${mime || 'missing'}`);
+    if (!media.mimes.includes(mime)) throw new FalMediaContentError(`unsupported fal output mime: ${mime || 'missing'}`);
     if (!response.body) throw new Error('fal download has no body');
     directory = await mkdtemp(path.join(tempRoot, 'microdrama-fal-'));
     const output = path.join(directory, `output.${media.extension}`);
@@ -126,12 +135,18 @@ async function downloadFalMedia(
     const counting = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         bytes += chunk.length;
-        callback(bytes > MAX_DOWNLOAD_BYTES ? new Error('fal output is too large') : null, chunk);
+        callback(bytes > MAX_DOWNLOAD_BYTES ? new FalMediaContentError('fal output is too large') : null, chunk);
       },
     });
     await pipeline(Readable.fromWeb(response.body as unknown as NodeReadableStream), counting, createWriteStream(output, { flags: 'wx' }), { signal: controller.signal });
     clearTimeout(timer);
-    return await validateMedia(media.normalize ? await media.normalize(output, mime) : output, expected);
+    try {
+      return await validateMedia(media.normalize ? await media.normalize(output, mime) : output, expected);
+    } catch (cause) {
+      // Do not include ffmpeg command lines or temporary paths in attempt errors.
+      const message = cause instanceof Error && !('cmd' in cause) ? cause.message : 'fal media normalization failed';
+      throw new FalMediaContentError(message);
+    }
   } catch (error) {
     if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     if (controller.signal.aborted) throw new Error('fal download timed out');
@@ -175,7 +190,7 @@ const scale = `scale=${WIDTH}:${HEIGHT},setsar=1`;
 
 export function downloadSeedreamImage(url: string): Promise<MediaFile> {
   return downloadFalMedia(url, {
-    extension: 'raw', mimes: ['image/jpeg', 'image/png'],
+    extension: 'raw', mimes: ['image/jpeg', 'image/png'], trustedHosts: FAL_MEDIA_HOSTS,
     normalize: async (source, mime) => {
       const parsed = await probe(source);
       const stream = parsed.streams?.[0];
@@ -195,7 +210,7 @@ export function downloadSeedreamImage(url: string): Promise<MediaFile> {
 export function downloadTurboVideo(url: string, durationSeconds: number): Promise<MediaFile> {
   const frameCount = durationSeconds * 24;
   return downloadFalMedia(url, {
-    extension: 'mp4', mimes: ['video/mp4'],
+    extension: 'mp4', mimes: ['video/mp4'], trustedHosts: FAL_MEDIA_HOSTS,
     normalize: async (source) => {
       const parsed = await probe(source);
       const stream = parsed.streams?.[0];
@@ -215,16 +230,15 @@ export function downloadTurboVideo(url: string, durationSeconds: number): Promis
   }, { kind: 'video', mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds, exactFrames: frameCount }, DOWNLOAD_DEADLINE_MS, os.tmpdir());
 }
 
-// The result call succeeded, so even unusable media has consumed the generation.
-// Transport errors before that point still use the existing recovery path.
+// Invalid content consumes spend. Transport failures can re-collect the same paid result.
 export async function collectMediaOutput<T>(meta: ResultMeta & { media: MediaSubmission }, collect: () => Promise<T>): Promise<T> {
   try {
     return await collect();
   } catch (cause) {
+    if (!(cause instanceof FalMediaContentError)) throw cause;
     const error = new GenerationOutputError(meta.actualUsdMicros, meta.providerRequestId, meta.model,
       undefined, undefined, 'malformed', { ...meta.media, seed: meta.seed });
-    // Decoder diagnostics can include temporary paths and are not needed to reconcile spend.
-    error.message = cause instanceof Error && !('cmd' in cause) ? cause.message : 'fal media normalization failed';
+    error.message = cause.message;
     throw error;
   }
 }

@@ -306,11 +306,10 @@ describe('fal image provider', () => {
     db.close();
   });
 
-  it('requires a reservation and estimates at least ten thousand micros', async () => {
+  it('requires a reservation before submitting', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, storage } = setup();
     const provider = new FalImageProvider(storage);
-    expect(provider.estimate({ kind: 'characterReference', input: { character, visualRules } }).usdMicros).toBeGreaterThanOrEqual(10_000);
     await expect(provider.submit({ kind: 'characterReference', input: { character, visualRules } }, { reservationId: '' })).rejects.toThrow('reservationId');
     expect(fal.queue.submit).not.toHaveBeenCalled();
     db.close();

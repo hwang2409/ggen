@@ -1,7 +1,7 @@
 import { referenceSlugs, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
-import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, trustedAssetPath, uploadTrustedAsset } from './media.js';
+import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
 
@@ -113,9 +113,9 @@ export class FalImageProvider implements GenerationProvider {
     const data = resultData(result);
     const meta = { actualUsdMicros: media.billing.usdMicros, model: media.endpoint, providerRequestId: submitted.requestId, seed: data?.seed ?? input.seed, media };
     return collectMediaOutput(meta, async () => {
-      if (data?.has_nsfw_concepts?.some(Boolean)) throw new Error('fal image result was rejected as unsafe');
+      if (data?.has_nsfw_concepts?.some(Boolean)) throw new FalMediaContentError('fal image result was rejected as unsafe');
       const sourceUrl = data?.images?.[0]?.url;
-      if (!sourceUrl) throw new Error('fal image result has no image');
+      if (!sourceUrl) throw new FalMediaContentError('fal image result has no image');
       const file = await (input.mediaProfile === 'anime' ? downloadSeedreamImage(sourceUrl) : downloadFalImage(sourceUrl));
       return { kind, file, ...meta, sourceUrl };
     });

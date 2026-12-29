@@ -9,7 +9,7 @@ import type {
 } from '../types.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falCall, getFalClient } from './client.js';
-import { collectMediaOutput, downloadFalVideo, downloadTurboVideo, uploadTrustedAsset } from './media.js';
+import { collectMediaOutput, downloadFalVideo, downloadTurboVideo, FalMediaContentError, uploadTrustedAsset } from './media.js';
 import { falMediaProfile } from './profiles.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
@@ -92,7 +92,7 @@ export class FalClipProvider implements GenerationProvider {
     const meta = { actualUsdMicros: media.billing.usdMicros, model: media.endpoint, providerRequestId: submitted.requestId, seed: data?.seed, media };
     return collectMediaOutput(meta, async () => {
       const sourceUrl = data?.video?.url;
-      if (!sourceUrl) throw new Error('fal clip result has no video');
+      if (!sourceUrl) throw new FalMediaContentError('fal clip result has no video');
       const file = mediaProfile === 'anime'
         ? await downloadTurboVideo(sourceUrl, durationSeconds)
         : await downloadFalVideo(sourceUrl, { durationSeconds });

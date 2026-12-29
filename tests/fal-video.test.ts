@@ -20,6 +20,7 @@ vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 
 import { createAssetStorage } from '../src/server/assets/storage';
 import { createApp } from '../src/server/index';
+import { latestAttempt } from '../src/server/jobs/attempts';
 import { runGeneration } from '../src/server/jobs/generation';
 import { createJob } from '../src/server/jobs/store';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker';
@@ -162,6 +163,32 @@ describe('fal clip provider', () => {
       await removeDownloadedFile(result.file.path);
     }
   }, 15_000);
+
+  it('recovers the same Turbo request after its media download fails', async () => {
+    const { db, project, storage, request: base } = await setup();
+    const request = { ...base, input: { ...base.input, mediaProfile: 'anime' as const } };
+    const provider = new FalClipProvider(storage);
+    const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const data = { video: { url: 'https://v3.fal.media/turbo.mp4' }, seed: 77 };
+    fal.queue.result.mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data });
+    const bytes = await videoFixture(2);
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error('connection reset'))
+      .mockResolvedValueOnce(new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('connection reset');
+    expect(latestAttempt(db, job.id, 'default')?.state).toBe('submitted');
+    expect(db.prepare("SELECT COUNT(*) AS count FROM spend_entries WHERE state = 'settled'").get()).toEqual({ count: 0 });
+    const result = await runGeneration(db, job.id, provider, request);
+    if (result.kind !== 'clip') throw new Error('expected clip');
+    try {
+      expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+      expect(fal.queue.result.mock.calls).toEqual(Array.from({ length: 2 }, () => [TURBO_ENDPOINT, { requestId: 'req_clip_01' }]));
+      expect(db.prepare("SELECT actual_usd_micros FROM spend_entries WHERE state = 'settled'").all()).toEqual([{ actual_usd_micros: 100_000 }]);
+    } finally {
+      await removeDownloadedFile(result.file.path);
+    }
+  });
 
   it('rejects a short Turbo source but settles its consumed clip price', async () => {
     const { db, project, storage, request: base } = await setup();
