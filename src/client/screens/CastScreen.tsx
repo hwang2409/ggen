@@ -88,11 +88,11 @@ export function CastScreen({ project, api }: Props) {
   });
 
   if (load.status === 'loading') {
-    return <main className="flex-1 px-8 py-8"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the cast…</p></main>;
+    return <main className="cast-screen flex-1 px-8 py-8 max-[699px]:px-4"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the cast…</p></main>;
   }
   if (load.status === 'error') {
     return (
-      <main className="flex-1 px-8 py-8 max-w-[880px]">
+      <main className="cast-screen flex-1 px-8 py-8 max-[699px]:px-4 max-w-[880px]">
         <div className="banner err" role="alert">
           <CrossIcon className="i size-[18px] text-red-text" />
           <div className="flex-1 flex flex-col gap-0.5">
@@ -112,7 +112,7 @@ export function CastScreen({ project, api }: Props) {
   const bible = approvedBible?.content;
   if (!bible || data.characters.length === 0) {
     return (
-      <main className="flex-1 px-8 py-8">
+      <main className="cast-screen flex-1 px-8 py-8 max-[699px]:px-4">
         <EmptyState title="No cast yet">
           <p className="text-fg-3 max-w-[460px] -mt-4">Characters come from the approved bible. {bibleDoc ? `Bible v${bibleDoc.version} is ${bibleDoc.status}; approve it in the story workshop.` : 'Write the bible in the story workshop first.'}</p>
           <Link href={stagePath(project.id, 'story')} className="btn secondary no-underline">Open story workshop</Link>
@@ -146,7 +146,7 @@ export function CastScreen({ project, api }: Props) {
   );
 
   return (
-    <div className="flex-1 flex flex-col">
+    <div className="cast-screen flex-1 flex flex-col">
       <section className="look" aria-label="Look">
         <LookItem label="Format"><span className="text-14 num whitespace-nowrap">9:16 · 720×1280</span></LookItem>
         <span className="sep" aria-hidden="true" />
@@ -160,8 +160,8 @@ export function CastScreen({ project, api }: Props) {
         <Link href={stagePath(project.id, 'story')} className="btn text ml-auto no-underline">Edit look</Link>
       </section>
 
-      <main className="flex-1 p-8 flex flex-col gap-6">
-        <div className="flex items-end gap-6">
+      <main className="flex-1 p-8 max-[699px]:p-4 flex flex-col gap-6">
+        <div className="flex items-end gap-6 max-[699px]:flex-wrap max-[699px]:gap-3">
           <div className="flex flex-col gap-1 mr-auto">
             <h1 className="text-20 font-semibold">Cast references</h1>
             <p className="text-13 text-fg-3">{props.length ? 'Approve one 9:16 reference per character and prop. Each keyframe uses the references for its shot.' : 'One approved 9:16 reference per character. Every keyframe is generated from these.'}</p>
@@ -244,8 +244,8 @@ function CastCard({ character, info, propDescription, usedIn, versions, shown, a
 
   return (
     <article className="cast-card" aria-label={character.name} data-needs-action={awaiting || !approved}>
-      <div className="flex gap-5 p-5">
-        <div className={generating ? 'relative scan veil rounded-sm' : 'relative'}>
+      <div className="flex gap-5 p-5 max-[699px]:gap-3 max-[699px]:p-4">
+        <div className={generating ? 'cast-look-preview relative scan veil rounded-sm' : 'cast-look-preview relative'}>
           {corner && <span className="corner">{corner}</span>}
           {shown ? <Frame width={200} label={`${character.name} reference v${shown.version}`}><img src={assetUrl(shown.id)} alt="" /></Frame> : <Frame width={200} />}
         </div>
