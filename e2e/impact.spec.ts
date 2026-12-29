@@ -2,10 +2,10 @@ import { expect, test, type Page } from '@playwright/test';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
 import { mockApi } from './api';
 
-/** Every write the page sends to /api, as "PATCH /api/documents/…/status" (price estimates are reads sent as POST). */
+/** Every write the page sends to /api, as "PATCH /api/documents/…/status" (price estimates and impact previews are reads sent as POST). */
 const writesOf = (page: Page) => {
   const writes: string[] = [];
-  page.on('request', (request) => { if (request.method() !== 'GET' && request.url().includes('/api/') && !request.url().endsWith('/estimate')) writes.push(`${request.method()} ${new URL(request.url()).pathname}`); });
+  page.on('request', (request) => { if (request.method() !== 'GET' && request.url().includes('/api/') && !/\/(estimate|impact)$/.test(request.url())) writes.push(`${request.method()} ${new URL(request.url()).pathname}`); });
   return writes;
 };
 
