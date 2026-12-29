@@ -73,8 +73,11 @@ body:has(.app:is([data-stage="review"], [data-stage="board"]), main.start) { min
   :is([data-stage="review"], [data-stage="board"]) .stage { padding: 0 12px; }
   :is([data-stage="review"], [data-stage="board"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
   :is([data-stage="review"], [data-stage="board"]) .topbar .right { gap: 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .meter { width: auto; }
-  :is([data-stage="review"], [data-stage="board"]) .meter .cap { display: none; }
+  /* Stack the amounts so the denominator does not take width from the project title. */
+  :is([data-stage="review"], [data-stage="board"]) .meter { width: auto; padding-block: 4px; gap: 4px; }
+  :is([data-stage="review"], [data-stage="board"]) .meter .row { align-items: center; line-height: 14px; }
+  :is([data-stage="review"], [data-stage="board"]) .meter .cap { display: block; }
+  :is([data-stage="review"], [data-stage="board"]) .meter .cap-word { display: none; }
   :is([data-stage="review"], [data-stage="board"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
 }
 /* phone: authoring is out, so the bar keeps the home mark, the current stage, the mode, and the spend meter */

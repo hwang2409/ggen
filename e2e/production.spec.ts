@@ -93,7 +93,7 @@ const checkHandoff = async (page: Page, { below }: { below: boolean }) => {
   const srt = delivery.getByRole('link', { name: 'Subtitles .srt' });
   const [mp4Box, srtBox, box] = [(await delivery.getByRole('link', { name: 'MP4' }).boundingBox())!, (await srt.boundingBox())!, (await handoff.boundingBox())!];
   expect(box.y, 'the package follows the single downloads').toBeGreaterThanOrEqual(Math.max(mp4Box.y + mp4Box.height, srtBox.y + srtBox.height));
-  expect(box.height).toBeGreaterThanOrEqual(40); // plus the .btn 44 px hit area
+  expect(box.height).toBeGreaterThanOrEqual(44);
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   if (below) {
@@ -391,6 +391,27 @@ test.describe('phone 390 px', () => {
       expect(box.x + box.width).toBeLessThanOrEqual(390 - 16);
     }
   });
+});
+
+test('mobile spend keeps the planned denominator visible', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, review, 'episode');
+  const spend = page.getByRole('button', { name: /Spend .* of \$22 planned/ });
+  await expect(spend).toBeVisible();
+  const cap = spend.locator('.cap');
+  await expect(cap).toBeVisible();
+  await expect(cap).toHaveText('/ $22', { useInnerText: true });
+  await page.setViewportSize({ width: 900, height: 1100 });
+  await expect(cap).toHaveText('/ $22 planned', { useInnerText: true });
+});
+
+test('desktop review actions are 44 px targets', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, review, 'episode');
+  const delivery = page.getByRole('region', { name: 'Episode' });
+  for (const action of [delivery.getByRole('link', { name: 'Download handoff package' }), delivery.getByRole('button', { name: /^Rebuild edit/ })]) {
+    await expect.poll(async () => (await action.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  }
 });
 
 // a 45 s cut labels every 5 s interval at each width without crowding; where the track scrolls, its right edge fades
