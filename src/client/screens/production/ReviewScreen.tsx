@@ -9,7 +9,7 @@ import { EmptyState } from '../../ui/EmptyState';
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronDownIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
-import { modelLabel, pad2, seconds, shotViews, timecode, type ShotView } from './model';
+import { modelLabel, newest, pad2, seconds, shotViews, timecode, type ShotView } from './model';
 import { shotTag } from './ShotCard';
 import { subtitleMax } from '../workshop/validate';
 import { useProduction } from './useProduction';
@@ -17,7 +17,6 @@ import { useWrites, type WriteFailure } from './useWrites';
 
 type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
-const newest = (assets: Asset[], kind: Asset['kind']) => assets.filter((a) => a.kind === kind).sort((a, b) => b.version - a.version)[0] ?? null;
 const assetSubtitleMode = (asset: Asset): SubtitleMode | null => {
   const mode = (asset.metadata as { subtitleMode?: unknown } | null)?.subtitleMode;
   return mode === 'none' || mode === 'required' ? mode : null;

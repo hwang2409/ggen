@@ -4,7 +4,7 @@ import { nextStep, type StepInput } from '../../src/client/screens/production/mo
 // The board's header derives its one next step from current data only (BoardScreen).
 const base: StepInput = {
   inspecting: false, retry: false, castBlocked: false, toDraw: 0, toAnimate: 0, paidLocked: false,
-  generating: { keyframe: false, clip: false }, ready: { keyframe: 0, clip: 0 }, uncut: 0, captionReady: true,
+  generating: { keyframe: false, clip: false }, ready: { keyframe: 0, clip: 0 }, uncut: 0, captionReady: true, episode: null,
 };
 const rows: Array<[string, Partial<StepInput>, ReturnType<typeof nextStep>]> = [
   ['clip batch running with 2 done: no partial approval, assembly waits', { generating: { keyframe: false, clip: true }, ready: { keyframe: 0, clip: 2 }, uncut: 11 },
@@ -24,6 +24,13 @@ const rows: Array<[string, Partial<StepInput>, ReturnType<typeof nextStep>]> = [
     { primary: 'approve', approve: ['clip'], assembleWait: '5 clips to go' }],
   ['a failed batch retry leads', { retry: true, toDraw: 2, uncut: 4 }, { primary: 'retry', approve: [], assembleWait: '4 clips to go' }],
   ['cast blocks keyframes', { castBlocked: true, toDraw: 2, uncut: 4 }, { primary: 'cast', approve: [], assembleWait: '4 clips to go' }],
+  ['a current edit: watch it, and the rebuild waits until something changes', { episode: { version: 1, current: true } },
+    { primary: 'watch', approve: [], assembleWait: 'up to date' }],
+  ['a current edit without subtitles: watch it, not captions first', { episode: { version: 2, current: true }, captionReady: false },
+    { primary: 'watch', approve: [], assembleWait: 'up to date' }],
+  ['an edit made stale by a change: assemble again', { episode: { version: 1, current: false } }, { primary: 'assemble', approve: [], assembleWait: null }],
+  ['a stale edit with a shot left to cut: the clip count waits', { episode: { version: 1, current: false }, uncut: 1 },
+    { primary: null, approve: [], assembleWait: '1 clip to go' }],
   ['the open inspector owns the primary', { inspecting: true, ready: { keyframe: 2, clip: 0 }, uncut: 3 },
     { primary: null, approve: ['keyframe'], assembleWait: '3 clips to go' }],
 ];

@@ -134,6 +134,13 @@ describe('production writes', () => {
       expect(screen.queryByRole('button', { name: /^Approve [0-9]+ keyframe/ })).not.toBeInTheDocument();
       // the next step is the one primary now
       expect(await screen.findByRole('button', { name: /^Generate 9 missing clips/ })).toHaveClass('primary');
+      // the report belongs to the batch: the next write clears it, so it never sits over the clips that follow
+      fireEvent.click(screen.getByRole('button', { name: /^Shot 02,/ }));
+      const animate = await screen.findByRole('button', { name: /^Animate/ });
+      await waitFor(() => expect(animate).toBeEnabled());
+      fireEvent.click(animate);
+      await waitFor(() => expect(api.generate).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(screen.queryByText(/^Approved 9 keyframes/)).not.toBeInTheDocument());
     });
 
     it('stops at the first refusal, reports approved N of M with the cause, and retries only the rest', async () => {

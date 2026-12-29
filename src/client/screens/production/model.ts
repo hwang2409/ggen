@@ -23,6 +23,9 @@ export function estimateLabel(usdMicros: number | null, provider: ProviderMode, 
   return usdMicros === null ? undefined : `${batch ? 'up to ' : ''}${usd(usdMicros)}`;
 }
 
+/** The newest version of one asset kind in the project (the episode, its subtitles), or null. */
+export const newest = (assets: Asset[], kind: Asset['kind']) => assets.filter((a) => a.kind === kind).sort((a, b) => b.version - a.version)[0] ?? null;
+
 export const pad2 = (n: number) => String(n).padStart(2, '0');
 export const seconds = (s: number) => `${s.toFixed(1)} s`;
 /** m:ss for elapsed job time. */
@@ -41,6 +44,14 @@ export const castChips = (bible: BibleInput): CastChip[] => [...bible.characters
   slug: c.slug, name: c.name, color: index < bible.characters.length ? chipColors[index % chipColors.length] : undefined,
   initials: c.name.split(/\s+/).map((word) => word[0]).join('').slice(0, 2).toUpperCase(),
 }));
+/** The continuity note most shots repeat word for word (more than half of them): the board says it once, not on every card. */
+export function sharedNote(shots: { content: { continuityNotes: string } }[]): string | null {
+  const counts = new Map<string, number>();
+  for (const { content } of shots) counts.set(content.continuityNotes, (counts.get(content.continuityNotes) ?? 0) + 1);
+  const [note, count] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? [null, 0];
+  return note && count * 2 > shots.length ? note : null;
+}
+
 /** `L3 study, night`: locations are numbered in bible order. */
 export const locationLabel = (bible: BibleInput, slug: string) => {
   const index = bible.locations.findIndex((l) => l.slug === slug);
@@ -80,7 +91,7 @@ export function castReferences(shot: Parameters<typeof referenceSlugs>[0], keyfr
 }
 
 /** The board header's next step: at most one filled primary. */
-export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'approve' | 'captions' | 'assemble';
+export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'approve' | 'captions' | 'assemble' | 'watch';
 type Noun = 'keyframe' | 'clip';
 export type StepInput = {
   inspecting: boolean;
@@ -97,11 +108,14 @@ export type StepInput = {
   /** Shots without a current approved clip: the ones the assemble route refuses (409). */
   uncut: number;
   captionReady: boolean;
+  /** The newest assembled edit: its version, and whether nothing changed since it was cut (the server stales it on any change). */
+  episode: { version: number; current: boolean } | null;
 };
 
 /**
  * What the board offers now, from current data only. A batch approval of a kind waits until no job of that kind runs,
  * so a half-finished batch is never offered as done; assembly waits until every shot has a current approved clip.
+ * A current edit is watched, not cut again: its rebuild waits until something changes.
  */
 export function nextStep(s: StepInput): { primary: Step | null; approve: Noun[]; assembleWait: string | null } {
   const approve = (['keyframe', 'clip'] as const).filter((noun) => s.ready[noun] > 0 && !s.generating[noun]);
@@ -112,8 +126,10 @@ export function nextStep(s: StepInput): { primary: Step | null; approve: Noun[];
     : s.toDraw > 0 && !s.paidLocked && idle ? 'keyframes'
     : s.toAnimate > 0 && !s.paidLocked && idle ? 'clips'
     : s.uncut > 0 ? (approve.length > 0 ? 'approve' : null)
+    : s.episode?.current ? 'watch'
     : s.captionReady ? 'assemble' : 'captions';
-  const assembleWait = s.uncut === 0 ? null : `${s.uncut} ${s.uncut === 1 ? 'clip' : 'clips'} to go`;
+  const assembleWait = s.uncut > 0 ? `${s.uncut} ${s.uncut === 1 ? 'clip' : 'clips'} to go`
+    : s.episode?.current ? 'up to date' : null;
   return { primary, approve, assembleWait };
 }
 
