@@ -111,10 +111,13 @@ function nounPhrases(text: string): Phrase[] {
  * The person the lead is up against: a determiner (the, a, her, his, their) and a person noun from the closed list, so the
  * phrase ends at that noun; not someone's ("the bride's mother"), singular, not what the lead is ("she is the alpha king's mate"), and not the lead's own role. With a read
  * lead it comes after the lead's verb; with none, it is a later person than the first one named ("a cop and a thief").
- * A relative ("her sister") wins over a stranger ("a customer").
+ * A relative ("her sister") wins over a stranger ("a customer"). Never the victim, so a clue that "has seen" the opponent
+ * has seen the killer.
  */
-function pickOpponent(phrases: Phrase[], lead: { role: string | null; verbAt: number }) {
-  const people = phrases.filter((p) => PERSON.test(p.head));
+function pickOpponent(phrases: Phrase[], lead: { role: string | null; verbAt: number }, words: string[]) {
+  // the victim is not the opponent: "the vial that killed her father", "the murder of her sister"
+  const victim = (p: Phrase) => /^(?:kill|kills|killed|murders?|murdered)$/.test(words[p.at - 1] ?? '') || (words[p.at - 1] === 'of' && /^murders?$/.test(words[p.at - 2] ?? ''));
+  const people = phrases.filter((p) => PERSON.test(p.head) && !victim(p));
   const later = lead.role ? people.filter((p) => p.at >= lead.verbAt) : people.slice(1);
   const fits = later.filter((p) => p.det !== "'s" && !p.predicate && singular(p.head)
     && p.head !== lead.role?.split(' ').at(-1) && p.words.toLowerCase() !== lead.role);
@@ -123,11 +126,12 @@ function pickOpponent(phrases: Phrase[], lead: { role: string | null; verbAt: nu
 
 /**
  * The story's object, a thing: one or two words after a determiner that end the phrase, with a head from the closed THING
- * list and at most one modifier that is not a describing word ("the hidden camera", never "the whole pack"), and not the
+ * list and at most one modifier that is not a describing word ("the hidden camera", never "the whole pack"), not the head of
+ * an "X of Y" phrase ("the body of her rival", "a ring of thieves"), and not the
  * lead, the opponent, or the place. Else none, and the stock object line is used.
  */
 function pickObject(phrases: Phrase[], taken: string[]) {
-  const thing = phrases.find((p) => p.det !== "'s" && !p.predicate && !p.aside && p.words.split(' ').length <= 2 && CLEAN_END(p.next)
+  const thing = phrases.find((p) => p.det !== "'s" && !p.predicate && !p.aside && p.words.split(' ').length <= 2 && CLEAN_END(p.next) && p.next !== 'of'
     && THING.test(p.head) && !ADJECTIVE.test(p.words.split(' ')[0].toLowerCase())
     && !taken.some((slot) => slot.toLowerCase().split(' ').includes(p.head) || p.words.toLowerCase().split(' ').includes(slot.toLowerCase().split(' ').at(-1)!)));
   return thing ? `the ${thing.words}` : null;
@@ -182,7 +186,7 @@ export function readLogline(logline: string) {
   const first = words[0];
   const place = pickPlace(text);
   const phrases = nounPhrases(text);
-  const foe = pickOpponent(phrases, { role: who, verbAt: tokens(head).length });
+  const foe = pickOpponent(phrases, { role: who, verbAt: tokens(head).length }, tokens(text).map((token) => token.toLowerCase()));
   const foeText = foe ? `${/^(?:her|his|their)$/.test(foe.det) ? foe.det : 'the'} ${foe.words}` : null;
   return {
     who,
@@ -214,7 +218,8 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   const story = readLogline(input.logline);
   const lead = story.name ?? word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
   const foeHead = story.foe?.split(' ').at(-1)?.toLowerCase() ?? '';
-  const rival = word(seed, 8, !story.foe ? ['Vale', 'June', 'Theo', 'Ren'] : FEMALE.test(foeHead) ? ['June', 'Ada'] : MALE.test(foeHead) ? ['Theo', 'Cal'] : ['Vale', 'Ren']);
+  // never the lead's own name: "Theo is up against Theo"
+  const rival = word(seed, 8, (!story.foe ? ['Vale', 'June', 'Theo', 'Ren'] : FEMALE.test(foeHead) ? ['June', 'Ada'] : MALE.test(foeHead) ? ['Theo', 'Cal'] : ['Vale', 'Ren']).filter((n) => n !== lead));
   const against = opponent(story, lead);
   // no known place: the lead's own corner keeps the logline's nouns on screen
   const place = story.place ?? (story.who ? `the ${story.who}'s corner` : word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']));

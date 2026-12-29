@@ -320,6 +320,12 @@ describe('mock provider', { timeout: 30_000 }, () => {
     ['A bride and her sister swap places at the altar.', { rival: "{lead}'s sister", name: 'woman', absent: /^$/ }],
     ['When the lights go out at the gala, the heiress sees her father kill a guest.', { rival: "{lead}'s father", name: 'man', absent: /^$/ }],
     ['A ghost bride haunts the groom who left her.', { rival: 'the groom', name: 'man', absent: /^$/ }],
+    // a noun before "of" heads a longer phrase, so it is never the object: a body swap is no corpse, a ring of thieves no jewel
+    ['After the car crash, a model wakes up in the body of her rival.', { absent: /\bthe body\b/i }],
+    ['A nurse wakes up in the body of her rich patient.', { absent: /\bthe body\b/i }],
+    ['A pickpocket joins a ring of thieves to find her father.', { absent: /\bthe ring\b/i }],
+    // the victim is not the opponent, and no clue "has seen" them
+    ['A hacker discovers the vial that killed her father.', { rival: null, absent: /father/i }],
   ];
 
   it('fills every slot only with a phrase of its own kind, for every corpus logline at 12, 45, and 60 seconds', async () => {
@@ -327,11 +333,11 @@ describe('mock provider', { timeout: 30_000 }, () => {
     const norm = (text: string) => text.replace(/\u2019/g, "'");
     // read here independently of the mock, not imported from it: closed lists of people, of holdable things, of places, of
     // words that only describe a noun, and of the words that may follow a whole noun phrase. A slot holds its kind or nothing.
-    const person = /^(?:killer|thief|groom|bride|husband|wife|ex|ex-wife|ex-husband|stepmother|stepsister|assassin|journalist|witness|boss|sister|brother|mother|mom|father|dad|son|daughter|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|tycoon|keeper|beekeeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nanny|nurse|doctor|surgeon|intern|uncle|neighbou?r|professor|prince|princess|queen|king|duke|mate|alpha|omega|man|woman|girl|boy|friend|girlfriend|bodyguard|guard|waitress|target|assistant|secretary|enemy|spy|hunter|employer|vampire|witch|senator|director|prisoner|judge|hacker|lawyer|violinist|pianist|florist|baker|chef|singer|dancer|racer|stuntwoman|courier|diver|ghost|janitor|orphan|widow|housewife|tenant)$/i;
-    const thing = /^(?:letter|ring|key|phone|necklace|locket|diary|bouquet|song|badge|camera|parrot|dog|bottle|message|photo|contract|diamond|baby|cake|shoe|finger|body|file|ticket|dress|veil|mask|book)$/i;
+    const person = /^(?:killer|thief|groom|bride|husband|wife|ex|ex-wife|ex-husband|stepmother|stepsister|assassin|journalist|witness|boss|sister|brother|mother|mom|father|dad|son|daughter|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|tycoon|keeper|beekeeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nanny|nurse|doctor|surgeon|intern|uncle|neighbou?r|professor|prince|princess|queen|king|duke|mate|alpha|omega|man|woman|girl|boy|friend|girlfriend|bodyguard|guard|waitress|target|assistant|secretary|enemy|spy|hunter|employer|vampire|witch|senator|director|prisoner|judge|hacker|lawyer|violinist|pianist|florist|baker|chef|singer|dancer|racer|stuntwoman|courier|diver|ghost|janitor|orphan|widow|housewife|tenant|model|pickpocket)$/i;
+    const thing = /^(?:letter|ring|key|phone|necklace|locket|diary|bouquet|song|badge|camera|parrot|dog|bottle|message|photo|contract|diamond|baby|cake|shoe|finger|body|file|ticket|dress|veil|mask|book|vial)$/i;
     const place = /^(?:altar|airport|gala|prom|hospital|lighthouse|bakery|mansion|office|ward|kitchen|shop|depot|boat|hall|corridor|train|classroom|bar|platform|precinct|diner|cemetery|house|firm)$/i;
     const describing = /^(?:new|old|first|last|next|final|only|dead|real|whole|same|wrong|own|secret|single|poor|rich|missing|cold)$/i;
-    const phraseEnd = /^(?:[,.;:!?]|that|and|or|but|who|which|when|while|where|as|of|at|in|inside|on|for|with|to|from|by|into|over|after|before|is|are|was|has|must|can|will|predicts|repeats|finds|hides|steals|discovers|reveals|returns|falls|sees|learns)?$/i;
+    const phraseEnd = /^(?:[,.;:!?]|that|and|or|but|who|which|when|while|where|as|at|in|inside|on|for|with|to|from|by|into|over|after|before|is|are|was|has|must|can|will|predicts|repeats|finds|hides|steals|discovers|reveals|returns|falls|sees|learns)?$/i;
     const anBefore = /\ban (?![aeiu]|o(?!ne)|h(?:eir|our|onest))[a-z]/i;
     const aBefore = /\ba (?:[aei]|o(?!ne)|heir|hour|honest)/i;
     for (const logline of corpus) {
@@ -415,6 +421,9 @@ describe('mock provider', { timeout: 30_000 }, () => {
       expect(text, logline).not.toMatch(absent);
     }
     expect((await episode(provider, 'An heir hides his fortune from his greedy fianc\u00e9e.')).bible.characters[0].description).toMatch(/, an heir, hides /);
+    // the rival never shares the lead's name: "Theo is up against Theo, the groom"
+    const named = (await episode(provider, 'A nurse named Theo discovers the groom is a killer.')).bible.characters;
+    expect(named.map((c) => c.name), 'lead and rival names').toEqual(['Theo', 'Cal']);
   });
 
   it('writes different beats for different premises, and the lighthouse, wedding, and subway stories from their own nouns', async () => {
