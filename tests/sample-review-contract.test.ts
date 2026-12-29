@@ -135,7 +135,8 @@ describe('sample fixture', () => {
     const count = 6;
     const script = `import fs from 'node:fs'; import { createApp } from ${JSON.stringify(index)}; import { openDatabase } from ${JSON.stringify(connection)}; fs.writeFileSync(${JSON.stringify(gate)} + process.pid, 'ready'); while (fs.readdirSync(${JSON.stringify(root)}).filter((entry) => entry.startsWith('startup-gate-')).length < ${count}) {} const db = openDatabase(${JSON.stringify(dbPath)}); createApp({ db, assetsRoot: ${JSON.stringify(assetsRoot)} }); db.close();`;
     const children = Array.from({ length: count }, () => spawn(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, stdio: 'pipe' }));
-    const results = await waitForChildren(children, 10_000);
+    // the deadline is a hang guard around six tsx startups; under gate load they took up to 8 s
+    const results = await waitForChildren(children, 20_000);
     expect(results.every((status) => status === '0'), `startup statuses: ${results.join(', ')}`).toBe(true);
 
     const db = openDatabase(dbPath);
@@ -149,24 +150,41 @@ describe('sample fixture', () => {
 
     const restart = spawnSync(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, encoding: 'utf8', timeout: 10_000 });
     expect(restart.status, `${restart.stdout}\n${restart.stderr}`).toBe(0);
-  }, 25_000);
+  }, 45_000);
 
   it('bounds drain when a grandchild retains the launcher pipes', async () => {
     const tsx = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
     const script = `import { spawn } from 'node:child_process'; const child = spawn(process.execPath, ['--eval', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log(child.pid); child.unref();`;
     const launcher = spawn(tsx, ['--eval', script], { stdio: 'pipe' });
+    // record close from spawn: waitForChildren listens only after the launcher exit, so it cannot see an early close
+    let launcherClosed = false;
+    launcher.once('close', () => { launcherClosed = true; });
     let output = '';
     launcher.stdout?.on('data', (chunk) => { output += chunk; });
-    const safety = setTimeout(() => {
-      launcher.stdin?.destroy();
-      launcher.stdout?.destroy();
-      launcher.stderr?.destroy();
-    }, 14_000);
-    const started = Date.now();
+    let launcherDeadline: ReturnType<typeof setTimeout> | undefined;
+    let safety: ReturnType<typeof setTimeout> | undefined;
     let grandchildPid: number | undefined;
     let cleanupError: unknown;
     let grandchildStopped = false;
     try {
+      // tsx startup and exit can take seconds on a loaded machine; wait for the launcher to exit
+      // first so the 1 s startup budget below measures only the drain, never tsx itself.
+      await new Promise<void>((resolve, reject) => {
+        if (launcher.exitCode !== null || launcher.signalCode !== null) return resolve();
+        launcher.once('exit', () => resolve());
+        launcherDeadline = setTimeout(() => {
+          launcher.kill('SIGKILL');
+          reject(new Error('launcher did not exit within 20 s'));
+        }, 20_000);
+      }).finally(() => clearTimeout(launcherDeadline));
+      expect(launcher.exitCode, 'the launcher exits on its own after it spawns the grandchild').toBe(0);
+      expect(launcherClosed, 'the grandchild keeps the launcher pipes open').toBe(false);
+      safety = setTimeout(() => {
+        launcher.stdin?.destroy();
+        launcher.stdout?.destroy();
+        launcher.stderr?.destroy();
+      }, 14_000);
+      const started = Date.now();
       const error = await waitForChildren([launcher], 1_000).then(() => undefined, (reason: unknown) => reason as Error);
       const elapsed = Date.now() - started;
       grandchildPid = Number(output.trim());
@@ -197,7 +215,7 @@ describe('sample fixture', () => {
     }
     if (cleanupError) throw cleanupError;
     expect(grandchildStopped, 'the pipe-holding grandchild is reaped').toBe(true);
-  }, 18_000);
+  }, 40_000);
 
   it('removes its attempt when fixture copy fails', () => {
     const root = temporaryRoot();
