@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-// GET /api/spend (src/server/routes/spend.ts, `getSpendSummary` in src/server/spend/index.ts). Money is integer USD micros.
+// GET /api/spend and POST /api/spend/resume (src/server/routes/spend.ts, `getSpendSummary` in src/server/spend/index.ts). Money is integer USD micros.
 const micros = z.number().int().nonnegative();
 
 export const SpendLineItem = z.object({
@@ -31,6 +31,9 @@ export const SpendSummaryResponse = z.object({
   availableToPlannedUsdMicros: micros,
   availableToHardUsdMicros: micros,
   paidDisabled: z.boolean(),
+  // while paused: the settled entry whose charge passed its reservation; POST /api/spend/resume clears the pause
+  paidPausedBy: SpendLineItem.nullable(),
+  paidResumedAt: z.string().datetime().nullable(),
   lineItems: z.array(SpendLineItem),
 }).strict();
 export type SpendSummaryResponse = z.infer<typeof SpendSummaryResponse>;

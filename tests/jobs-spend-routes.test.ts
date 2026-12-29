@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp } from '../src/server/index.js';
-import { reserve } from '../src/server/spend/index.js';
+import { markSubmitted, reserve, settle } from '../src/server/spend/index.js';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
 import { serve, type Served } from './support/listen.js';
@@ -144,3 +144,79 @@ describe('jobs and spend routes', () => {
     expect(stage.maxReservationUsdMicros).toBe(blocked ? null : 0);
     if (blocked) expect(stage.unavailableReason).toMatch(/approved current|approved reference/);
   });
+
+describe('paid pause and resume', () => {
+  it('pauses paid work on an overrun, says which call, and resumes only on request with nothing open', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-resume-'));
+    directories.push(directory);
+    const file = path.join(directory, 'test.sqlite');
+    let db = openDatabase(file);
+    migrate(db);
+    const timestamp = new Date().toISOString();
+    db.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,status,created_at,updated_at) VALUES ('project-1','title','logline','fal',45,'active',?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,progress_current,progress_total,phase,input_json,attempt,reserved_usd_micros,created_at,updated_at) VALUES ('job-1','project-1','pipeline','fal','running',0,2,'generating','{}',1,0,?,?)").run(timestamp, timestamp);
+    let server = await serve(createApp({ db }));
+    servers.push(server);
+    const spend = async () => (await fetch(`${server.url}/api/spend`)).json() as Promise<Record<string, unknown>>;
+    const resume = async () => { const response = await fetch(`${server.url}/api/spend/resume`, { method: 'POST' }); return { status: response.status, body: await response.json() as Record<string, unknown> }; };
+    const restart = async () => {
+      await server.close();
+      db.close();
+      db = openDatabase(file);
+      migrate(db);
+      server = await serve(createApp({ db }));
+      servers.push(server);
+    };
+    // a keyframe still open when the captions call settles over its reservation, as in paid run 6
+    const keyframe = reserve(db, { jobId: 'job-1', estimateUsdMicros: 9_000, model: 'flux', operation: 'keyframe' });
+    const captions = reserve(db, { jobId: 'job-1', estimateUsdMicros: 27_406, model: 'google/gemini-3.8-flash', operation: 'captions' });
+    let resumedAt: unknown;
+    const steps: Array<[step: string, act: () => Promise<void>]> = [
+      ['an overrun pauses paid work and names the call', async () => {
+        settle(db, captions.reservationId, 30_977, 'request-captions');
+        expect(await spend()).toMatchObject({
+          paidDisabled: true, paidResumedAt: null,
+          paidPausedBy: { operation: 'captions', kind: 'captions', model: 'google/gemini-3.8-flash', estimatedUsdMicros: 27_406, actualUsdMicros: 30_977, createdAt: expect.any(String) },
+        });
+      }],
+      ['a restart keeps the pause and its reason', async () => {
+        await restart();
+        expect(await spend()).toMatchObject({ paidDisabled: true, paidPausedBy: { operation: 'captions', actualUsdMicros: 30_977 } });
+      }],
+      ['resume is refused while a reservation is open', async () => {
+        expect(await resume()).toMatchObject({ status: 409, body: { error: 'reservations_open', openReservations: 1 } });
+        expect(await spend()).toMatchObject({ paidDisabled: true });
+      }],
+      ['resume is refused while that reservation is in flight at the provider', async () => {
+        markSubmitted(db, keyframe.reservationId, 'request-keyframe');
+        expect(await resume()).toMatchObject({ status: 409, body: { openReservations: 1 } });
+      }],
+      ['resume clears the pause once nothing is open', async () => {
+        settle(db, keyframe.reservationId, 9_000, 'request-keyframe');
+        const resumed = await resume();
+        expect(resumed).toMatchObject({ status: 200, body: { paidDisabled: false, paidPausedBy: null, paidResumedAt: expect.any(String) } });
+        resumedAt = resumed.body.paidResumedAt;
+        expect(reserve(db, { jobId: 'job-1', estimateUsdMicros: 1, model: 'flux', operation: 'keyframe' }).estimateUsdMicros, 'paid reserves work again').toBe(1);
+      }],
+      ['a second resume changes nothing', async () => {
+        expect(await resume()).toMatchObject({ status: 200, body: { paidDisabled: false, paidResumedAt: resumedAt } });
+      }],
+      ['a restart keeps the resume', async () => {
+        await restart();
+        expect(await spend()).toMatchObject({ paidDisabled: false, paidPausedBy: null, paidResumedAt: resumedAt });
+      }],
+      ['a later overrun pauses again and names the new call', async () => {
+        const open = (db.prepare("SELECT id FROM spend_entries WHERE state = 'reserved' AND estimated_usd_micros = 1").get() as { id: string }).id;
+        settle(db, open, 2, 'request-late');
+        expect(await spend()).toMatchObject({ paidDisabled: true, paidResumedAt: resumedAt, paidPausedBy: { operation: 'keyframe', estimatedUsdMicros: 1, actualUsdMicros: 2 } });
+      }],
+    ];
+    try {
+      for (const [step, act] of steps) {
+        try { await act(); } catch (error) { throw new Error(`step "${step}" failed`, { cause: error }); }
+      }
+    } finally {
+      db.close();
+    }
+  });
+});

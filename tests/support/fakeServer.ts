@@ -316,6 +316,15 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       return json(200, api.projects[index]);
     }
     if (path === '/api/spend' && method === 'GET') return json(200, api.spend);
+    // resumePaid (src/server/spend/index.ts): a no-op unless paused; refused while any reservation is open
+    if (path === '/api/spend/resume' && method === 'POST') {
+      if (!api.spend.paidDisabled) return json(200, api.spend);
+      const closed = new Set(api.spend.lineItems.filter((l) => l.state !== 'reserved').map((l) => l.reservationId));
+      const open = api.spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id)).length;
+      if (open > 0) return json(409, { error: 'reservations_open', openReservations: open, message: `${open} reservation(s) still open` });
+      Object.assign(api.spend, { paidDisabled: false, paidPausedBy: null, paidResumedAt: now() });
+      return json(200, api.spend);
+    }
     if ((m = /^\/api\/projects\/([^/]+)\/(spend|finish-estimate)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
       const reads = api.projectSpend[m[1]] ?? noProjectSpend(m[1]);
