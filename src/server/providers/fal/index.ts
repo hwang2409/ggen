@@ -67,6 +67,7 @@ const bibleFixture = (): BibleInput => ({
   premise: 'concept estimate', genre: 'drama', tropes: [],
   visualRules: { aspect: '9:16', palette: ['neutral'], lensLighting: ['soft'] },
   characters: [{ slug: 'lead', name: 'lead', role: 'lead', description: 'lead', wardrobe: 'wardrobe', identityRules: ['identity'] }],
+  props: [],
   relationships: [], locations: [{ slug: 'place', name: 'place', description: 'place' }], promises: [], continuityNotes: [],
 });
 
