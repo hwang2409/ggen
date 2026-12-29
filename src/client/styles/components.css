@@ -252,7 +252,7 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .dfield-label { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 16px; color: var(--on-paper-2); }
 .dfield { width: calc(100% + 20px); margin: 0 -10px; padding: 8px 10px; min-height: 40px; border: 1px solid transparent; border-radius: var(--r-2); background: transparent; color: inherit; font: 16px/24px var(--font-sans); resize: none; field-sizing: content; overflow: hidden;
   transition: background-color var(--dur-1) ease, border-color var(--dur-1) ease; }
-@media (hover: hover) and (pointer: fine) { .dfield:hover { background: var(--paper-2); } }
+@media (hover: hover) and (pointer: fine) { .dfield:not([readonly]):hover { background: var(--paper-2); } }
 .doc .dfield:focus-visible { background: #fbf9f4; border-color: var(--on-paper); box-shadow: none; }
 .dfield[aria-invalid="true"], .doc .dfield[aria-invalid="true"]:focus-visible { background: #f8ece8; border-color: var(--red-on-paper); }
 .dfield.line { font: 17px/25px var(--font-serif); margin-left: 38px; width: calc(100% - 28px); }
