@@ -125,6 +125,7 @@ const DocumentBase = z.object({
   version: z.number().int().positive(),
   status: DocumentStatus,
   sourceDocumentId: Id.nullable(),
+  storyWarnings: z.array(z.string()).optional(),
   createdAt: timestamp,
   updatedAt: timestamp,
 }).strict();
