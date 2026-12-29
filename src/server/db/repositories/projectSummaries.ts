@@ -84,7 +84,7 @@ export function createProjectSummaryRepository(db: Database.Database) {
       const projects = db.prepare('SELECT id FROM projects ORDER BY created_at DESC').all() as Array<{ id: string }>;
       const documents = groupByProject((db.prepare('SELECT * FROM documents').all() as DocumentRow[]).map(mapDocument) as Document[]);
       const characters = groupByProject((db.prepare('SELECT * FROM characters').all() as CharacterRow[]).map(mapCharacter) as Character[]);
-      const shots = groupByProject((db.prepare('SELECT * FROM shots').all() as ShotRow[]).map(mapShot) as Shot[]);
+      const shots = groupByProject((db.prepare('SELECT * FROM shots WHERE retired_at IS NULL').all() as ShotRow[]).map(mapShot) as Shot[]);
       const assets = groupByProject((db.prepare('SELECT * FROM assets').all() as AssetRow[]).map(mapAsset) as Asset[]);
 
       return projects.map(({ id }) => ({

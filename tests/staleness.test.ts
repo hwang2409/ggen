@@ -541,6 +541,39 @@ describe('staleness impact planning', () => {
     }
   });
 
+  it('matches approval through shot removal, a script change, and a returning shot while listing only current shots', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, json } = fixture;
+      const approveWithPreview = async (kind: 'script' | 'shot_list', content: unknown) => {
+        const candidate = await fixture.postDocument(project.id, kind, content);
+        const before = staleIds(fixture);
+        const impact = await json<StalenessImpact>(`/projects/${project.id}/impact?documentId=${candidate.id}`);
+        await fixture.approveDocument(candidate.id);
+        expectImpact(fixture, before, impact);
+        return impact;
+      };
+      const listed = async () => (await json<Shot[]>(`/projects/${project.id}/shots`)).map((shot) => ({ ordinal: shot.ordinal, stale: shot.staleAt !== null }));
+      const removed = fixture.shots[6];
+
+      const removal = await approveWithPreview('shot_list', { shots: shotList.shots.slice(0, 6) });
+      expect(removal.stale.shots.ids, 'only the removed shot leaves').toEqual([removed.id]);
+      expect(removal.stale.assets.clip.ids).toEqual([fixture.clips.get(7)!.id]);
+      expect(await listed(), 'a retired shot is not listed').toEqual(fixture.shots.slice(0, 6).map(({ ordinal }) => ({ ordinal, stale: false })));
+
+      const script = await approveWithPreview('script', { ...sampleScript, title: 'script v2' });
+      expect([...script.stale.shots.ids].sort(), 'a script change stales only listed shots').toEqual(fixture.shots.slice(0, 6).map(({ id }) => id).sort());
+      expect(await listed(), 'stale shots stay in the list until regenerated').toEqual(fixture.shots.slice(0, 6).map(({ ordinal }) => ({ ordinal, stale: true })));
+
+      const returning = await approveWithPreview('shot_list', shotList);
+      expect(returning.stale.assets.episode.ids, 'the episode was already stale').toEqual([]);
+      expect(await listed(), 'a returning ordinal reuses its row and still needs regeneration').toEqual(fixture.shots.map(({ ordinal }) => ({ ordinal, stale: true })));
+      expect((await json<Shot[]>(`/projects/${project.id}/shots`)).at(-1)!.id).toBe(removed.id);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('previews the exact script approval impact without changing database rows', async () => {
     const fixture = await createFixture();
     try {

@@ -11,7 +11,7 @@ import type { JobRegistry } from './worker.js';
 
 export function missingApprovedClipOrdinals(db: Database.Database, projectId: string): number[] {
   const shots = db.prepare(`SELECT id, ordinal, approved_clip_asset_id FROM shots
-    WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal`).all(projectId) as Array<{
+    WHERE project_id = ? AND retired_at IS NULL ORDER BY ordinal`).all(projectId) as Array<{
       id: string;
       ordinal: number;
       approved_clip_asset_id: string | null;
@@ -41,7 +41,7 @@ export function enqueueAssemblyJob(db: Database.Database, projectId: string, sub
       if (activeMode !== subtitleMode) throw new AssemblyModeConflictError();
       return getJob(db, existing.id)!;
     }
-    const { count } = db.prepare('SELECT count(*) AS count FROM shots WHERE project_id = ?').get(projectId) as { count: number };
+    const { count } = db.prepare('SELECT count(*) AS count FROM shots WHERE project_id = ? AND retired_at IS NULL').get(projectId) as { count: number };
     return createJob(db, { type: 'assemble', projectId, provider: 'local', input: { subtitleMode }, progressTotal: count });
   })();
 }

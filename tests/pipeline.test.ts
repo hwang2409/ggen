@@ -150,6 +150,76 @@ describe('microdrama pipeline', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   }, 30_000);
 
+  it('regenerates every shot of a new shot list after a script change and assembles only current shots', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    for (const action of ['character-references', 'keyframes', 'clips'] as const) await approveGeneratedAssets(context, action);
+    const documents = createDocumentRepository(context.db);
+    const script = documents.list(context.project.id, 'script').at(-1)!;
+    if (script.kind !== 'script') throw new Error('expected script');
+    setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'script', content: { ...script.content, title: 'script v2' } }).id, 'approved');
+    const shotList = documents.list(context.project.id, 'shot_list').at(-1)!;
+    if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+    const kept = shotList.content.shots.slice(0, -1);
+    const retiredOrdinal = shotList.content.shots.at(-1)!.ordinal;
+    setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', content: { ...shotList.content, shots: kept } }).id, 'approved');
+    const currentOrdinals = kept.map(({ ordinal }) => ordinal);
+
+    // a restart reads the same state from the database
+    const reopened = openDatabase(path.join(context.root, 'db.sqlite'));
+    databases.push(reopened);
+    expect(missingApprovedClipOrdinals(reopened, context.project.id), 'every current shot needs a new clip').toEqual(currentOrdinals);
+    expect(planPipelineAction(context.db, context.pipeline, context.project.id, 'keyframes')!.resolvedItemIds, 'stale current shots are regenerable').toHaveLength(kept.length);
+    const refused = enqueuePipelineAction(context, 'assembly');
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(JSON.stringify(getJob(context.db, refused.id)!.error), 'assembly names every current shot without a current clip')
+      .toContain(`missing approved clips for shots: ${currentOrdinals.join(', ')}`);
+
+    await approveGeneratedAssets(context, 'keyframes');
+    await approveGeneratedAssets(context, 'clips');
+    expect(missingApprovedClipOrdinals(context.db, context.project.id)).toEqual([]);
+    const assembly = enqueuePipelineAction(context, 'assembly');
+    await run(context.worker, context.db, assembly.id);
+    const episode = createAssetRepository(context.db).list(context.project.id, 'episode').at(-1)!;
+    const shotRows = context.db.prepare('SELECT id, ordinal, approved_clip_asset_id FROM shots WHERE project_id = ? ORDER BY ordinal').all(context.project.id) as Array<{ id: string; ordinal: number; approved_clip_asset_id: string }>;
+    expect((episode.metadata as { sourceClipAssetIds: string[] }).sourceClipAssetIds, 'the episode holds every current shot and no retired shot')
+      .toEqual(shotRows.filter(({ ordinal }) => ordinal !== retiredOrdinal).map(({ approved_clip_asset_id }) => approved_clip_asset_id));
+  }, 60_000);
+
+  it('publishes a stale keyframe when the shot list changes that shot during the provider await', async () => {
+    let changeShot = () => {};
+    const context = setup('mock', undefined, () => {
+      const base = new MockProvider();
+      return {
+        name: 'mock',
+        estimate: (request) => base.estimate(request),
+        submit: (request, options) => base.submit(request, options),
+        poll: (submitted) => base.poll(submitted),
+        collect: async (submitted, status) => {
+          const result = await base.collect(submitted, status);
+          if (submitted.request.kind === 'keyframe') changeShot();
+          return result;
+        },
+      };
+    });
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    const documents = createDocumentRepository(context.db);
+    const shotList = documents.list(context.project.id, 'shot_list').at(-1)!;
+    if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+    const shot = context.db.prepare('SELECT id FROM shots WHERE project_id = ? AND ordinal = ?').get(context.project.id, shotList.content.shots[0].ordinal) as { id: string };
+    changeShot = () => {
+      changeShot = () => {};
+      const shots = shotList.content.shots.map((entry, index) => index === 0 ? { ...entry, action: 'changed during the provider await' } : entry);
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', content: { ...shotList.content, shots } }).id, 'approved');
+    };
+    const job = enqueuePipelineAction(context, 'keyframes', [shot.id]);
+    await run(context.worker, context.db, job.id);
+    const [keyframe] = createAssetRepository(context.db).list(context.project.id, 'keyframe');
+    expect(approveShotAsset(context.db, shot.id, keyframe.id, 'keyframe'), 'a keyframe of the old shot content cannot be approved').toBe('stale_source');
+    expect(keyframe.staleAt).not.toBeNull();
+  }, 30_000);
+
   it('deduplicates overlapping actions before reservation, submission, and publication', async () => {
     const context = setup();
     const submit = vi.fn(async (request: GenerationRequest, options: { reservationId: string }) => ({

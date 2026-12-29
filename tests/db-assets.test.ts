@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase, migrate } from '../src/server/db';
-import { createCharacterRepository, createProjectRepository } from '../src/server/db/repositories';
+import { createCharacterRepository, createProjectRepository, createShotRepository } from '../src/server/db/repositories';
 import { Bible, ShotList } from '../src/shared/schema';
 import { effectiveStyle } from '../src/shared/style';
 import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
@@ -51,10 +51,41 @@ describe('database migrations', () => {
       'id','job_id','item_key','attempt','reservation_id','state','provider','provider_request_id','result_json','error_json','created_at','updated_at','submitted_json',
     ]);
     migrate(db);
-    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(11);
+    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(12);
     expect(db.pragma('journal_mode',{simple:true})).toBe('wal');
     expect(db.pragma('foreign_keys',{simple:true})).toBe(1);
     expect(db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, default_provider FROM settings WHERE id=1').get()).toEqual({planned_cap_usd_micros:22_000_000,hard_cap_usd_micros:25_000_000,default_provider:'mock'});
+    db.close();
+  });
+
+  it('retires stored shots whose ordinal left the approved shot list and keeps listed stale shots current', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-retire-migration-'));
+    cleanup.push(directory);
+    const preRetirement = path.join(directory, 'pre-retirement-migrations');
+    fs.mkdirSync(preRetirement);
+    const migrationsDir = path.resolve('src/server/db/migrations');
+    for (const file of fs.readdirSync(migrationsDir).filter((entry) => entry.endsWith('.sql') && entry < '0012_shot_retirement.sql')) {
+      fs.copyFileSync(path.join(migrationsDir, file), path.join(preRetirement, file));
+    }
+    const db = openDatabase(path.join(directory, 'db.sqlite'));
+    migrate(db, preRetirement);
+    const timestamp = '2026-01-01T00:00:00.000Z';
+    const projectIds = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const [index, projectId] of projectIds.entries()) {
+      db.prepare(`INSERT INTO projects (id, title, logline, provider_mode, target_seconds, status, created_at, updated_at)
+        VALUES (?, 'legacy', 'A watchmaker uncovers a secret.', 'mock', 45, 'active', ?, ?)`).run(projectId, timestamp, timestamp);
+      // the second project has no approved shot list: its rows wait for the next approval
+      db.prepare("INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at) VALUES (?, ?, 'shot_list', 1, ?, ?, ?, ?)")
+        .run(crypto.randomUUID(), projectId, index === 0 ? 'approved' : 'stale', JSON.stringify({ shots: sampleShotList.shots.slice(0, 2) }), timestamp, timestamp);
+      for (const shot of sampleShotList.shots.slice(0, 3)) {
+        db.prepare('INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(crypto.randomUUID(), projectId, shot.ordinal, shot.durationSeconds, JSON.stringify(shot), timestamp, timestamp, timestamp);
+      }
+    }
+    migrate(db);
+    const ordinals = (projectId: string) => createShotRepository(db).list(projectId).map(({ ordinal }) => ordinal);
+    expect(ordinals(projectIds[0])).toEqual(sampleShotList.shots.slice(0, 2).map(({ ordinal }) => ordinal));
+    expect(ordinals(projectIds[1])).toEqual(sampleShotList.shots.slice(0, 3).map(({ ordinal }) => ordinal));
     db.close();
   });
 
@@ -144,7 +175,7 @@ describe('asset storage', () => {
     const characterIds=[crypto.randomUUID(),crypto.randomUUID()];
     for (const [index,id] of characterIds.entries()) db.prepare('INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)').run(id,project.id,`c${index}`,`C${index}`,'{}',timestamp,timestamp);
     const shotIds=[crypto.randomUUID(),crypto.randomUUID()];
-    for (const [index,id] of shotIds.entries()) db.prepare('INSERT INTO shots VALUES (?, ?, ?, 3, ?, NULL, NULL, NULL, ?, ?)').run(id,project.id,index+1,'{}',timestamp,timestamp);
+    for (const [index,id] of shotIds.entries()) db.prepare('INSERT INTO shots VALUES (?, ?, ?, 3, ?, NULL, NULL, NULL, ?, ?, NULL)').run(id,project.id,index+1,'{}',timestamp,timestamp);
     const characters=await Promise.all(characterIds.map((characterId) => storage.put(Buffer.from('x'),{projectId:project.id,characterId,kind:'character_ref',mime:'image/png',provider:'mock'})));
     const shots=await Promise.all(shotIds.map((shotId) => storage.put(Buffer.from('x'),{projectId:project.id,shotId,kind:'keyframe',mime:'image/png',provider:'mock'})));
     expect(characters.map((asset) => asset.version)).toEqual([1,1]);
