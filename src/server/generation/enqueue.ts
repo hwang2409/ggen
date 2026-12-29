@@ -41,6 +41,8 @@ function generationBlockedReason(message: string): string {
   if (message.includes('bible must be approved')) return 'an approved bible is required';
   if (message.includes('script must be approved')) return 'an approved script is required';
   if (message.includes('shot_list must be approved')) return 'an approved shot list is required';
+  const propReference = /approved current prop reference for (.+)$/.exec(message);
+  if (propReference) return `an approved prop reference is required for ${propReference[1]}`;
   const reference = /approved current reference for (.+)$/.exec(message);
   if (reference) return `an approved character reference is required for ${reference[1]}`;
   if (message.includes('approved current keyframe')) return 'an approved keyframe is required for every clip';

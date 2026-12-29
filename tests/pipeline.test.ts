@@ -275,7 +275,7 @@ describe('microdrama pipeline', () => {
       estimate: (request) => local.estimate(request),
       async submit(request, options) {
         assertActiveReservation(context.db, options.reservationId);
-        if (request.kind === 'characterReference') submittedSlugs.push(request.input.character.slug);
+        if (request.kind === 'characterReference') submittedSlugs.push('prop' in request.input ? request.input.prop.slug : request.input.character.slug);
         if (request.kind === 'characterReference' && !failedOnce) {
           failedOnce = true;
           throw new Error('forced first-item failure');

@@ -32,7 +32,7 @@ import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server
 import { openDatabase, migrate } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { FalImageProvider } from '../src/server/providers/fal/images';
+import { FalImageProvider, propPrompt } from '../src/server/providers/fal/images';
 import { downloadFalImage, removeDownloadedFile } from '../src/server/providers/fal/media';
 
 const character = { slug: 'maya', name: 'Maya', role: 'detective', description: 'sharp eyes', wardrobe: 'blue coat', identityRules: ['short hair'] }; 
@@ -49,7 +49,7 @@ async function makeFixture(format: 'png' | 'jpg' | 'mp4', size = '720x1280'): Pr
   await execFile('ffmpeg', args);
   try { return await fsp.readFile(file); } finally { await fsp.rm(file, { force: true }); }
 }
-const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'unused', motionPrompt: 'unused' };
+const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya'], propSlugs: [] as string[], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'unused', motionPrompt: 'unused' };
 let directory: string;
 let mediaRoot: string;
 beforeEach(async () => {
@@ -304,6 +304,68 @@ describe('fal image provider', () => {
     expect(provider.estimate({ kind: 'keyframe', input: { shot, referenceAssets: [], visualRules } }).usdMicros).toBeGreaterThanOrEqual(10_000);
     await expect(provider.submit({ kind: 'characterReference', input: { character, visualRules } }, { reservationId: '' })).rejects.toThrow('reservationId');
     expect(fal.queue.submit).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('sends cast then prop image_urls and binds the 2nd line to the prop name and description', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const marenRef = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const watchBytes = Buffer.concat([pngBytes, Buffer.from('watch')]);
+    const watchRef = await storage.put(watchBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    // uploads run in parallel; name each url by the bytes it received, not by call order.
+    const urlForBytes = async (...args: unknown[]) => ((args[0] as Blob).size === watchBytes.length ? 'https://upload.invalid/watch.png' : 'https://upload.invalid/maren.png');
+    fal.storage.upload.mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes);
+    const watch = { slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial, brown leather strap' };
+    const propShot = { ...shot, castSlugs: ['maren'], propSlugs: ['watch'] };
+    await new FalImageProvider(storage).submit({
+      kind: 'keyframe',
+      input: {
+        shot: propShot,
+        referenceAssets: [
+          { assetId: marenRef.id, localPath: storage.pathForTrustedAsset(marenRef.id) },
+          { assetId: watchRef.id, localPath: storage.pathForTrustedAsset(watchRef.id) },
+        ],
+        visualRules,
+        props: [watch],
+      },
+    }, { reservationId: 'reservation-1' });
+    expect(fal.queue.submit).toHaveBeenCalledWith('blackforestlabs/flux-3/klein/edit-image', {
+      input: expect.objectContaining({
+        image_urls: ['https://upload.invalid/maren.png', 'https://upload.invalid/watch.png'],
+      }),
+    });
+    const calls = fal.queue.submit.mock.calls as unknown as Array<[string, { input: { prompt: string } }]>;
+    const bindingLines = calls[0][1].input.prompt.split('\n').filter((line) => line.startsWith('- '));
+    expect(bindingLines).toHaveLength(2);
+    expect(bindingLines[1]).toBe(
+      '- the second image is the canonical design reference for the Watch (38 mm brushed steel case, cream dial, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. if the shot direction describes this object differently, this reference wins.',
+    );
+    db.close();
+  });
+
+  it('builds a product-style prop reference prompt with no person at 720x1280', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, storage } = setup();
+    const watch = { slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial with black arabic numerals, brown leather strap' };
+    const prompt = propPrompt(watch, visualRules);
+    await new FalImageProvider(storage).submit({ kind: 'characterReference', input: { prop: watch, visualRules } }, { reservationId: 'reservation-1' });
+    expect(fal.queue.submit).toHaveBeenCalledWith('blackforestlabs/flux-3/klein/text-to-image', {
+      input: expect.objectContaining({ prompt, image_size: { width: 720, height: 1280 } }),
+    });
+    expect(prompt).toContain('Watch');
+    expect(prompt).toContain(watch.description);
+    expect(prompt).toMatch(/product reference/i);
+    expect(prompt).toMatch(/isolated/i);
+    expect(prompt).toMatch(/centered/i);
+    expect(prompt).toMatch(/full object visible/i);
+    expect(prompt).toMatch(/markings legible/i);
+    expect(prompt).toMatch(/neutral seamless background/i);
+    expect(prompt).toMatch(/even soft light/i);
+    expect(prompt).toMatch(/no hands/i);
+    expect(prompt).toMatch(/no person/i);
+    expect(prompt).toMatch(/no added text/i);
+    expect(prompt).not.toMatch(/one person|portrait|wardrobe|facial/i);
     db.close();
   });
 });
