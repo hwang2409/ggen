@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { referenceSlugs, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
-import { LockIcon } from '../../ui/icons';
+import { CheckIcon, LockIcon } from '../../ui/icons';
 import { Chip } from '../../ui/Tag';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
@@ -75,6 +75,16 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, sh
         </span>
       </span>
     </button>
+  );
+}
+
+/** Review mode: picks the shot's ready version for the batch approval. A sibling laid over the card's frame corner (a button cannot hold a control), so the card never moves. */
+export function ShotPick({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled: boolean; onChange: () => void }) {
+  return (
+    <label className="shot-pick">
+      <input type="checkbox" className="sr-only" aria-label={label} checked={checked} disabled={disabled} onChange={onChange} />
+      <span className="box" aria-hidden="true"><CheckIcon /></span>
+    </label>
   );
 }
 

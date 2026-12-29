@@ -47,6 +47,48 @@ test('board with the inspector', async ({ page }) => {
   await expect(page).toHaveScreenshot('board-inspector.png');
 });
 
+test('the mock contact sheet reviews by keyboard: a 44 px pick per ready card, no card moves, one confirmation', async ({ page }) => {
+  const server = await mockApi(page, { production: 'board' });
+  // mock project, keyframes drawn for every shot and none approved but shot 01's, no clips
+  // fresh rows, never edits: the seed objects are shared with the worker's later tests
+  server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+  server.assets = server.assets.filter((a) => a.kind !== 'clip');
+  const first = server.assets.find((a) => a.shotId === shotId(1) && a.kind === 'keyframe')!.id;
+  server.shots = server.shots.map((shot) => ({ ...shot, approvedKeyframeAssetId: shot.id === shotId(1) ? first : null, approvedClipAssetId: null, staleAt: null }));
+  await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+  await page.goto(board);
+  await page.evaluate(() => document.fonts.ready);
+  const places = () => page.locator('.shot-card').evaluateAll((cards) => cards.map((c) => { const r = c.getBoundingClientRect(); return [r.x, r.y + window.scrollY, r.width, r.height]; }));
+  const enter = page.getByRole('button', { name: 'Review 9 keyframes' });
+  await expect(enter).toBeVisible();
+  const before = await places();
+
+  await enter.click();
+  await expect(enter).toHaveAttribute('aria-pressed', 'true');
+  const pick = (n: string) => page.getByRole('checkbox', { name: new RegExp(`^Select shot ${n}, keyframe`) });
+  await expect(pick('02')).toBeFocused();
+  expect(await places(), 'entering review moves no card').toEqual(before);
+  const target = (await page.locator('.shot-pick').first().boundingBox())!;
+  expect([target.width, target.height]).toEqual([44, 44]);
+  // keyboard: Space unpicks shot 02; Tab passes shot 03's card and lands on its pick
+  await page.keyboard.press('Space');
+  await expect(pick('02')).not.toBeChecked();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(pick('03')).toBeFocused();
+  await page.keyboard.press('Space');
+  const bar = page.getByRole('region', { name: 'Review keyframes' });
+  await expect(bar).toContainText('7 of 9 keyframes selected');
+  await expect(bar).toBeInViewport();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(page).toHaveScreenshot('board-review.png');
+
+  await bar.getByRole('button', { name: /^Approve 7 keyframes/ }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Approved 7 keyframes.' })).toBeVisible();
+  await expect(page.getByRole('checkbox')).toHaveCount(0);
+  for (const n of ['02', '03']) await expect(page.getByRole('button', { name: new RegExp(`^Shot ${n},`) })).toHaveAccessibleName(/needs review$/);
+});
+
 test('a double-clicked New keyframe starts once and holds every shot that shares its reference', async ({ page }) => {
   const starts: string[] = [];
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/generate')) starts.push(r.url()); });

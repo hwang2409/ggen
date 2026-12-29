@@ -34,6 +34,11 @@ const board = (api: ProductionApi, path = `/projects/${ninetyDaysId}/board`, pro
   return render(<BoardScreen project={{ ...project, providerMode }} api={api} spend={null} onSpend={() => undefined} />);
 };
 const board_ = `/projects/${ninetyDaysId}/board`;
+/** Enters the contact sheet's review mode (every ready version picked) and returns its one confirmation, which names the count and $0. */
+const enterReview = async (n: number, noun: string) => {
+  fireEvent.click(await screen.findByRole('button', { name: `Review ${n} ${noun}` }));
+  return screen.getByRole('button', { name: new RegExp(`^Approve ${n} ${noun}\\s*\\$0$`) });
+};
 /** Keyframes drawn for every shot and none approved, no clips; shot 01 keeps its approved v1 under a newer v2 it never chose. */
 const keyframesReady = (server: FakeApi) => {
   server.assets = server.assets.filter((a) => a.kind !== 'clip');
@@ -125,13 +130,16 @@ describe('production writes', () => {
     it('approves each ready keyframe through its own route, never one the user approved, then hands the board on', async () => {
       const api = fixture('board', keyframesReady);
       board(api, board_, 'mock');
-      const batch = await screen.findByRole('button', { name: 'Approve 9 keyframes' });
+      expect(await screen.findByRole('button', { name: 'Review 9 keyframes' })).toHaveClass('primary');
+      const batch = await enterReview(9, 'keyframes');
       expect(batch).toHaveClass('primary');
+      expect(screen.getAllByRole('button').filter((b) => b.classList.contains('primary')), 'the confirmation is the one primary').toEqual([batch]);
       fireEvent.click(batch);
       fireEvent.click(batch);
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 9 keyframes. Every earlier version is kept.');
       expect(vi.mocked(api.useVersion).mock.calls.map(([shot, kind]) => [shot, kind])).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => [shotId(n), 'keyframe']));
-      expect(screen.queryByRole('button', { name: /^Approve [0-9]+ keyframe/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Approve|Review) [0-9]+ keyframe/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('checkbox'), 'review mode ends with the batch').not.toBeInTheDocument();
       // the next step is the one primary now
       expect(await screen.findByRole('button', { name: /^Generate 9 missing clips/ })).toHaveClass('primary');
       // the report belongs to the batch: the next write clears it, so it never sits over the clips that follow
@@ -149,12 +157,12 @@ describe('production writes', () => {
         server.failNext(new RegExp(`PATCH .*${shotId(5)}/approved-keyframe`));
       });
       board(api, board_, 'mock');
-      fireEvent.click(await screen.findByRole('button', { name: 'Approve 9 keyframes' }));
+      fireEvent.click(await enterReview(9, 'keyframes'));
       const alert = await screen.findByRole('alert');
       expect(alert).toHaveTextContent('Approved 3 of 9 keyframes.');
       expect(alert).toHaveTextContent('Shot 05 was not approved:');
       expect(api.useVersion).toHaveBeenCalledTimes(4);
-      expect(screen.getByRole('button', { name: 'Approve 6 keyframes' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Review 6 keyframes' })).toBeInTheDocument();
       vi.mocked(api.useVersion).mockClear();
       fireEvent.click(within(alert).getByRole('button', { name: 'Approve 6 remaining' }));
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 6 keyframes.');
@@ -164,7 +172,8 @@ describe('production writes', () => {
     it('approves ready clips once every keyframe is approved, and assembly becomes the primary', async () => {
       const api = fixture('ready', (server) => { for (const shot of server.shots) shot.approvedClipAssetId = null; });
       board(api, board_, 'mock');
-      const batch = await screen.findByRole('button', { name: 'Approve 10 clips' });
+      expect(await screen.findByRole('button', { name: 'Review 10 clips' })).toHaveClass('primary');
+      const batch = await enterReview(10, 'clips');
       expect(batch).toHaveClass('primary');
       expect(screen.getByRole('button', { name: /^Assemble/ })).not.toHaveClass('primary');
       fireEvent.click(batch);
@@ -190,14 +199,14 @@ describe('production writes', () => {
       });
       board(api, board_, 'mock');
       expect(await screen.findByRole('button', { name: 'Generating 8 clips' })).toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /^Approve \d+ (keyframe|clip)/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Approve|Review) \d+ (keyframe|clip)/ })).not.toBeInTheDocument();
       const assemble = screen.getByRole('button', { name: /^Assemble/ });
       expect(assemble).toBeDisabled();
       expect(assemble).toHaveAccessibleName(/^Assemble\s*10 clips to go$/);
 
       fake.finishJobs();
-      const batch = await screen.findByRole('button', { name: 'Approve 10 clips' }, { timeout: 4000 });
-      expect(batch).toHaveClass('primary');
+      expect(await screen.findByRole('button', { name: 'Review 10 clips' }, { timeout: 4000 })).toHaveClass('primary');
+      const batch = await enterReview(10, 'clips');
       expect(screen.getByRole('button', { name: /^Assemble/ })).toBeDisabled();
       fireEvent.click(batch);
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 10 clips.');
@@ -210,16 +219,82 @@ describe('production writes', () => {
       // shots 01–05 have approved keyframes and clips; 06–08 lack a clip, so generating clips leads; shot 09 has a ready keyframe
       const api = fixture('board');
       board(api, board_, 'mock');
-      const batch = await screen.findByRole('button', { name: 'Approve 1 keyframe' });
+      const batch = await screen.findByRole('button', { name: 'Review 1 keyframe' });
       expect(batch).not.toHaveClass('primary');
       expect(screen.getAllByRole('button').filter((b) => b.classList.contains('primary'))).toHaveLength(1);
+    });
+
+    it('approves only the picked versions; the rest stay in needs review', async () => {
+      const api = fixture('board', keyframesReady);
+      board(api, board_, 'mock');
+      const batch = await enterReview(9, 'keyframes');
+      const picks = screen.getAllByRole('checkbox');
+      // only ready cards get a pick, named by the version it approves (07 and 08 have a v2); shot 01 keeps the v1 the user approved
+      expect(picks.map((p) => p.getAttribute('aria-label'))).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `Select shot ${String(n).padStart(2, '0')}, keyframe v${n === 7 || n === 8 ? 2 : 1}`));
+      expect(picks.every((p) => (p as HTMLInputElement).checked)).toBe(true);
+      expect(document.activeElement, 'focus lands on the first pick').toBe(picks[0]);
+      const bar = screen.getByRole('region', { name: 'Review keyframes' });
+      expect(bar).toHaveTextContent('9 of 9 keyframes selected');
+
+      fireEvent.click(within(bar).getByRole('button', { name: 'Select none' }));
+      expect(picks.some((p) => (p as HTMLInputElement).checked)).toBe(false);
+      expect(screen.getByRole('button', { name: /^Approve 0 keyframes/ })).toBeDisabled();
+      // one toggle: the same button selects all again, so keyboard focus never drops
+      fireEvent.click(within(bar).getByRole('button', { name: 'Select all' }));
+      expect(bar).toHaveTextContent('9 of 9 keyframes selected');
+      expect(within(bar).getByRole('button', { name: 'Select none' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select shot 04, keyframe v1' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select shot 07, keyframe v2' }));
+      expect(screen.getByRole('checkbox', { name: 'Select shot 04, keyframe v1' })).not.toBeChecked();
+      expect(bar).toHaveTextContent('7 of 9 keyframes selected');
+      expect(batch, 'the one confirmation names the picked count and $0').toHaveAccessibleName(/^Approve 7 keyframes\s*\$0$/);
+
+      fireEvent.click(batch);
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 7 keyframes.');
+      expect(vi.mocked(api.useVersion).mock.calls.map(([shot]) => shot)).toEqual([2, 3, 5, 6, 8, 9, 10].map(shotId));
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      for (const n of ['04', '07']) expect(screen.getByRole('button', { name: new RegExp(`^Shot ${n},`) })).toHaveAccessibleName(/keyframe v\d, needs review$/);
+      // the two left wait for their own review; animating the approved seven is the next step
+      expect(screen.getByRole('button', { name: 'Review 2 keyframes' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: /^Generate 7 missing clips/ })).toHaveClass('primary');
+    });
+
+    it('cancels review without a write, and focus returns to the review action', async () => {
+      const api = fixture('board', keyframesReady);
+      board(api, board_, 'mock');
+      await enterReview(9, 'keyframes');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Review 9 keyframes' }));
+      expect(api.useVersion).not.toHaveBeenCalled();
+    });
+
+    it('reconciles picks with each refresh: a shot approved meanwhile leaves the sheet, and a new generation ends review', async () => {
+      const api = fixture('board', keyframesReady);
+      board(api, board_, 'mock');
+      await enterReview(9, 'keyframes');
+      // the inspector approves shot 05 by itself while the sheet is in review
+      fireEvent.click(screen.getByRole('button', { name: /^Shot 05,/ }));
+      fireEvent.click(await within(screen.getByRole('complementary')).findByRole('button', { name: /Approve keyframe v1/ }));
+      await waitFor(() => expect(screen.queryByRole('checkbox', { name: /shot 05/ })).not.toBeInTheDocument());
+      const bar = screen.getByRole('region', { name: 'Review keyframes' });
+      expect(bar).toHaveTextContent('8 of 8 keyframes selected');
+      // a keyframe generation starts: the sheet is no longer a finished batch, so review mode ends
+      fireEvent.click(screen.getByRole('button', { name: /^Shot 06,/ }));
+      const redraw = await within(screen.getByRole('complementary')).findByRole('button', { name: /^New keyframe/ });
+      await waitFor(() => expect(redraw).toBeEnabled());
+      fireEvent.click(redraw);
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Review keyframes' })).not.toBeInTheDocument());
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      expect(vi.mocked(api.useVersion).mock.calls.map(([shot]) => shot)).toEqual([shotId(5)]);
     });
 
     it('never offers batch approval in fal mode', async () => {
       const api = fixture('board', keyframesReady);
       board(api);
       await screen.findByText(/^10 shots ·/);
-      expect(screen.queryByRole('button', { name: /^Approve/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^(Approve|Review)/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     });
   });
 });
