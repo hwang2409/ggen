@@ -35,6 +35,14 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
       required(issues, `characters.${i}.wardrobe`, c.wardrobe, 'The wardrobe');
       if (!c.identityRules.some(filled)) issues[`characters.${i}.identityRules`] = 'No identity rules. Add at least one, one per line; references are checked against them.';
     });
+    const slugs = new Set(bible.characters.map((c) => c.slug.trim()));
+    bible.props?.forEach((prop, i) => {
+      required(issues, `props.${i}.name`, prop.name, 'The prop name');
+      required(issues, `props.${i}.slug`, prop.slug, 'The prop slug');
+      required(issues, `props.${i}.description`, prop.description, 'The prop description');
+      if (slugs.has(prop.slug.trim())) issues[`props.${i}.slug`] = 'This slug is already in use. Give the prop a unique slug.';
+      slugs.add(prop.slug.trim());
+    });
     bible.locations.forEach((l, i) => required(issues, `locations.${i}.name`, l.name, 'The location name'));
   } else if (kind === 'script') {
     const script = content as ScriptInput;

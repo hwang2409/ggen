@@ -51,7 +51,10 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await page.getByRole('button', { name: 'Start a new episode' }).click();
 
   await expect(page).toHaveURL(/\/projects\/[^/]+\/story$/);
-  await expect(page.getByRole('heading', { name: 'Series guide', exact: true })).toBeVisible();
+  const projectAtStory = page.url().match(/\/projects\/([^/]+)/)?.[1];
+  const project = await page.request.get(new URL(`/api/projects/${projectAtStory}`, page.url()).toString());
+  expect(await project.json()).toMatchObject({ styleSeed: { mode: 'anime' } });
+  await expect(page.getByRole('heading', { level: 1, name: 'Series guide', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /write series guide/i }).click();
   await waitForIdle(page);
   // the mock story is built from the logline's own words, and says it is sample text
@@ -61,7 +64,6 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await approveDocument(page, /approve & write shot list/i);
   await approveDocument(page, /approve shot list/i);
 
-  const projectAtStory = page.url().match(/\/projects\/([^/]+)/)?.[1];
   const storyShots = await (await page.request.get(new URL(`/api/projects/${projectAtStory}/shots`, page.url()).toString())).json() as Array<{ content: { action: string } }>;
   expect(storyShots.some((row) => row.content.action.includes('subway platform') && row.content.action.includes('every song predicts'))).toBe(true);
 
@@ -72,6 +74,12 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
     await waitForIdle(page);
     await page.getByRole('button', { name: /approve v1/i }).first().click();
   }
+  const prop = page.getByRole('region', { name: 'Props' }).getByRole('article', { name: 'Amber scarf' });
+  await expect(prop.getByText('used in shots 4, 9')).toBeVisible();
+  await prop.getByRole('button', { name: /generate v1/i }).click();
+  await waitForIdle(page);
+  await prop.getByRole('button', { name: /approve v1/i }).click();
+  await expect(prop.getByText('approved v1')).toBeVisible();
   await expect(page.getByRole('link', { name: /production board/i })).toBeVisible();
 
   await page.getByRole('link', { name: /production board/i }).click();

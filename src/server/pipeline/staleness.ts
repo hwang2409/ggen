@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
-import { BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
+import { Bible, BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
+import { styleFingerprint } from '../../shared/style.js';
 import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
 
 const now = () => new Date().toISOString();
@@ -150,12 +151,30 @@ function addDocumentKinds(db: Database.Database, impact: StalenessImpact, projec
   impact.stale.documents.count = impact.stale.documents.ids.length;
 }
 
+export function approvedBible(db: Database.Database, projectId: string) {
+  const row = db.prepare("SELECT * FROM documents WHERE project_id = ? AND kind = 'bible' AND status = 'approved'")
+    .get(projectId) as DocumentRow | undefined;
+  return row ? Bible.parse(mapDocument(row).content) : undefined;
+}
+
+function bibleNarrative(bible: Extract<Document, { kind: 'bible' }>['content']) {
+  return JSON.stringify({ ...bible, visualRules: undefined });
+}
+
 /** Pure read-only forecast shared by the impact endpoint and approval's stale rules. */
 export function planDocumentStaleness(db: Database.Database, document: Document): StalenessImpact {
   const impact = emptyImpact();
   if (document.kind === 'bible') {
+    const previous = approvedBible(db, document.projectId);
+    const next = Bible.parse(document.content);
+    const narrativeChanged = !previous || bibleNarrative(previous) !== bibleNarrative(next);
+    const styleChanged = previous && styleFingerprint(previous.visualRules) !== styleFingerprint(next.visualRules);
+    if (narrativeChanged || styleChanged) {
+      addAssets(db, impact, "project_id = ? AND kind IN ('keyframe', 'clip', 'episode')", [document.projectId]);
+    }
+    if (styleChanged) addAssets(db, impact, "project_id = ? AND kind = 'character_ref'", [document.projectId]);
+    if (!narrativeChanged) return finishImpact(db, document.projectId, impact);
     addDocumentKinds(db, impact, document.projectId, ['script', 'shot_list']);
-    addAssets(db, impact, 'project_id = ? AND kind IN (\'keyframe\', \'clip\', \'episode\')', [document.projectId]);
     const shots = db.prepare("SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal").all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...shots.map((row) => row.id));
     const current = db.prepare('SELECT id, slug, kind, description_json, stale_at FROM characters WHERE project_id = ? ORDER BY slug').all(document.projectId) as Array<{ id: string; slug: string; kind: CharacterKind; description_json: string; stale_at: string | null }>;
@@ -168,7 +187,7 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
       const schema = row.kind === 'prop' ? BibleProp : BibleCharacter;
       if (next && next.kind === row.kind && normalizeStoredJson(schema, row.description_json) === next.normalized) continue;
       if (row.stale_at === null) impact.stale.characters.ids.push(row.id);
-      addAssets(db, impact, "character_id = ? AND kind = 'character_ref'", [row.id]);
+      if (!styleChanged) addAssets(db, impact, "character_id = ? AND kind = 'character_ref'", [row.id]);
     }
   } else if (document.kind === 'script') {
     addDocumentKinds(db, impact, document.projectId, ['shot_list']);
@@ -255,6 +274,11 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
       stale_at: string | null;
     } | undefined;
   if (!asset || asset.stale_at !== null) return false;
+  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown; styleFingerprint?: string };
+  if (metadata.styleFingerprint !== undefined) {
+    const bible = approvedBible(db, asset.project_id);
+    if (!bible || styleFingerprint(bible.visualRules) !== metadata.styleFingerprint) return false;
+  }
   if (asset.kind !== 'keyframe' && asset.kind !== 'clip') return true;
   if (!asset.shot_id) return false;
 
@@ -265,7 +289,6 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
       approved_keyframe_asset_id: string | null;
     } | undefined;
   if (!shot || shot.project_id !== asset.project_id) return false;
-  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown };
 
   if (asset.kind === 'clip') {
     return typeof metadata.sourceAssetId === 'string'

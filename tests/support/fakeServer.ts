@@ -289,7 +289,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (concept.status !== 'active') return json(409, { error: 'only active concepts can be promoted' });
       const at = now();
       const project: Project = {
-        id: id(), title: deriveProjectTitle(concept.logline), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock',
+        id: id(), title: deriveProjectTitle(concept.logline), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock', styleSeed: { mode: 'anime' },
         targetSeconds: concept.targetSeconds, status: 'active', createdAt: at, updatedAt: at,
       };
       api.projects.push(project);
@@ -301,7 +301,8 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const input = NewProject.safeParse(body);
       if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
       const at = now();
-      const project: Project = { id: id(), title: input.data.logline, status: 'active', createdAt: at, updatedAt: at, ...input.data, tropes: input.data.tropes ?? [] };
+      const { visualStyle, styleReference, ...fields } = input.data;
+      const project: Project = { id: id(), title: fields.logline, status: 'active', createdAt: at, updatedAt: at, ...fields, tropes: fields.tropes ?? [], styleSeed: { mode: visualStyle, ...(styleReference ? { reference: styleReference } : {}) } };
       api.projects.push(project);
       return json(201, project);
     }
@@ -473,7 +474,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
           const character = api.characters.find((c) => c.id === characterId && c.projectId === projectId);
           if (!character) return json(404, { error: 'not found' });
           if (character.approvedAssetId !== params.get('assetId')) {
-            for (const shot of shots) if (((shot.content as { castSlugs?: string[] }).castSlugs ?? []).includes(character.slug)) outputsOf(shot.id);
+            for (const shot of shots) if ([...((shot.content as { castSlugs?: string[] }).castSlugs ?? []), ...((shot.content as { propSlugs?: string[] }).propSlugs ?? [])].includes(character.slug)) outputsOf(shot.id);
             episodes();
           }
         } else return json(400, { error: 'validation failed' });

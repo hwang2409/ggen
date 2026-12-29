@@ -222,7 +222,7 @@ test.describe('phone 390 px', () => {
       expect(box!.x + box!.width, `${await control.textContent()} ends right of the screen`).toBeLessThanOrEqual(390);
     }
     await picker.selectOption({ label: 'Series guide' });
-    await expect(page.getByRole('heading', { name: 'Series guide' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Series guide', exact: true })).toBeVisible();
   });
 
   test('start fits the phone: no sideways scroll, a stacked form, and every row action on screen', async ({ page }) => {

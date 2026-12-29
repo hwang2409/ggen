@@ -329,7 +329,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
 
   return (
     <div className="workshop flex flex-1 min-h-0 items-stretch">
-      <div className="workshop-mobile-nav" aria-label="Story document">
+      <div className="workshop-mobile-nav">
         <label htmlFor="workshop-document">Document</label>
         <select id="workshop-document" value={kind} onChange={(event) => select(event.target.value as DocumentKind)}>
           {kinds.map((k) => <option key={k} value={k}>{names[k].title}</option>)}
@@ -504,7 +504,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'shot_list' && <ShotListDoc content={content as ContentOf<'shot_list'>} saved={doc.content as ContentOf<'shot_list'>} issues={shown}
               label={`Episode 1 · from episode v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
-              cast={bible?.content.characters ?? []} locations={bible?.content.locations ?? []} focus={showAll ? null : focusShot?.ordinal ?? null}
+              cast={bible?.content.characters ?? []} propsList={bible?.content.props ?? []} locations={bible?.content.locations ?? []} focus={showAll ? null : focusShot?.ordinal ?? null}
               disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
           </article>
         ) : busyHere?.action !== 'generate' && (

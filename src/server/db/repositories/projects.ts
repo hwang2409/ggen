@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { NewProjectInput, Project, UpdateProjectInput } from '../../../shared/schema';
+import { NewProject, type CreateProjectRequest, type Project, type UpdateProjectInput } from '../../../shared/schema';
 import { deriveProjectTitle } from './projectTitle.js';
 
 type ProjectRow = {
   id: string; title: string; logline: string; genre: string | null; tropes_json: string;
   provider_mode: Project['providerMode']; target_seconds: number; status: string;
+  style_mode: Project['styleSeed']['mode']; style_reference: string | null;
   created_at: string; updated_at: string; is_sample: number;
 };
 
@@ -16,6 +17,7 @@ const mapProject = (row: ProjectRow): Project => ({
   ...(row.genre === null ? {} : { genre: row.genre }),
   tropes: JSON.parse(row.tropes_json) as string[],
   providerMode: row.provider_mode,
+  styleSeed: { mode: row.style_mode, ...(row.style_reference === null ? {} : { reference: row.style_reference }) },
   // clamp legacy rows so tightening the API range does not make them unreadable
   targetSeconds: Math.min(60, Math.max(12, row.target_seconds)),
   status: row.status,
@@ -30,13 +32,14 @@ export function createProjectRepository(db: Database.Database) {
     return row && mapProject(row);
   };
   return {
-    create(input: NewProjectInput): Project {
+    create(command: CreateProjectRequest): Project {
+      const input = NewProject.parse(command);
       const id = randomUUID();
       const timestamp = new Date().toISOString();
       db.prepare(`INSERT INTO projects
-        (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`)
-        .run(id, deriveProjectTitle(input.logline), input.logline, input.genre ?? null, JSON.stringify(input.tropes ?? []), input.providerMode, input.targetSeconds, timestamp, timestamp);
+        (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at, style_mode, style_reference)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`)
+        .run(id, deriveProjectTitle(input.logline), input.logline, input.genre ?? null, JSON.stringify(input.tropes ?? []), input.providerMode, input.targetSeconds, timestamp, timestamp, input.visualStyle, input.styleReference ?? null);
       return get(id)!;
     },
     get,

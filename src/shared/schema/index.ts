@@ -10,6 +10,17 @@ export const Id = z.string().refine((value) => z.string().uuid().safeParse(value
 export const ProviderMode = z.enum(['mock', 'fal']);
 export type ProviderMode = z.infer<typeof ProviderMode>;
 
+export const VisualStyleMode = z.enum(['anime', 'photoreal']);
+const StyleSeed = z.object({ mode: VisualStyleMode, reference: optionalText(80) }).strict();
+const BibleStyle = StyleSeed.extend({
+  brief: z.object({
+    linework: text(300),
+    shading: text(300),
+    characterDesign: text(300),
+    framing: text(300),
+  }).strict().optional(),
+});
+
 /** One project's progress for the start list: GET /api/projects/summaries answers one per project, archived included. */
 export const ProjectSummary = z.object({
   projectId: Id,
@@ -31,6 +42,7 @@ export const Project = z.object({
   genre: optionalText(200),
   tropes: z.array(text(200)).max(50).default([]),
   providerMode: ProviderMode,
+  styleSeed: StyleSeed,
   targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX),
   status: text(100),
   createdAt: timestamp,
@@ -45,7 +57,11 @@ export const NewProject = z.object({
   tropes: z.array(text(200)).max(50).optional(),
   targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX).default(45),
   providerMode: ProviderMode.default('mock'),
-}).strict();
+  visualStyle: VisualStyleMode.default('anime'),
+  styleReference: optionalText(80),
+}).strict().refine((value) => value.visualStyle === 'anime' || value.styleReference === undefined, {
+  message: 'style reference is only available for anime', path: ['styleReference'],
+});
 export type NewProjectInput = z.infer<typeof NewProject>;
 
 export const UpdateProject = z.object({
@@ -85,6 +101,7 @@ export const Bible = z.object({
     aspect: z.literal('9:16'),
     palette: z.array(text(200)).min(1).max(20),
     lensLighting: z.array(text(200)).min(1).max(20),
+    style: BibleStyle.optional(),
   }).strict(),
   characters: z.array(BibleCharacter).min(1).max(30),
   props: z.array(BibleProp).max(5).default([]),

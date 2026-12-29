@@ -1,4 +1,5 @@
-import type { ShotListInput } from '../../../shared/schema/index.js';
+import { effectiveStyle } from '../../../shared/style.js';
+import type { BibleInput, ShotListInput } from '../../../shared/schema/index.js';
 import type {
   CostEstimate,
   GenerationProvider,
@@ -27,7 +28,10 @@ function clipRequest(request: GenerationRequest): ClipRequest {
   return request;
 }
 
-export function motionPrompt(shot: ShotListInput['shots'][number], durationSeconds: number): string {
+export function motionPrompt(shot: ShotListInput['shots'][number], durationSeconds: number, visualRules?: BibleInput['visualRules']): string {
+  if (visualRules && effectiveStyle(visualRules).mode === 'anime') {
+    return `Animate this keyframe for ${durationSeconds} seconds. Make one small movement early, then hold: ${shot.motionPrompt}. Keep the subject, wardrobe, props, background, and composition unchanged. Keep clean line art and flat cel shading stable; no morphing, cuts, text, or audio.`;
+  }
   return `Animate the supplied keyframe as one continuous ${durationSeconds}-second shot. Preserve the exact composition, character identity, facial geometry, wardrobe, props, location, lighting, and 9:16 framing. Subject motion only: ${shot.motionPrompt}. Camera motion: locked off or one subtle move. Keep motion slow, physically plausible, and low amplitude. Maintain eyelines and screen direction. End in a stable clean pose for editing. No cut, transition, new person, face change, wardrobe change, object morph, location change, camera whip, zoom jump, text, subtitle, logo, lip-sync, speech, music, or audio.`;
 }
 
@@ -58,7 +62,7 @@ export class FalClipProvider implements GenerationProvider {
     const imageUrl = await uploadTrustedAsset(this.storage, clip.input.keyframe.assetId, clip.input.keyframe.localPath);
     const submitted = await falCall('submit', () => getFalClient().queue.submit(WAN_ENDPOINT, { input: {
       image_url: imageUrl,
-      prompt: motionPrompt(clip.input.shot, clip.input.durationSeconds),
+      prompt: motionPrompt(clip.input.shot, clip.input.durationSeconds, clip.input.visualRules),
       negative_prompt: NEGATIVE_PROMPT,
       resolution: '720p',
       duration: clip.input.durationSeconds,

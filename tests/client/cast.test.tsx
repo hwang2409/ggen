@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi } from '../support/fakeApi';
-import { ninetyDaysId } from '../support/ninetyDays';
+import { ninetyDaysId, uid } from '../support/ninetyDays';
 
 // Fresh app module and fake server per test, so nothing carries over between tests.
 const renderAt = async (path: string, api = installFakeApi()) => {
@@ -29,6 +29,7 @@ describe('cast & look', () => {
     await renderAt('/projects/ninety-days/cast');
     expect(await screen.findByText('Loading the cast…')).toHaveAttribute('role', 'status');
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    expect(screen.queryByRole('heading', { name: 'Props' })).not.toBeInTheDocument();
     const look = screen.getByRole('region', { name: 'Look' });
     expect(look).toHaveTextContent('9:16 · 720×1280');
     expect(look).toHaveTextContent('cold window key for the Vances');
@@ -119,7 +120,7 @@ describe('cast & look', () => {
     expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeEnabled();
   });
 
-  it('holds every other Generate and approval while one reference job runs, then opens both again', async () => {
+  it('holds every other Generate while one reference job runs, keeps approving open, and opens Generate again after it', async () => {
     const api = await renderAt('/projects/ninety-days/cast');
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ }));
@@ -129,7 +130,7 @@ describe('cast & look', () => {
     fireEvent.click(maraGenerate);
     fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: /^Generate v3/ }));
     expect(card('Mara Quell')).toHaveTextContent('One reference generates at a time. Generate opens again when Celeste Vance’s reference is done.');
-    expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeDisabled();
+    expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeEnabled();
     await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
     expect(api.writes().filter((w) => w.endsWith('/generate'))).toHaveLength(1);
     expect(card('Mara Quell')).not.toHaveTextContent('One reference generates at a time');
@@ -209,18 +210,39 @@ describe('cast & look', () => {
       return api;
     };
 
-    it('approves every ready reference without an approval in one action, and leaves an approved one alone', async () => {
-      const api = await renderAt('/projects/ninety-days/cast', mockApi());
-      await screen.findByRole('heading', { name: 'Cast references' }, slow);
-      const batch = screen.getByRole('button', { name: 'Approve 1 mock reference' });
+    it('shows the prop description and approved shot usage, and fast-reviews it with the cast', async () => {
+      const api = mockApi();
+      const prop = { slug: 'watch', name: 'Watch', description: 'Brushed steel case with a cream dial.' };
+      const bible = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved');
+      if (bible?.kind !== 'bible') throw new Error('Missing approved bible');
+      bible.content.props = [prop];
+      const list = api.documents.find((d) => d.kind === 'shot_list');
+      if (list?.kind !== 'shot_list') throw new Error('Missing shot list');
+      list.status = 'approved';
+      list.content.shots[0].propSlugs = list.content.shots[2].propSlugs = [prop.slug];
+      api.documents.push({ ...list, id: uid(590), version: 2, status: 'draft', content: { shots: list.content.shots.map((shot) => ({ ...shot, propSlugs: [] })) } });
+      const row = { ...api.characters[0], id: uid(591), name: prop.name, slug: prop.slug, description: prop, kind: 'prop' as const, approvedAssetId: null };
+      api.characters.push(row);
+      await renderAt('/projects/ninety-days/cast', api);
+      const section = within(await screen.findByRole('region', { name: 'Props' }, slow));
+      const watch = within(section.getByRole('article', { name: 'Watch' }));
+      expect(watch.getByText(prop.description)).toBeInTheDocument();
+      expect(watch.getByText('used in shots 1, 3')).toBeInTheDocument();
+      fireEvent.click(watch.getByRole('button', { name: /^Generate v1/ }));
+      await watch.findByRole('button', { name: 'Approve v1' }, slow);
+      const batch = screen.getByRole('button', { name: 'Approve 2 mock references' });
       expect(batch).toHaveClass('primary');
       expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).not.toHaveClass('primary');
       const before = api.requests.length;
       fireEvent.click(batch);
-      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 1 mock reference. Every earlier version is kept.');
+      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 2 mock references. Every earlier version is kept.');
+      expect(watch.getByText('approved v1')).toBeInTheDocument();
       expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument();
       expect(within(card('Mara Quell')).getByText('approved v3')).toBeInTheDocument();
-      expect(api.writes(before)).toEqual([`PATCH /api/characters/${api.characters.find((c) => c.name === 'Julian Vance')!.id}/approved-asset`]);
+      expect(api.writes(before)).toEqual([
+        `PATCH /api/characters/${api.characters.find((c) => c.name === 'Julian Vance')!.id}/approved-asset`,
+        `PATCH /api/characters/${row.id}/approved-asset`,
+      ]);
       expect(screen.queryByRole('button', { name: /mock reference/ })).not.toBeInTheDocument();
     });
 
