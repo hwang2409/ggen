@@ -226,8 +226,8 @@ function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project
           <li key={c.label} data-state={c.ok === null ? 'note' : c.ok ? 'pass' : 'warn'} title={c.ok === false ? undefined : c.value}>
             <span className="sr-only">{c.ok === null ? 'Note' : c.ok ? 'Pass' : 'Warning'}: </span>
             <span className="mark" aria-hidden="true">{c.ok === null ? <SpeakerIcon /> : c.ok ? <CheckIcon /> : <AlertIcon />}</span>
-            <span className="name">{c.label}</span>
-            <span className="value num">{c.ok ? `, ${c.value}` : c.value}</span>
+            <span className="name">{c.label}</span>{' '}
+            <span className="value num">{c.value}</span>
             {c.ok === false && (
               <div className="why">
                 <p className="text-12 text-fg-2 num">{c.why}</p>
