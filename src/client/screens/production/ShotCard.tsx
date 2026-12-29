@@ -46,15 +46,17 @@ export function CastChips({ slugs, cast, wrap }: { slugs: string[]; cast: CastCh
   );
 }
 
-type Props = { view: ShotView; total: number; cast: CastChip[]; provider: ProviderMode; spend: SpendSummary; now: number; selected: boolean; onOpen: () => void };
+/** `sharedNote`: the note most shots repeat, which the board shows once; a card shows only a note of its own. */
+type Props = { view: ShotView; total: number; cast: CastChip[]; provider: ProviderMode; spend: SpendSummary; now: number; selected: boolean; sharedNote: string | null; onOpen: () => void };
 
-/** One shot on the contact sheet. The whole card is one button that opens the inspector. */
-export function ShotCard({ view, total, cast, provider, spend, now, selected, onOpen }: Props) {
+/** One shot on the contact sheet: the action as its headline, then its line of dialogue. The whole card is one button that opens the inspector. */
+export function ShotCard({ view, total, cast, provider, spend, now, selected, sharedNote, onOpen }: Props) {
   const { shot } = view;
   const status = cardStatus(view, provider, spend, now);
   const noteId = useId();
+  const note = shot.content.continuityNotes === sharedNote ? null : shot.content.continuityNotes;
   return (
-    <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={noteId}
+    <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={note ? noteId : undefined}
       aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}`}>
       <ShotFrame view={view} total={total} width={96} />
       <span className="meta">
@@ -63,9 +65,10 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, on
           <span>{shot.content.framing}</span>
           <span className="ml-auto"><CastChips slugs={referenceSlugs(shot.content)} cast={cast} wrap={Boolean(shot.content.propSlugs?.length)} /></span>
         </span>
-        <span className="sub">{shot.content.subtitle ?? shot.content.action}</span>
+        <span className="sub">{shot.content.action}</span>
+        {shot.content.subtitle && <span className="line" title={shot.content.subtitle}>“{shot.content.subtitle}”</span>}
         {/* two lines on the card; the full note is the card's description and the hover title */}
-        <span className="note" id={noteId} title={shot.content.continuityNotes}>{shot.content.continuityNotes}</span>
+        {note && <span className="note" id={noteId} title={note}>{note}</span>}
         <span className="foot">
           <StatusMarker tone={status.left.tone}>{status.left.text}</StatusMarker>
           {status.right && <span className="next num">{status.right.lock && <LockIcon className="i size-3.5" />}{status.right.text}</span>}
@@ -104,6 +107,7 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
     const retries = clips.length - 1;
     return { left: { tone: 'complete', text: `clip v${clip.version}` }, right: retries > 0 ? { text: `${retries} ${retries === 1 ? 'retry' : 'retries'}` } : null };
   }
-  if (!keyframe) return { left: { tone: 'draft', text: 'no keyframe' }, right: next('draw') };
+  // the empty frame already says "no keyframe"
+  if (!keyframe) return { left: { tone: 'draft', text: 'not started' }, right: next('draw') };
   return { left: { tone: 'approved', text: 'keyframe' }, right: next('animate') };
 }

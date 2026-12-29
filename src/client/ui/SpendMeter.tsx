@@ -34,7 +34,7 @@ const shortModel = (model: string) => (model.includes('/') ? model.slice(model.i
 
 const pct = (micros: number, cap: number) => `${Math.min(100, (micros / cap) * 100).toFixed(1)}%`;
 
-const levelWords: Record<SpendLevel, string> = { ok: '', warn: ', near the planned stop', stop: ', planned stop reached, paid actions are off' };
+const levelWords: Record<SpendLevel, string> = { ok: '', warn: ', near the planned cap', stop: ', planned cap reached, paid actions are off' };
 
 /** Other screens open the ledger with `popoverTarget={ledgerPopoverId}`: there is one meter per page. */
 export const ledgerPopoverId = 'spend-ledger';
@@ -42,8 +42,8 @@ const popoverId = ledgerPopoverId;
 
 /** Persistent top-right meter. The button opens a native popover with the ledger breakdown; there is never a bypass. */
 export function SpendMeter({ spend, project, onSpend }: { spend: SpendSummary; project?: Project; onSpend: (spend: SpendSummary) => void }) {
-  // the meter shows tonight's total, so the popover opens on it; inside a project it can switch to that project
-  const [view, setView] = useState<'tonight' | 'project'>('tonight');
+  // the meter shows the total across projects, so the popover opens on it; inside a project it can switch to that project
+  const [view, setView] = useState<'all' | 'project'>('all');
   // counts popover openings, so the project view reads the ledger again each time it is shown
   const [opened, setOpened] = useState(0);
   useEffect(() => {
@@ -72,22 +72,22 @@ export function SpendMeter({ spend, project, onSpend }: { spend: SpendSummary; p
       <div id={popoverId} popover="auto" className="popover" role="dialog" aria-labelledby={`${popoverId}-h`}>
         {project && (
           <div className="seg w-full" role="radiogroup" aria-label="Spend view">
-            {(['tonight', 'project'] as const).map((key) => (
+            {(['all', 'project'] as const).map((key) => (
               <label key={key} className="flex-1 justify-center">
                 <input type="radio" className="sr-only" name={`${popoverId}-view`} checked={view === key} onChange={() => setView(key)} />
-                {key === 'tonight' ? 'Tonight' : 'This project'}
+                {key === 'all' ? 'All projects' : 'This project'}
               </label>
             ))}
           </div>
         )}
-        {view === 'project' && project ? <ProjectPanel key={project.id} project={project} reload={opened} /> : <TonightPanel spend={spend} onSpend={onSpend} />}
+        {view === 'project' && project ? <ProjectPanel key={project.id} project={project} reload={opened} /> : <TotalPanel spend={spend} onSpend={onSpend} />}
       </div>
     </>
   );
 }
 
-/** Tonight's ledger: settled, reserved, what is left to the planned stop, and calls by model. */
-function TonightPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: SpendSummary) => void }) {
+/** The ledger across projects: settled, reserved, what is left to the planned cap, and calls by model. */
+function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: SpendSummary) => void }) {
   const level = spendLevel(spend);
   const planned = spend.plannedCapUsdMicros;
   const plannedLabel = usd(planned, { whole: true });
@@ -95,14 +95,15 @@ function TonightPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
   return (
     <>
       <div className="flex justify-between items-baseline">
-        <h2 id={`${popoverId}-h`} className="text-14 font-semibold">Spend tonight</h2>
+        <h2 id={`${popoverId}-h`} className="text-14 font-semibold">Spend, all projects</h2>
         <span className="text-12 text-fg-3">settled + reserved</span>
       </div>
       <dl className="flex flex-col m-0">
         <div className="kv"><dt>Settled</dt><dd>{usd(spend.settledUsdMicros)}</dd></div>
         <div className="kv"><dt>Reserved{spend.openReservations > 0 && <span className="text-fg-3"> ({spend.openReservations} open {spend.openReservations === 1 ? 'reservation' : 'reservations'})</span>}</dt><dd>{usd(spend.reservedUsdMicros)}</dd></div>
-        <div className="kv"><dt>Remaining to planned {plannedLabel}</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
-        <div className="kv"><dt>Hard stop</dt><dd>{usd(spend.hardCapUsdMicros)}</dd></div>
+        <div className="kv"><dt>Left before the planned cap</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
+        <div className="kv"><dt>Planned cap</dt><dd>{usd(planned)}</dd></div>
+        <div className="kv"><dt>Hard cap</dt><dd>{usd(spend.hardCapUsdMicros)}</dd></div>
       </dl>
       <hr className="rule" />
       {spend.callsByModel.length === 0 ? <p className="text-12 text-fg-3">No paid calls yet. Mock work costs $0.</p> : (
@@ -116,9 +117,9 @@ function TonightPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
       )}
       {spend.unattributedUsdMicros > 0 && <p className="text-12 text-fg-3">{usd(spend.unattributedUsdMicros)} of this is not tied to any project.</p>}
       {spend.paidDisabled ? <PausedNotice spend={spend} onSpend={onSpend} /> : <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
-        {level === 'stop' ? `Planned stop reached. Paid actions are off; free local preview actions and assembly still work.`
-          : level === 'warn' ? `Near the planned stop. Paid controls turn off at ${plannedLabel}.`
-          : `Paid controls turn off at ${plannedLabel}. The last ${usd(spend.hardCapUsdMicros - planned, { whole: true })} is never used for retries.`}
+        {level === 'stop' ? `Planned cap reached. Paid actions are off; free local preview actions and assembly still work.`
+          : level === 'warn' ? `Near the planned cap. Paid actions turn off at ${plannedLabel}.`
+          : `New paid work stops at the planned cap. The ${usd(spend.hardCapUsdMicros - planned, { whole: true })} above it, up to the hard cap, only covers calls that cost more than their estimate.`}
       </p>}
     </>
   );

@@ -164,13 +164,17 @@ const attemptStatus: Record<ServerJobItem['state'], JobItemStatus> = {
   released: 'failed', ambiguous: 'failed', failed: 'failed',
 };
 
+/** The shot or character an attempt makes: pipeline item keys read `shot:<id>:keyframe` (src/server/pipeline/orchestrator.ts `mediaItem`). */
+const subjectOf = (itemKey: string) => /^(?:shot|character):([^:]+):/.exec(itemKey)?.[1] ?? itemKey;
+
 /** One attempt as a board item: an unconfirmed submission may have been charged; a released one was not. */
 function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
   const status = item.state === 'released' && cancelled ? 'cancelled' : attemptStatus[item.state];
-  if (status !== 'failed') return { shotId: item.itemKey, status, error: null };
+  const shotId = subjectOf(item.itemKey);
+  if (status !== 'failed') return { shotId, status, error: null };
   const mayHaveBeenCharged = item.state === 'ambiguous' || errorField(item.error, 'code') === 'needs_reconcile';
   return {
-    shotId: item.itemKey, status,
+    shotId, status,
     error: {
       title: mayHaveBeenCharged ? 'The provider did not confirm this call' : 'The provider call failed',
       cause: `${(errorField(item.error, 'message') ?? errorField(item.error, 'reason') ?? 'No reason was recorded').replace(/\.?$/, '.')}`,
@@ -178,6 +182,16 @@ function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
       mayHaveBeenCharged,
     },
   };
+}
+
+/**
+ * A pipeline job lists an attempt only once its item starts; the rest of its planned shots (`input.itemIds`) wait in order,
+ * so each card of a batch shows its place from the first poll. A finished job never reached the ones still waiting.
+ */
+function planned(job: ServerJob, started: JobItem[], waiting: JobItemStatus): JobItem[] {
+  const ids = (job.input as { itemIds?: unknown } | null)?.itemIds;
+  if (!Array.isArray(ids)) return started;
+  return ids.map((id) => started.find((item) => item.shotId === id) ?? { shotId: String(id), status: waiting, error: null });
 }
 
 /** Every job type the server creates, so a reload finds a running job again and keeps polling it. */
@@ -188,7 +202,7 @@ export function jobView(job: ServerJob, model: string | null = null): Job | null
   const cancelled = job.status === 'cancelled' || job.status === 'cancel_requested';
   const items: JobItem[] = type === 'assemble'
     ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
-    : job.items.map((item) => itemView(item, cancelled));
+    : planned(job, job.items.map((item) => itemView(item, cancelled)), status === 'queued' || status === 'running' ? 'queued' : 'cancelled');
   return {
     id: job.id, type, subtitleMode: job.type === 'assemble' && (job.input as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required', provider: job.provider, model, status,
     progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),

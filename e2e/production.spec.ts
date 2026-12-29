@@ -79,7 +79,7 @@ test('inspector plays the shot clip, paused on its poster', async ({ page }) => 
 
 test('board at the planned stop', async ({ page }) => {
   await open(page, board, 'board', 'stop');
-  await expect(page.getByRole('button', { name: /planned stop reached/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /planned cap reached/ })).toBeVisible();
   await expect(page.getByRole('list', { name: 'Shots in timeline order' })).toBeVisible();
   await expect(page).toHaveScreenshot('board-budget-stop.png', { fullPage: true });
 });
