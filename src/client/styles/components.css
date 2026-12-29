@@ -292,7 +292,8 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 
 /* the story workshop keeps its desktop rails, but uses one compact document control on phones. */
 .workshop-mobile-nav { display: none; }
-.version-pick { height: var(--target); min-width: 0; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-2); background: var(--ink-2); color: var(--fg); font: 16px/24px var(--font-sans); }
+.version-pick { height: var(--target); min-width: 0; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-2); background: var(--ink-2); color: var(--fg); font: 13px/20px var(--font-sans); font-variant-numeric: tabular-nums; }
+@media (max-width: 699px) { .version-pick { font-size: 16px; } } /* under 16 px, phone browsers zoom in on focus */
 .workshop-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 }
