@@ -148,14 +148,14 @@ test.describe('tablet 900 px', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth), `${path} scrolls sideways`).toBeLessThanOrEqual(900);
     }
   });
-  test('project crumb shows the title; hover, keyboard focus, and a click give the whole title on screen', async ({ page }) => {
+  test('project crumb shows the title; hover, keyboard focus, and a click give the whole title and the logline on screen', async ({ page }) => {
     const server = await open(page, '/');
     const logline = 'A dismissed hotel maid discovers the billionaire guest she was fired for insulting is her secret husband.';
     const title = 'The Maid Who Was Fired for Insulting the Billionaire Guest Turns Out to Be His Secret Wife, and Now He Needs Her Back Before the Board Meets';
     const created = await server.handle('POST', '/api/projects', { logline, providerMode: 'mock', targetSeconds: 45 }).json() as { id: string };
     expect(server.handle('PATCH', `/api/projects/${created.id}`, { title }).status).toBe(200);
     await page.goto(`/projects/${created.id}/story`);
-    await expect(page.locator('.crumb')).toHaveAttribute('title', title);
+    await expect(page.locator('.crumb')).toHaveAttribute('title', `${title}\n${logline}`);
     // a real control, named with the whole title, that discloses it under the bar while focused
     const crumb = page.getByRole('button', { name: `${title} 45 s target`, exact: true });
     await page.keyboard.press('Tab'); // brand
@@ -163,7 +163,7 @@ test.describe('tablet 900 px', () => {
     await expect(crumb).toBeFocused();
     await expect(crumb).toHaveAttribute('aria-expanded', 'true');
     const full = page.locator('.crumb-full');
-    await expect(full).toHaveText(title);
+    await expect(full).toHaveText(`${title}${logline}`);
     await expect(full).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Escape');
     await expect(crumb).toHaveAttribute('aria-expanded', 'false');
@@ -178,7 +178,7 @@ test.describe('tablet 900 px', () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.keyboard.press('Shift+Tab');
     await expect(crumb).toBeFocused();
-    await expect(full).toHaveText(title);
+    await expect(full).toHaveText(`${title}${logline}`);
     await expect(full).toBeInViewport({ ratio: 1 });
   });
 });

@@ -66,7 +66,7 @@ describe('shared progress keeps dev client behavior', () => {
     const documents = createDocumentRepository(db).list(project.id);
     expect(approvedOf(documents, 'bible')).toEqual(clientApprovedOf(documents, 'bible'));
     expect(clientApprovedOf(documents, 'bible')?.id).toBe(v1);
-    expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ stage: 'cast', needsReview: 0, stale: 1 });
+    expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ reached: 'cast', needsReview: 0, stale: 1 });
     db.close();
   });
 

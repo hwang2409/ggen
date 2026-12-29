@@ -9,6 +9,7 @@ import { EmptyState } from '../../ui/EmptyState';
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronDownIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
+import { projectTitle } from '../../../shared/progress';
 import { modelLabel, newest, pad2, seconds, shotViews, timecode, type ShotView } from './model';
 import { shotTag } from './ShotCard';
 import { subtitleMax } from '../workshop/validate';
@@ -362,8 +363,8 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
     <main className="review">
       <header className="review-head">
         <h1 className="serif text-32 font-normal tracking-[-0.01em]">{data.scriptTitle ?? 'Episode 1'}</h1>
-        {/* a new project's title is its logline, and the crumb already shows it */}
-        {project.title !== project.logline && <p className="review-logline text-14 text-fg-2" title={project.logline}>{project.logline}</p>}
+        {/* the crumb shows the logline when it is still the project's name */}
+        {projectTitle(project, data.scriptTitle ?? undefined) !== project.logline && <p className="review-logline text-14 text-fg-2" title={project.logline}>{project.logline}</p>}
         {stale ? <StatusMarker tone="stale">source changed · rebuild to include new clips</StatusMarker>
           : <StatusMarker tone="complete">{`episode 1 · assembled ${assembledAt} · edit v${episode.version}`}</StatusMarker>}
       </header>

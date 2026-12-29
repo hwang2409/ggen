@@ -990,7 +990,8 @@ describe('episode review', () => {
     expect(crumb).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(crumb);
     expect(crumb).toHaveAttribute('aria-expanded', 'true');
-    expect(document.querySelector('.crumb-full')).toHaveTextContent(/^Ninety Days a Wife$/);
+    // the title, then the logline on demand
+    expect(document.querySelector('.crumb-full')).toHaveTextContent(/^Ninety Days a WifeA broke pastry chef signs a 90-day marriage contract/);
     fireEvent.keyDown(crumb, { key: 'Escape' });
     expect(crumb).toHaveAttribute('aria-expanded', 'false');
     expect(document.querySelector('.crumb-full')).toBeNull();
@@ -1000,6 +1001,10 @@ describe('episode review', () => {
     await open(review, 'episode', 'normal', (api) => { api.projects[0] = { ...api.projects[0], title: api.projects[0].logline }; });
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('The Signature');
     expect(screen.getAllByText(/^A broke pastry chef signs a 90-day marriage contract/)).toHaveLength(1);
+    // the header names it like the start list: the script's title, with the logline on demand
+    const crumb = await screen.findByRole('button', { name: /^The Signature/ });
+    fireEvent.click(crumb);
+    expect(document.querySelector('.crumb-full')).toHaveTextContent(/^The SignatureA broke pastry chef signs/);
   });
 
   it('folds provenance under its summary below 1280 px', async () => {
