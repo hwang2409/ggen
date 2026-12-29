@@ -120,7 +120,7 @@ export function rulerTicks(total: number, pxPerSecond: number): number[] {
 
 /** One delivery check: `ok` true passes, false warns, null is a plain fact. `shots` are the shots a warning names. */
 type Check = { label: string; ok: boolean | null; value: string; why?: string; shots: ShotView[] };
-type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: ShotView[]; cut: ShotView[]; spend: SpendSummary; handoff: HandoffStatusResponse | null; handoffFailed: boolean; playback: boolean | null };
+type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: ShotView[]; cut: ShotView[]; spend: SpendSummary; handoff: HandoffStatusResponse | null; handoffFailed: boolean; playback: boolean | null; sample: boolean };
 
 type SubtitlePolicy = { state: 'unknown' | 'warning' | 'pass'; value: string; reason?: string; shots: ShotView[] };
 type DeliveryState = ReturnType<typeof deliveryState>;
@@ -173,7 +173,8 @@ function captionCheck(state: DeliveryState): Check {
   return { label: 'Subtitles', ok: subtitle.state === 'unknown' ? null : subtitle.state === 'pass', value: subtitle.value, why: subtitle.reason, shots: subtitle.shots };
 }
 
-function handoffCheck(handoff: HandoffStatusResponse | null, failed: boolean): Check {
+function handoffCheck(handoff: HandoffStatusResponse | null, failed: boolean, sample: boolean): Check {
+  if (sample) return { label: 'Handoff', ok: null, value: 'not offered for the sample', shots: [] };
   if (failed || handoff === null) return { label: 'Handoff', ok: null, value: 'unknown', shots: [] };
   if (handoff.available) return { label: 'Handoff', ok: true, value: 'available', shots: [] };
   return { label: 'Handoff', ok: false, value: 'not available', why: handoff.reason, shots: [] };
@@ -193,7 +194,7 @@ function spendChecks(state: DeliveryState, spend: SpendSummary): Check[] {
  */
 export function deliveryChecks(input: CheckInput): Check[] {
   const state = deliveryState(input);
-  const { episode, views, cut, handoff, handoffFailed, playback } = input;
+  const { episode, views, cut, handoff, handoffFailed, playback, sample } = input;
   const { n, fix, hook, last, planned, exact, size, vertical, mp4, hookFails, lastFails, missing, staleShots, staleCut } = state;
   const format = mp4 ? 'MP4' : episode.mime;
   const assetWhy = fix([staleCut && 'The cut is stale: a source changed after it was assembled. Rebuild the edit.', missing.length > 0 && `No approved clip: ${missing.map((v) => `${n(v)} missing`).join(', ')}.`, staleShots.length > 0 && `Changed since the clip: ${staleShots.map((v) => `${n(v)} stale`).join(', ')}.`]);
@@ -206,7 +207,7 @@ export function deliveryChecks(input: CheckInput): Check[] {
     { label: 'Assets', ok: !assetWhy, value: `${views.length - missing.length - staleShots.length} of ${views.length} clips current`, why: assetWhy, shots: [...missing, ...staleShots] },
     { label: 'Audio', ok: null, value: 'silent track', shots: [] },
     ...spendChecks(state, input.spend),
-    handoffCheck(handoff, handoffFailed),
+    handoffCheck(handoff, handoffFailed, sample),
     { label: 'Playback', ok: playback, value: playback === null ? 'checking' : playback ? 'playable' : 'video failed to load', why: playback === false ? 'The episode video reported a load error.' : undefined, shots: [] },
   ];
 }
@@ -420,12 +421,15 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
           {subtitleMode === 'required' && subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
         </div>
         {/* a plain link: the browser streams the ZIP to disk; it is offered only when the server says it would build it now */}
-        <div className="review-handoff">
+        {readOnly ? <div className="review-handoff items-start">
+          <p className="text-12 text-fg-3">The sample is a read-only preview, so it has no handoff package. Start your own episode to export one.</p>
+          <Link href="/" className="btn text sm no-underline -ml-2">Start an episode<ArrowRightIcon /></Link>
+        </div> : <div className="review-handoff">
           {!handoffFailed && handoff?.available ? <a className="btn secondary" href={`/api/projects/${encodeURIComponent(project.id)}/export/handoff`} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
             : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
           <p id="handoff-note" className="text-12 text-fg-3">{handoffFailed ? 'The export check did not answer. Reload the page to try again.' : !handoff ? 'Checking the package…' : handoff.available ? `ZIP · episode.mp4${subtitleMode === 'required' ? ', subtitles.srt' : ''}, a poster image, metadata.json · $0`
             : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
-        </div>
+        </div>}
         {!readOnly && <>
           {notice}
           {captionReady ? (
@@ -465,7 +469,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
           </table>
         </details>
         {/* beside provenance: wide, the column has room under the table, so the strip stays near the fold */}
-        <DeliveryChecks project={project} checks={deliveryChecks({ episode, subtitleMode: storedSubtitleMode, views, cut, spend: data.spend, handoff, handoffFailed, playback })} />
+        <DeliveryChecks project={project} checks={deliveryChecks({ episode, subtitleMode: storedSubtitleMode, views, cut, spend: data.spend, handoff, handoffFailed, playback, sample: readOnly })} />
       </section>
 
     </main>
