@@ -156,6 +156,39 @@ describe('production writes', () => {
       expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveClass('primary');
     });
 
+    it('offers no clip approval while the clip batch runs, then one for the whole batch, and assembly only after it', async () => {
+      // every keyframe approved, no clip yet; one mock clip batch for all 10 shots has finished 2 of them
+      let fake!: FakeApi;
+      const api = fixture('ready', (server) => {
+        fake = server;
+        const made = server.assets.filter((a) => a.kind === 'clip');
+        server.assets = server.assets.filter((a) => a.kind !== 'clip');
+        for (const shot of server.shots) shot.approvedClipAssetId = null;
+        const job = server.queueJob('clip', server.shots.map((s) => s.id));
+        Object.assign(job, { status: 'running', phase: 'generating', progressCurrent: 2 });
+        for (const item of job.items.slice(0, 2)) {
+          item.state = 'settled';
+          server.assets.push(made.find((a) => a.shotId === item.itemKey)!);
+        }
+      });
+      board(api, board_, 'mock');
+      expect(await screen.findByRole('button', { name: 'Generating 8 clips' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Approve \d+ mock/ })).not.toBeInTheDocument();
+      const assemble = screen.getByRole('button', { name: /^Assemble/ });
+      expect(assemble).toBeDisabled();
+      expect(assemble).toHaveAccessibleDescription('10 shots need an approved clip');
+
+      fake.finishJobs();
+      const batch = await screen.findByRole('button', { name: 'Approve 10 mock clips' }, { timeout: 4000 });
+      expect(batch).toHaveClass('primary');
+      expect(screen.getByRole('button', { name: /^Assemble/ })).toBeDisabled();
+      fireEvent.click(batch);
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 10 mock clips.');
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Assemble/ })).toBeEnabled());
+      expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveClass('primary');
+      expect(screen.queryByText(/need an approved clip/)).not.toBeInTheDocument();
+    });
+
     it('stays secondary when another step is the primary', async () => {
       // shots 01–05 have approved keyframes and clips; 06–08 lack a clip, so generating clips leads; shot 09 has a ready keyframe
       const api = fixture('board');
@@ -168,7 +201,7 @@ describe('production writes', () => {
     it('never offers batch approval in fal mode', async () => {
       const api = fixture('board', keyframesReady);
       board(api);
-      await screen.findByText(/^10 shots/);
+      await screen.findByText(/^10 shots ·/);
       expect(screen.queryByRole('button', { name: /mock/ })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /^Approve/ })).not.toBeInTheDocument();
     });

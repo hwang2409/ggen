@@ -12,7 +12,7 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
-import { batchPlans, castChips, castReferences, estimateLabel, modelLabel, pad2, paidLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
+import { batchPlans, castChips, castReferences, estimateLabel, modelLabel, nextStep, pad2, paidLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
 import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
 import { approveEach, approveLabel, BATCH, useFastReview, useWrites, type Approval } from './useWrites';
@@ -91,7 +91,11 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, r
         setFailure({ message: `Started ${outcome.result.started} of ${requests.length}. The rest did not start: ${outcome.result.error}` });
       }
     },
-    assemble: (subtitleMode: SubtitleMode) => run('assemble', () => api.assemble(subtitleMode), () => 'Assembly started'),
+    // a 409 means the board's read is behind the server (a clip went missing meanwhile): reload, so the board names the shots
+    assemble: async (subtitleMode: SubtitleMode) => {
+      const outcome = await run('assemble', () => api.assemble(subtitleMode), () => 'Assembly started');
+      if (outcome.status === 'failed' && outcome.failure.status === 409) await reload().catch(() => undefined);
+    },
     useVersion: (shotId: string, asset: Asset) => {
       const kind = asset.kind === 'clip' ? 'clip' : 'keyframe';
       return run(`version:${shotId}:${kind}`, () => api.useVersion(shotId, kind, asset.id), () => `Now using ${kind} v${asset.version}`);
@@ -112,9 +116,8 @@ function readyApprovals(views: ShotView[], provider: ProviderMode, api: Producti
   return { keyframe: of('keyframe'), clip: of('clip') };
 }
 
-/** The mock batch approvals offered now, keyframes first; with `primary`, the first one offered is the board's next step. */
-function ApproveActions({ ready, primary, disabled, onApprove }: { ready: Record<'keyframe' | 'clip', Approval[]>; primary: boolean; disabled: boolean; onApprove: (noun: 'keyframe' | 'clip') => void }) {
-  const offered = (['keyframe', 'clip'] as const).filter((noun) => ready[noun].length > 0);
+/** The mock batch approvals offered now (`nextStep`), keyframes first; with `primary`, the first one offered is the board's next step. */
+function ApproveActions({ ready, offered, primary, disabled, onApprove }: { ready: Record<'keyframe' | 'clip', Approval[]>; offered: ('keyframe' | 'clip')[]; primary: boolean; disabled: boolean; onApprove: (noun: 'keyframe' | 'clip') => void }) {
   return offered.map((noun, i) => (
     <Button key={noun} variant={primary && i === 0 ? 'primary' : 'secondary'} disabled={disabled} onClick={() => onApprove(noun)}>{approveLabel(ready[noun].length, noun)}</Button>
   ));
@@ -205,21 +208,24 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const retryLock = paidLock(data.spend, provider, null);
   const retryNoun = partialBatch?.type === 'keyframe' ? 'keyframe' : 'clip';
   const stopped = provider === 'fal' ? paidStop(data.spend) : null;
-  const noClip = views.filter((v) => !v.clip);
+  // assembly cuts each shot's approved clip, and only while it is current (approving a new keyframe or a source edit stales it)
+  const noClip = views.filter((v) => !v.clip || v.clip.staleAt !== null || v.stale);
   const missing = noClip.length;
   const captionReady = hasReadableCaption(views.map((view) => view.shot.content));
   const captioning = running.find((job) => job.type === 'captions');
   const ready = readyApprovals(views, provider, api);
 
   // one filled primary per view: the inspector's when open, else the board's next step
-  const primary = open ? null
-    : partialBatch && !retryLock ? 'retry'
-    : keyframesBlocked ? 'cast'
-    : missingKeyframes.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'keyframes'
-    : missingClips.shots.length > 0 && !paidLock(data.spend, provider, null) && !batch ? 'clips'
-    : missing === 0 ? (captionReady ? 'assemble' : 'captions') : 'approve';
+  const { primary, approve, assembleWait } = nextStep({
+    inspecting: Boolean(open), retry: Boolean(partialBatch && !retryLock), castBlocked: Boolean(keyframesBlocked),
+    toDraw: missingKeyframes.shots.length, toAnimate: missingClips.shots.length, paidLocked: Boolean(paidLock(data.spend, provider, null)),
+    generating: { keyframe: shotJobs.some((j) => j.type === 'keyframe'), clip: shotJobs.some((j) => j.type === 'clip') },
+    ready: { keyframe: ready.keyframe.length, clip: ready.clip.length }, uncut: missing, captionReady,
+  });
+  // a batch still generating is not offered for approval, not even the part already done
+  const offeredReady = { keyframe: approve.includes('keyframe') ? ready.keyframe : [], clip: approve.includes('clip') ? ready.clip : [] };
 
-  // $0 and allowed at the stop; the route refuses (409) while a shot has no clip, and the board names which
+  // $0 and allowed at the stop; the route still refuses (409) if a clip went missing since this read, and the board names which
   const assemble = (subtitleMode: SubtitleMode) => void writes.assemble(subtitleMode);
 
   const summary = [
@@ -253,7 +259,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingClips, (v) => Boolean(v.clip))} onStart={start} />}
             </>
           )}
-          <ApproveActions ready={ready} primary={primary === 'approve'} disabled={busy} onApprove={(noun) => void review.approve(noun, ready[noun])} />
+          <ApproveActions ready={ready} offered={approve} primary={primary === 'approve'} disabled={busy} onApprove={(noun) => void review.approve(noun, ready[noun])} />
           {missing === 0 && !captionReady ? (
             <>
               <CaptionAction provider={provider} spend={data.spend} busy={busy || Boolean(batch) || Boolean(captioning)} api={api} onStart={start} />
@@ -262,9 +268,12 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               </Button>
             </>
           ) : (
-            <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch)} busy={Boolean(assembling)} onClick={() => assemble('required')}>
-              {assembling ? 'Assembling' : 'Assemble'}
-            </Button>
+            <>
+              {assembleWait && <span id="assemble-wait" className="text-13 text-fg-3 num">{assembleWait}</span>}
+              <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate="$0" disabled={busy || Boolean(batch) || Boolean(assembleWait)} aria-describedby={assembleWait ? 'assemble-wait' : undefined} busy={Boolean(assembling)} onClick={() => assemble('required')}>
+                {assembling ? 'Assembling' : 'Assemble'}
+              </Button>
+            </>
           )}
         </BoardHeader>
 
@@ -280,7 +289,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <Link href={stagePath(project.id, 'cast')} className={`btn ${primary === 'cast' ? 'primary' : 'secondary'} no-underline`}>Open cast & look<ArrowRightIcon /></Link>
             </div>
           )}
-          {review.banner(ready, busy)}
+          {review.banner(offeredReady, busy)}
           {failure?.status === 409 && noClip.length > 0 ? (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
@@ -290,7 +299,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               </div>
               <Button size="sm" onClick={() => onSelect(noClip[0].shot.id)}>Open shot {pad2(noClip[0].shot.ordinal)}</Button>
             </div>
-          ) : failure && failure.status !== 409 && (
+          ) : failure && (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5"><span className="what">That did not start.</span><span className="text-13 text-fg-2">{failure.message}</span></div>
