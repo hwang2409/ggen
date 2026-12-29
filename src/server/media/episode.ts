@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hasReadableCaption, readableCaption, type SubtitleMode } from '../../shared/captions';
+import { hasReadableCaption, onScreenCaption, type SubtitleMode } from '../../shared/captions';
 import type { Asset, Project, Shot } from '../../shared/schema';
 import { createAssetStorage } from '../assets/storage';
 import { assemble as assembleMedia, type SubtitleItem } from './assembly';
@@ -29,7 +29,7 @@ export type EpisodeDeps = {
 export type AssemblyProgress = (progress: { phase: 'assembling'; current: number; total: number }) => void;
 export type AssembleEpisodeResult = { episodeAsset: Asset; subtitleAsset: Asset; durationSeconds: number };
 
-const subtitleText = (shot: Shot): string => readableCaption(shot.content) ?? '';
+const subtitleText = (shot: Shot): string => onScreenCaption(shot.content) ?? '';
 
 function changedSnapshotOrdinals(
   deps: EpisodeDeps,

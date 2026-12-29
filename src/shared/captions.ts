@@ -29,6 +29,15 @@ export function readableCaption(value: unknown): string | undefined {
   return field && (value as Record<string, string>)[field].trim();
 }
 
+// shortcut: a label is one to three capitalized words before a colon ("Vale:", "Celeste Vance:"); it does not know the cast,
+// so a capitalized lead-in such as "Tonight: ..." also drops. upgrade to the bible's names if that shows up in real lines.
+const SPEAKER = /^\p{Lu}[\p{L}’'.-]*(?: \p{Lu}[\p{L}’'.-]*){0,2}:\s+(?=\S)/u;
+
+/** What is burned into the picture: the readable line without a speaker label ("Vale: You look pale." reads "You look pale."). The editor keeps the label. */
+export function onScreenCaption(value: unknown): string | undefined {
+  return readableCaption(value)?.replace(SPEAKER, '');
+}
+
 export function hasReadableCaption(values: readonly unknown[]): boolean {
   return values.some((value) => readableCaption(value) !== undefined);
 }

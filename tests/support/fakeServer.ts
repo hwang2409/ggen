@@ -173,7 +173,11 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         : kind === 'character_ref' ? (!has('bible') ? 'an approved bible is required'
           : target.scope === 'character' && !api.characters.some((c) => c.id === target.characterId) ? 'character not found' : null)
         : null;
-      items = [{ key: target.scope === 'character' ? target.characterId : kind, usd: fal ? falCallUsdMicros : 0 }];
+      // src/server/pipeline/orchestrator.ts resolveCharacterReferenceIds: `missing` is every character without a current reference
+      const missing = kind === 'character_ref' && target.scope === 'missing'
+        ? api.characters.filter((c) => c.projectId === project.id && !api.assets.some((a) => a.characterId === c.id && a.kind === 'character_ref' && a.staleAt === null)) : null;
+      items = missing ? missing.map((c) => ({ key: c.id, usd: fal ? falCallUsdMicros : 0 }))
+        : [{ key: target.scope === 'character' ? target.characterId : kind, usd: fal ? falCallUsdMicros : 0 }];
     }
     const blockedReason = api.blockedReason ?? prerequisite ?? undefined;
     if (blockedReason) items = [];
@@ -242,12 +246,12 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
   // Start-screen progress is a fixed fixture. Repository SQL rules are covered by project-summaries.test.ts.
   const summary = (projectId: string): ProjectSummary => {
     const fixture = production === 'board'
-      ? { stage: 'board' as const, stageLabel: '5/10 clips', needsReview: 3, stale: 1, shots: 10, keyframesApproved: 9, clipsApproved: 5, episodeReady: false }
+      ? { stage: 'board' as const, reached: 'board' as const, stageLabel: '5/10 clips', needsReview: 3, stale: 1, shots: 10, keyframesApproved: 9, clipsApproved: 5, episodeReady: false }
       : production === 'ready'
-        ? { stage: 'review' as const, stageLabel: '10/10 clips', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: false }
+        ? { stage: 'review' as const, reached: 'review' as const, stageLabel: '10/10 clips', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: false }
         : production === 'episode'
-          ? { stage: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
-          : { stage: 'cast' as const, stageLabel: 'series guide approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
+          ? { stage: 'review' as const, reached: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
+          : { stage: 'story' as const, reached: 'cast' as const, stageLabel: 'series guide approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
     // titles and thumbnails come from the stored rows through the shared derivation, so rows can show real stills
     const own = <T extends { projectId: string }>(rows: T[]) => rows.filter((row) => row.projectId === projectId);
     return { projectId, ...fixture, scriptTitle: scriptTitleOf(own(api.documents)), thumbnailAssetId: thumbnailOf(own(api.shots), own(api.assets)) };

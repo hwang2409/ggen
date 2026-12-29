@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { referenceSlugs, type ProviderMode } from '../../../shared';
+import { onScreenCaption, referenceSlugs, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { CheckIcon, LockIcon } from '../../ui/icons';
@@ -18,7 +18,7 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
   const corner = mark ?? (failure ? `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed`
     : generating ? (active.job.type === 'clip' ? 'animating' : 'drawing')
     : active?.item.status === 'downloading' ? 'downloading'
-    : tag ? tag.toUpperCase() : keyframe?.provider === 'mock' ? 'mock' : null);
+    : tag ? tag.toUpperCase() : keyframe?.provider === 'mock' ? 'free preview' : null);
   const red = !mark && (Boolean(failure) || corner === 'HOOK' || corner === 'CLIFFHANGER');
   return (
     <div className={['frame', generating && 'scan generating', failure && 'failed'].filter(Boolean).join(' ')} style={{ width }}>
@@ -55,6 +55,7 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, sh
   const status = cardStatus(view, provider, spend, now);
   const noteId = useId();
   const note = shot.content.continuityNotes === sharedNote ? null : shot.content.continuityNotes;
+  const line = onScreenCaption(shot.content);
   return (
     <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={note ? noteId : undefined}
       aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}`}>
@@ -66,7 +67,8 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, sh
           <span className="ml-auto"><CastChips slugs={referenceSlugs(shot.content)} cast={cast} wrap={Boolean(shot.content.propSlugs?.length)} /></span>
         </span>
         <span className="sub">{shot.content.action}</span>
-        {shot.content.subtitle && <span className="line" title={shot.content.subtitle}>“{shot.content.subtitle}”</span>}
+        {/* the line the viewer reads, burned into the episode */}
+        {line && <span className="line" title={line}>“{line}”</span>}
         {/* two lines on the card; the full note is the card's description and the hover title */}
         {note && <span className="note" id={noteId} title={note}>{note}</span>}
         <span className="foot">
