@@ -23,7 +23,11 @@ function normalizeStoredJson<T>(schema: ZodType<T>, json: string): string {
 /** reference subjects of a stored shot row; legacy rows may lack propSlugs. */
 /** identity of the shot content a keyframe or clip was made from; a shot-list edit mid-generation makes the result stale. */
 export function shotFingerprint(shot: unknown): string {
-  return createHash('sha256').update(normalizeElement(ShotListShot, shot)).digest('hex');
+  // captions rewrite dialogue and subtitle without touching any image or motion input
+  const visual = JSON.parse(normalizeElement(ShotListShot, shot)) as Record<string, unknown>;
+  delete visual.dialogue;
+  delete visual.subtitle;
+  return createHash('sha256').update(JSON.stringify(visual)).digest('hex');
 }
 
 function storedReferenceSlugs(contentJson: string): string[] {

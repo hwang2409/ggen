@@ -598,6 +598,7 @@ describe('microdrama pipeline', () => {
       return Boolean(content.subtitle?.trim() || content.dialogue?.trim());
     })).toBe(true);
     expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip')).toEqual(visualBefore);
+    expect(missingApprovedClipOrdinals(context.db, context.project.id), 'captions keep every approved clip current').toEqual([]);
     expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'episode' || kind === 'subtitle').every(({ staleAt }) => staleAt !== null)).toBe(true);
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
     expect(activeReservationsForJob(context.db, first.id)).toHaveLength(0);
