@@ -34,7 +34,7 @@ export type FakeApi = Store & {
   capReached?: boolean;
   /** Set to make the handoff status refuse with this reason, as a stale source the board does not show would. */
   handoffReason?: string;
-  /** Requests from index `from` on that change server state: every non-GET except estimates, which only read. */
+  /** Requests from index `from` on that change server state: every non-GET except estimates and impact previews, which only read. */
   writes(from?: number): string[];
   /** Puts a queued generation job straight into the store, as one left running before a reload. It reserved nothing. */
   queueJob(kind: string, itemKeys: string[], createdAt?: string): Job;
@@ -62,7 +62,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     requests: [],
     failNext(request) { failures.push(request); },
     failNextJob(message) { jobFailures.push(message); },
-    writes(from = 0) { return api.requests.slice(from).filter((r) => !r.startsWith('GET') && !r.endsWith('/estimate')); },
+    writes(from = 0) { return api.requests.slice(from).filter((r) => !r.startsWith('GET') && !r.endsWith('/estimate') && !r.endsWith('/impact')); },
     queueJob(kind, itemKeys, createdAt = now()) {
       const job: Job = {
         id: id(), projectId: api.projects[0].id, type: `generate:${kind}`, provider: api.projects[0].providerMode, status: 'queued', phase: 'queued',
@@ -451,9 +451,63 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       }
       return json(200, shot);
     }
-    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets)(?:\?kind=(\w+))?$/.exec(path))) {
-      const [, projectId, what, kind] = m;
+    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets|impact)(?:\?(.*))?$/.exec(path))) {
+      const [, projectId, what, query] = m;
+      const params = new URLSearchParams(query ?? '');
+      const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
+      if (what === 'impact' && method === 'POST') {
+        const preview = body as { documentId?: string; content?: Document['content']; characterId?: string; assetId?: string };
+        // the planner's rules (src/server/pipeline/staleness.ts), coarse: shots and descriptions compare as JSON
+        const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
+        const shots = api.shots.filter((shot) => shot.projectId === projectId);
+        const docIds: string[] = []; const characterIds: string[] = []; const shotIds: string[] = []; const assetIds = new Set<string>();
+        const retiredShots: string[] = []; const retiredCharacters: string[] = [];
+        const outputsOf = (shotId: string) => projectAssets.filter((asset) => asset.shotId === shotId && (asset.kind === 'keyframe' || asset.kind === 'clip')).forEach((asset) => assetIds.add(asset.id));
+        const episodes = () => projectAssets.filter((asset) => asset.kind === 'episode').forEach((asset) => assetIds.add(asset.id));
+        const target = api.documents.find((doc) => doc.id === preview.documentId);
+        const characterId = preview.characterId;
+        if (target) {
+          const candidate = preview.content ?? target.content;
+          const below = target.kind === 'bible' ? ['script', 'shot_list'] : target.kind === 'script' ? ['shot_list'] : [];
+          docIds.push(...api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && below.includes(doc.kind)).map((doc) => doc.id));
+          if (target.kind === 'shot_list') {
+            const next = (candidate as { shots: { ordinal: number; durationSeconds: number }[] }).shots;
+            const changed = shots.filter((shot) => {
+              const item = next.find((entry) => entry.ordinal === shot.ordinal);
+              return !item || item.durationSeconds !== shot.durationSeconds || JSON.stringify(item) !== JSON.stringify(shot.content);
+            });
+            for (const shot of changed) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
+            retiredShots.push(...shots.filter((shot) => !next.some((entry) => entry.ordinal === shot.ordinal)).map((shot) => shot.id));
+            if (changed.length || next.length !== shots.length) episodes();
+          } else {
+            for (const shot of shots) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
+            episodes();
+          }
+          if (target.kind === 'bible') {
+            for (const character of api.characters.filter((c) => c.projectId === projectId)) {
+              const next = (candidate as { characters: { slug: string }[] }).characters.find((item) => item.slug === character.slug);
+              if (!next && character.kind === 'character') retiredCharacters.push(character.id);
+              if (next && JSON.stringify(next) === JSON.stringify(character.description)) continue;
+              if (character.staleAt === null) characterIds.push(character.id);
+              projectAssets.filter((asset) => asset.characterId === character.id && asset.kind === 'character_ref').forEach((asset) => assetIds.add(asset.id));
+            }
+          }
+        } else if (characterId) {
+          const character = api.characters.find((c) => c.id === characterId && c.projectId === projectId);
+          if (!character) return json(404, { error: 'not found' });
+          if (character.approvedAssetId !== preview.assetId) {
+            for (const shot of shots) if ([...((shot.content as { castSlugs?: string[] }).castSlugs ?? []), ...((shot.content as { propSlugs?: string[] }).propSlugs ?? [])].includes(character.slug)) outputsOf(shot.id);
+            episodes();
+          }
+        } else return json(400, { error: 'validation failed' });
+        const bucket = (ids: string[]) => ({ count: ids.length, ids });
+        const byKind = (kind: Asset['kind']) => bucket(projectAssets.filter((asset) => asset.kind === kind && assetIds.has(asset.id)).map((asset) => asset.id));
+        return json(200, { stale: {
+          documents: bucket(docIds), characters: bucket(characterIds), shots: bucket(shotIds),
+          assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
+        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
+      }
       if (what === 'documents' && method === 'POST') {
         const input = CreateDocument.safeParse(body);
         if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
@@ -472,6 +526,8 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
       const document = api.documents.find((d) => d.id === m![1]);
       if (!document) return json(404, { error: 'not found' });
+      const approvedNow = api.documents.find((d) => d.projectId === document.projectId && d.kind === document.kind && d.status === 'approved')?.id ?? null;
+      if (input.data.expectedApprovedId !== undefined && approvedNow !== input.data.expectedApprovedId) return json(409, { error: 'approval changed', currentApprovedId: approvedNow });
       const at = now();
       // the server's approval rules (src/server/pipeline/staleness.ts) for the documents and characters this fake keeps
       if (input.data.status === 'approved') {

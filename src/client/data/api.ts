@@ -1,10 +1,10 @@
-import { StalenessImpactResponse, type Project } from '../../shared';
+import type { Project } from '../../shared';
 // Every call to the local server's /api routes. Responses are parsed with the shared schemas, so a contract drift
 // fails here with a named error instead of somewhere in a screen.
 import { z, type ZodType } from 'zod';
 import {
   Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, FinishEstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
-  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
+  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, StalenessImpactResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest, type UpdateProjectRequest,
 } from '../../shared';
 
@@ -49,10 +49,16 @@ export const updateProject = (projectId: string, input: UpdateProjectRequest) =>
 export const createProject = (input: CreateProjectRequest) => call('/projects', CreateProjectResponse, { method: 'POST', body: input });
 export const createStyleDraft = (projectId: string, seed: Project['styleSeed']) => call(`/projects/${id(projectId)}/style-draft`,
   z.union([z.object({ documentId: z.string() }), z.object({ jobId: z.string() })]), { method: 'POST', body: seed });
-export const documentImpact = (projectId: string, documentId: string) => call(`/projects/${id(projectId)}/impact?documentId=${id(documentId)}`, StalenessImpactResponse);
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
+/** Plans what approving a document would mark stale; `candidate` is unsaved content to plan instead of the stored one. Nothing is written. */
+export const documentImpact = (projectId: string, documentId: string, candidate?: unknown) =>
+  call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { documentId, content: candidate } });
+export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) =>
+  call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { characterId, assetId } });
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
-export const setDocumentStatus = (documentId: string, status: DocumentStatus) => call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status } });
+/** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
+export const setDocumentStatus = (documentId: string, status: DocumentStatus, expectedApprovedId?: string | null) =>
+  call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status, expectedApprovedId } });
 /**
  * Points a character at one stored reference; the server marks shots that used the old one stale in the same write.
  * With `expectedApprovedId` the server writes only while that is still the approved one (null: none), else 409 `approval changed`.

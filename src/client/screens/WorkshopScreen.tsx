@@ -2,7 +2,7 @@ import { styleFingerprint } from '../../shared/style';
 import { StyleActions } from './workshop/StyleActions';
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { BibleInput, Document, DocumentKind, EstimateResponse, Project } from '../../shared';
+import type { BibleInput, Document, DocumentKind, EstimateResponse, Project, StalenessImpact } from '../../shared';
 import {
   approvedOf, downstreamOf, latest, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
 } from '../data/workshop';
@@ -17,6 +17,8 @@ import { BibleDoc, fieldId, FirstSeconds, ScriptDoc, sectionId, ShotListDoc, sho
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useFocusedShot, useWorkshopData } from './workshop/useWorkshop';
 import { useMutations, type Mutation } from './workshop/useMutations';
 import { clean, firstSeconds, validate, type Issues, type Jump } from './workshop/validate';
+import { versionDiff } from './workshop/versionDiff';
+import { hasImpact, ImpactSheet } from './workshop/impact';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 const names: Record<DocumentKind, { rail: string; title: string; noun: string }> = {
@@ -67,6 +69,11 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   // otherwise open on the first document still waiting for approval
   const [kind, setKind] = useState<DocumentKind>(() => (focusShot ? 'shot_list' : kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list'));
   const [viewing, setViewing] = useState<Partial<Record<DocumentKind, number>>>({});
+  const [compareVersion, setCompareVersion] = useState<number | null>(null);
+  // the version the user was viewing (rail button on wide screens, the version picker below 1280 px) gets focus back when they leave it
+  const restoreFocus = useRef<HTMLButtonElement | null>(null);
+  const versionPick = useRef<HTMLSelectElement | null>(null);
+  const viewedOld = useRef<DocumentKind | null>(null);
   const [drafts, setDrafts] = useState<Record<string, ContentOf<DocumentKind>>>({});
   const [touched, setTouched] = useState<Set<string>>(new Set());
   const [attempted, setAttempted] = useState(false);
@@ -74,9 +81,12 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
+  const [impactPreview, setImpactPreview] = useState<{ document: Document; content: ContentOf<DocumentKind>; impact: StalenessImpact; expectedApprovedId: string | null } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [jobState, setJobState] = useState<JobState>('queued');
   const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
   const mutation = useMutations<Busy>(refresh);
+  const { approvalLocked, beginApproval, endApproval, confirmApproval } = mutation;
   const busy = mutation.pending.document ?? null;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
 
@@ -99,6 +109,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const latestDoc = latest(data.documents, kind);
   const doc = docsOf(kind).find((d) => d.version === viewing[kind]) ?? latestDoc;
   const viewingOld = Boolean(doc && latestDoc && doc.version !== latestDoc.version);
+  const comparing = viewingOld && compareVersion === doc?.version;
+  const comparison = comparing && doc && latestDoc ? versionDiff(doc.content, latestDoc.content) : { changed: [], unchanged: [] };
   const upKind = upstreamOf[kind];
   const upstream = upKind ? latest(data.documents, upKind) : undefined;
   const upstreamReady = !upKind || upstream?.status === 'approved';
@@ -143,6 +155,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const resetEdits = (k: DocumentKind, id: string | undefined) => {
     setDrafts((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)));
     setViewing((v) => ({ ...v, [k]: undefined }));
+    setCompareVersion(null);
     setAttempted(false);
     setTouched(new Set());
   };
@@ -242,23 +255,59 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   };
 
   const approve = async () => {
-    if (!doc || !content || !checkValid()) return;
-    if (!dirty) return approveVersion(doc, false);
-    const saved = await saveAs(kind, doc, content, 'approve');
-    if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
-    // the edits are stored now: approve that version, and a later failure retries only the approval
-    if (saved.status === 'written') await approveVersion(saved.result, true);
+    if (!doc || !content || !checkValid() || !beginApproval()) return;
+    const candidate = clean(kind, content) as ContentOf<DocumentKind>;
+    // the preview is planned against this approved version; the write refuses (409) if it changed meanwhile
+    const expectedApprovedId = approvedOf(data.documents, kind)?.id ?? null;
+    setPreviewing(true);
+    try {
+      // a saved document is planned by id; only unsaved edits travel as the candidate
+      const impact = await api.documentImpact(project.id, doc.id, dirty ? candidate : undefined);
+      if (hasImpact(impact)) setImpactPreview({ document: doc, content: candidate, impact, expectedApprovedId });
+      else if (!dirty) { await approveVersion(doc, false, expectedApprovedId); endApproval(); }
+      else {
+        const saved = await saveAs(kind, doc, candidate, 'approve');
+        if (saved.status === 'failed') { setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' }); endApproval(); }
+        else if (saved.status === 'written') { await approveVersion(saved.result, true, expectedApprovedId); endApproval(); }
+      }
+    } catch (error) {
+      setFailure({ kind, title: `${names[kind].title} was not approved: its impact could not be checked.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read'}. Nothing was written.`, retry: () => void approve(), retryLabel: 'Try again' });
+      endApproval();
+    } finally { setPreviewing(false); }
   };
 
-  const approveVersion = async (target: Document, savedNow: boolean) => {
+  // a retry offered after a refresh must preview the refreshed data, not the closure it was made in
+  const approveLatest = useRef(approve);
+  approveLatest.current = approve;
+
+  const cancelImpact = () => { setImpactPreview(null); endApproval(); };
+  const confirmImpact = () => {
+    if (!impactPreview) return;
+    const { document: target, content: candidate, expectedApprovedId } = impactPreview;
+    return confirmApproval(async () => {
+      try {
+        if (same(candidate, target.content)) { await approveVersion(target, false, expectedApprovedId); return; }
+        const saved = await saveAs(kind, target, candidate, 'approve');
+        if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
+        if (saved.status === 'written') await approveVersion(saved.result, true, expectedApprovedId);
+      } finally { setImpactPreview(null); }
+    });
+  };
+
+  const approveVersion = async (target: Document, savedNow: boolean, expectedApprovedId: string | null) => {
     const k = target.kind;
     const out = await write({ action: 'approve', kind: k }, {
-      write: () => api.setDocumentStatus(target.id, 'approved'),
+      write: () => api.setDocumentStatus(target.id, 'approved', expectedApprovedId),
       written: () => `${names[k].title} v${target.version} was approved`,
     });
+    if (out.status === 'failed' && out.error.includes('approval changed')) {
+      await refresh().catch(() => undefined);
+      return setFailure({ kind: k, title: `${savedNow ? `Saved as v${target.version}, but not` : `${names[k].title} was not`} approved: it changed elsewhere meanwhile.`,
+        detail: 'The impact you confirmed is out of date. Approve again to see the new impact.', retry: () => void approveLatest.current(), retryLabel: 'Approve again' });
+    }
     if (out.status === 'failed') {
       return setFailure({ kind: k, title: savedNow ? `Saved as v${target.version}, but not approved.` : `${names[k].title} was not approved.`,
-        detail: `${out.error}.`, retry: () => void approveVersion(target, savedNow), retryLabel: savedNow ? `Approve v${target.version}` : 'Try again' });
+        detail: `${out.error}.`, retry: () => void approveVersion(target, savedNow, expectedApprovedId), retryLabel: savedNow ? `Approve v${target.version}` : 'Try again' });
     }
     const next = downstreamOf[k];
     const price = next && out.status === 'written' && out.data?.estimates.documents[next];
@@ -283,7 +332,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
 
   const primary = () => {
     if (!doc || !latestDoc) return null;
-    if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy)} onClick={() => void save()}>Restore as v{latestDoc.version + 1}</Button>;
+    if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy) || approvalLocked} onClick={() => void save()}>Restore as v{latestDoc.version + 1}</Button>;
     if (doc.status === 'approved' && !dirty) {
       if (next) return <Button variant="primary" onClick={() => select(next)}>Open {names[next].noun}<ArrowRightIcon /></Button>;
       return <Link href={stagePath(project.id, 'cast')} className="btn primary no-underline">Cast references<ArrowRightIcon /></Link>;
@@ -291,12 +340,23 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     const nextPrice = next ? data.estimates.documents[next] : undefined;
     const writes = nextMissing && nextPrice?.provider === 'mock';
     const label = doc.status === 'stale' && !dirty ? `Keep v${doc.version} and approve` : writes ? `Approve & write ${names[next!].noun}` : `Approve ${names[kind].noun}`;
-    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy) || (styleChanged && (dirty || !currentImpact?.plan))} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
+    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy) || approvalLocked || previewing || Boolean(impactPreview) || (styleChanged && (dirty || !currentImpact?.plan))} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
   };
+
+  useEffect(() => {
+    if (!viewingOld && viewedOld.current === kind) (window.matchMedia?.('(max-width: 1279px)').matches ? versionPick.current : restoreFocus.current)?.focus();
+    viewedOld.current = viewingOld ? kind : null;
+  }, [viewingOld, kind]);
+  const view = (version: number | undefined) => { setCompareVersion(null); setViewing((v) => ({ ...v, [kind]: version === latestDoc?.version ? undefined : version })); };
 
   const status = (d: Document | undefined) => {
     if (!d) return <StatusMarker tone="draft">not written</StatusMarker>;
     return <StatusMarker tone={d.status}>{d.status === 'approved' ? `v${d.version} approved` : `v${d.version} ${d.status}`}</StatusMarker>;
+  };
+  const versionMeta = (d: Document) => {
+    const up = upstreamOf[d.kind];
+    const from = up ? data.documents.find((u) => u.id === d.sourceDocumentId) : undefined;
+    return `${d.status} · ${up ? `from ${names[up].noun} v${from?.version ?? '?'}` : 'from your logline'} · ${time(d.updatedAt)}`;
   };
 
   const continuity = <Continuity bible={bible?.content} />;
@@ -333,7 +393,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             <h2 className="text-12 text-fg-3 font-medium">{names[kind].rail} versions</h2>
             {docsOf(kind).map((d) => (
               <button key={d.id} type="button" className="rail-sub !px-0 !text-12" aria-current={d.version === doc?.version}
-                onClick={() => setViewing((v) => ({ ...v, [kind]: d === latestDoc ? undefined : d.version }))}>
+                ref={d.version === doc?.version && d.version !== latestDoc?.version ? (element) => { if (element) restoreFocus.current = element; } : undefined}
+                onClick={() => view(d.version)}>
                 <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {d.status}</span><span className="num">{time(d.updatedAt)}</span>
               </button>
             ))}
@@ -354,18 +415,54 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3">free local preview · sample text from your logline's words, not written by a model</span>}
           </div>
           <Button className="min-[1280px]:hidden" size="sm" onClick={() => setContinuityOpen(true)}>Continuity</Button>
-          {doc && viewingOld && <Button variant="text" onClick={() => setViewing((v) => ({ ...v, [kind]: undefined }))}>Back to v{latestDoc!.version}</Button>}
+          {doc && docsOf(kind).length > 1 && (
+            <select ref={versionPick} className="version-pick min-[1280px]:hidden" aria-label={`${names[kind].title} version`} value={doc.version} onChange={(event) => view(Number(event.target.value))}>
+              {docsOf(kind).map((d) => <option key={d.id} value={d.version}>v{d.version} · {d.status}{d === latestDoc ? ' · latest' : ''}</option>)}
+            </select>
+          )}
+          {doc && viewingOld && <Button variant="text" onClick={() => view(undefined)}>Back to v{latestDoc!.version}</Button>}
           <div className="workshop-actions">
             {primary()}
             {doc && !viewingOld && (
               <>
-                <Button onClick={() => void save()} disabled={!dirty || Boolean(busy)} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
-                <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+                <Button onClick={() => void save()} disabled={!dirty || Boolean(busy) || approvalLocked} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
+                <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
                   title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>
               </>
             )}
           </div>
         </div>
+
+        {doc && viewingOld && latestDoc && (
+          <section className="w-[720px] max-w-full border border-line bg-ink-1 p-4 flex flex-col gap-4" aria-label={`Version v${doc.version}`}>
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="mr-auto min-w-0"><h2 className="text-13 font-medium">Viewing v{doc.version}</h2><p className="text-12 text-fg-3">{versionMeta(doc)}</p></div>
+              <Button size="sm" aria-pressed={comparing} onClick={() => setCompareVersion(comparing ? null : doc.version)}>{comparing ? 'Hide comparison' : 'Compare with latest'}</Button>
+            </div>
+            {comparing && (comparison.changed.length === 0
+              ? <p className="text-13 text-fg-2">No changes: v{doc.version} and v{latestDoc.version} have the same content.</p>
+              : <>
+                <ul className="flex flex-col gap-3" aria-label={`Changes from v${doc.version} to v${latestDoc.version}`}>
+                  {comparison.changed.map((row) => (
+                    <li key={row.label} className="flex flex-col gap-1.5">
+                      <h3 className="text-12 font-medium text-fg-2">{row.label}</h3>
+                      <div className="grid grid-cols-2 max-[639px]:grid-cols-1 gap-px bg-line border border-line">
+                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{doc.version} · {versionMeta(doc)}</p><p className="text-13 text-fg-3 whitespace-pre-wrap break-words">{row.before}</p></div>
+                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{latestDoc.version} latest · {versionMeta(latestDoc)}</p><p className="text-13 text-fg whitespace-pre-wrap break-words">{row.after}</p></div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                {comparison.unchanged.length > 0 && (
+                  <details className="text-12 text-fg-3">
+                    <summary className="cursor-pointer min-h-11 py-3.5">{comparison.unchanged.length} unchanged {comparison.unchanged.length === 1 ? 'field' : 'fields'}</summary>
+                    <dl className="flex flex-col gap-2 pt-1">{comparison.unchanged.map((row) => <div key={row.label}><dt className="text-fg-2">{row.label}</dt><dd className="whitespace-pre-wrap break-words">{row.after}</dd></div>)}</dl>
+                  </details>
+                )}
+              </>)}
+            <p className="text-12 text-fg-3">Restore as v{latestDoc.version + 1} copies v{doc.version} into a new version. Every version stays.</p>
+          </section>
+        )}
 
         {doc && !viewingOld && styleChanged && <div className="w-[720px] max-w-full border border-line rounded-sm px-4 py-3 text-13 text-fg-2" aria-live="polite">
           <strong>Before you approve</strong>
@@ -402,7 +499,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               <span className="what">{failureHere.title}</span>
               <span className="text-12 text-fg-3">{failureHere.detail} {doc ? `v${doc.version}${dirty ? ' and your edits are' : ' is'} unchanged.` : ''}</span>
             </div>
-            <Button size="sm" disabled={Boolean(busy) || (Boolean(failureHere.estimate) && Boolean(lock))} onClick={failureHere.retry} estimate={failureHere.estimate}>{failureHere.retryLabel}</Button>
+            <Button size="sm" disabled={Boolean(busy) || approvalLocked || (Boolean(failureHere.estimate) && Boolean(lock))} onClick={failureHere.retry} estimate={failureHere.estimate}>{failureHere.retryLabel}</Button>
           </div>
         )}
 
@@ -410,7 +507,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           <div className="banner w-[720px] max-w-full" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
             <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {names[upKind!].title} v{upstream.version} was {upstream.status === 'approved' ? 'approved' : 'edited'} after this version was written. v{doc.version} stays as it is; nothing regenerates on its own.{!upstreamReady && ` Approve ${names[upKind!].noun} v${upstream.version} to rewrite from it.`}</p>
-            <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+            <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
               title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite from v{upstream.version}</Button>
           </div>
         )}
@@ -444,14 +541,14 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {kind === 'bible' && <BibleDoc content={content as ContentOf<'bible'>} saved={doc.content as ContentOf<'bible'>} issues={shown} label={`Series guide · from your logline · ${project.targetSeconds} s target`}
               styleActions={approvedBible && !viewingOld && <StyleActions seed={approvedBible.content.visualRules.style ?? { mode: 'photoreal' }}
                 disabled={Boolean(busy) || dirty} pending={busy?.action === 'style'} create={(seed) => void restyle(seed)} />}
-              onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'script' && <ScriptDoc content={content as ContentOf<'script'>} saved={doc.content as ContentOf<'script'>} issues={shown}
               label={`Episode 1 · ${(content as ContentOf<'script'>).targetSeconds} s target · from series guide v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
-              onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'shot_list' && <ShotListDoc content={content as ContentOf<'shot_list'>} saved={doc.content as ContentOf<'shot_list'>} issues={shown}
               label={`Episode 1 · from episode v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
               cast={bible?.content.characters ?? []} propsList={bible?.content.props ?? []} locations={bible?.content.locations ?? []} focus={showAll ? null : focusShot?.ordinal ?? null}
-              onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
           </article>
         ) : busyHere?.action !== 'generate' && (
           <div className="w-[720px] max-w-full">
@@ -460,7 +557,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
                 <>
                   <p className="text-fg-3 max-w-[460px] -mt-4">{kind === 'bible' ? <>The series guide is written from your logline: <span className="serif text-fg-2">“{project.logline}”</span></> : `It is written from ${names[upKind!].noun} v${upstream!.version}, approved. You can edit every line before you approve it.`}</p>
                   <div className="flex flex-col gap-2 items-start">
-                    <Button variant="primary" disabled={Boolean(busy) || Boolean(lock)} onClick={() => void generate(kind)} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Write {names[kind].noun}</Button>
+                    <Button variant="primary" disabled={Boolean(busy) || approvalLocked || Boolean(lock)} onClick={() => void generate(kind)} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Write {names[kind].noun}</Button>
                     {lock && lockReason}
                   </div>
                 </>
@@ -479,6 +576,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
         <aside className="rail-sticky w-[var(--rail-context)] p-6 flex flex-col gap-6" aria-label="Continuity">{continuity}</aside>
       </div>
       <SideSheet open={continuityOpen} title="Continuity" onClose={() => setContinuityOpen(false)}><div className="flex flex-col gap-6">{continuity}</div></SideSheet>
+      <ImpactSheet impact={impactPreview?.impact ?? null} subject="This approval" writing={busy !== null} onCancel={cancelImpact} onConfirm={() => void confirmImpact()} />
     </div>
   );
 }
