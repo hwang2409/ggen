@@ -102,7 +102,7 @@ function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: 
         <div className="kv"><dt>Settled</dt><dd>{usd(spend.settledUsdMicros)}</dd></div>
         <div className="kv"><dt>Reserved{spend.openReservations > 0 && <span className="text-fg-3"> ({spend.openReservations} open {spend.openReservations === 1 ? 'reservation' : 'reservations'})</span>}</dt><dd>{usd(spend.reservedUsdMicros)}</dd></div>
         <div className="kv"><dt>Left before the planned cap</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
-        <div className="kv"><dt>Planned cap</dt><dd>{plannedLabel}</dd></div>
+        <div className="kv"><dt>Planned cap</dt><dd>{usd(planned)}</dd></div>
         <div className="kv"><dt>Hard cap</dt><dd>{usd(spend.hardCapUsdMicros)}</dd></div>
       </dl>
       <hr className="rule" />

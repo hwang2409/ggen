@@ -145,7 +145,7 @@ describe('spend meter', () => {
     expect(value('Reserved', true)).toHaveTextContent('$0.50');
     expect(popover).toHaveTextContent('Reserved (1 open reservation)');
     expect(value('Left before the planned cap')).toHaveTextContent('$18.08');
-    expect(value('Planned cap')).toHaveTextContent('$22');
+    expect(value('Planned cap')).toHaveTextContent('$22.00');
     expect(value('Hard cap')).toHaveTextContent('$25.00');
     // plain words for a stranger: which cap stops new work, and what the gap to the hard cap is for
     expect(popover).toHaveTextContent('New paid work stops at the planned cap. The $3 above it, up to the hard cap, only covers calls that cost more than their estimate.');
