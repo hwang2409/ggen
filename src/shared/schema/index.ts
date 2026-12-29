@@ -44,6 +44,10 @@ export const ProjectSummary = z.object({
   keyframesApproved: z.number().int().min(0),
   clipsApproved: z.number().int().min(0),
   episodeReady: z.boolean(),
+  /** The approved script's title, else the newest draft's. */
+  scriptTitle: text(200).optional(),
+  /** The best still for the project: the episode's poster, else the first approved keyframe in shot order. */
+  thumbnailAssetId: Id.optional(),
 }).strict();
 export type ProjectSummary = z.infer<typeof ProjectSummary>;
 

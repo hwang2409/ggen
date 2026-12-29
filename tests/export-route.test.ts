@@ -66,11 +66,11 @@ describe('handoff export route', () => {
     } finally { await server.close(); f.db.close(); }
   });
   it.each([
-    ['sanitizes path and header characters and folds accents', '../Café \\ "Night"\r\n* | ?', 'Other Title', 'cafe-night'],
-    ['bounds the slug and removes a cut-off separator', `${'A'.repeat(63)} midnight`, 'Other Title', 'a'.repeat(63)],
-    ['falls back to the project title when the script title cannot form a slug', '午前零時', 'Night Shift', 'night-shift'],
-    ['uses a stable default when neither title can form a slug', '午前零時', '?!', 'project'],
-  ])('%s', async (_label, scriptTitle, projectTitle, expectedSlug) => {
+    ['sanitizes path and header characters and folds accents', '../Café \\ "Night"\r\n* | ?', undefined, 'cafe-night'],
+    ['bounds the slug and removes a cut-off separator', `${'A'.repeat(63)} midnight`, undefined, 'a'.repeat(63)],
+    ['names it after a renamed project, like the episode mp4 and srt', 'Last Delivery', 'Night Shift', 'night-shift'],
+    ['uses a stable default when the shown title cannot form a slug', '午前零時', undefined, 'project'],
+  ])('%s', async (_label, scriptTitle, projectTitle: string | undefined, expectedSlug) => {
     const f = await fixture(scriptTitle, projectTitle);
     const server = await serve(appFor(f.db, f.storage));
     const base = server.url;

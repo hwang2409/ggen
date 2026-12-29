@@ -6,7 +6,7 @@ import {
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
-import { deriveProjectTitle } from '../../src/server/db/repositories/projectTitle';
+import { loglineTitle, scriptTitleOf, thumbnailOf } from '../../src/shared/progress';
 import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 import { assembleJob, ninetyDaysProduction, ninetyDaysProjectSpend, ninetyDaysSpend, noProjectSpend, type ProductionVariant, type ProjectSpendReads, type SpendVariant } from './ninetyDaysProduction';
@@ -248,7 +248,9 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         : production === 'episode'
           ? { stage: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
           : { stage: 'cast' as const, stageLabel: 'series guide approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
-    return { projectId, ...fixture };
+    // titles and thumbnails come from the stored rows through the shared derivation, so rows can show real stills
+    const own = <T extends { projectId: string }>(rows: T[]) => rows.filter((row) => row.projectId === projectId);
+    return { projectId, ...fixture, scriptTitle: scriptTitleOf(own(api.documents)), thumbnailAssetId: thumbnailOf(own(api.shots), own(api.assets)) };
   };
 
   const handle = (method: string, path: string, body: unknown): Response => {
@@ -289,7 +291,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (concept.status !== 'active') return json(409, { error: 'only active concepts can be promoted' });
       const at = now();
       const project: Project = {
-        id: id(), title: deriveProjectTitle(concept.logline), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock', styleSeed: { mode: 'anime' },
+        id: id(), title: loglineTitle(concept.logline), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock', styleSeed: { mode: 'anime' },
         targetSeconds: concept.targetSeconds, status: 'active', createdAt: at, updatedAt: at,
       };
       api.projects.push(project);
