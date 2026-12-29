@@ -24,6 +24,7 @@ import { createJob, getJob } from '../src/server/jobs/store.js';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
+import { READING_CHARS_PER_SECOND_MAX } from '../src/shared/captions.js';
 
 const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], props: [], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const run5Fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'run5', `${name}.json`), 'utf8').trim();
@@ -399,6 +400,8 @@ describe('prompt format contract', () => {
     expect(prompt).not.toContain('"additionalProperties"');
     expect(prompt).toContain('actual dialogue or short on-screen text');
     expect(prompt).toContain('no third-person stage directions');
+    // the same reading speed the review screen's delivery check warns past
+    expect(prompt).toContain(`at most ${READING_CHARS_PER_SECOND_MAX} characters per second of its shot`);
   });
 
   it('omits the recorded full schema echo from repair while retaining repair guidance', () => {

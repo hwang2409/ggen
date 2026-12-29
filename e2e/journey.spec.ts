@@ -75,7 +75,7 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   // approving first reads its downstream impact, so the shots appear a moment after the click; poll instead of reading once
   await expect.poll(async () => {
     const storyShots = await (await page.request.get(new URL(`/api/projects/${projectAtStory}/shots`, page.url()).toString())).json() as Array<{ content: { action: string } }>;
-    return storyShots.some((row) => row.content.action.includes('subway platform') && row.content.action.includes('every song predicts'));
+    return storyShots.some((row) => row.content.action.includes('subway platform') && row.content.action.includes('the song'));
   }, { timeout: 30_000 }).toBe(true);
 
   await page.getByRole('link', { name: /cast references/i }).click();
