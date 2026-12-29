@@ -20,7 +20,7 @@ import { createJob } from '../src/server/jobs/store.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
 
-const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
+const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], props: [], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const run5Fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'run5', `${name}.json`), 'utf8').trim();
 const request = { kind: 'bible' as const, input: { logline: 'A secret changes everything.', targetSeconds: 45 } };
 const smokeRequest = { kind: 'bible' as const, input: {
@@ -293,7 +293,7 @@ describe('fal llm provider', () => {
 });
 
 const script = { title: 'last door', targetSeconds: 48, hook: { text: 'Ava finds the note.', tag: 'hook' }, beats: [{ visual: 'Ava opens the door.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } };
-const shots = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: index === 0 ? 2 : index < 3 ? 5 : 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: index === 11 ? 'Ava opens the door.' : `Ava moves ${index + 1}.`, continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.', ...(index === 0 ? { subtitle: 'The note is mine.' } : index === 11 ? { subtitle: 'The door opens on Ava.' } : {}) })) };
+const shots = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: index === 0 ? 2 : index < 3 ? 5 : 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: index === 11 ? 'Ava opens the door.' : `Ava moves ${index + 1}.`, continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.', propSlugs: [] as string[], ...(index === 0 ? { subtitle: 'The note is mine.' } : index === 11 ? { subtitle: 'The door opens on Ava.' } : {}) })) };
 const run5Actions = [
   'Elena holds the phone up to her face; its screen shows Victor.',
   'Elena screams as flames illuminate her face.',

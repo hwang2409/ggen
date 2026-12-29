@@ -1,5 +1,5 @@
 import type { CaptionLine } from '../../shared/captions.js';
-import type { BibleInput, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
+import type { BibleCharacter, BibleInput, BibleProp, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
 
 export class ProviderTerminalError extends Error {
   constructor(
@@ -34,6 +34,10 @@ export class GenerationOutputError extends Error {
   }
 }
 
+export type CharacterReferenceInput =
+  | { character: BibleCharacter; visualRules: BibleInput['visualRules']; seed?: number }
+  | { prop: BibleProp; visualRules: BibleInput['visualRules']; seed?: number };
+
 export type GenerationRequest =
   | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } }
   | {
@@ -55,7 +59,7 @@ export type GenerationRequest =
     }
   | {
       kind: 'characterReference';
-      input: { character: BibleInput['characters'][number]; visualRules: BibleInput['visualRules']; seed?: number };
+      input: CharacterReferenceInput;
     }
   | {
       kind: 'keyframe';
@@ -63,6 +67,7 @@ export type GenerationRequest =
         shot: ShotListInput['shots'][number];
         referenceAssets: Array<{ assetId: string; localPath: string }>;
         visualRules: BibleInput['visualRules'];
+        props?: BibleProp[];
         seed?: number;
       };
     }

@@ -461,7 +461,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         if (document.kind === 'bible') {
           for (const c of document.content.characters) {
             const row = api.characters.find((x) => x.projectId === document.projectId && x.slug === c.slug);
-            if (!row) api.characters.push({ id: id(), projectId: document.projectId, slug: c.slug, name: c.name, description: c, approvedAssetId: null, staleAt: null, createdAt: at, updatedAt: at });
+            if (!row) api.characters.push({ id: id(), projectId: document.projectId, slug: c.slug, name: c.name, kind: 'character', description: c, approvedAssetId: null, staleAt: null, createdAt: at, updatedAt: at });
             else if (JSON.stringify(row.description) !== JSON.stringify(c)) Object.assign(row, { name: c.name, description: c, staleAt: at, updatedAt: at });
           }
         }

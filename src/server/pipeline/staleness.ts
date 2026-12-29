@@ -1,8 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { Document, DocumentKind, AssetKind, StalenessImpact } from '../../shared/schema';
+import type { ZodType } from 'zod';
+import { BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
 
 const now = () => new Date().toISOString();
+
+function normalizeElement<T>(schema: ZodType<T>, raw: unknown): string {
+  const parsed = schema.safeParse(raw);
+  return JSON.stringify(parsed.success ? parsed.data : raw);
+}
+
+function normalizeStoredJson<T>(schema: ZodType<T>, json: string): string {
+  try {
+    return normalizeElement(schema, JSON.parse(json));
+  } catch {
+    return json;
+  }
+}
 
 type DocumentRow = {
   id: string;
@@ -48,17 +62,31 @@ function materializeBible(db: Database.Database, document: Extract<Document, { k
     .all(document.projectId) as Array<{ id: string; slug: string }>;
   const bySlug = new Map(current.map((row) => [row.slug, row.id]));
 
-  for (const character of document.content.characters) {
-    const id = bySlug.get(character.slug);
-    const content = JSON.stringify(character);
+  const subjects: Array<{ kind: CharacterKind; slug: string; name: string; content: string }> = [
+    ...document.content.characters.map((character) => ({
+      kind: 'character' as const,
+      slug: character.slug,
+      name: character.name,
+      content: JSON.stringify(character),
+    })),
+    ...(document.content.props ?? []).map((prop) => ({
+      kind: 'prop' as const,
+      slug: prop.slug,
+      name: prop.name,
+      content: JSON.stringify(prop),
+    })),
+  ];
+
+  for (const subject of subjects) {
+    const id = bySlug.get(subject.slug);
     if (id) {
-      db.prepare('UPDATE characters SET name = ?, description_json = ?, updated_at = ? WHERE id = ?')
-        .run(character.name, content, timestamp, id);
+      db.prepare('UPDATE characters SET name = ?, kind = ?, description_json = ?, updated_at = ? WHERE id = ?')
+        .run(subject.name, subject.kind, subject.content, timestamp, id);
     } else {
       db.prepare(`INSERT INTO characters
-        (id, project_id, slug, name, description_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(randomUUID(), document.projectId, character.slug, character.name, content, timestamp, timestamp);
+        (id, project_id, slug, name, kind, description_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), document.projectId, subject.slug, subject.name, subject.kind, subject.content, timestamp, timestamp);
     }
   }
 }
@@ -146,10 +174,15 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     addAssets(db, impact, 'project_id = ? AND kind IN (\'keyframe\', \'clip\', \'episode\')', [document.projectId]);
     const shots = db.prepare("SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal").all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...shots.map((row) => row.id));
-    const current = db.prepare('SELECT id, slug, description_json, stale_at FROM characters WHERE project_id = ? ORDER BY slug').all(document.projectId) as Array<{ id: string; slug: string; description_json: string; stale_at: string | null }>;
-    const bySlug = new Map(document.content.characters.map((character) => [character.slug, JSON.stringify(character)]));
+    const current = db.prepare('SELECT id, slug, kind, description_json, stale_at FROM characters WHERE project_id = ? ORDER BY slug').all(document.projectId) as Array<{ id: string; slug: string; kind: CharacterKind; description_json: string; stale_at: string | null }>;
+    const bySlug = new Map<string, { kind: CharacterKind; normalized: string }>([
+      ...document.content.characters.map((character) => [character.slug, { kind: 'character' as const, normalized: normalizeElement(BibleCharacter, character) }] as const),
+      ...(document.content.props ?? []).map((prop) => [prop.slug, { kind: 'prop' as const, normalized: normalizeElement(BibleProp, prop) }] as const),
+    ]);
     for (const row of current) {
-      if (row.description_json === bySlug.get(row.slug)) continue;
+      const next = bySlug.get(row.slug);
+      const schema = row.kind === 'prop' ? BibleProp : BibleCharacter;
+      if (next && next.kind === row.kind && normalizeStoredJson(schema, row.description_json) === next.normalized) continue;
       if (row.stale_at === null) impact.stale.characters.ids.push(row.id);
       addAssets(db, impact, "character_id = ? AND kind = 'character_ref'", [row.id]);
     }
@@ -159,15 +192,17 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     const rows = db.prepare("SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal").all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...rows.map((row) => row.id));
   } else {
-    addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
     const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json, stale_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<{ id: string; ordinal: number; duration_seconds: number; content_json: string; stale_at: string | null }>;
     const byOrdinal = new Map(document.content.shots.map((shot) => [shot.ordinal, shot]));
+    let changed = byOrdinal.size !== current.length;
     for (const row of current) {
       const shot = byOrdinal.get(row.ordinal);
-      if (shot && row.duration_seconds === shot.durationSeconds && row.content_json === JSON.stringify(shot)) continue;
+      if (shot && row.duration_seconds === shot.durationSeconds && normalizeStoredJson(ShotListShot, row.content_json) === normalizeElement(ShotListShot, shot)) continue;
+      changed = true;
       if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
       addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
     }
+    if (changed) addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
   }
   impact.stale.shots.count = impact.stale.shots.ids.length;
   impact.stale.characters.count = impact.stale.characters.ids.length;
@@ -180,7 +215,15 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
   if (!character || !asset) return undefined;
   const impact = emptyImpact();
   if (character.approved_asset_id === assetId) return finishImpact(db, character.project_id, impact);
-  const shots = db.prepare('SELECT id FROM shots WHERE project_id = ? AND EXISTS (SELECT 1 FROM json_each(shots.content_json, \'$.castSlugs\') WHERE json_each.value = ?) ORDER BY ordinal').all(character.project_id, character.slug) as Array<{ id: string }>;
+  const shots = (db.prepare('SELECT id, content_json FROM shots WHERE project_id = ? ORDER BY ordinal')
+    .all(character.project_id) as Array<{ id: string; content_json: string }>)
+    .filter((shot) => {
+      const content = JSON.parse(shot.content_json) as { castSlugs?: unknown; propSlugs?: unknown };
+      return referenceSlugs({
+        castSlugs: Array.isArray(content.castSlugs) ? content.castSlugs as string[] : [],
+        propSlugs: Array.isArray(content.propSlugs) ? content.propSlugs as string[] : [],
+      }).includes(character.slug);
+    });
   // character approval keeps shot rows current; only their derived outputs transition.
   for (const shot of shots) addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [shot.id]);
   addAssets(db, impact, "project_id = ? AND kind = 'episode'", [character.project_id]);
@@ -246,13 +289,16 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
       && isAssetSourceCurrent(db, metadata.sourceAssetId);
   }
 
-  const content = JSON.parse(shot.content_json) as { castSlugs?: unknown };
-  const castSlugs = Array.isArray(content.castSlugs) ? content.castSlugs : [];
+  const content = JSON.parse(shot.content_json) as { castSlugs?: unknown; propSlugs?: unknown };
+  const slugs = referenceSlugs({
+    castSlugs: Array.isArray(content.castSlugs) ? content.castSlugs as string[] : [],
+    propSlugs: Array.isArray(content.propSlugs) ? content.propSlugs as string[] : [],
+  });
   const referenceAssetIds = metadata.referenceAssetIds;
   if (!Array.isArray(referenceAssetIds)) return false;
   const approvedBySlug = new Map((db.prepare(`SELECT slug, approved_asset_id FROM characters WHERE project_id = ?`)
     .all(asset.project_id) as Array<{ slug: string; approved_asset_id: string | null }>).map((row) => [row.slug, row.approved_asset_id]));
-  const current = castSlugs.map((slug) => typeof slug === 'string' ? approvedBySlug.get(slug) : undefined);
+  const current = slugs.map((slug) => typeof slug === 'string' ? approvedBySlug.get(slug) : undefined);
   return current.every((id): id is string => typeof id === 'string' && isAssetSourceCurrent(db, id))
     && current.length === referenceAssetIds.length
     && current.every((id, index) => id === referenceAssetIds[index]);

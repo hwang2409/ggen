@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import type { BibleInput, Document, ShotListInput } from '../../shared/schema/index.js';
+import { referenceSlugs, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type ShotListInput } from '../../shared/schema/index.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import {
   createAssetRepository,
@@ -11,7 +11,7 @@ import {
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, getJob, latestAttempt, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
 import { GenerationOutputError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult } from '../providers/types.js';
-import { characterPrompt, keyframePrompt } from '../providers/fal/images.js';
+import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
 import { requiredShotCount } from './shot-list.js';
@@ -46,7 +46,7 @@ export type PipelineDeps = {
 };
 
 type ApprovedDocument<K extends Document['kind']> = Extract<Document, { kind: K }>;
-type CharacterRow = { id: string; slug: string; description_json: string; approved_asset_id: string | null; stale_at: string | null };
+type CharacterRow = { id: string; slug: string; kind: CharacterKind; description_json: string; approved_asset_id: string | null; stale_at: string | null };
 type ShotRow = { id: string; ordinal: number; duration_seconds: number; content_json: string; approved_keyframe_asset_id: string | null; approved_clip_asset_id: string | null; stale_at: string | null };
 
 function approvedDocument<K extends Document['kind']>(db: Database.Database, projectId: string, kind: K): ApprovedDocument<K> {
@@ -56,7 +56,7 @@ function approvedDocument<K extends Document['kind']>(db: Database.Database, pro
 }
 
 function characters(db: Database.Database, projectId: string): CharacterRow[] {
-  return db.prepare('SELECT id, slug, description_json, approved_asset_id, stale_at FROM characters WHERE project_id = ? ORDER BY created_at')
+  return db.prepare('SELECT id, slug, kind, description_json, approved_asset_id, stale_at FROM characters WHERE project_id = ? ORDER BY created_at')
     .all(projectId) as CharacterRow[];
 }
 
@@ -91,14 +91,22 @@ function validateClipGate(db: Database.Database, shot: ShotRow): void {
 
 function validateKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow): void {
   const content = JSON.parse(shot.content_json) as ShotListInput['shots'][number];
+  const slugs = referenceSlugs(content);
+  if (slugs.length > 10) throw new Error(`shot ${shot.ordinal} has ${slugs.length} references; at most 10 are supported`);
   const bySlug = new Map(characters(db, projectId).map((character) => [character.slug, character]));
-  for (const slug of content.castSlugs) {
+  const propSet = new Set(content.propSlugs ?? []);
+  for (const slug of slugs) {
     const character = bySlug.get(slug);
     const current = character?.approved_asset_id
       && db.prepare("SELECT 1 FROM assets WHERE id = ? AND kind = 'character_ref' AND stale_at IS NULL").get(character.approved_asset_id);
     // the name, not the slug: this text reaches the board as the estimate's blockedReason
     const name = character ? (JSON.parse(character.description_json) as { name?: string }).name ?? slug : slug;
-    if (!current) throw new Error(`shot ${shot.ordinal} needs an approved current reference for ${name}`);
+    const isProp = character ? character.kind === 'prop' : propSet.has(slug);
+    if (!current) {
+      throw new Error(isProp
+        ? `shot ${shot.ordinal} needs an approved current prop reference for ${name}`
+        : `shot ${shot.ordinal} needs an approved current reference for ${name}`);
+    }
   }
 }
 
@@ -207,8 +215,12 @@ export function enqueueAssemblyAction(db: Database.Database, projectId: string, 
 }
 
 function mediaPrompt(request: GenerationRequest): string {
-  if (request.kind === 'characterReference') return characterPrompt(request.input.character, request.input.visualRules);
-  if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length);
+  if (request.kind === 'characterReference') {
+    return 'prop' in request.input
+      ? propPrompt(request.input.prop, request.input.visualRules)
+      : characterPrompt(request.input.character, request.input.visualRules);
+  }
+  if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
   if (request.kind === 'clip') return motionPrompt(request.input.shot, request.input.durationSeconds);
   throw new Error('document requests do not have media prompts');
 }
@@ -397,9 +409,12 @@ type MediaWork = { itemKey: string; request: MediaRequest; identity: { character
 function characterReferenceWork(id: string, bible: BibleInput, characterRows: CharacterRow[]): MediaWork {
   const character = characterRows.find((row) => row.id === id);
   if (!character) throw new Error('character not found');
+  const input = character.kind === 'prop'
+    ? { prop: JSON.parse(character.description_json) as BibleProp, visualRules: bible.visualRules }
+    : { character: JSON.parse(character.description_json) as BibleCharacter, visualRules: bible.visualRules };
   return {
     itemKey: `character:${id}:reference`,
-    request: { kind: 'characterReference', input: { character: JSON.parse(character.description_json) as BibleInput['characters'][number], visualRules: bible.visualRules } },
+    request: { kind: 'characterReference', input },
     identity: { characterId: id },
   };
 }
@@ -413,14 +428,30 @@ function shotForWork(id: string, shotRows: ShotRow[]): { row: ShotRow; content: 
 function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
   const { content } = shotForWork(id, shotRows);
   const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
-  const referenceAssets = content.castSlugs.map((slug) => {
+  const referenceAssets = referenceSlugs(content).map((slug) => {
     const assetId = bySlug.get(slug)?.approved_asset_id;
     if (!assetId) throw new Error(`missing approved reference for ${slug}`);
     return { assetId, localPath: deps.storage.pathForTrustedAsset(assetId) };
   });
+  const propsBySlug = new Map((bible.props ?? []).map((prop) => [prop.slug, prop]));
+  const props = (content.propSlugs ?? []).flatMap((slug) => {
+    const prop = propsBySlug.get(slug) ?? (() => {
+      const row = bySlug.get(slug);
+      return row?.kind === 'prop' ? JSON.parse(row.description_json) as BibleProp : undefined;
+    })();
+    return prop ? [prop] : [];
+  });
   return {
     itemKey: `shot:${id}:keyframe`,
-    request: { kind: 'keyframe', input: { shot: content, referenceAssets, visualRules: bible.visualRules } },
+    request: {
+      kind: 'keyframe',
+      input: {
+        shot: content,
+        referenceAssets,
+        visualRules: bible.visualRules,
+        ...(props.length ? { props } : {}),
+      },
+    },
     identity: { shotId: id },
   };
 }
@@ -472,9 +503,10 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
       return current.request.input.referenceAssets.map(({ assetId }) => assetId).join() === planned.input.referenceAssets.map(({ assetId }) => assetId).join();
     }
     if (input.action === 'character-references' && planned.kind === 'characterReference' && current.request.kind === 'characterReference') {
-      const same = JSON.stringify(current.request.input.character) === JSON.stringify(planned.input.character)
+      const currentSubject = 'prop' in current.request.input ? { prop: current.request.input.prop } : { character: current.request.input.character };
+      const plannedSubject = 'prop' in planned.input ? { prop: planned.input.prop } : { character: planned.input.character };
+      return JSON.stringify(currentSubject) === JSON.stringify(plannedSubject)
         && JSON.stringify(current.request.input.visualRules) === JSON.stringify(planned.input.visualRules);
-      return same;
     }
     return false;
   } catch {

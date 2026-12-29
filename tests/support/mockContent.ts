@@ -13,6 +13,7 @@ export function mockBible(project: Project): BibleInput {
       { slug: 'lead', name: lead, role: 'lead', description: `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket, amber scarf', identityRules: ['Short dark hair', 'Steady gaze', 'Amber scarf, always visible'] },
       { slug: 'rival', name: 'Theo Vale', role: 'the one holding the truth', description: 'Theo knows what the lead has been avoiding.', wardrobe: 'cream coat, rose pin', identityRules: ['Cream coat', 'Rose pin on the left lapel', 'Calm, unreadable'] },
     ],
+    props: [],
     relationships: [`${lead} and Theo share a promise neither will name.`],
     locations: [
       { slug: 'primary', name: 'Rooftop diner', description: 'Compact, after midnight, one neon sign' },
@@ -61,6 +62,7 @@ export function mockShotList(bible: BibleInput, script: ScriptInput): ShotListIn
         continuityNotes: bible.continuityNotes[0] ?? 'Match the previous eyeline.',
         imagePrompt: `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${beat.visual}`,
         motionPrompt: 'subtle push-in, restrained movement, preserve identity',
+        propSlugs: [],
       };
     }),
   };
