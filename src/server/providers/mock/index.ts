@@ -49,19 +49,16 @@ const RELATION = /\b(?:her|his|their)\s+(?:[a-z]+\s+)?(sister|brother|mother|fat
  */
 export function readLogline(logline: string) {
   const text = logline.trim().replace(/[.!?]+$/, '');
-  const words = text.replace(/^(?:a|an|the)\s+/i, '').split(/\s+/);
+  const words = text.split(/\s+/);
   const verb = /^(?:discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/i;
-  const found = words.findIndex((w, index) => index > 0 && index <= 8 && (verb.test(w) || /^[a-z]+s$/.test(w)) && !/ss$/.test(w));
-  // also read a scene-setting opening such as "during her wedding livestream, a bride discovers ...": a lowercase role
-  // after the comma, never a pronoun ("in a small town, everyone knows ...")
-  const sceneMatch = found > 0 ? words.slice(0, found).join(' ').match(/,\s*(?:an?\s+)?([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*){0,2})$/)?.[1] : undefined;
-  const sceneLead = sceneMatch && !/^(?:everyone|everybody|someone|somebody|nobody|he|she|they)\b/.test(sceneMatch) ? sceneMatch : null;
-  // the lead is plain lowercase words ("night-shift florist"); a name or an aside ("Lena, a widow,") is not a role
-  const verbAt = found > 0 && (words.slice(0, found).every((w) => /^[a-z][a-z'-]*$/.test(w)) || sceneLead) ? found : -1;
-  const who = sceneLead?.replace(/^(?:a|an|the)\s+/i, '') ?? (verbAt > 0 ? words.slice(0, verbAt).join(' ') : null);
-  const action = verbAt > 0 ? words.slice(verbAt).join(' ') : null;
+  const verbAt = words.findIndex((w, index) => index > 0 && index <= 9 && (verb.test(w) || /^[a-z]+s$/.test(w)) && !/ss$/.test(w));
+  const head = verbAt > 0 ? words.slice(0, verbAt).join(' ') : '';
+  // the lead is an article and plain lowercase words, at the start ("A night-shift florist") or after a scene-setting
+  // comma ("During her wedding livestream, a bride"); anything else ("Two sisters", "At dawn, it", "Lena, a widow,") is no role
+  const who = (head.match(/^(?:[Aa]n?|[Tt]he)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*)*)$/) ?? head.match(/,\s*(?:an?|the)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*)?)$/))?.[1] ?? null;
+  const action = who ? words.slice(verbAt).join(' ') : null;
   const [discovery, stake] = action ? action.split(/,?\s+and\s+(?=must\b|has to\b|needs to\b|tries to\b)/i) : [];
-  const first = text.split(/\s+/)[0];
+  const first = words[0];
   return {
     who,
     discovery: discovery ?? null,
@@ -100,10 +97,11 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   });
 }
 
-/** "The Subway Violinist" from the lead's role, else the logline's first words: never one fixed title. */
+/** "The Subway Violinist" from the lead's role, else the logline's first clause ("In a Small Town"): never one fixed title. */
 function episodeTitle(logline: string, who: string | null) {
-  const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/).slice(0, 5);
-  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ').slice(0, 120) || 'Episode 1';
+  const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/);
+  return words.map((w, index) => index > 0 && /^(?:a|an|the|of|in|on|at|to|for|and|or|by|from)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ').slice(0, 120) || 'Episode 1';
 }
 
 function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input'], requestId: string) {
@@ -158,12 +156,12 @@ function arc(bible: MockBible) {
     [3, story.stake ? { visual: `The clock jumps forward: ${lead} ${story.stake}.`, caption: 'Time is running out.' }
       : { visual: 'The lights flicker and the exits close one by one.', caption: 'There is no way out.' }],
     [2, { visual: `${rival}${relation} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: You look like you have seen a ghost.` }],
-    [4, { visual: `${lead} pulls ${rival} into the quietest corner of ${place}.`, dialogue: `${lead}: You knew. You knew all along.` }],
+    [4, { visual: `${lead} pulls ${rival} aside, out of earshot.`, dialogue: `${lead}: You knew. You knew all along.` }],
     [7, { visual: `${rival} shows a photo that puts ${lead} at the center of it all.`, dialogue: `${rival}: Look closer. You are in it too.` }],
     [5, { visual: `${lead} holds the proof in one hand and the way out in the other.`, dialogue: `${lead}: If I say it, I lose everything.` }],
     [9, { visual: `A message arrives on ${lead}'s phone, signed with ${lead}'s own name.`, dialogue: `${lead}: I never sent this.` }],
     [10, { visual: `${rival} blocks the exit, voice low.`, dialogue: `${rival}: Walk away now, and nobody gets hurt.` }],
-    [8, { visual: `${lead} steps past ${rival} toward the middle of ${place}.`, dialogue: `${lead}: Everyone is about to hear the truth.` }],
+    [8, { visual: `${lead} steps past ${rival} into the light, where everyone can see.`, dialogue: `${lead}: Everyone is about to hear the truth.` }],
     [11, { visual: `${rival} makes one call, and a lock turns somewhere behind ${lead}.`, caption: 'Someone was waiting.' }],
     [1, { visual: `Footsteps stop behind the door as ${lead} pulls the amber scarf tight and reaches for the handle.`, dialogue: `${lead}: Whoever you are, show yourself.` }],
   ];

@@ -147,21 +147,40 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(Bible.parse(bible.content).characters[0]).toMatchObject({ name: 'Lena', role: 'the person who cannot leave' });
   });
 
-  it('keeps the generic lead and hook when the opening words are not a role', async () => {
+  it('reads the lead only from an article and a lowercase role, and otherwise keeps the generic lead, for every audited logline', async () => {
     const provider = new MockProvider();
-    for (const logline of [
-      'Two sisters inherit a haunted bakery.',
-      'When the lights go out at the gala, the heiress sees her father kill a guest.',
-      'In a small town, everyone knows the mayor lies.',
-    ]) {
+    // [logline, role or null for the generic lead, title, first location or null for a seeded generic place, hook after the lead's name]
+    const rows: [string, string | null, string, string | null, string][] = [
+      ['During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.', 'bride', 'The Bride', 'the wedding hall', 'discovers the groom is her enemy.'],
+      ['A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.', 'subway violinist', 'The Subway Violinist', 'the subway platform', 'discovers every song predicts the next crime.'],
+      ['A widow finds her husband alive in the mansion, and must decide whether to forgive him.', 'widow', 'The Widow', 'the mansion', 'finds her husband alive in the mansion.'],
+      ['On her first night, the maid finds a key to the forbidden suite.', 'maid', 'The Maid', 'the hotel corridor', 'finds a key to the forbidden suite.'],
+      ['On the first day of school, the new teacher discovers her student is her son.', 'new teacher', 'The New Teacher', 'the empty classroom', 'discovers her student is her son.'],
+      ['During a blackout, a nurse sees a dead patient walk.', 'nurse', 'The Nurse', 'the hospital ward', 'sees a dead patient walk.'],
+      ['A lighthouse keeper finds a message in a bottle.', 'lighthouse keeper', 'The Lighthouse Keeper', "the lighthouse keeper's corner", 'finds a message in a bottle.'],
+      ['Two sisters inherit a haunted bakery.', null, 'Two Sisters Inherit a Haunted Bakery', 'the bakery', ''],
+      ['When the lights go out at the gala, the heiress sees her father kill a guest.', null, 'When the Lights Go Out at the Gala', 'the mansion', ''],
+      ['In a small town, everyone knows the mayor lies.', null, 'In a Small Town', 'the campaign office', ''],
+      ['At midnight, her sister finds a letter from the dead.', null, 'At Midnight', null, ''],
+      ['After the crash, the twins swap lives.', null, 'After the Crash', null, ''],
+      ['At dawn, it rains blood over the city.', null, 'At Dawn', null, ''],
+      ['Lena, a widow, hides a letter.', null, 'Lena', null, ''],
+    ];
+    for (const [logline, role, title, location, hook] of rows) {
       const bibleResult = await generate(provider, bibleRequest(logline));
       if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
       const bible = Bible.parse(bibleResult.content);
       const [lead, rival] = bible.characters;
-      expect(lead.role, logline).toBe('the person who cannot leave');
+      expect(lead.role, logline).toBe(role ? `the ${role}` : 'the person who cannot leave');
+      expect(lead.description, logline).toBe(role ? `${lead.name}, a ${role}, ${hook.slice(0, -1)}.` : `${lead.name} carries the unanswered part of the premise.`);
+      expect(location ? [location] : ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema'], logline).toContain(bible.locations[0].name);
       const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
       if (scriptResult.kind !== 'script') throw new Error('expected script result');
-      expect(Script.parse(scriptResult.content).hook.text, logline).toBe(`${lead.name} finds ${rival.name}'s promise written on the wrong door.`);
+      const script = Script.parse(scriptResult.content);
+      expect(script.title, logline).toBe(title);
+      // the lead's own place never doubles up ("the quietest corner of the lighthouse keeper's corner")
+      expect(script.beats.map((beat) => beat.visual).join(' '), logline).not.toMatch(/corner of [^.]*corner/);
+      expect(script.hook.text, logline).toBe(`${lead.name} ${hook || `finds ${rival.name}'s promise written on the wrong door.`}`);
     }
   });
 
