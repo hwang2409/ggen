@@ -269,6 +269,49 @@ describe('production writes', () => {
       expect(api.useVersion).not.toHaveBeenCalled();
     });
 
+    it('drops a pick whose shot got a newer version meanwhile: the new version is unchecked and the batch never approves it', async () => {
+      let fake!: FakeApi;
+      const api = fixture('board', (server) => { fake = server; keyframesReady(server); });
+      board(api, board_, 'mock');
+      await enterReview(9, 'keyframes');
+      expect(screen.getByRole('checkbox', { name: 'Select shot 05, keyframe v1' })).toBeChecked();
+      // a fast mock job from another tab lands keyframe v2 for shot 05; the next refresh (an inspector approval of shot 03) shows it
+      const v1 = fake.assets.find((a) => a.shotId === shotId(5) && a.kind === 'keyframe')!;
+      fake.assets.push({ ...v1, id: '00000000-0000-4000-8000-000000009995', version: 2, createdAt: '2026-12-28T08:50:00.000Z' });
+      fireEvent.click(screen.getByRole('button', { name: /^Shot 03,/ }));
+      fireEvent.click(await within(screen.getByRole('complementary')).findByRole('button', { name: /Approve keyframe v1/ }));
+      const v2 = await screen.findByRole('checkbox', { name: 'Select shot 05, keyframe v2' });
+      expect(v2, 'the user never saw v2, so it is not picked').not.toBeChecked();
+      const batch = screen.getByRole('button', { name: /^Approve 7 keyframes\s*\$0$/ });
+      vi.mocked(api.useVersion).mockClear();
+      fireEvent.click(batch);
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 7 keyframes.');
+      expect(vi.mocked(api.useVersion).mock.calls.map(([shot]) => shot)).toEqual([2, 4, 6, 7, 8, 9, 10].map(shotId));
+    });
+
+    it('returns focus after Approve to what is left to review', async () => {
+      const api = fixture('board', keyframesReady);
+      board(api, board_, 'mock');
+      await enterReview(9, 'keyframes');
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select shot 04, keyframe v1' }));
+      fireEvent.click(screen.getByRole('button', { name: /^Approve 8 keyframes/ }));
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 8 keyframes.');
+      const rest = screen.getByRole('button', { name: 'Review 1 keyframe' });
+      await waitFor(() => expect(document.activeElement, 'focus stays on the review action, not body').toBe(rest));
+      expect(api.useVersion).toHaveBeenCalledTimes(8);
+    });
+
+    it('returns focus after approving every pick to the next step, once its estimate lets it take focus', async () => {
+      const api = fixture('board', keyframesReady);
+      board(api, board_, 'mock');
+      fireEvent.click(await enterReview(9, 'keyframes'));
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 9 keyframes.');
+      const next = await screen.findByRole('button', { name: /^Generate 9 missing clips/ });
+      expect(next).toHaveClass('primary');
+      await waitFor(() => expect(document.activeElement, 'focus moves on to the next step, not body').toBe(next));
+      expect(api.useVersion).toHaveBeenCalledTimes(9);
+    });
+
     it('reconciles picks with each refresh: a shot approved meanwhile leaves the sheet, and a new generation ends review', async () => {
       const api = fixture('board', keyframesReady);
       board(api, board_, 'mock');

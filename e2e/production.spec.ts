@@ -86,7 +86,13 @@ test('the mock contact sheet reviews by keyboard: a 44 px pick per ready card, n
   await bar.getByRole('button', { name: /^Approve 7 keyframes/ }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Approved 7 keyframes.' })).toBeVisible();
   await expect(page.getByRole('checkbox')).toHaveCount(0);
+  // the focused Approve left with the bar; focus is on what is left to review, not on body
+  await expect(page.getByRole('button', { name: 'Review 2 keyframes' })).toBeFocused();
   for (const n of ['02', '03']) await expect(page.getByRole('button', { name: new RegExp(`^Shot ${n},`) })).toHaveAccessibleName(/needs review$/);
+  // approving the last two by keyboard: the clip batch grows to all 10 and re-estimates, and focus waits for it, never stranded on body
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: /^Approve 2 keyframes/ }).press('Enter');
+  await expect(page.getByRole('button', { name: /^Generate 10 missing clips/ })).toBeFocused();
 });
 
 test('a double-clicked New keyframe starts once and holds every shot that shares its reference', async ({ page }) => {

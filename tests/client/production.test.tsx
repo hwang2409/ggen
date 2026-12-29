@@ -347,6 +347,33 @@ describe('production board', () => {
     }
   });
 
+  it('keeps the mock one-click batch usable when its estimate fails: the click is free and the route still checks', async () => {
+    const api = await open(board, 'board', 'normal', (server) => {
+      server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+      withoutKeyframe(server);
+      server.failNext(/estimate$/);
+    });
+    const bulk = await screen.findByRole('button', { name: /Generate 1 missing keyframe/ });
+    await waitFor(() => expect(bulk, 'a failed estimate must not leave the free batch off with no reason').toBeEnabled());
+    fireEvent.click(bulk);
+    await screen.findByRole('region', { name: 'Running job' });
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
+  });
+
+  it('says a paid batch estimate failed inside its confirm, and asks again on Try again', async () => {
+    const api = await open(board, 'board', 'normal', (server) => server.failNext(/estimate$/));
+    const bulk = await screen.findByRole('button', { name: /Redo 1 stale keyframe/ });
+    const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
+    const alert = await within(confirm).findByRole('alert', { hidden: true });
+    expect(alert).toHaveTextContent('The estimate did not load: The local server did not answer.');
+    expect(within(confirm).getByRole('button', { name: 'Reserve and start', hidden: true })).toBeDisabled();
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again', hidden: true }));
+    await startFrom(confirm, 'Reserve up to $0.01 and start');
+    expect(within(confirm).queryByRole('alert', { hidden: true })).not.toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Draw 1 keyframe');
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
+  });
+
   it('says keyframes wait on an approved cast reference, locks the batch, and points at cast', async () => {
     const api = await open(board, 'board', 'normal', (server) => {
       server.projects[0] = { ...server.projects[0], providerMode: 'mock' };

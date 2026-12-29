@@ -131,6 +131,22 @@ function ReviewActions({ ready, offered, primary, reviewing, disabled, onToggle 
   ));
 }
 
+/**
+ * Focuses `button` now, or once it turns enabled (a new batch action waits on its estimate), unless focus went elsewhere meanwhile.
+ * The watch ends after 5 s; on a detached button it never fires.
+ */
+function focusOnceEnabled(button: HTMLElement) {
+  if (!button.matches(':disabled')) return button.focus();
+  const watch = new MutationObserver(() => {
+    if (button.matches(':disabled')) return;
+    stop();
+    if (document.activeElement === document.body) button.focus();
+  });
+  const timer = setTimeout(() => stop(), 5000);
+  const stop = () => { watch.disconnect(); clearTimeout(timer); };
+  watch.observe(button, { attributes: true, attributeFilter: ['disabled'] });
+}
+
 /** A version's identity on the contact sheet: a pick holds only while the shot still offers that exact version. */
 const pickKey = (item: Approval) => `${item.id}:${item.assetId}`;
 
@@ -295,8 +311,12 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   // the server's compare-and-set stays the judge: an item changed elsewhere meanwhile stops the batch, and the banner says what committed
   const approvePicked = async () => {
     if (!reviewing) return;
-    await fast.approve(reviewing.noun, picked);
-    setSheet(null);
+    const noun = reviewing.noun;
+    await fast.approve(noun, picked);
+    // the focused Approve leaves with the bar: focus goes to what is left to review, else to the next step
+    flushSync(() => setSheet(null));
+    const target = document.querySelector<HTMLElement>(`[data-review="${noun}"]`) ?? document.querySelector<HTMLElement>('.board-h .btn.primary');
+    if (target) focusOnceEnabled(target);
   };
 
   // $0 and allowed at the stop; the route still refuses (409) if a clip went missing since this read, and the board names which
@@ -517,13 +537,20 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
   const n = plan.shots.length;
   const key = JSON.stringify(requests);
   // one estimate per request, summed; per-call prices follow shot order
-  const [estimates, setEstimates] = useState<EstimateResponse[] | null>(null);
+  // each answer is kept with the requests it priced, so a changed batch reads as unpriced in the same render, never with the old answer;
+  // a failed estimate says so and can be asked again (`attempt`), instead of leaving the action off with no reason
+  const [answer, setAnswer] = useState<{ key: string; attempt: number; estimates?: EstimateResponse[]; error?: string } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
-    setEstimates(null);
-    void Promise.all((JSON.parse(key) as ShotGenerateRequest[]).map((request) => api.estimate(request))).then((result) => { if (live) setEstimates(result); }, () => undefined);
+    Promise.all((JSON.parse(key) as ShotGenerateRequest[]).map((request) => api.estimate(request))).then(
+      (estimates) => { if (live) setAnswer({ key, attempt, estimates }); },
+      (error: unknown) => { if (live) setAnswer({ key, attempt, error: error instanceof Error ? error.message : String(error) }); });
     return () => { live = false; };
-  }, [api, key]);
+  }, [api, key, attempt]);
+  const current = answer?.key === key && answer.attempt === attempt ? answer : null;
+  const estimates = current?.estimates ?? null;
+  const estimateError = current?.error ?? null;
   const perCall = estimates?.flatMap((e) => e.perCallUsdMicros) ?? null;
   const maxReservation = estimates?.reduce((sum, e) => sum + e.maxReservationUsdMicros, 0) ?? null;
   const blocked = estimates?.find((e) => e.blockedReason)?.blockedReason ?? null;
@@ -547,10 +574,11 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
     if (next) cancel.current?.focus();
     else if (document.activeElement === document.body || event.currentTarget.contains(document.activeElement)) trigger.current?.focus();
   };
-  // free work has nothing to confirm: one click starts it, once the estimate has answered (it carries the server's blocked reason)
+  // free work has nothing to confirm: one click starts it, once the estimate has answered (it carries the server's blocked reason);
+  // if the estimate failed, the click is still free and the generate route refuses a block itself
   if (provider === 'mock') {
     return (
-      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(0, provider)} disabled={busy || estimates === null || Boolean(lock)} title={lock ?? undefined} onClick={() => onStart(requests)}>
+      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(0, provider)} disabled={busy || (estimates === null && estimateError === null) || Boolean(lock)} title={lock ?? undefined} onClick={() => onStart(requests)}>
         {lock && <LockIcon />}{label}
       </Button>
     );
@@ -571,6 +599,7 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
           ))}</tbody>
         </table>
         {lock && <p className="lock-reason" role="alert"><LockIcon className="i size-3.5" />{lock}</p>}
+        {estimateError && <p className="lock-reason" role="alert">The estimate did not load: {estimateError}. <Button size="sm" variant="text" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></p>}
         <p className="text-12 text-fg-3">
           {`Each call reserves its price before it is sent; whatever a call does not use is released. ${modelLabel(plan.type === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image')} runs one call at a time.`}
         </p>
