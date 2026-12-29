@@ -17,13 +17,13 @@ import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
 import { approveEach, approveLabel, BATCH, useFastReview, useWrites, type Approval } from './useWrites';
 
-type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSummary) => void };
+type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
 /** `?shot=<id>` opens that shot's inspector: the review strip links here. */
 const shotFromUrl = () => new URLSearchParams(window.location.search).get('shot');
 
-export function BoardScreen({ project, api, onSpend }: Props) {
-  const { load, reload, retry } = useProduction(api, onSpend);
+export function BoardScreen({ project, api, spend, onSpend }: Props) {
+  const { load, reload, retry } = useProduction(api, spend, onSpend);
   const [selected, setSelected] = useState<string | null>(shotFromUrl);
   const writes = useWrites(reload);
 

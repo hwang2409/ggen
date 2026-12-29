@@ -102,15 +102,24 @@ describe('spend meter', () => {
       expect(popoverOf(meter)).not.toHaveTextContent(/paused/);
     });
 
-    it('says a call is still open, changes nothing, and keeps the pause when the server refuses', async () => {
+    // the open call's time is local, so only its shape is fixed
+    it.each([
+      ['tied to no job', (api: FakeApi) => api.spend.lineItems.push({ ...api.spend.lineItems[0], id: 'open-keyframe', reservationId: null, jobId: null, state: 'reserved', operation: 'keyframe', model: 'fal-ai/flux-3/klein/edit-image', actualUsdMicros: null }),
+        /^A paid call is still open: the keyframe call \(flux-3\/klein\/edit-image\) since \d\d:\d\d, tied to no job\. Resume after it settles or is released\. A call tied to no job never closes on its own; release it in the spend_entries table of the database\. Nothing changed\.$/],
+      ['sent to the provider for a job', (api: FakeApi) => {
+        const job = api.queueJob('keyframe', ['shot-1']);
+        const open = { ...api.spend.lineItems[0], id: 'open-keyframe', reservationId: null, jobId: job.id, state: 'reserved' as const, operation: 'keyframe', model: 'fal-ai/flux-3/klein/edit-image', actualUsdMicros: null };
+        // only a settled or released row closes a reservation; this submitted row keeps it open
+        api.spend.lineItems.push(open, { ...open, id: 'sent-keyframe', reservationId: open.id, state: 'submitted' });
+      }, /^A paid call is still open: the keyframe call \(flux-3\/klein\/edit-image\) since \d\d:\d\d, already sent to the provider, in a queued job of “Ninety Days a Wife”\. Resume after it settles or is released\. Its job is on the board of “Ninety Days a Wife”\. Nothing changed\.$/],
+    ] as const)('names the open call (%s), where to look, changes nothing, and keeps the pause when the server refuses', async (_, edit, words) => {
       const api = installFakeApi({ spend: 'paused' });
-      const open = api.spend.lineItems[0];
-      api.spend.lineItems.push({ ...open, id: 'open-keyframe', reservationId: null, state: 'reserved', operation: 'keyframe', actualUsdMicros: null });
+      edit(api);
       render(<App />);
       const popover = popoverOf(await screen.findByRole('button', { name: /^Spend .*paused/ }));
       fireEvent.click(resumeButton(popover));
       fireEvent.click(within(popover).getByRole('button', { name: 'Resume paid generation', hidden: true }));
-      expect(await within(popover).findByRole('alert', { hidden: true })).toHaveTextContent('A paid call is still open. Resume after it settles or is released. Nothing changed.');
+      expect(await within(popover).findByRole('alert', { hidden: true })).toHaveTextContent(words);
       expect(screen.getByRole('button', { name: /^Spend .*paid generation paused/ })).toHaveAttribute('data-level', 'stop');
       expect(resumes(api)).toHaveLength(1);
     });
@@ -120,7 +129,7 @@ describe('spend meter', () => {
       api.spend.paidPausedBy = { ...api.spend.paidPausedBy!, operation: 'clip', kind: 'clip', model: 'fal-ai/wan/v2.7/image-to-video', estimatedUsdMicros: 500_000, actualUsdMicros: 1_250_000 };
       render(<App />);
       const popover = popoverOf(await screen.findByRole('button', { name: /^Spend .*paused/ }));
-      expect(popover).toHaveTextContent(/The clip call \(wan\/v2\.7\/image-to-video\) at \d\d:\d\d was charged \$1\.25 against a \$0\.5000 reservation, \$0\.7500 over\./);
+      expect(popover).toHaveTextContent(/The clip call \(wan\/v2\.7\/image-to-video\) at \d\d:\d\d was charged \$1\.2500 against a \$0\.5000 reservation, \$0\.7500 over\./);
       fireEvent.click(resumeButton(popover));
       expect(within(popover).getByRole('group', { name: 'Resume paid generation?', hidden: true })).toHaveTextContent('No fix to this estimate is recorded, so the same call may overrun again.');
     });

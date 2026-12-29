@@ -320,9 +320,17 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     // resumePaid (src/server/spend/index.ts): a no-op unless paused; refused while any reservation is open
     if (path === '/api/spend/resume' && method === 'POST') {
       if (!api.spend.paidDisabled) return json(200, api.spend);
-      const closed = new Set(api.spend.lineItems.filter((l) => l.state !== 'reserved').map((l) => l.reservationId));
-      const open = api.spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id)).length;
-      if (open > 0) return json(409, { error: 'reservations_open', openReservations: open, message: `${open} reservation(s) still open` });
+      // like the server's ledger: only a settled or released row closes a reservation; a submitted call stays open
+      const closed = new Set(api.spend.lineItems.filter((l) => l.state === 'settled' || l.state === 'released').map((l) => l.reservationId));
+      const open = api.spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id)).map((l) => {
+        const job = api.jobs.find((j) => j.id === l.jobId);
+        return {
+          reservationId: l.id, operation: l.operation, kind: l.kind, model: l.model, since: l.createdAt, jobId: l.jobId, jobStatus: job?.status ?? null,
+          submitted: api.spend.lineItems.some((s) => s.reservationId === l.id && s.state === 'submitted'),
+          projectId: job?.projectId ?? null, projectTitle: api.projects.find((p) => p.id === job?.projectId)?.title ?? null,
+        };
+      });
+      if (open.length > 0) return json(409, { error: 'reservations_open', openReservations: open.length, message: `${open.length} reservation(s) still open`, open });
       Object.assign(api.spend, { paidDisabled: false, paidPausedBy: null, paidResumedAt: now() });
       return json(200, api.spend);
     }

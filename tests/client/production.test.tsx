@@ -262,6 +262,20 @@ describe('production board', () => {
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
   });
 
+  it('unlocks the board as soon as the user resumes paid generation from the ledger, with no reload', async () => {
+    const api = await open(`${board}?shot=${shotId(9)}`, 'board', 'paused');
+    const redo = await screen.findByRole('button', { name: /Redo 1 stale keyframe/ });
+    expect(redo).toBeDisabled();
+    const meter = screen.getByRole('button', { name: /^Spend .*paid generation paused/ });
+    const popover = document.getElementById(meter.getAttribute('popovertarget') ?? '')!;
+    fireEvent.click(within(popover).getByRole('button', { name: 'Resume paid generation…', hidden: true }));
+    fireEvent.click(within(popover).getByRole('button', { name: 'Resume paid generation', hidden: true }));
+    await screen.findByRole('button', { name: 'Spend $5.38 of $22 planned. Show details' });
+    expect(screen.queryAllByText('Paid generation is paused: a provider charged more than its reserved estimate.'), 'the board banner and inspector drop the pause').toHaveLength(0);
+    expect(screen.getByRole('button', { name: /Redo 1 stale keyframe/ })).toBeEnabled();
+    expect(writes(api, /^POST \/api\/spend\/resume$/)).toHaveLength(1);
+  });
+
   it.each(['paused', 'overcharged'] as const)('leaves a mock project unlocked while the paid safety pause is on (%s)', async (spend) => {
     await open(board, 'board', spend, (server) => { server.projects[0] = { ...server.projects[0], providerMode: 'mock' }; });
     expect(await screen.findByRole('button', { name: /Redo 1 stale keyframe/ })).toBeEnabled();

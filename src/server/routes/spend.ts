@@ -51,7 +51,7 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
     try {
       resumePaid(db);
     } catch (error) {
-      if (error instanceof OpenReservationsError) return response.status(409).json({ error: 'reservations_open', openReservations: error.openReservations, message: error.message });
+      if (error instanceof OpenReservationsError) return response.status(409).json({ error: 'reservations_open', openReservations: error.openReservations, message: error.message, open: error.open });
       throw error;
     }
     return response.json(getSpendSummary(db));

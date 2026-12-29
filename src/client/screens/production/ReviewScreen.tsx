@@ -15,7 +15,7 @@ import { subtitleMax } from '../workshop/validate';
 import { useProduction } from './useProduction';
 import { useWrites, type WriteFailure } from './useWrites';
 
-type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSummary) => void };
+type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
 const newest = (assets: Asset[], kind: Asset['kind']) => assets.filter((a) => a.kind === kind).sort((a, b) => b.version - a.version)[0] ?? null;
 const assetSubtitleMode = (asset: Asset): SubtitleMode | null => {
@@ -24,8 +24,8 @@ const assetSubtitleMode = (asset: Asset): SubtitleMode | null => {
 };
 
 /** Episode review: watch the assembled 9:16 cut, see what each shot cost, and jump back to any shot. */
-export function ReviewScreen({ project, api, onSpend }: Props) {
-  const { load, reload, retry } = useProduction(api, onSpend);
+export function ReviewScreen({ project, api, spend, onSpend }: Props) {
+  const { load, reload, retry } = useProduction(api, spend, onSpend);
   const writes = useWrites(reload);
   // the route returns the running assembly when one exists; the owner's key stops a double click before it
   const rebuild = (subtitleMode: SubtitleMode) => {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { ProjectSpendResponse, ProjectSpendStage } from '../../shared/schema/spend.js';
+import type { OpenReservation, ProjectSpendResponse, ProjectSpendStage } from '../../shared/schema/spend.js';
 
 export type Reservation = {
   reservationId: string;
@@ -90,10 +90,11 @@ export class PaidDisabledError extends Error {
 export class OpenReservationsError extends Error {
   readonly openReservations: number;
 
-  constructor(openReservations: number) {
-    super(`${openReservations} reservation${openReservations === 1 ? ' is' : 's are'} still open; resume paid generation after ${openReservations === 1 ? 'it settles or is released' : 'they settle or are released'}`);
+  constructor(readonly open: OpenReservation[]) {
+    const count = open.length;
+    super(`${count} reservation${count === 1 ? ' is' : 's are'} still open; resume paid generation after ${count === 1 ? 'it settles or is released' : 'they settle or are released'}`);
     this.name = 'OpenReservationsError';
-    this.openReservations = openReservations;
+    this.openReservations = count;
   }
 }
 
@@ -399,15 +400,23 @@ function unattributedTotals(db: Database.Database): { settled: number; reserved:
   return { settled: settled.value, reserved: reserved.value };
 }
 
-function openReservationCount(db: Database.Database): number {
-  return (db.prepare(`
-    SELECT COUNT(*) value FROM spend_entries r
+/** Reservations with no settled or released row: reserved, or submitted to the provider and not yet answered. */
+function openReservations(db: Database.Database): OpenReservation[] {
+  const rows = db.prepare(`
+    SELECT r.id, r.operation, r.kind, r.model, r.created_at, r.job_id, j.status job_status, j.project_id, p.title project_title,
+      EXISTS (SELECT 1 FROM spend_entries s WHERE s.reservation_id = r.id AND s.state = 'submitted') submitted
+    FROM spend_entries r LEFT JOIN jobs j ON j.id = r.job_id LEFT JOIN projects p ON p.id = j.project_id
     WHERE r.state = 'reserved'
       AND NOT EXISTS (
         SELECT 1 FROM spend_entries terminal
         WHERE terminal.reservation_id = r.id AND terminal.state IN ('settled', 'released')
       )
-  `).get() as { value: number }).value;
+    ORDER BY r.created_at, r.id
+  `).all() as Array<{ id: string; operation: string; kind: string | null; model: string | null; created_at: string; job_id: string | null; job_status: string | null; project_id: string | null; project_title: string | null; submitted: number }>;
+  return rows.map((row) => ({
+    reservationId: row.id, operation: row.operation, kind: row.kind, model: row.model, submitted: Boolean(row.submitted), since: row.created_at,
+    jobId: row.job_id, jobStatus: row.job_status, projectId: row.project_id, projectTitle: row.project_title,
+  }));
 }
 
 /**
@@ -417,8 +426,8 @@ function openReservationCount(db: Database.Database): number {
 export function resumePaid(db: Database.Database): void {
   beginImmediate(db, () => {
     if (!settings(db).paid_disabled) return;
-    const open = openReservationCount(db);
-    if (open > 0) throw new OpenReservationsError(open);
+    const open = openReservations(db);
+    if (open.length > 0) throw new OpenReservationsError(open);
     db.prepare('UPDATE settings SET paid_disabled = 0, paid_resumed_at = ? WHERE id = 1').run(now());
   });
 }

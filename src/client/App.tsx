@@ -16,7 +16,7 @@ const fetchProjects = () => Promise.all([listProjects(), listProjectSummaries().
   .then(([projects, summaries]) => ({ projects, summaries }));
 
 export default function App() {
-  // the meter reads the server ledger; the board and review replace it with every poll
+  // the one client copy of the server ledger: the meter, the board, and review read it; their polls and the resume replace it
   const [spend, setSpend] = useState<SpendSummary | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   // a failed read leaves the meter empty; the board and review load it again with every poll
@@ -79,8 +79,8 @@ export default function App() {
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
     const stage = project.isSample ? 'review' : route.screen;
-    const screen = stage === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} onSpend={setSpend} />
-      : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+    const screen = stage === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} spend={spend} onSpend={setSpend} />
+      : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} spend={spend} onSpend={setSpend} />
       : <StageScreen project={project} stage={stage} />;
     const reached = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id)?.stage ?? null : null;
     return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, stage, reached }}>{screen}</Shell>;

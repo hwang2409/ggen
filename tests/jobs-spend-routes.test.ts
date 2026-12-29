@@ -184,12 +184,13 @@ describe('paid pause and resume', () => {
         expect(await spend()).toMatchObject({ paidDisabled: true, paidPausedBy: { operation: 'captions', actualUsdMicros: 30_977 } });
       }],
       ['resume is refused while a reservation is open', async () => {
-        expect(await resume()).toMatchObject({ status: 409, body: { error: 'reservations_open', openReservations: 1 } });
+        const keyframeCall = { reservationId: keyframe.reservationId, operation: 'keyframe', model: 'flux', since: expect.any(String), jobId: 'job-1', jobStatus: 'running', projectId: 'project-1', projectTitle: 'title' };
+        expect(await resume()).toMatchObject({ status: 409, body: { error: 'reservations_open', openReservations: 1, open: [{ ...keyframeCall, submitted: false }] } });
         expect(await spend()).toMatchObject({ paidDisabled: true });
       }],
       ['resume is refused while that reservation is in flight at the provider', async () => {
         markSubmitted(db, keyframe.reservationId, 'request-keyframe');
-        expect(await resume()).toMatchObject({ status: 409, body: { openReservations: 1 } });
+        expect(await resume()).toMatchObject({ status: 409, body: { openReservations: 1, open: [{ reservationId: keyframe.reservationId, jobId: 'job-1', submitted: true }] } });
       }],
       ['resume clears the pause once nothing is open', async () => {
         settle(db, keyframe.reservationId, 9_000, 'request-keyframe');

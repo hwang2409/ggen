@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ProjectSpendStage, type Project } from '../../shared';
+import { ProjectSpendStage, ResumeRefusedResponse, type OpenReservation, type Project } from '../../shared';
 import { ApiError, loadProjectSpend, type ProjectSpend } from '../data/api';
 import type { SpendSummary } from '../data/fixtures';
 import { loadSpend, resumePaid } from '../data/production';
@@ -124,9 +124,23 @@ function TonightPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
   );
 }
 
-/** Overruns are often fractions of a cent, so amounts under $1 keep four decimals. */
-const exact = (micros: number) => (micros < 1_000_000 ? `$${(micros / 1_000_000).toFixed(4)}` : usd(micros));
+/** Overruns are often fractions of a cent: when any amount in a sentence is under $1, every amount in it keeps four decimals. */
+const exactFor = (...amounts: number[]) => (amounts.some((micros) => micros < 1_000_000) ? (micros: number) => `$${(micros / 1_000_000).toFixed(4)}` : usd);
 const callNames: Record<string, string> = { shot_list: 'shot list', character_ref: 'character reference' };
+const callName = (operation: string, model: string | null) => `${callNames[operation] ?? operation} call${model ? ` (${shortModel(model)})` : ''}`;
+const clockOf = (at: string) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+/** The server's 409 in plain words: each open call, since when, its job, and where to look. Ends without a period. */
+function openCallsWords(open: OpenReservation[]): string {
+  const calls = open.map((o) => `the ${callName(o.operation, o.model)} since ${clockOf(o.since)}${o.submitted ? ', already sent to the provider' : ''}${
+    o.jobId ? `, in a ${(o.jobStatus ?? 'missing').replace(/_/g, ' ')} job of “${o.projectTitle ?? 'a deleted project'}”` : ', tied to no job'}`);
+  const titles = [...new Set(open.flatMap((o) => (o.jobId && o.projectTitle ? [`“${o.projectTitle}”`] : [])))];
+  const where = [
+    titles.length > 0 && `${open.length === 1 ? 'Its job is' : 'The jobs are'} on the board of ${titles.join(' and ')}`,
+    open.some((o) => !o.jobId) && 'A call tied to no job never closes on its own; release it in the spend_entries table of the database',
+  ].filter(Boolean).join('. ');
+  return `${open.length === 1 ? 'A paid call is' : `${open.length} paid calls are`} still open: ${calls.join('; ')}. Resume after ${open.length === 1 ? 'it settles or is released' : 'they settle or are released'}${where ? `. ${where}` : ''}`;
+}
 // paid run 6 paused on a captions overrun; writing calls reserve from the prompt they send since #74 merged at this time
 const writingEstimateFixedAt = '2026-12-29T08:33:19Z';
 const writingCalls = new Set(['bible', 'script', 'shot_list', 'captions']);
@@ -140,7 +154,8 @@ function PausedNotice({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
   const confirmRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (confirming) confirmRef.current?.focus(); }, [confirming]);
   const by = spend.pausedBy;
-  const call = by && `${callNames[by.operation] ?? by.operation} call${by.model ? ` (${shortModel(by.model)})` : ''}`;
+  const call = by && callName(by.operation, by.model);
+  const exact = by ? exactFor(by.actualUsdMicros, by.estimatedUsdMicros, by.actualUsdMicros - by.estimatedUsdMicros) : usd;
   const fixed = by && writingCalls.has(by.operation) && by.createdAt < writingEstimateFixedAt;
   const cancel = () => { setConfirming(false); setError(undefined); requestAnimationFrame(() => resumeRef.current?.focus()); };
   const resume = async () => {
@@ -150,7 +165,8 @@ function PausedNotice({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
       onSpend(await resumePaid());
     } catch (cause) {
       if (cause instanceof ApiError && cause.code === 'reservations_open') {
-        setError('A paid call is still open. Resume after it settles or is released');
+        const refused = ResumeRefusedResponse.safeParse(cause.body);
+        setError(refused.success ? openCallsWords(refused.data.open) : 'A paid call is still open. Resume after it settles or is released');
         loadSpend().then(onSpend, () => undefined);
       } else setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -160,7 +176,7 @@ function PausedNotice({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
   return (
     <div className="flex flex-col gap-3">
       <p className="text-12 text-red-text">
-        {by ? <>Paid generation is paused. The {call} at <time dateTime={by.createdAt}>{new Date(by.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}</time> was
+        {by ? <>Paid generation is paused. The {call} at <time dateTime={by.createdAt}>{clockOf(by.createdAt)}</time> was
           charged <span className="num">{exact(by.actualUsdMicros)}</span> against a <span className="num">{exact(by.estimatedUsdMicros)}</span> reservation,{' '}
           <span className="num">{exact(by.actualUsdMicros - by.estimatedUsdMicros)}</span> over.</>
           : 'Paid generation is paused: a provider charged more than its reserved estimate.'}
