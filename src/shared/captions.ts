@@ -13,6 +13,9 @@ export type CaptionLine = z.infer<typeof CaptionLine>;
 export const CaptionOutput = z.object({ captions: z.array(CaptionLine) }).strict();
 export type CaptionOutput = z.infer<typeof CaptionOutput>;
 
+/** Burned-in captions faster than this are hard to read on a phone (common subtitle guidance is 15-17 characters a second). */
+export const READING_CHARS_PER_SECOND_MAX = 17;
+
 /** The field whose text is burned in for a shot: its subtitle when it has text, else its dialogue. */
 export function captionField(value: unknown): 'subtitle' | 'dialogue' | undefined {
   if (!value || typeof value !== 'object') return undefined;

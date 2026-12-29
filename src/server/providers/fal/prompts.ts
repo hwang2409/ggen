@@ -4,6 +4,7 @@ import {
   HOOK_SECONDS_MAX, SHOT_COUNT_FLOOR, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX, TARGET_SECONDS_MIN, TARGET_SECONDS_MAX,
 } from '../../../shared/shot-limits.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
+import { READING_CHARS_PER_SECOND_MAX } from '../../../shared/captions.js';
 
 const PROMPT_CONFIG = {
   bible: { temperature: 0.5, maxTokens: 2800 },
@@ -54,7 +55,7 @@ const formatGuides = {
   captions: `Output fields:\n- captions: one row per supplied shot. Each row has shotId and optional non-empty dialogue or subtitle, with no other fields.\nWorked output example:\n${captionsExample}`,
 } as const;
 
-const lineRequirements = `Creative line requirements:\n- use actual dialogue or short on-screen text, with no third-person stage directions.\n- shot 1 must deliver the immediate hook in dialogue or short on-screen text within ${HOOK_SECONDS_MAX} seconds.\n- the last shot must deliver unresolved cliffhanger dialogue or short on-screen text and cut before resolution.`;
+const lineRequirements = `Creative line requirements:\n- use actual dialogue or short on-screen text, with no third-person stage directions.\n- shot 1 must deliver the immediate hook in dialogue or short on-screen text within ${HOOK_SECONDS_MAX} seconds.\n- the last shot must deliver unresolved cliffhanger dialogue or short on-screen text and cut before resolution.\n- each dialogue or caption line has at most ${READING_CHARS_PER_SECOND_MAX} characters per second of its shot, so a viewer can read it.`;
 
 const shotListRequirements = (targetSeconds: number) => `- produce ${requiredShotCount(targetSeconds).text} shots in contiguous ordinal order.
 - every durationSeconds is an integer from ${SHOT_SECONDS_MIN} through ${SHOT_SECONDS_MAX}; shot 1 must be ${HOOK_SECONDS_MAX} seconds or less.
