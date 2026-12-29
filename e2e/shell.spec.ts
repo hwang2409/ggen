@@ -131,7 +131,7 @@ test.describe('tablet 900 px', () => {
     const widths = (labels: Locator) => labels.evaluateAll((els) => els.map((el) => [el.textContent, el.getBoundingClientRect().width] as const));
     for (const [word, width] of await widths(page.locator('nav[aria-label="Stages"] .label'))) expect(width, `stage "${word}" is not shown`).toBeGreaterThan(20);
     const rail = await widths(page.locator('nav[aria-label="Story outline"] .rail-item > span:first-child'));
-    expect(rail.map(([word]) => word)).toEqual(['Bible', 'Episode', 'Shots']);
+    expect(rail.map(([word]) => word)).toEqual(['Guide', 'Episode', 'Shots']);
     for (const [word, width] of rail) expect(width, `rail "${word}" is cut`).toBeGreaterThan(30);
     await page.getByRole('button', { name: 'Continuity' }).click();
     await expect(page.getByRole('dialog', { name: 'Continuity' })).toBeVisible();
@@ -208,6 +208,23 @@ test.describe('phone 390 px', () => {
     await expect(page.getByText(/One reference generates at a time/).first()).toBeVisible();
   });
 
+  test('story fits the phone: one document picker, one column, and the actions on screen', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/story`);
+    await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
+    const overflow = await page.evaluate(() => ({ width: document.documentElement.scrollWidth - document.documentElement.clientWidth, offenders: [...document.querySelectorAll('*')].map((el) => ({ tag: el.tagName, className: (el as HTMLElement).className, text: el.textContent?.slice(0, 80), parent: el.parentElement?.className, right: el.getBoundingClientRect().right })).filter(({ right }) => right > 390.5).slice(0, 8) }));
+    expect(overflow.width, `the story page scrolls sideways: ${JSON.stringify(overflow.offenders)}`).toBe(0);
+    await expect(page.getByRole('navigation', { name: 'Story outline' })).toBeHidden();
+    const picker = page.getByRole('combobox', { name: 'Document' });
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    for (const control of [page.getByRole('button', { name: /^Save v/ }), page.getByRole('button', { name: /^Regenerate/ })]) {
+      const box = await control.boundingBox();
+      expect(box, `${await control.textContent()} is not visible`).not.toBeNull();
+      expect(box!.x + box!.width, `${await control.textContent()} ends right of the screen`).toBeLessThanOrEqual(390);
+    }
+    await picker.selectOption({ label: 'Series guide' });
+    await expect(page.getByRole('heading', { name: 'Series guide' })).toBeVisible();
+  });
+
   test('start fits the phone: no sideways scroll, a stacked form, and every row action on screen', async ({ page }) => {
     const server = await mockApi(page, { mediaError: 'ffmpeg was not found on PATH. Install ffmpeg, then restart the server.' });
     const [seed] = server.projects;
@@ -273,8 +290,8 @@ test.describe('phone 390 px', () => {
     await page.locator('input[value="fal"]').click({ force: true });
     const paid = page.getByRole('group', { name: 'Confirm paid provider' });
     expect((await box(paid.locator('p'))).width, 'the paid confirm text is squeezed into a column').toBeGreaterThan(240);
-    await onScreen(paid.getByRole('button', { name: 'Keep mock' }), 'keep mock');
-    await onScreen(paid.getByRole('button', { name: 'Use fal · paid' }), 'use fal');
+    await onScreen(paid.getByRole('button', { name: 'Keep free local preview' }), 'keep free local preview');
+    await onScreen(paid.getByRole('button', { name: 'Use paid AI (fal.ai)' }), 'use paid AI');
     expect(await overflow(), 'the paid confirm scrolls sideways').toBe(0);
   });
 });

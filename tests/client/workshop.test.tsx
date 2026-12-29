@@ -22,7 +22,8 @@ const slow = { timeout: 10_000 };
 /** Accessible name of a button with its estimate inside the label ("Regenerate" + "up to $0.01"). */
 const priced = (label: string, estimate: string) => new RegExp(`^${label.replace(/[&]/g, '\\$&')}\\s*${estimate.replace('$', '\\$').replace('.', '\\.')}$`);
 const fal = 'up to $0.01'; // the fake prices one fal call at falCallUsdMicros
-const mock = '$0.00 mock';
+// a free local preview action shows its price in plain words, never the internal 'mock'
+const mock = '$0 · free';
 /** The toolbar line under the document title: "v3 · draft". */
 const toolbarState = (text: string) => screen.findByText(text, { selector: 'h1 + span' }, slow);
 const doc = () => screen.findByRole('article', {}, slow);
