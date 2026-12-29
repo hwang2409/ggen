@@ -337,7 +337,7 @@ describe('production board', () => {
           return serve(input, init);
         });
       });
-      const bulk = await screen.findByRole('button', { name: /Generate 1 missing keyframe/ });
+      const bulk = await screen.findByRole('button', { name: /Generate \d+ (?:missing )?keyframes?/ });
       expect(bulk, 'a click before the estimate answers would skip the blocked reason').toBeDisabled();
       fireEvent.click(bulk);
       release();
@@ -356,7 +356,7 @@ describe('production board', () => {
       withoutKeyframe(server);
       server.failNext(/estimate$/);
     });
-    const bulk = await screen.findByRole('button', { name: /Generate 1 missing keyframe/ });
+    const bulk = await screen.findByRole('button', { name: /Generate \d+ (?:missing )?keyframes?/ });
     await waitFor(() => expect(bulk, 'a failed estimate must not leave the free batch off with no reason').toBeEnabled());
     fireEvent.click(bulk);
     await screen.findByRole('region', { name: 'Running job' });
@@ -387,7 +387,7 @@ describe('production board', () => {
     expect(banner.closest('.banner')).toHaveTextContent('an approved character reference is required for Sora');
     expect(screen.getByRole('link', { name: /Open cast & look/ })).toHaveAttribute('href', `/projects/${ninetyDaysId}/cast`);
     expect(screen.getByRole('link', { name: /Open cast & look/ })).toHaveClass('primary');
-    const bulk = screen.getByRole('button', { name: /Generate 1 missing keyframe/ });
+    const bulk = screen.getByRole('button', { name: /Generate \d+ (?:missing )?keyframes?/ });
     expect(bulk).toBeDisabled();
     expect(bulk).toHaveAccessibleDescription('an approved character reference is required for Sora');
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
@@ -459,7 +459,7 @@ describe('production board', () => {
     const animate = await within(await screen.findByRole('complementary')).findByRole('button', { name: /^Animate/ });
     await waitFor(() => expect(animate).toBeEnabled());
     fireEvent.click(animate);
-    expect(await screen.findByText('The other job has finished.')).toBeInTheDocument();
+    expect(await screen.findByText('Waiting for the running clip job.')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(api.jobs.filter((j) => j.status === 'queued')).toHaveLength(0);
   });

@@ -89,6 +89,9 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, r
       }, ({ started }) => `Started ${started} ${started === 1 ? 'job' : 'jobs'}`);
       if (outcome.status === 'written' && outcome.result.error) {
         setFailure({ message: `Started ${outcome.result.started} of ${requests.length}. The rest did not start: ${outcome.result.error}` });
+      } else if (outcome.status === 'failed' && requests.length > 0) {
+        const kind = requests[0].kind;
+        setFailure({ ...outcome.failure, ...(kind !== 'captions' && { kind }) });
       }
     },
     // a 409 means the board's read is behind the server (a clip went missing meanwhile): reload, so the board names the shots
@@ -353,9 +356,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           ) : (
             <>
               {bulk(missingKeyframes, 'keyframes', setKeyframesBlocked)}
-              {bulk(staleKeyframes, 'redraw')}
               {bulk(missingClips, 'clips')}
-              {bulk(staleClips, 'reanimate')}
             </>
           )}
           <ReviewActions ready={ready} offered={review} primary={primary === 'review'} reviewing={reviewing?.noun ?? null} disabled={busy}
@@ -404,7 +405,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             <div className="banner" role="status">
               <LockIcon className="i size-[18px] text-fg-3" />
               <div className="flex-1 flex flex-col gap-0.5">
-                <span className="what">{batch ? `Waiting for the running ${batch.type} job.` : 'The other job has finished.'}</span>
+                <span className="what">{failure.kind ? `Waiting for the running ${failure.kind} job.` : batch ? `Waiting for the running ${batch.type} job.` : 'The other job has finished.'}</span>
                 <span className="text-13 text-fg-2">{batch ? 'One job of each kind runs at a time, so this one did not start. It opens again when that job is done. Nothing was reserved.' : 'Start it again now. Nothing was reserved.'}</span>
               </div>
             </div>
@@ -579,7 +580,7 @@ function BulkAction({ plan, provider, spend, variant, busy, api, onStart, onBloc
   }, [blocked, onBlocked]);
   const id = `confirm-${plan.why}-${plan.type}`;
   const noun = n === 1 ? plan.type : `${plan.type}s`;
-  const label = plan.why === 'missing' ? `Generate ${n} missing ${noun}` : `Redo ${n} stale ${noun}`;
+  const label = plan.why === 'missing' ? `Generate ${n} missing ${noun}` : plan.why === 'stale' ? `Redo ${n} stale ${noun}` : `Generate ${n} ${noun}`;
   const lock = blocked ?? paidLock(spend, provider, maxReservation);
   const model = plan.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : 'flux-3 klein · 1K';
   const anchor = { anchorName: `--${id}` } as CSSProperties;

@@ -113,7 +113,7 @@ export function shotViews(production: Production): ShotView[] {
   });
 }
 
-export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing'; shots: BoardShot[] };
+export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing' | 'all'; shots: BoardShot[] };
 
 /**
  * The bulk actions the board offers: keyframes never drawn, stale keyframes to redo, and clips behind a current approved keyframe:
@@ -122,12 +122,14 @@ export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing'; s
 export function batchPlans(views: ShotView[]): { missingKeyframes: BatchPlan; staleKeyframes: BatchPlan; missingClips: BatchPlan; staleClips: BatchPlan } {
   const idle = views.filter((v) => !v.active && !v.failure);
   const animatable = idle.filter((v) => !v.stale && v.keyframeApproved && !v.clipCurrent && !v.pendingClip);
-  return {
-    missingKeyframes: { type: 'keyframe', why: 'missing', shots: idle.filter((v) => !v.keyframe).map((v) => v.shot) },
-    staleKeyframes: { type: 'keyframe', why: 'stale', shots: idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot) },
-    missingClips: { type: 'clip', why: 'missing', shots: animatable.filter((v) => !v.clip).map((v) => v.shot) },
-    staleClips: { type: 'clip', why: 'stale', shots: animatable.filter((v) => v.clip).map((v) => v.shot) },
+  const combine = (type: BatchPlan['type'], missing: BoardShot[], stale: BoardShot[]): [BatchPlan, BatchPlan] => {
+    const shots = [...missing, ...stale];
+    const why = missing.length > 0 && stale.length > 0 ? 'all' : missing.length > 0 ? 'missing' : 'stale';
+    return [{ type, why, shots }, { type, why: 'stale', shots: [] }];
   };
+  const [missingKeyframes, staleKeyframes] = combine('keyframe', idle.filter((v) => !v.keyframe).map((v) => v.shot), idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot));
+  const [missingClips, staleClips] = combine('clip', animatable.filter((v) => !v.clip).map((v) => v.shot), animatable.filter((v) => v.clip).map((v) => v.shot));
+  return { missingKeyframes, staleKeyframes, missingClips, staleClips };
 }
 
 export type StageCounts = Pick<ProjectSummary, 'episodeReady' | 'shots' | 'clipsApproved' | 'keyframesApproved'> & { bibleApproved: boolean; scriptApproved: boolean; shotListApproved: boolean; characters: number; charactersApproved: number; documents: number };
