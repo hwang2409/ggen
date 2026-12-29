@@ -238,6 +238,15 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .doc-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) 120px; column-gap: 0; align-items: start; }
 .doc-row > .n { font-size: 13px; line-height: 40px; color: var(--on-paper-2); font-variant-numeric: tabular-nums; }
 .proof { font: italic 12px/16px var(--font-serif); color: var(--red-on-paper); padding: 10px 0 0 16px; }
+/* right margin of a beat or shot row: the edited mark, then Add after and Remove; with a mouse they show on hover or focus */
+.row-side { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.row-side > .proof { padding-bottom: 4px; }
+.row-act { min-height: var(--target); padding: 0 16px; border-radius: var(--r-1); font-size: 12px; line-height: 16px; color: var(--on-paper-2); text-align: left; transition: color var(--dur-1) ease, background-color var(--dur-1) ease; }
+.row-act:disabled { opacity: 0.5; }
+@media (hover: hover) and (pointer: fine) {
+  .row-act:not(:disabled):hover { color: var(--on-paper); background: var(--paper-2); }
+  .doc-row:not(:hover):not(:focus-within) .row-act { opacity: 0; }
+}
 .speaker { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; margin: 8px 0 -6px 48px; }
 .dfield-wrap { display: flex; flex-direction: column; min-width: 0; scroll-margin-top: calc(var(--topbar-h) + 96px); }
 .dfield-label { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 16px; color: var(--on-paper-2); }
@@ -336,6 +345,9 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
   .app[data-stage="story"] .doc { padding: 28px 16px 36px; border-radius: var(--r-2); }
   .app[data-stage="story"] .doc-row { grid-template-columns: 24px minmax(0, 1fr); }
   .app[data-stage="story"] .doc-row > .proof { display: none; }
+  .app[data-stage="story"] .row-side { grid-column: 2; flex-direction: row; gap: 8px; margin-left: -10px; }
+  .app[data-stage="story"] .row-side > .proof { display: none; }
+  .app[data-stage="story"] .row-act { padding: 0 10px; }
   .app[data-stage="story"] .doc .grid-cols-2 { grid-template-columns: minmax(0, 1fr); }
   .app[data-stage="story"] .workshop-prompt-fields { grid-template-columns: minmax(0, 1fr); }
   .app[data-stage="story"] .doc .dfield.small { font-size: 16px; line-height: 24px; }

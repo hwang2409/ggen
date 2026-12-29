@@ -148,6 +148,31 @@ describe('jobs and spend routes', () => {
     if (blocked) expect(stage.unavailableReason).toMatch(/approved current|approved reference/);
   });
 
+describe('writing estimate', () => {
+  it('prices a paid AI writing pass for a free project from its own documents, without reserving anything', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-writing-estimate-'));
+    directories.push(directory);
+    const db = openDatabase(path.join(directory, 'test.sqlite'));
+    migrate(db);
+    const project = createProjectRepository(db).create({ logline: 'A courier gets a voicemail from her dead husband.', providerMode: 'mock' });
+    const server = await serve(createApp({ db }));
+    servers.push(server);
+    const price = async () => {
+      const response = await fetch(`${server.url}/api/projects/${project.id}/writing-estimate`);
+      expect(response.status, 'GET /api/projects/:id/writing-estimate is a read-only estimate').toBe(200);
+      return await response.json() as { projectId: string; maxReservationUsdMicros: number; model: string };
+    };
+    const empty = await price();
+    expect(empty.projectId).toBe(project.id);
+    expect(empty.maxReservationUsdMicros, 'a free project still gets the paid writing price').toBeGreaterThan(0);
+    expect(empty.maxReservationUsdMicros, 'a writing pass costs cents, not dollars').toBeLessThan(1_000_000);
+    createDocumentRepository(db).create(project.id, { kind: 'bible', content: { ...sampleBible, premise: 'A long premise. '.repeat(100) } });
+    expect((await price()).maxReservationUsdMicros, 'priced from this project\'s own longer guide').toBeGreaterThan(empty.maxReservationUsdMicros);
+    expect(db.prepare('SELECT count(*) AS n FROM spend_entries').get(), 'nothing is reserved').toEqual({ n: 0 });
+    expect((await fetch(`${server.url}/api/projects/missing/writing-estimate`)).status).toBe(404);
+  });
+});
+
 describe('paid pause and resume', () => {
   it('pauses paid work on an overrun, says which call, and resumes only on request with nothing open', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-resume-'));

@@ -19,6 +19,7 @@ import { useMutations, type Mutation } from './workshop/useMutations';
 import { clean, firstSeconds, validate, type Issues, type Jump } from './workshop/validate';
 import { versionDiff } from './workshop/versionDiff';
 import { hasImpact, ImpactSheet } from './workshop/impact';
+import { usd } from '../ui/SpendMeter';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 const names: Record<DocumentKind, { rail: string; title: string; noun: string }> = {
@@ -323,6 +324,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     void generate(kind);
   };
 
+  // a stale document's banner carries the one rewrite action; the toolbar does not repeat it
+  const staleBanner = Boolean(doc?.status === 'stale' && !viewingOld && upstream);
   const lockReason = <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue this: {lock}.</p>;
   const busyHere = busy?.kind === kind ? busy : null;
   const generationReady = busyHere?.action === 'generate' && doc?.id === jobDocumentId;
@@ -349,6 +352,12 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   }, [viewingOld, kind]);
   const view = (version: number | undefined) => { setCompareVersion(null); setViewing((v) => ({ ...v, [kind]: version === latestDoc?.version ? undefined : version })); };
 
+  /** The newer version whose approval replaced this approved one, if one did. */
+  const replacedBy = (d: Document) => (d.status === 'approved' || !d.approvedAt ? undefined
+    : docsOf(d.kind).filter((o) => o.approvedAt && o.approvedAt > d.approvedAt!).sort((a, b) => a.approvedAt!.localeCompare(b.approvedAt!))[0]);
+  /** "approved, replaced by v2" for an old approved version, else its status; the time is when it was approved, if it was. */
+  const statusText = (d: Document) => { const next = replacedBy(d); return next ? `approved, replaced by v${next.version}` : d.status; };
+  const statusTime = (d: Document) => time(d.approvedAt && (d.status === 'approved' || replacedBy(d)) ? d.approvedAt : d.updatedAt);
   const status = (d: Document | undefined) => {
     if (!d) return <StatusMarker tone="draft">not written</StatusMarker>;
     return <StatusMarker tone={d.status}>{d.status === 'approved' ? `v${d.version} approved` : `v${d.version} ${d.status}`}</StatusMarker>;
@@ -356,8 +365,18 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const versionMeta = (d: Document) => {
     const up = upstreamOf[d.kind];
     const from = up ? data.documents.find((u) => u.id === d.sourceDocumentId) : undefined;
-    return `${d.status} · ${up ? `from ${names[up].noun} v${from?.version ?? '?'}` : 'from your logline'} · ${time(d.updatedAt)}`;
+    return `${statusText(d)} · ${up ? `from ${names[up].noun} v${from?.version ?? '?'}` : 'from your logline'} · ${statusTime(d)}`;
   };
+
+  /** Why a version is stale: only an approval marks work stale, so the nearest version above it approved after it was written. */
+  const staleCause = (d: Document) => {
+    for (let up = upstreamOf[d.kind]; up; up = upstreamOf[up]) {
+      const approved = approvedOf(data.documents, up);
+      if (approved?.approvedAt && approved.approvedAt > d.createdAt) return { kind: up, version: approved.version };
+    }
+    return null;
+  };
+  const cause = doc?.status === 'stale' ? staleCause(doc) : null;
 
   const continuity = <Continuity bible={bible?.content} />;
 
@@ -381,7 +400,10 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
                 <span>{names[k].rail}</span>
                 <span className="max-[1279px]:[&_.st]:text-[0px] max-[1279px]:[&_.st]:gap-0">{status(d)}</span>
               </button>
-              {d?.status === 'stale' && up && <p className="text-12 text-amber px-2.5 max-[1279px]:hidden">source changed — {names[upstreamOf[k]!].rail.toLowerCase()} v{up.version} {up.status === 'approved' ? 'approved' : 'edited'}</p>}
+              {d?.status === 'stale' && up && (() => {
+                const why = staleCause(d);
+                return <p className="text-12 text-amber px-2.5 max-[1279px]:hidden">source changed{why && ` — ${names[why.kind].rail.toLowerCase()} v${why.version} approved`}</p>;
+              })()}
               {c && <div className="flex flex-col max-[1279px]:hidden">{subItems(k, c).map((item) => (
                 <button key={item.key} type="button" className="rail-sub" onClick={() => select(k, item.key)}><span>{item.label}</span>{item.aside}</button>
               ))}</div>}
@@ -395,7 +417,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               <button key={d.id} type="button" className="rail-sub !px-0 !text-12" aria-current={d.version === doc?.version}
                 ref={d.version === doc?.version && d.version !== latestDoc?.version ? (element) => { if (element) restoreFocus.current = element; } : undefined}
                 onClick={() => view(d.version)}>
-                <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {d.status}</span><span className="num">{time(d.updatedAt)}</span>
+                <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {statusText(d)}</span><span className="num">{statusTime(d)}</span>
               </button>
             ))}
           </div>
@@ -412,12 +434,12 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               {attempted && issueCount > 0 && <span className="text-red-text"> · {issueCount === 1 ? '1 field needs' : `${issueCount} fields need`} fixing</span>}
             </span>
             {/* shortcut: reads the project's mode, not who wrote this version; switch to document provenance if a project changes mode mid-story */}
-            {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3">free local preview · sample text from your logline's words, not written by a model</span>}
+            {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3 max-w-[60ch]">Placeholder story, written without AI, for trying the workflow. Use AI writing{data.estimates.writing !== null && ` (about ${usd(data.estimates.writing)} per episode)`} for a real script.</span>}
           </div>
           <Button className="min-[1280px]:hidden" size="sm" onClick={() => setContinuityOpen(true)}>Continuity</Button>
           {doc && docsOf(kind).length > 1 && (
             <select ref={versionPick} className="version-pick min-[1280px]:hidden" aria-label={`${names[kind].title} version`} value={doc.version} onChange={(event) => view(Number(event.target.value))}>
-              {docsOf(kind).map((d) => <option key={d.id} value={d.version}>v{d.version} · {d.status}{d === latestDoc ? ' · latest' : ''}</option>)}
+              {docsOf(kind).map((d) => <option key={d.id} value={d.version}>v{d.version} · {statusText(d)}{d === latestDoc ? ' · latest' : ''}</option>)}
             </select>
           )}
           {doc && viewingOld && <Button variant="text" onClick={() => view(undefined)}>Back to v{latestDoc!.version}</Button>}
@@ -426,8 +448,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {doc && !viewingOld && (
               <>
                 <Button onClick={() => void save()} disabled={!dirty || Boolean(busy) || approvalLocked} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
-                <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
-                  title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>
+                {!staleBanner && <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+                  title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>}
               </>
             )}
           </div>
@@ -503,10 +525,10 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           </div>
         )}
 
-        {doc?.status === 'stale' && !viewingOld && upstream && (
+        {staleBanner && doc && upstream && (
           <div className="banner w-[720px] max-w-full" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
-            <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {names[upKind!].title} v{upstream.version} was {upstream.status === 'approved' ? 'approved' : 'edited'} after this version was written. v{doc.version} stays as it is; nothing regenerates on its own.{!upstreamReady && ` Approve ${names[upKind!].noun} v${upstream.version} to rewrite from it.`}</p>
+            <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {cause ? `${names[cause.kind].title} v${cause.version} was approved after this version was written.` : `The ${names[upKind!].noun} changed after this version was written.`} v{doc.version} stays as it is; nothing regenerates on its own.{!upstreamReady && ` Approve ${names[upKind!].noun} v${upstream.version} to rewrite from it.`}</p>
             <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
               title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite from v{upstream.version}</Button>
           </div>
@@ -541,14 +563,14 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {kind === 'bible' && <BibleDoc content={content as ContentOf<'bible'>} saved={doc.content as ContentOf<'bible'>} issues={shown} label={`Series guide · from your logline · ${project.targetSeconds} s target`}
               styleActions={approvedBible && !viewingOld && <StyleActions seed={approvedBible.content.visualRules.style ?? { mode: 'photoreal' }}
                 disabled={Boolean(busy) || dirty} pending={busy?.action === 'style'} create={(seed) => void restyle(seed)} />}
-              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              disabled={approvalLocked} readOnly={viewingOld} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'script' && <ScriptDoc content={content as ContentOf<'script'>} saved={doc.content as ContentOf<'script'>} issues={shown}
               label={`Episode 1 · ${(content as ContentOf<'script'>).targetSeconds} s target · from series guide v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
-              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              disabled={approvalLocked} readOnly={viewingOld} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'shot_list' && <ShotListDoc content={content as ContentOf<'shot_list'>} saved={doc.content as ContentOf<'shot_list'>} issues={shown}
               label={`Episode 1 · from episode v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
-              cast={bible?.content.characters ?? []} propsList={bible?.content.props ?? []} locations={bible?.content.locations ?? []} focus={showAll ? null : focusShot?.ordinal ?? null}
-              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              cast={bible?.content.characters ?? []} propsList={bible?.content.props ?? []} locations={bible?.content.locations ?? []} focus={showAll ? null : focusShot?.ordinal ?? null} targetSeconds={project.targetSeconds}
+              disabled={approvalLocked} readOnly={viewingOld} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
           </article>
         ) : busyHere?.action !== 'generate' && (
           <div className="w-[720px] max-w-full">
