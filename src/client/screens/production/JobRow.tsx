@@ -27,8 +27,8 @@ export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; 
   const inFlight = job.items.filter((i) => i.status === 'generating' || i.status === 'downloading');
   const queued = job.items.filter((i) => i.status === 'queued');
   const done = job.items.filter((i) => i.status === 'complete').length;
-  // once the first item starts the job is working, even in the gap between two items; `queued` is only the wait before that
-  const started = inFlight.length > 0 || done > 0;
+  // once the first item starts the job is working, even in the gap between two items (a failed one too); `queued` is only the wait before that
+  const started = job.items.some((i) => i.status !== 'queued');
   const next = queued.map((i) => shot(i.shotId)).find(Boolean);
   const phase = job.type === 'assemble'
     ? `now: cutting approved clips${job.subtitleMode === 'none' ? ' without subtitles' : ' and burning subtitles'}`

@@ -94,7 +94,7 @@ describe('production board', () => {
     expect(within(card('03')).getByText(note)).toHaveAttribute('title', note);
   });
 
-  it('says a note every shot shares once above the cards, and keeps a shot\'s own note on its card', async () => {
+  it('says a note most shots share once above the cards as "Most shots", and keeps a shot\'s own note on its card', async () => {
     const shared = 'Keep the amber scarf and rose pin visible.';
     const own = 'Rain on the window matches shot 02.';
     await open(board, 'board', 'normal', (api) => {
@@ -102,10 +102,20 @@ describe('production board', () => {
     });
     await screen.findByRole('button', { name: /^Shot 03,/ });
     expect(screen.getAllByText(shared)).toHaveLength(1);
-    expect(screen.getByText(shared).closest('p')).toHaveTextContent(`Every shot: ${shared}`);
+    // shot 03 has its own note, so the line above the cards may not claim every shot
+    expect(screen.getByText(shared).closest('p')).toHaveTextContent(`Most shots: ${shared}`);
     expect(within(card('01')).queryByText(shared)).not.toBeInTheDocument();
     expect(card('01')).not.toHaveAccessibleDescription(shared);
     expect(card('03')).toHaveAccessibleDescription(own);
+  });
+
+  it('says "Every shot" only when every shot shares the note', async () => {
+    const shared = 'Keep the amber scarf and rose pin visible.';
+    await open(board, 'board', 'normal', (api) => {
+      for (const shot of api.shots) Object.assign(shot.content as object, { continuityNotes: shared });
+    });
+    await screen.findByRole('button', { name: /^Shot 03,/ });
+    expect(screen.getByText(shared).closest('p')).toHaveTextContent(`Every shot: ${shared}`);
   });
 
   it('heads every card with its action, and quotes its subtitle beneath', async () => {
@@ -151,7 +161,7 @@ describe('production board', () => {
 
   // the server's batch job (src/server/pipeline/orchestrator.ts): `pipeline` type, planned shots in `input.itemIds`, and an attempt
   // keyed `shot:<id>:keyframe` only once that shot starts
-  const pipelineBatch = (api: FakeApi, attempts: Array<[number, 'submitted' | 'settled']>) => {
+  const pipelineBatch = (api: FakeApi, attempts: Array<[number, 'submitted' | 'settled' | 'failed']>) => {
     const at = new Date(start - 30_000).toISOString();
     const ordinals = [1, 2, 3, 4, 5];
     api.jobs.push({
@@ -187,6 +197,13 @@ describe('production board', () => {
     expect(queued).toHaveTextContent(/^queued/);
     expect(queued).toHaveTextContent('waiting for the worker');
     expect(card('01')).toHaveAccessibleName(/queued 1 of 5/);
+  });
+
+  it('says a batch whose first shot failed is working, not waiting for the worker', async () => {
+    await open(board, 'board', 'normal', (api) => pipelineBatch(api, [[1, 'failed']]));
+    const job = await screen.findByRole('region', { name: 'Running job' });
+    expect(job).toHaveTextContent(/^working/);
+    expect(job).not.toHaveTextContent('waiting for the worker');
   });
 
   it('finds a running keyframe job again after a reload, keeps polling, and shows the keyframe when it lands', async () => {
@@ -290,6 +307,7 @@ describe('production board', () => {
     // free work has nothing to confirm: one click starts it, with no $0.00 table to read
     const bulk = await screen.findByRole('button', { name: /Generate 2 missing keyframes\s*\$0 · free/ });
     expect(bulk).not.toHaveAttribute('popovertarget');
+    await waitFor(() => expect(bulk).toBeEnabled());
     fireEvent.click(bulk);
     await screen.findByRole('region', { name: 'Running job' });
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
@@ -297,6 +315,36 @@ describe('production board', () => {
     api.finishJobs();
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument(), poll);
     for (const n of ['06', '07']) expect(card(n)).not.toHaveAccessibleName(/not started/);
+  });
+
+  it('keeps the mock one-click batch off until its estimate answers, so a fast click meets the lock reason, not a refusal', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('the held estimate was never released within 10 s')), 10_000);
+      release = () => { clearTimeout(deadline); resolve(); };
+    });
+    try {
+      const api = await open(board, 'board', 'normal', (server) => {
+        server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+        withoutKeyframe(server);
+        server.blockedReason = 'an approved character reference is required for Sora';
+        const serve = globalThis.fetch;
+        vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+          if (String(input).endsWith('/estimate')) await held;
+          return serve(input, init);
+        });
+      });
+      const bulk = await screen.findByRole('button', { name: /Generate 1 missing keyframe/ });
+      expect(bulk, 'a click before the estimate answers would skip the blocked reason').toBeDisabled();
+      fireEvent.click(bulk);
+      release();
+      expect(await screen.findByText('Keyframes wait on the cast.')).toBeInTheDocument();
+      expect(bulk).toBeDisabled();
+      expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
+    } finally {
+      release();
+      await held.catch(() => undefined);
+    }
   });
 
   it('says keyframes wait on an approved cast reference, locks the batch, and points at cast', async () => {
@@ -395,7 +443,8 @@ describe('production board', () => {
 
   it.each(['paused', 'overcharged'] as const)('leaves a mock project unlocked while the paid safety pause is on (%s)', async (spend) => {
     await open(board, 'board', spend, (server) => { server.projects[0] = { ...server.projects[0], providerMode: 'mock' }; });
-    expect(await screen.findByRole('button', { name: /Redo 1 stale keyframe/ })).toBeEnabled();
+    const redo = await screen.findByRole('button', { name: /Redo 1 stale keyframe/ });
+    await waitFor(() => expect(redo).toBeEnabled());
     // the ledger popover still explains the pause; the board raises no stop banner for $0 work
     expect(screen.queryByText('Paid generation is paused: a provider charged more than its reserved estimate.')).not.toBeInTheDocument();
   });

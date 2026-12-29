@@ -362,7 +362,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             </div>
           )}
 
-          {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">Every shot:</span> {note}</p>}
+          {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">{views.every((v) => v.shot.content.continuityNotes === note) ? 'Every shot:' : 'Most shots:'}</span> {note}</p>}
           <ol className="shot-grid" aria-label="Shots in timeline order">
             {views.map((view) => (
               <li key={view.shot.id}>
@@ -471,10 +471,10 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
     if (next) cancel.current?.focus();
     else if (document.activeElement === document.body || event.currentTarget.contains(document.activeElement)) trigger.current?.focus();
   };
-  // free work has nothing to confirm: one click starts it
+  // free work has nothing to confirm: one click starts it, once the estimate has answered (it carries the server's blocked reason)
   if (provider === 'mock') {
     return (
-      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(0, provider)} disabled={busy || Boolean(lock)} title={lock ?? undefined} onClick={() => onStart(requests)}>
+      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(0, provider)} disabled={busy || estimates === null || Boolean(lock)} title={lock ?? undefined} onClick={() => onStart(requests)}>
         {lock && <LockIcon />}{label}
       </Button>
     );
