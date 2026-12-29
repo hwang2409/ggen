@@ -21,6 +21,8 @@ type Row = {
   screen: string;
   server: () => FakeApi;
   path: string;
+  /** The action that opens the batch's review first (the board's contact sheet), if any. */
+  enter?: string;
   batch: string;
   /** The approval route of each batch item, in batch order. */
   routes: (api: FakeApi) => string[];
@@ -33,7 +35,7 @@ type Row = {
   /** The item at which the failure case stops (1-based), and the retry's label. */
   failAt: number;
   retry: string;
-  /** The batch button once item 1 is approved. */
+  /** The batch's entry once item 1 is approved. */
   rest: string;
 };
 
@@ -72,18 +74,22 @@ const rows: Row[] = [
     },
     // the inspector is open on shot 03 (item 2), so its history rows sit beside the running batch
     path: `/projects/${ninetyDaysId}/board?shot=${shotId(3)}`,
-    batch: 'Approve 9 keyframes',
+    enter: 'Review 9 keyframes',
+    batch: 'Approve 9 keyframes$0',
     routes: () => [2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `/api/shots/${shotId(n)}/approved-keyframe`),
     competing: () => [
       screen.getByRole('button', { name: 'Use keyframe v1' }),
       screen.getByRole('button', { name: /^New keyframe/ }),
       screen.getByRole('button', { name: /^Approve keyframe v2/ }),
+      // the sheet's own controls: a pick changed mid-batch would not match what is being approved
+      ...screen.getAllByRole('checkbox'),
+      ...['Select all', 'Select none', 'Cancel'].map((name) => within(screen.getByRole('region', { name: 'Review keyframes' })).getByRole('button', { name })),
     ],
     approveElsewhere: (api) => { shot3(api).approvedKeyframeAssetId = keyframeOf(api, shotId(3), 1).id; },
     secondApproved: (api) => shot3(api).approvedKeyframeAssetId,
     failAt: 4,
     retry: 'Approve 6 remaining',
-    rest: 'Approve 8 keyframes',
+    rest: 'Review 8 keyframes',
   },
 ];
 
@@ -107,6 +113,7 @@ const open = async (row: Row) => {
   vi.resetModules();
   const { default: App } = await import('../../src/client/App');
   render(<StrictMode><App /></StrictMode>);
+  if (row.enter) fireEvent.click(await screen.findByRole('button', { name: row.enter }, slow));
   return screen.findByRole('button', { name: row.batch }, slow);
 };
 

@@ -13,9 +13,9 @@ import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
 import { batchPlans, castChips, castReferences, estimateLabel, modelLabel, newest, nextStep, pad2, paidLock, referenceLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView } from './model';
-import { ShotCard } from './ShotCard';
+import { ShotCard, ShotPick } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
-import { approveEach, approveLabel, BATCH, useFastReview, useWrites, type Approval } from './useWrites';
+import { approveEach, approveLabel, BATCH, plural, useFastReview, useWrites, type Approval } from './useWrites';
 
 type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
@@ -116,11 +116,41 @@ function readyApprovals(views: ShotView[], provider: ProviderMode, api: Producti
   return { keyframe: of('keyframe'), clip: of('clip') };
 }
 
-/** The mock batch approvals offered now (`nextStep`), keyframes first; with `primary`, the first one offered is the board's next step. */
-function ApproveActions({ ready, offered, primary, disabled, onApprove }: { ready: Record<'keyframe' | 'clip', Approval[]>; offered: ('keyframe' | 'clip')[]; primary: boolean; disabled: boolean; onApprove: (noun: 'keyframe' | 'clip') => void }) {
+type Noun = 'keyframe' | 'clip';
+/** The mock reviews offered now (`nextStep`), keyframes first; with `primary`, the first one offered is the board's next step. */
+function ReviewActions({ ready, offered, primary, disabled, onReview }: { ready: Record<Noun, Approval[]>; offered: Noun[]; primary: boolean; disabled: boolean; onReview: (noun: Noun) => void }) {
   return offered.map((noun, i) => (
-    <Button key={noun} variant={primary && i === 0 ? 'primary' : 'secondary'} disabled={disabled} onClick={() => onApprove(noun)}>{approveLabel(ready[noun].length, noun)}</Button>
+    <Button key={noun} data-review={noun} variant={primary && i === 0 ? 'primary' : 'secondary'} disabled={disabled} onClick={() => onReview(noun)}>Review {plural(ready[noun].length, noun)}</Button>
   ));
+}
+
+/** A version's identity on the contact sheet: a pick holds only while the shot still offers that exact version. */
+const pickKey = (item: Approval) => `${item.id}:${item.assetId}`;
+
+/**
+ * The contact sheet's review mode: how many ready versions are picked, select all or none, and the one confirmation, which names the
+ * count and its $0. `approving`: the batch runs; every control here waits, like every other write on the board.
+ */
+function ReviewBar({ noun, total, picked, primary, busy, approving, onPick, onCancel, onApprove }: {
+  noun: Noun; total: number; picked: number; primary: boolean; busy: boolean; approving: boolean;
+  onPick: (all: boolean) => void; onCancel: () => void; onApprove: () => void;
+}) {
+  return (
+    <section className="banner review-bar" aria-label={`Review ${noun}s`}>
+      <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+        <span className="what num" aria-live="polite">{picked} of {plural(total, noun)} selected</span>
+        <span className="text-13 text-fg-2">Selected versions become current. The rest stay in needs review. Earlier versions are kept.</span>
+      </div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <Button variant="text" disabled={busy} onClick={() => onPick(true)}>Select all</Button>
+        <Button variant="text" disabled={busy} onClick={() => onPick(false)}>Select none</Button>
+        <Button variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>
+        <Button variant={primary ? 'primary' : 'secondary'} estimate="$0" busy={approving} disabled={busy || picked === 0} onClick={onApprove}>
+          {approving ? 'Approving' : approveLabel(picked, noun)}
+        </Button>
+      </div>
+    </section>
+  );
 }
 
 const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'clip';
@@ -155,9 +185,11 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const overlaid = useSyncExternalStore(subscribeOverlay, isOverlaid);
   // why the server refuses the missing-keyframes batch (no approved cast reference): the board says it and points at cast
   const [keyframesBlocked, setKeyframesBlocked] = useState<string | null>(null);
+  // the contact sheet's review mode: the kind under review and the versions picked (`pickKey`); only what is still ready counts
+  const [sheet, setSheet] = useState<{ noun: Noun; picked: ReadonlySet<string> } | null>(null);
   const { busy, failure } = writes;
   const provider = project.providerMode;
-  const review = useFastReview((noun: 'keyframe' | 'clip', items) => writes.approveAll(noun, items, (d) => readyApprovals(shotViews(d), provider, api)[noun]), writes.batching);
+  const fast = useFastReview((noun: Noun, items) => writes.approveAll(noun, items, (d) => readyApprovals(shotViews(d), provider, api)[noun]), writes.batching);
   const start = writes.generate;
   const views = shotViews(data);
   const running = data.jobs.filter(isActive);
@@ -220,8 +252,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const note = sharedNote(views.map((v) => v.shot));
 
   // one filled primary per view: the inspector's when open, else the board's next step
-  const { primary, approve, assembleWait } = nextStep({
-    inspecting: Boolean(open), retry: Boolean(partialBatch && !retryLock), castBlocked: Boolean(keyframesBlocked),
+  const { primary, review, assembleWait } = nextStep({
+    inspecting: Boolean(open), reviewing: sheet !== null, retry: Boolean(partialBatch && !retryLock), castBlocked: Boolean(keyframesBlocked),
     toDraw: missingKeyframes.shots.length, toAnimate: missingClips.shots.length, paidLocked: Boolean(paidLock(data.spend, provider, null)),
     generating: { keyframe: shotJobs.some((j) => j.type === 'keyframe'), clip: shotJobs.some((j) => j.type === 'clip') },
     ready: { keyframe: ready.keyframe.length, clip: ready.clip.length }, uncut: missing, captionReady,
@@ -232,7 +264,34 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const assembleTitle = missing > 0 ? `Assembly needs an approved clip for every shot: ${assembleWait}.`
     : assembleWait && episode ? `Nothing changed since edit v${episode.version} was cut. Approving a new keyframe or clip, or editing a shot, opens the rebuild again.` : undefined;
   // a batch still generating is not offered for approval, not even the part already done
-  const offeredReady = { keyframe: approve.includes('keyframe') ? ready.keyframe : [], clip: approve.includes('clip') ? ready.clip : [] };
+  const offeredReady = { keyframe: review.includes('keyframe') ? ready.keyframe : [], clip: review.includes('clip') ? ready.clip : [] };
+  // review mode ends once its kind is no longer offered (a batch started, or nothing is left to review)
+  if (sheet && !review.includes(sheet.noun)) setSheet(null);
+  const reviewing = sheet && review.includes(sheet.noun) ? sheet : null;
+  const reviewItems = reviewing ? ready[reviewing.noun] : [];
+  const picked = reviewItems.filter((item) => reviewing!.picked.has(pickKey(item)));
+  // entering review picks every ready version, so the common case is one more click; focus moves onto the sheet's first pick
+  const startReview = (noun: Noun) => {
+    flushSync(() => setSheet({ noun, picked: new Set(ready[noun].map(pickKey)) }));
+    document.querySelector<HTMLInputElement>('.shot-pick input')?.focus();
+  };
+  const endReview = () => {
+    const noun = reviewing?.noun;
+    flushSync(() => setSheet(null));
+    document.querySelector<HTMLElement>(`[data-review="${noun}"]`)?.focus();
+  };
+  const togglePick = (item: Approval) => setSheet((s) => {
+    if (!s) return s;
+    const next = new Set(s.picked);
+    if (!next.delete(pickKey(item))) next.add(pickKey(item));
+    return { ...s, picked: next };
+  });
+  // the server's compare-and-set stays the judge: an item changed elsewhere meanwhile stops the batch, and the banner says what committed
+  const approvePicked = async () => {
+    if (!reviewing) return;
+    await fast.approve(reviewing.noun, picked);
+    setSheet(null);
+  };
 
   // $0 and allowed at the stop; the route still refuses (409) if a clip went missing since this read, and the board names which
   const assemble = (subtitleMode: SubtitleMode) => void writes.assemble(subtitleMode);
@@ -268,7 +327,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingClips, (v) => Boolean(v.clip))} onStart={start} />}
             </>
           )}
-          <ApproveActions ready={ready} offered={approve} primary={primary === 'approve'} disabled={busy} onApprove={(noun) => void review.approve(noun, ready[noun])} />
+          {!reviewing && <ReviewActions ready={ready} offered={review} primary={primary === 'review'} disabled={busy} onReview={startReview} />}
           {primary === 'watch' && <Link href={stagePath(project.id, 'review')} className="btn primary no-underline">Watch episode<ArrowRightIcon /></Link>}
           {missing === 0 && !captionReady ? (
             <>
@@ -298,7 +357,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <Link href={stagePath(project.id, 'cast')} className={`btn ${primary === 'cast' ? 'primary' : 'secondary'} no-underline`}>Open cast & look<ArrowRightIcon /></Link>
             </div>
           )}
-          {writes.latest === BATCH && review.banner(offeredReady, busy)}
+          {writes.latest === BATCH && fast.banner(offeredReady, busy)}
           {failure?.key === 'assemble' && failure.status === 409 && noClip.length > 0 ? (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
@@ -363,12 +422,21 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           )}
 
           {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">{views.every((v) => v.shot.content.continuityNotes === note) ? 'Every shot:' : 'Most shots:'}</span> {note}</p>}
+          {reviewing && (
+            <ReviewBar noun={reviewing.noun} total={reviewItems.length} picked={picked.length} primary={!open} busy={busy} approving={writes.batching}
+              onPick={(all) => setSheet({ ...reviewing, picked: new Set(all ? reviewItems.map(pickKey) : []) })} onCancel={endReview} onApprove={() => void approvePicked()} />
+          )}
           <ol className="shot-grid" aria-label="Shots in timeline order">
-            {views.map((view) => (
-              <li key={view.shot.id}>
-                <ShotCard view={view} total={views.length} cast={castChips(data.bible!)} provider={provider} spend={data.spend} now={now} selected={view.shot.id === selected} sharedNote={note} onOpen={() => onSelect(view.shot.id)} />
-              </li>
-            ))}
+            {views.map((view) => {
+              const item = reviewItems.find((i) => i.id === view.shot.id);
+              const on = item ? reviewing!.picked.has(pickKey(item)) : false;
+              return (
+                <li key={view.shot.id} data-unpicked={item && !on ? true : undefined}>
+                  <ShotCard view={view} total={views.length} cast={castChips(data.bible!)} provider={provider} spend={data.spend} now={now} selected={view.shot.id === selected} sharedNote={note} onOpen={() => onSelect(view.shot.id)} />
+                  {item && <ShotPick label={`Select ${item.label.toLowerCase()}, ${reviewing!.noun} v${data.assets.find((a) => a.id === item.assetId)?.version}`} checked={on} disabled={busy} onChange={() => togglePick(item)} />}
+                </li>
+              );
+            })}
           </ol>
         </div>
       </main>

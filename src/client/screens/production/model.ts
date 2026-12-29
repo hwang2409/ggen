@@ -91,10 +91,12 @@ export function castReferences(shot: Parameters<typeof referenceSlugs>[0], keyfr
 }
 
 /** The board header's next step: at most one filled primary. */
-export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'approve' | 'captions' | 'assemble' | 'watch';
+export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'review' | 'captions' | 'assemble' | 'watch';
 type Noun = 'keyframe' | 'clip';
 export type StepInput = {
   inspecting: boolean;
+  /** The mock contact sheet is in review mode: its bar's Approve is the one primary. */
+  reviewing: boolean;
   retry: boolean;
   castBlocked: boolean;
   /** Shots each bulk generate would start; `paidLocked`: the spend stop holds paid starts. */
@@ -103,7 +105,7 @@ export type StepInput = {
   paidLocked: boolean;
   /** Per kind: a shot job of that kind is still queued or running. */
   generating: Record<Noun, boolean>;
-  /** Per kind: mock versions ready for one batch approval. */
+  /** Per kind: mock versions ready for review on the contact sheet. */
   ready: Record<Noun, number>;
   /** Shots without a current approved clip: the ones the assemble route refuses (409). */
   uncut: number;
@@ -113,24 +115,24 @@ export type StepInput = {
 };
 
 /**
- * What the board offers now, from current data only. A batch approval of a kind waits until no job of that kind runs,
- * so a half-finished batch is never offered as done; assembly waits until every shot has a current approved clip.
+ * What the board offers now, from current data only. `review`: the kinds the contact sheet may review now; a kind waits until
+ * no job of that kind runs, so a half-finished batch is never offered as done; assembly waits until every shot has a current approved clip.
  * A current edit is watched, not cut again: its rebuild waits until something changes.
  */
-export function nextStep(s: StepInput): { primary: Step | null; approve: Noun[]; assembleWait: string | null } {
-  const approve = (['keyframe', 'clip'] as const).filter((noun) => s.ready[noun] > 0 && !s.generating[noun]);
+export function nextStep(s: StepInput): { primary: Step | null; review: Noun[]; assembleWait: string | null } {
+  const review = (['keyframe', 'clip'] as const).filter((noun) => s.ready[noun] > 0 && !s.generating[noun]);
   const idle = !s.generating.keyframe && !s.generating.clip;
-  const primary = s.inspecting ? null
+  const primary = s.inspecting || s.reviewing ? null
     : s.retry ? 'retry'
     : s.castBlocked ? 'cast'
     : s.toDraw > 0 && !s.paidLocked && idle ? 'keyframes'
     : s.toAnimate > 0 && !s.paidLocked && idle ? 'clips'
-    : s.uncut > 0 ? (approve.length > 0 ? 'approve' : null)
+    : s.uncut > 0 ? (review.length > 0 ? 'review' : null)
     : s.episode?.current ? 'watch'
     : s.captionReady ? 'assemble' : 'captions';
   const assembleWait = s.uncut > 0 ? `${s.uncut} ${s.uncut === 1 ? 'clip' : 'clips'} to go`
     : s.episode?.current ? 'up to date' : null;
-  return { primary, approve, assembleWait };
+  return { primary, review, assembleWait };
 }
 
 /**
