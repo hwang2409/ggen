@@ -302,9 +302,9 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const continuity = <Continuity bible={bible?.content} />;
 
   return (
-    <div className="story-workshop flex flex-1 min-h-0 items-stretch max-[699px]:flex-col">
+    <div className="flex flex-1 min-h-0 items-stretch max-[699px]:flex-col">
       <div className="flex-none bg-ink-1 border-r border-line max-[699px]:border-r-0 max-[699px]:border-b">
-      <nav className="rail rail-sticky !border-0 !gap-6 max-[1279px]:!w-32 max-[1279px]:!px-2 max-[699px]:!static max-[699px]:!w-full max-[699px]:!flex-row max-[699px]:!gap-2 max-[699px]:!py-2 max-[699px]:[&_.rail-item]:min-h-11" aria-label="Story outline">
+      <nav className="rail rail-sticky !border-0 !gap-6 max-[1279px]:!w-32 max-[1279px]:!px-2 max-[699px]:!static max-[699px]:!h-auto max-[699px]:!w-full max-[699px]:!flex-row max-[699px]:!gap-2 max-[699px]:!py-2 max-[699px]:[&_.rail-item]:min-h-11" aria-label="Story outline">
         {kinds.map((k) => {
           const d = latest(data.documents, k);
           const c = d && (drafts[d.id] ?? d.content);

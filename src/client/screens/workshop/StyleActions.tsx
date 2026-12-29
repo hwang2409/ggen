@@ -11,7 +11,7 @@ export function StyleActions({ seed, disabled, pending, create }: {
     event.preventDefault();
     if (!disabled && title.trim()) create({ mode: 'anime', reference: title.trim() });
   };
-  return <form onSubmit={submit} className="flex flex-col gap-3 border-t border-paper-line pt-4">
+  return <form onSubmit={submit} className="flex flex-col gap-3 border-t border-paper-line pt-4 [&_.flabel]:text-on-paper">
     <Field label="Restyle from a show">
       {(control) => <input {...control} className="dfield min-h-11 !border-paper-line !px-3 !mx-0 !w-full max-[699px]:!text-16" maxLength={80}
         value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Show title" disabled={disabled} />}
