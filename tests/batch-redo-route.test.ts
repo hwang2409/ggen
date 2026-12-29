@@ -188,4 +188,19 @@ describe('batch redo through the public routes', () => {
       expect((await generate(app, project.id, { kind: 'clip', target: { scope: 'shot', shotId: held.id } })).status, 'it starts once the running job is done').toBe(202);
     } finally { await app.close(); }
   }, 120_000);
+
+  it('one shot at a time: a second shot of the same kind waits with a 409 and a reason, never a 500', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-batch-redo-'));
+    cleanup.push(directory);
+    const app = await start(directory);
+    try {
+      const project = (await app.call('POST', '/projects', { logline: 'A parrot saw the murder.', targetSeconds: 12 })).body as { id: string };
+      await approveDocuments(app, project.id);
+      const [first, second] = await shotsOf(app, project.id);
+      expect((await generate(app, project.id, { kind: 'keyframe', target: { scope: 'shot', shotId: first.id } })).status).toBe(202);
+      const refused = await generate(app, project.id, { kind: 'keyframe', target: { scope: 'shot', shotId: second.id } });
+      expect({ status: refused.status, error: refused.body.error, blockedReason: refused.body.blockedReason })
+        .toEqual({ status: 409, error: 'job_running', blockedReason: 'a keyframe job is already running; this one can start when it finishes' });
+    } finally { await app.close(); }
+  }, 60_000);
 });
