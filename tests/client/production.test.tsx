@@ -73,6 +73,16 @@ describe('read-only sample', () => {
     expect(screen.queryByRole('button', { name: /rebuild/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /generate|assemble|cancel/i })).not.toBeInTheDocument();
   });
+
+  it('says why the sample has no handoff package and where to make one, never asking for a rebuild it cannot do', async () => {
+    await open(review, 'episode', 'normal', (api) => { api.projects[0] = { ...api.projects[0], isSample: true }; api.handoffReason = 'the sample episode has no handoff package'; });
+    const episode = await screen.findByRole('region', { name: 'Episode' });
+    expect(within(episode).getByRole('link', { name: 'Start an episode' }), 'the sample names the next step').toHaveAttribute('href', '/');
+    expect(episode).toHaveTextContent('The sample is a read-only preview, so it has no handoff package.');
+    expect(episode, 'no rebuild advice on a read-only project').not.toHaveTextContent(/rebuild/i);
+    expect(within(episode).queryByRole('button', { name: 'Download handoff package' }), 'no dead disabled export').not.toBeInTheDocument();
+    expect(screen.getByText('Handoff').closest('li'), 'a plain note, not a warning').toHaveTextContent(/^Note: Handoff not offered for the sample$/);
+  });
 });
 
 describe('production board', () => {

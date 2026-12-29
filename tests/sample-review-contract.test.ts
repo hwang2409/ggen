@@ -318,6 +318,18 @@ describe('sample fixture', () => {
   });
 });
 
+describe('sample handoff', () => {
+  it('says in plain words that the freshly imported sample has no handoff package, for both the status and the download', async () => {
+    const app = await setup();
+    const status = await app.request('GET', `/projects/${sampleId}/export/handoff/status`);
+    expect(status.status).toBe(200);
+    expect(await status.json(), 'the sample states why, not a malformed-record error').toEqual({ available: false, reason: 'the sample episode has no handoff package' });
+    const download = await app.request('GET', `/projects/${sampleId}/export/handoff`);
+    expect(download.status).toBe(409);
+    expect(await download.json()).toEqual({ error: 'the sample episode has no handoff package' });
+  });
+});
+
 describe('sample write boundary', () => {
   it('allows each project write for a user project and refuses the sample without mutation', async () => {
     const app = await setup();
