@@ -8,6 +8,7 @@ import { createApp } from '../src/server/index.js';
 import { openDatabase } from '../src/server/db/index.js';
 import { createProductionApi } from '../src/client/data/production.js';
 import { shotViews } from '../src/shared/progress.js';
+import { serve } from './support/listen.js';
 
 const sampleId = '00000000-0000-4000-8000-000000000001';
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -22,13 +23,9 @@ it('passes every delivery check when freshly imported, and its mp4 and srt cut w
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
   const db = openDatabase(path.join(root, 'ggen.sqlite'));
   cleanups.push(() => { db.close(); });
-  const server = createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools: { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null } }).listen(0, '127.0.0.1');
-  cleanups.push(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('server listen timed out')), 10_000);
-    server.once('listening', () => { clearTimeout(timer); resolve(); });
-  });
-  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const served = await serve(createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools: { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null } }));
+  cleanups.push(served.close);
+  const origin = served.url;
   const fetchApi = globalThis.fetch;
   // the client's own loader reads the public routes, as the review screen does
   vi.stubGlobal('fetch', (route: string, init?: RequestInit) => fetchApi(`${origin}${route}`, init));
