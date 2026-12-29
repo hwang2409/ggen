@@ -12,6 +12,7 @@ import { falCall, getFalClient } from './client.js';
 import { downloadFalVideo, uploadTrustedAsset } from './media.js';
 
 export const WAN_ENDPOINT = 'fal-ai/wan/v2.7/image-to-video';
+// 720p pricing: https://fal.ai/models/fal-ai/wan/v2.7/image-to-video/llms.txt#pricing
 export const WAN_USD_MICROS_PER_SECOND = 100_000;
 const NEGATIVE_PROMPT = 'identity drift, face distortion, extra limbs, extra people, wardrobe change, object morphing, camera shake, fast motion, cut, transition, text, subtitles, logo';
 

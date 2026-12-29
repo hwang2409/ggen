@@ -4,12 +4,6 @@ import {
 } from '../../../shared/shot-limits.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
 
-export const WRITING_MODEL = {
-  id: 'google/gemini-3.8-flash',
-  inputUsdPerMillion: 0.825,
-  outputUsdPerMillion: 4.125,
-} as const;
-export const ENDPOINT = 'openrouter/router';
 export const PROMPT_CONFIG = {
   bible: { temperature: 0.5, maxTokens: 2400 },
   script: { temperature: 0.55, maxTokens: 2200 },
