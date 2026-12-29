@@ -66,7 +66,7 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
     <>
       <div className="flex flex-col gap-2">
         <span className="doc-label">{label}</span>
-        <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series bible</h2>
+        <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series guide</h2>
       </div>
       <Section id="style" title="Visual style">
         <div className="flex flex-col gap-1 min-w-0">
@@ -288,7 +288,7 @@ export function ShotListDoc(props: ShotListProps) {
                 {field(`shots.${i}.continuityNotes`, `Shot ${n} continuity`, shot.continuityNotes, (d, v) => { d.shots[i].continuityNotes = v; }, { look: 'small', caption: 'continuity' })}
                 <details className="prompts" open={focused || Boolean(props.issues[`shots.${i}.imagePrompt`] || props.issues[`shots.${i}.motionPrompt`]) || undefined}>
                   <summary>Image and motion prompts</summary>
-                  <div className="grid grid-cols-2 gap-4 pt-2">
+                  <div className="workshop-prompt-fields grid grid-cols-2 gap-4 pt-2">
                     {field(`shots.${i}.imagePrompt`, `Shot ${n} image prompt`, shot.imagePrompt, (d, v) => { d.shots[i].imagePrompt = v; }, { look: 'mono', caption: 'image prompt' })}
                     {field(`shots.${i}.motionPrompt`, `Shot ${n} motion prompt`, shot.motionPrompt, (d, v) => { d.shots[i].motionPrompt = v; }, { look: 'mono', caption: 'motion prompt' })}
                   </div>
@@ -306,7 +306,7 @@ export function ShotListDoc(props: ShotListProps) {
 /** The first-3-seconds checkpoint above the episode and shot list: each line jumps to the field it comes from. Advisory only. */
 export function FirstSeconds({ lines, onJump }: { lines: CheckLine[]; onJump: (jump: Jump) => void }) {
   return (
-    <section aria-label="First 3 seconds" className="w-[720px] max-w-full border border-line rounded-[var(--r-2)] bg-ink-1 px-2 pt-3 pb-1">
+    <section aria-label="First 3 seconds" className="first-seconds w-[720px] max-w-full border border-line rounded-[var(--r-2)] bg-ink-1 px-2 pt-3 pb-1">
       <h2 className="sec-h px-2">First 3 seconds<span className="font-normal">advisory, never blocks approval</span></h2>
       <ul className="grid grid-cols-2 gap-x-2 mt-1">
         {lines.map((line) => {

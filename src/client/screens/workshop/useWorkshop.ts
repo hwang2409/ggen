@@ -44,9 +44,9 @@ export function useElapsed(since: number | undefined): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** Price shown inside a generate button, from the server's estimate: `$0.00 mock`, or the upper bound for fal (none while blocked, since the server priced no call). */
+/** Price shown inside a generate button, from the server's estimate: `$0 · free` for the free local preview, or the upper bound for fal (none while blocked, since the server priced no call). */
 export const estimateLabel = (estimate: EstimateResponse) =>
-  estimate.provider === 'mock' ? `${usd(estimate.maxReservationUsdMicros)} mock` : estimate.calls ? `up to ${usd(estimate.maxReservationUsdMicros)}` : undefined;
+  estimate.provider === 'mock' ? '$0 · free' : estimate.calls ? `up to ${usd(estimate.maxReservationUsdMicros)}` : undefined;
 
 /** Why the server would refuse to queue this call, or null when it would take it. There is no bypass. */
 export const blockedBy = (estimate: EstimateResponse) =>
