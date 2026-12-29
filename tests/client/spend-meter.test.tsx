@@ -25,6 +25,9 @@ const popoverOf = (meter: HTMLElement) => document.getElementById(meter.getAttri
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
+// the paused fixtures end on paid run 6's captions overrun; the time is local, so only its shape is fixed
+const pausedWords = /^.*Paid generation is paused\. The captions call \(gemini-3\.8-flash\) at \d\d:\d\d was charged \$0\.0310 against a \$0\.0274 reservation, \$0\.0036 over\. No new paid call starts until you resume\. Mock actions and assembly still work\.Resume paid generation…$/;
+
 describe('spend meter', () => {
   it('counts settled plus reserved and stays neutral below 80% of the planned cap', async () => {
     const meter = await meterAt();
@@ -57,7 +60,7 @@ describe('spend meter', () => {
     expect(value('Reserved')).toHaveTextContent('$0.00');
     expect(value('Remaining to planned \\$22')).toHaveTextContent('$16.62');
     expect(value('Hard stop')).toHaveTextContent('$25.00');
-    expect(popover).toHaveTextContent('Paid generation is paused: a provider charged more than its reserved estimate, so no new paid call starts. Mock actions and assembly still work.');
+    expect(popover).toHaveTextContent(pausedWords);
     expect(popover).not.toHaveTextContent(/planned stop reached/i);
   });
 
@@ -70,7 +73,66 @@ describe('spend meter', () => {
     expect(value('Settled')).toHaveTextContent('$25.40');
     expect(value('Remaining to planned \\$22')).toHaveTextContent('$0.00');
     expect(value('Hard stop')).toHaveTextContent('$25.00');
-    expect(popover).toHaveTextContent('Paid generation is paused: a provider charged more than its reserved estimate, so no new paid call starts. Mock actions and assembly still work.');
+    expect(popover).toHaveTextContent(pausedWords);
+  });
+
+  describe('resume after an overrun pause', () => {
+    // the fixture ends on paid run 6's captions call: reserved $0.027406, charged $0.030977
+    const resumeButton = (popover: HTMLElement) => within(popover).getByRole('button', { name: 'Resume paid generation…', hidden: true });
+    const resumes = (api: FakeApi) => api.writes().filter((w) => w === 'POST /api/spend/resume');
+
+    it('asks before it resumes, restates the overrun and the fixed estimate, and never resumes on its own', async () => {
+      const api = installFakeApi({ spend: 'paused' });
+      render(<App />);
+      const popover = popoverOf(await screen.findByRole('button', { name: /^Spend .*paused/ }));
+      expect(resumes(api), 'opening the ledger resumes nothing').toEqual([]);
+      fireEvent.click(resumeButton(popover));
+      const confirm = within(popover).getByRole('group', { name: 'Resume paid generation?', hidden: true });
+      expect(confirm).toHaveTextContent('The captions call (gemini-3.8-flash) went $0.0036 over its reservation. That estimate was fixed after this call: writing calls now reserve from the prompt they send. If any call costs more than its reservation, paid generation pauses again.');
+      const cancel = within(confirm).getByRole('button', { name: 'Cancel', hidden: true });
+      expect(within(confirm).getByRole('button', { name: 'Resume paid generation', hidden: true })).toHaveFocus();
+      fireEvent.click(cancel);
+      expect(resumes(api), 'cancel resumes nothing').toEqual([]);
+      await waitFor(() => expect(resumeButton(popover)).toHaveFocus());
+      fireEvent.click(resumeButton(popover));
+      fireEvent.click(within(popover).getByRole('button', { name: 'Resume paid generation', hidden: true }));
+      const meter = await screen.findByRole('button', { name: 'Spend $5.38 of $22 planned. Show details' });
+      expect(meter).toHaveAttribute('data-level', 'ok');
+      expect(resumes(api)).toHaveLength(1);
+      expect(popoverOf(meter)).not.toHaveTextContent(/paused/);
+    });
+
+    // the open call's time is local, so only its shape is fixed
+    it.each([
+      ['tied to no job', (api: FakeApi) => api.spend.lineItems.push({ ...api.spend.lineItems[0], id: 'open-keyframe', reservationId: null, jobId: null, state: 'reserved', operation: 'keyframe', model: 'fal-ai/flux-3/klein/edit-image', actualUsdMicros: null }),
+        /^A paid call is still open: the keyframe call \(flux-3\/klein\/edit-image\) since \d\d:\d\d, tied to no job\. Resume after it settles or is released\. A call tied to no job never closes on its own; release it in the spend_entries table of the database\. Nothing changed\.$/],
+      ['sent to the provider for a job', (api: FakeApi) => {
+        const job = api.queueJob('keyframe', ['shot-1']);
+        const open = { ...api.spend.lineItems[0], id: 'open-keyframe', reservationId: null, jobId: job.id, state: 'reserved' as const, operation: 'keyframe', model: 'fal-ai/flux-3/klein/edit-image', actualUsdMicros: null };
+        // only a settled or released row closes a reservation; this submitted row keeps it open
+        api.spend.lineItems.push(open, { ...open, id: 'sent-keyframe', reservationId: open.id, state: 'submitted' });
+      }, /^A paid call is still open: the keyframe call \(flux-3\/klein\/edit-image\) since \d\d:\d\d, already sent to the provider, in a queued job of “Ninety Days a Wife”\. Resume after it settles or is released\. Its job is on the board of “Ninety Days a Wife”\. Nothing changed\.$/],
+    ] as const)('names the open call (%s), where to look, changes nothing, and keeps the pause when the server refuses', async (_, edit, words) => {
+      const api = installFakeApi({ spend: 'paused' });
+      edit(api);
+      render(<App />);
+      const popover = popoverOf(await screen.findByRole('button', { name: /^Spend .*paused/ }));
+      fireEvent.click(resumeButton(popover));
+      fireEvent.click(within(popover).getByRole('button', { name: 'Resume paid generation', hidden: true }));
+      expect(await within(popover).findByRole('alert', { hidden: true })).toHaveTextContent(words);
+      expect(screen.getByRole('button', { name: /^Spend .*paid generation paused/ })).toHaveAttribute('data-level', 'stop');
+      expect(resumes(api)).toHaveLength(1);
+    });
+
+    it('does not claim a fix for a call that has none', async () => {
+      const api = installFakeApi({ spend: 'paused' });
+      api.spend.paidPausedBy = { ...api.spend.paidPausedBy!, operation: 'clip', kind: 'clip', model: 'fal-ai/wan/v2.7/image-to-video', estimatedUsdMicros: 500_000, actualUsdMicros: 1_250_000 };
+      render(<App />);
+      const popover = popoverOf(await screen.findByRole('button', { name: /^Spend .*paused/ }));
+      expect(popover).toHaveTextContent(/The clip call \(wan\/v2\.7\/image-to-video\) at \d\d:\d\d was charged \$1\.2500 against a \$0\.5000 reservation, \$0\.7500 over\./);
+      fireEvent.click(resumeButton(popover));
+      expect(within(popover).getByRole('group', { name: 'Resume paid generation?', hidden: true })).toHaveTextContent('No fix to this estimate is recorded, so the same call may overrun again.');
+    });
   });
 
   it('details settled, reserved, remaining to $22, hard stop, and calls by model', async () => {
@@ -137,7 +199,7 @@ describe('spend meter', () => {
     // loaded after the behavior assertion so this test reaches it on a base without the module
     const modulePath = '../../src/client/ui/SpendMeter';
     const { spendLevel } = (await import(/* @vite-ignore */ modulePath)) as typeof import('../../src/client/ui/SpendMeter');
-    const at = (settled: number, reserved: number) => spendLevel({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, callsByModel: [], unattributedUsdMicros: 0 });
+    const at = (settled: number, reserved: number) => spendLevel({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, pausedBy: null, callsByModel: [], unattributedUsdMicros: 0 });
     expect(at(17_599_999, 0)).toBe('ok');
     expect(at(17_000_000, 600_000)).toBe('warn');
     expect(at(21_999_999, 0)).toBe('warn');
@@ -254,11 +316,11 @@ describe('spend meter', () => {
     });
 
     describe('after a project switch', () => {
-      const tonight: SpendSummary = { settledUsdMicros: 0, reservedUsdMicros: 0, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, callsByModel: [], unattributedUsdMicros: 0 };
+      const tonight: SpendSummary = { settledUsdMicros: 0, reservedUsdMicros: 0, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, pausedBy: null, callsByModel: [], unattributedUsdMicros: 0 };
       // the popover text at every commit of the meter's props, read before effects run: a frame the user could see
       const frames: string[] = [];
       const Frames = () => { useLayoutEffect(() => { frames.push(document.getElementById(ledgerPopoverId)?.textContent ?? ''); }); return null; };
-      const meterFor = (project: Project) => <><SpendMeter spend={tonight} project={project} /><Frames /></>;
+      const meterFor = (project: Project) => <><SpendMeter spend={tonight} project={project} onSpend={() => undefined} /><Frames /></>;
       const ninetyDaysMoney = '$3.42';
 
       /** A second project whose own server total is $7.77 settled. */

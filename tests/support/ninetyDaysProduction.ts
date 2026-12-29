@@ -99,14 +99,17 @@ export function ninetyDaysSpend(variant: SpendVariant = 'normal'): SpendSummaryR
   ];
   const paused = variant === 'paused' || variant === 'overcharged';
   if (!paused) lineItems.push(line('fal-ai/wan/v2.7/image-to-video', 'clip', 500_000, 'reserved'));
-  const extra = { normal: 0, warn: 13_680_000, stop: 18_080_000, paused: 1_964_269, overcharged: 21_980_000 }[variant];
+  // the paused ledgers end on paid run 6's captions call: reserved $0.027406, charged $0.030977
+  const overrun = { ...line('google/gemini-3.8-flash', 'captions', 27_406), actualUsdMicros: 30_977, createdAt: at('09:15') };
+  const extra = { normal: 0, warn: 13_680_000, stop: 18_080_000, paused: 1_964_269 - 30_977, overcharged: 21_980_000 - 30_977 }[variant];
   if (extra) lineItems.push(line('fal-ai/wan/v2.7/image-to-video', 'clip', extra));
-  const settled = 3_420_000 + extra;
+  if (paused) lineItems.push(overrun);
+  const settled = 3_420_000 + extra + (paused ? 30_977 : 0);
   const reserved = paused ? 0 : 500_000;
   return {
     settledUsdMicros: settled, reservedUsdMicros: reserved, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000,
     availableToPlannedUsdMicros: Math.max(0, 22_000_000 - settled - reserved), availableToHardUsdMicros: Math.max(0, 25_000_000 - settled - reserved),
-    paidDisabled: paused, lineItems,
+    paidDisabled: paused, paidPausedBy: paused ? overrun : null, paidResumedAt: null, lineItems,
   };
 }
 

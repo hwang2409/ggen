@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { serve, type Served } from './support/listen.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,7 @@ import { sampleBible } from '../src/shared/schema/fixtures.js';
 import { importSample } from '../src/server/sample.js';
 
 const roots: string[] = [];
-const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
+const servers: Served[] = [];
 const sampleId = '00000000-0000-4000-8000-000000000001';
 const json = { 'content-type': 'application/json' };
 
@@ -79,14 +80,9 @@ async function waitForChildren(children: ChildProcess[], timeoutMs: number): Pro
 async function setup() {
   const root = temporaryRoot();
   const db = openDatabase(path.join(root, 'ggen.sqlite'));
-  const server = createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools: { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null } }).listen(0);
+  const server = await serve(createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools: { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null } }));
   servers.push(server);
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { server.closeAllConnections(); reject(new Error('server listen timed out')); }, 10_000);
-    server.once('listening', () => { clearTimeout(timer); resolve(); });
-    server.once('error', (error) => { clearTimeout(timer); server.closeAllConnections(); reject(error); });
-  });
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+  const base = `${server.url}/api`;
   const request = (method: string, route: string, body?: unknown) => fetch(`${base}${route}`, {
     method, headers: json, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -96,13 +92,7 @@ async function setup() {
 }
 
 afterEach(async () => {
-  while (servers.length) {
-    const server = servers.pop()!;
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => { server.closeAllConnections(); reject(new Error('server close timed out')); }, 10_000);
-      server.close((error) => { clearTimeout(timer); if (error) reject(error); else resolve(); });
-    });
-  }
+  while (servers.length) await servers.pop()!.close();
   while (roots.length) fs.rmSync(roots.pop()!, { recursive: true, force: true });
 });
 

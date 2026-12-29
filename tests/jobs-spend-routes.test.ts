@@ -5,17 +5,18 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp } from '../src/server/index.js';
-import { reserve } from '../src/server/spend/index.js';
+import { markSubmitted, reserve, settle } from '../src/server/spend/index.js';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
+import { serve, type Served } from './support/listen.js';
 
 vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 
 const directories: string[] = [];
-const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
+const servers: Served[] = [];
 
 afterEach(async () => {
-  while (servers.length) await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
+  while (servers.length) await servers.pop()!.close();
   while (directories.length) fs.rmSync(directories.pop()!, { recursive: true, force: true });
 });
 
@@ -37,11 +38,10 @@ describe('jobs and spend routes', () => {
     db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('jobless-active',NULL,'reserved','legacy','manual',13,?,?)").run(timestamp, timestamp);
     db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at) VALUES ('jobless-reserved',NULL,'reserved','legacy','manual',17,?,?)").run(timestamp, timestamp);
     db.prepare("INSERT INTO spend_entries (id,job_id,state,model,operation,estimated_usd_micros,created_at,updated_at,reservation_id,reason) VALUES ('jobless-released',NULL,'released','legacy','manual',17,?,?,'jobless-reserved','no charge')").run(timestamp, timestamp);
-    const server = createApp({ db }).listen(0);
+    const server = await serve(createApp({ db }));
     servers.push(server);
-    const port = (server.address() as { port: number }).port;
 
-    const jobResponse = await fetch(`http://127.0.0.1:${port}/api/jobs/job-1`);
+    const jobResponse = await fetch(`${server.url}/api/jobs/job-1`);
     expect(jobResponse.status, 'GET /api/jobs/:id must expose durable progress').toBe(200);
     expect(await jobResponse.json()).toMatchObject({
       phase: 'generating',
@@ -50,7 +50,7 @@ describe('jobs and spend routes', () => {
       items: [{ itemKey: 'opening', state: 'submitted', providerRequestId: 'request-1', error: { message: 'temporary poll failure' } }],
     });
 
-    const projectSpendResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-1/spend`);
+    const projectSpendResponse = await fetch(`${server.url}/api/projects/project-1/spend`);
     expect(projectSpendResponse.status, 'GET /api/projects/:id/spend must expose grouped project spend').toBe(200);
     const project1Spend = await projectSpendResponse.json() as { buckets: Array<{ settledUsdMicros: number; reservedUsdMicros: number }> };
     expect(project1Spend).toMatchObject({
@@ -59,13 +59,13 @@ describe('jobs and spend routes', () => {
       reservedUsdMicros: 10,
       buckets: [{ stage: 'story', model: 'fake', settledUsdMicros: 0, reservedUsdMicros: 10 }],
     });
-    const finishResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-1/finish-estimate`);
+    const finishResponse = await fetch(`${server.url}/api/projects/project-1/finish-estimate`);
     expect(finishResponse.status, 'GET /api/projects/:id/finish-estimate must expose a read-only estimate').toBe(200);
     expect(await finishResponse.json()).toMatchObject({ projectId: 'project-1', maxReservationUsdMicros: 0, complete: false });
 
-    const project2SpendResponse = await fetch(`http://127.0.0.1:${port}/api/projects/project-2/spend`);
+    const project2SpendResponse = await fetch(`${server.url}/api/projects/project-2/spend`);
     const project2Spend = await project2SpendResponse.json() as { buckets: Array<{ settledUsdMicros: number; reservedUsdMicros: number }> };
-    const spendResponse = await fetch(`http://127.0.0.1:${port}/api/spend`);
+    const spendResponse = await fetch(`${server.url}/api/spend`);
     expect(spendResponse.status, 'GET /api/spend must expose the cap read model').toBe(200);
     const globalSpend = await spendResponse.json() as { settledUsdMicros: number; reservedUsdMicros: number; unattributedSettledUsdMicros: number; unattributedReservedUsdMicros: number };
     expect(globalSpend).toMatchObject({
@@ -135,10 +135,9 @@ describe('jobs and spend routes', () => {
         .run(jobId, project.id, 'pipeline', 'mock', 'running', itemIds.length, JSON.stringify({ action, intent: 'default', itemIds, requests: itemIds.map(() => ({ kind: action === 'clips' ? 'clip' : 'keyframe' })), estimates: itemIds.map(() => ({ usdMicros: 7 })) }), now, now);
       reserve(db, { jobId, model: 'mock', operation: action, kind: action === 'clips' ? 'clip' : 'keyframe', estimateUsdMicros: 7 });
     }
-    const server = createApp({ db, assetsRoot }).listen(0);
+    const server = await serve(createApp({ db, assetsRoot }));
     servers.push(server);
-    const port = (server.address() as { port: number }).port;
-    const response = await fetch(`http://127.0.0.1:${port}/api/projects/${project.id}/finish-estimate`);
+    const response = await fetch(`${server.url}/api/projects/${project.id}/finish-estimate`);
     expect(response.status, 'finish estimates must accept stored jobs without a profile').toBe(200);
     const body = await response.json() as { stages: Array<{ stage: string; itemCount: number; inFlightItemCount: number; inFlightReservationUsdMicros: number; maxReservationUsdMicros: number | null; unavailableReason: string | null }> };
     const stage = body.stages.find((entry) => entry.stage === (action === 'clips' ? 'clips' : 'keyframes'))!;
@@ -148,3 +147,80 @@ describe('jobs and spend routes', () => {
     expect(stage.maxReservationUsdMicros).toBe(blocked ? null : 0);
     if (blocked) expect(stage.unavailableReason).toMatch(/approved current|approved reference/);
   });
+
+describe('paid pause and resume', () => {
+  it('pauses paid work on an overrun, says which call, and resumes only on request with nothing open', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-resume-'));
+    directories.push(directory);
+    const file = path.join(directory, 'test.sqlite');
+    let db = openDatabase(file);
+    migrate(db);
+    const timestamp = new Date().toISOString();
+    db.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,status,created_at,updated_at) VALUES ('project-1','title','logline','fal',45,'active',?,?)").run(timestamp, timestamp);
+    db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,progress_current,progress_total,phase,input_json,attempt,reserved_usd_micros,created_at,updated_at) VALUES ('job-1','project-1','pipeline','fal','running',0,2,'generating','{}',1,0,?,?)").run(timestamp, timestamp);
+    let server = await serve(createApp({ db }));
+    servers.push(server);
+    const spend = async () => (await fetch(`${server.url}/api/spend`)).json() as Promise<Record<string, unknown>>;
+    const resume = async () => { const response = await fetch(`${server.url}/api/spend/resume`, { method: 'POST' }); return { status: response.status, body: await response.json() as Record<string, unknown> }; };
+    const restart = async () => {
+      await server.close();
+      db.close();
+      db = openDatabase(file);
+      migrate(db);
+      server = await serve(createApp({ db }));
+      servers.push(server);
+    };
+    // a keyframe still open when the captions call settles over its reservation, as in paid run 6
+    const keyframe = reserve(db, { jobId: 'job-1', estimateUsdMicros: 9_000, model: 'flux', operation: 'keyframe' });
+    const captions = reserve(db, { jobId: 'job-1', estimateUsdMicros: 27_406, model: 'google/gemini-3.8-flash', operation: 'captions' });
+    let resumedAt: unknown;
+    const steps: Array<[step: string, act: () => Promise<void>]> = [
+      ['an overrun pauses paid work and names the call', async () => {
+        settle(db, captions.reservationId, 30_977, 'request-captions');
+        expect(await spend()).toMatchObject({
+          paidDisabled: true, paidResumedAt: null,
+          paidPausedBy: { operation: 'captions', kind: 'captions', model: 'google/gemini-3.8-flash', estimatedUsdMicros: 27_406, actualUsdMicros: 30_977, createdAt: expect.any(String) },
+        });
+      }],
+      ['a restart keeps the pause and its reason', async () => {
+        await restart();
+        expect(await spend()).toMatchObject({ paidDisabled: true, paidPausedBy: { operation: 'captions', actualUsdMicros: 30_977 } });
+      }],
+      ['resume is refused while a reservation is open', async () => {
+        const keyframeCall = { reservationId: keyframe.reservationId, operation: 'keyframe', model: 'flux', since: expect.any(String), jobId: 'job-1', jobStatus: 'running', projectId: 'project-1', projectTitle: 'title' };
+        expect(await resume()).toMatchObject({ status: 409, body: { error: 'reservations_open', openReservations: 1, open: [{ ...keyframeCall, submitted: false }] } });
+        expect(await spend()).toMatchObject({ paidDisabled: true });
+      }],
+      ['resume is refused while that reservation is in flight at the provider', async () => {
+        markSubmitted(db, keyframe.reservationId, 'request-keyframe');
+        expect(await resume()).toMatchObject({ status: 409, body: { openReservations: 1, open: [{ reservationId: keyframe.reservationId, jobId: 'job-1', submitted: true }] } });
+      }],
+      ['resume clears the pause once nothing is open', async () => {
+        settle(db, keyframe.reservationId, 9_000, 'request-keyframe');
+        const resumed = await resume();
+        expect(resumed).toMatchObject({ status: 200, body: { paidDisabled: false, paidPausedBy: null, paidResumedAt: expect.any(String) } });
+        resumedAt = resumed.body.paidResumedAt;
+        expect(reserve(db, { jobId: 'job-1', estimateUsdMicros: 1, model: 'flux', operation: 'keyframe' }).estimateUsdMicros, 'paid reserves work again').toBe(1);
+      }],
+      ['a second resume changes nothing', async () => {
+        expect(await resume()).toMatchObject({ status: 200, body: { paidDisabled: false, paidResumedAt: resumedAt } });
+      }],
+      ['a restart keeps the resume', async () => {
+        await restart();
+        expect(await spend()).toMatchObject({ paidDisabled: false, paidPausedBy: null, paidResumedAt: resumedAt });
+      }],
+      ['a later overrun pauses again and names the new call', async () => {
+        const open = (db.prepare("SELECT id FROM spend_entries WHERE state = 'reserved' AND estimated_usd_micros = 1").get() as { id: string }).id;
+        settle(db, open, 2, 'request-late');
+        expect(await spend()).toMatchObject({ paidDisabled: true, paidResumedAt: resumedAt, paidPausedBy: { operation: 'keyframe', estimatedUsdMicros: 1, actualUsdMicros: 2 } });
+      }],
+    ];
+    try {
+      for (const [step, act] of steps) {
+        try { await act(); } catch (error) { throw new Error(`step "${step}" failed`, { cause: error }); }
+      }
+    } finally {
+      db.close();
+    }
+  });
+});

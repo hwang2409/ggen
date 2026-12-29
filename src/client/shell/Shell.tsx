@@ -15,6 +15,8 @@ import { CrossIcon } from '../ui/icons';
 type Props = {
   /** Null until the ledger answers. */
   spend: SpendSummary | null;
+  /** Takes the ledger the meter's own resume returns. */
+  onSpend: (spend: SpendSummary) => void;
   /** Actionable startup failure for local media assembly. */
   mediaError?: string | null;
   /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. `reached` is the furthest stage with work to show (null: unknown, all open). */
@@ -23,7 +25,7 @@ type Props = {
 };
 
 /** Top bar on every screen: product mark, project crumb and stages when inside a project, persistent spend meter. */
-export function Shell({ spend, mediaError, project, children }: Props) {
+export function Shell({ spend, onSpend, mediaError, project, children }: Props) {
   return (
     <div className="app" data-stage={project?.stage}>
       <header className="topbar">
@@ -53,7 +55,7 @@ export function Shell({ spend, mediaError, project, children }: Props) {
         )}
         <div className="right">
           {project && <ModeBadge mode={project.project.providerMode} />}
-          {spend ? <SpendMeter spend={spend} project={project?.project} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
+          {spend ? <SpendMeter spend={spend} project={project?.project} onSpend={onSpend} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
         </div>
       </header>
       {mediaError && (
