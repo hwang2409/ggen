@@ -104,8 +104,7 @@ describe('production writes', () => {
     const use = await screen.findByRole('button', { name: 'Use keyframe v1' });
     vi.mocked(api.useVersion).mockRejectedValueOnce(new ApiError(409, 'approval changed'));
     fireEvent.click(use);
-    const alert = await screen.findByText('That did not start.');
-    expect(alert.closest('[role="alert"]')).toHaveTextContent('That did not start.approval changed');
+    expect(await screen.findByRole('alert'), 'the refusal names its own cause').toHaveTextContent('That did not start.approval changed');
     expect(screen.queryByText(/Assembly needs a clip/), 'a refused approval is not an assembly refusal').not.toBeInTheDocument();
   });
 
