@@ -23,11 +23,12 @@ export const PipelineActionSchema = z.enum([
 ]);
 export type PipelineAction = z.infer<typeof PipelineActionSchema>;
 
-const PersistedMediaProfile = z.object({ mediaProfile: MediaProfileSchema.optional() });
+// Active-work estimates also read legacy kind-only request records.
+const PersistedMediaProfile = z.object({ input: z.object({ mediaProfile: MediaProfileSchema.optional() }).optional() });
 const GenerationRequestValue = z.custom<GenerationRequest>((value) => {
   if (!value || typeof value !== 'object' || !('kind' in value)) return false;
   if (value.kind !== 'characterReference' && value.kind !== 'keyframe' && value.kind !== 'clip') return true;
-  return 'input' in value && PersistedMediaProfile.safeParse(value.input).success;
+  return PersistedMediaProfile.safeParse(value).success;
 });
 const CostEstimateValue = z.custom<CostEstimate>((value) => Boolean(value && typeof value === 'object' && 'usdMicros' in value));
 const PipelineInput = z.object({
