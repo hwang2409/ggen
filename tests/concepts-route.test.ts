@@ -1,23 +1,24 @@
 import express from 'express';
+import { serve, type Served } from './support/listen.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { Project } from '../src/shared/schema/index.js';
 import { conceptsRouter } from '../src/server/routes/concepts.js';
 
 let db: ReturnType<typeof openDatabase>;
-let server: ReturnType<ReturnType<typeof express>['listen']>;
+let server: Served;
 let baseUrl: string;
-beforeAll(() => {
+beforeAll(async () => {
   const app = express();
   app.use(express.json());
   db = openDatabase(':memory:');
   migrate(db);
   app.use('/api', conceptsRouter(db));
-  server = app.listen(0);
-  baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  server = await serve(app);
+  baseUrl = server.url;
 });
 afterEach(() => { db.exec('DELETE FROM concepts; DELETE FROM projects;'); });
-afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); db.close(); });
+afterAll(async () => { await server.close(); db.close(); });
 async function request(method: string, path: string, body?: unknown) {
   const response = await fetch(`${baseUrl}${path}`, {
     method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),

@@ -17,13 +17,13 @@ import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
 import { approveEach, approveLabel, BATCH, useFastReview, useWrites, type Approval } from './useWrites';
 
-type Props = { project: Project; api: ProductionApi; onSpend: (spend: SpendSummary) => void };
+type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
 /** `?shot=<id>` opens that shot's inspector: the review strip links here. */
 const shotFromUrl = () => new URLSearchParams(window.location.search).get('shot');
 
-export function BoardScreen({ project, api, onSpend }: Props) {
-  const { load, reload, retry } = useProduction(api, onSpend);
+export function BoardScreen({ project, api, spend, onSpend }: Props) {
+  const { load, reload, retry } = useProduction(api, spend, onSpend);
   const [selected, setSelected] = useState<string | null>(shotFromUrl);
   const writes = useWrites(reload);
 
@@ -340,7 +340,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <div className="flex-1 flex flex-col gap-0.5">
                 <span className="what num">{stopped}</span>
                 <span className="text-13 text-fg-2">Assembly spends nothing, so the stop does not block it. {data.spend.paidDisabled
-                  ? 'The pause stays on after a restart, so no new paid call starts.'
+                  ? 'The pause stays on, even after a restart, until you resume it in the ledger.'
                   : `The last ${usd(data.spend.hardCapUsdMicros - data.spend.plannedCapUsdMicros, { whole: true })} before the ${usd(data.spend.hardCapUsdMicros, { whole: true })} hard stop is not used for retries.`}</span>
               </div>
               <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SpendSummary } from '../../data/fixtures';
 import { isActive, type Production, type ProductionApi } from '../../data/production';
 
@@ -10,8 +10,10 @@ export const pollMs = 1500;
 /**
  * Loads the project's production and polls it while any job is queued or running, so cards, the job row,
  * and the spend meter move together. Jobs live on the server, so a refresh picks the same job up again.
+ * App owns spend: each load hands its spend to `onSpend`, and the screen reads `spend` back, so a resume in the ledger
+ * unlocks paid work here at once.
  */
-export function useProduction(api: ProductionApi, onSpend: (spend: SpendSummary) => void) {
+export function useProduction(api: ProductionApi, spend: SpendSummary | null, onSpend: (spend: SpendSummary) => void) {
   const [load, setLoad] = useState<ProductionLoad>({ status: 'loading' });
 
   /** Reads the production once; throws on failure and keeps what is on screen. The write owner uses this. */
@@ -37,7 +39,8 @@ export function useProduction(api: ProductionApi, onSpend: (spend: SpendSummary)
     return () => clearTimeout(timer);
   }, [running, load, refresh]);
 
-  return { load, reload, retry: () => { setLoad({ status: 'loading' }); void refresh(); } };
+  const shown = useMemo<ProductionLoad>(() => (load.status === 'ready' && spend ? { status: 'ready', data: { ...load.data, spend } } : load), [load, spend]);
+  return { load: shown, reload, retry: () => { setLoad({ status: 'loading' }); void refresh(); } };
 }
 
 /** Re-renders every second while `on`, for elapsed clocks between polls. */

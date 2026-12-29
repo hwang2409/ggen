@@ -1,10 +1,10 @@
 import { createDocumentRepository } from '../src/server/db/repositories';
 import type { BibleInput } from '../src/shared/schema';
 import fs from 'node:fs';
+import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
@@ -26,15 +26,14 @@ async function setup() {
   const assetsRoot = path.join(directory, 'assets');
   const generation = createGenerationRuntime(createAssetStorage(db, assetsRoot));
   const worker = createDefaultWorker(db, generation);
-  const server = createApp({ db, assetsRoot, generation }).listen(0);
-  await new Promise<void>((resolve) => server.once('listening', resolve));
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+  const server = await serve(createApp({ db, assetsRoot, generation }));
+  const base = `${server.url}/api`;
   const request = (route: string, init?: RequestInit) => fetch(`${base}${route}`, {
     ...init,
     headers: { 'content-type': 'application/json', ...init?.headers },
   });
   const close = async () => {
-    await new Promise<void>((resolve, reject) => (server as Server).close((error) => error ? reject(error) : resolve()));
+    await server.close();
     db.close();
   };
   return { db, assetsRoot, request, close, worker };
