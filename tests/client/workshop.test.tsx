@@ -150,7 +150,7 @@ describe('story workshop', () => {
     await renderAt('/projects/ninety-days/story', api);
     await doc();
     fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
-    const toggle = (name: string) => within(screen.getByRole('group', { name })).getByRole('button', { name: 'Watch' });
+    const toggle = (name: string) => within(screen.getByRole('group', { name })).getByRole('button', { name: `${name}: Watch prop` });
     const first = toggle('Shot 01');
     expect(first).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(first);

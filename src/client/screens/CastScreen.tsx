@@ -121,9 +121,11 @@ export function CastScreen({ project, api }: Props) {
     );
   }
 
-  const cards = castCards(data, selected);
-  const cast = cards.filter(({ character }) => character.kind !== 'prop');
-  const props = cards.filter(({ character }) => character.kind === 'prop');
+  const subjects = castCards(data, selected);
+  const cast = subjects.filter(({ character }) => character.kind !== 'prop');
+  const props = subjects.filter(({ character }) => character.kind === 'prop');
+  // screen order: cast first, then props, so the primary action follows what the user sees
+  const cards = [...cast, ...props];
   const shots = props.length ? approvedOf(data.documents, 'shot_list')?.content.shots ?? [] : [];
   const approvedCount = cards.filter((c) => c.character.approvedAssetId).length;
   const readyRefs = readyRefsOf(cards, project, api).filter((r) => pending[r.id] === undefined);
@@ -298,7 +300,7 @@ function CastCard({ character, info, propDescription, usedIn, versions, shown, a
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>
-          ) : <><span className="text-12 text-fg-3">{approved ? 'In use for every keyframe' : 'Written from the bible’s identity rules'}</span>{generateButton('secondary')}</>}
+          ) : <><span className="text-12 text-fg-3">{character.kind === 'prop' ? (approved ? 'In use for every keyframe that shows it' : 'Written from the bible’s prop description') : approved ? 'In use for every keyframe' : 'Written from the bible’s identity rules'}</span>{generateButton('secondary')}</>}
       </div>
     </article>
   );

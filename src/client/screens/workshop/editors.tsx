@@ -254,7 +254,7 @@ export function ShotListDoc(props: ShotListProps) {
                     {propsList.map(({ slug, name }) => {
                       const inShot = shot.propSlugs?.includes(slug) ?? false;
                       return <button key={slug} type="button" className={`${paperButton} aria-pressed:bg-on-paper aria-pressed:text-paper`}
-                        aria-pressed={inShot} disabled={!inShot && (shot.propSlugs?.length ?? 0) >= 5}
+                        aria-pressed={inShot} aria-label={`Shot ${n}: ${name} prop`} disabled={!inShot && (shot.propSlugs?.length ?? 0) >= 5}
                         onClick={() => edit((d) => {
                           const slugs = d.shots[i].propSlugs ?? [];
                           d.shots[i].propSlugs = inShot ? slugs.filter((s) => s !== slug) : [...slugs, slug];
