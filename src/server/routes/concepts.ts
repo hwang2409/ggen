@@ -7,6 +7,7 @@ import {
 import {
   ActiveConceptLimitError, ConceptNotFoundError, ConceptPromotedError, createConceptRepository,
 } from '../db/repositories/concepts.js';
+import { requiredShotCount } from '../pipeline/shot-list.js';
 import { estimateFalConceptFirstPass, FalProvider } from '../providers/fal/index.js';
 import type { GenerationProvider } from '../providers/types.js';
 
@@ -17,7 +18,7 @@ export function conceptsRouter(db: Database.Database, provider?: GenerationProvi
   const concepts = createConceptRepository(db);
   let estimator = provider;
   const estimate = (concept: Concept): Concept => {
-    const maxShots = Math.min(12, Math.floor(concept.targetSeconds / 2));
+    const { max: maxShots } = requiredShotCount(concept.targetSeconds);
     const castCount = concept.castCount;
     const estimated = castCount === null ? null : estimateFalConceptFirstPass(estimator ??= new FalProvider(undefined as never), {
       targetSeconds: concept.targetSeconds, castCount, maxShots,

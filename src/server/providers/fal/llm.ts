@@ -2,6 +2,7 @@ import { CaptionOutput, captionCoverageIssues, hasReadableCaption, readableCapti
 import type { CaptionLine } from '../../../shared/captions.js';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
+import { HOOK_SECONDS_MAX, maxShotListSeconds, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX } from '../../../shared/shot-limits.js';
 import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
@@ -58,14 +59,14 @@ function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string
 }
 
 function normalizeDurations(durations: number[], targetSeconds: number): number[] | undefined {
-  if (targetSeconds < durations.length * 2 || targetSeconds > durations.length * 5) return undefined;
+  if (targetSeconds < durations.length * SHOT_SECONDS_MIN || targetSeconds > maxShotListSeconds(durations.length)) return undefined;
   const originalTotal = durations.reduce((sum, duration) => sum + duration, 0);
   type Candidate = { values: number[]; changed: number; distortion: number };
   let totals = new Map<number, Candidate>([[0, { values: [], changed: 0, distortion: 0 }]]);
   for (const original of durations) {
     const next = new Map<number, Candidate>();
     for (const [total, candidate] of totals) {
-      for (let duration = 2; duration <= (candidate.values.length === 0 ? 3 : 5); duration += 1) {
+      for (let duration = SHOT_SECONDS_MIN; duration <= (candidate.values.length === 0 ? HOOK_SECONDS_MAX : SHOT_SECONDS_MAX); duration += 1) {
         const value = {
           values: [...candidate.values, duration],
           changed: candidate.changed + Number(duration !== original),
@@ -89,7 +90,6 @@ const wordStem = (word: string): string => {
   return word;
 };
 const isAsciiWord = (word: string) => /^[a-z0-9]+$/u.test(word);
-const meaningfulScriptWords = (text: string) => scriptWords(text).filter((word) => word.length > 2 && !scriptStopWords.has(word)).map(wordStem);
 const wordTerms = (word: string): string[] => {
   if (isAsciiWord(word)) return [wordStem(word)];
   return word.length < 2 ? [] : Array.from({ length: word.length - 1 }, (_, index) => word.slice(index, index + 2));
@@ -100,9 +100,20 @@ const groundedIn = (text: string, sourceTerms: readonly string[]): boolean => {
   return sourceTerms.some((term) => target.has(term));
 };
 const characterTerms = (character: BibleInput['characters'][number]) => groundingTerms(`${character.name} ${character.slug}`);
-const storyTerms = (text: string, names: Set<string>): string[] => scriptWords(text)
+const storyTerms = (text: string, names?: ReadonlySet<string>): string[] => scriptWords(text)
   .filter((word) => !isAsciiWord(word) || (word.length > 2 && !scriptStopWords.has(word)))
-  .flatMap(wordTerms).filter((term) => !names.has(term));
+  .flatMap(wordTerms).filter((term) => !names?.has(term));
+
+function storyContractIssues(firstText: string, lastText: string, script: ScriptInput, names: ReadonlySet<string>, lastCaption?: string) {
+  const hookTerms = storyTerms(script.hook.text, names);
+  const cliffhangerTerms = storyTerms(script.cliffhanger.text, names);
+  return {
+    hookMissing: !firstText || (hookTerms.length > 0 && !groundedIn(firstText, hookTerms)),
+    cliffhangerMissing: !lastText || (cliffhangerTerms.length > 0 && (
+      !groundedIn(lastText, cliffhangerTerms) || (lastCaption !== undefined && !groundedIn(lastCaption, cliffhangerTerms))
+    )),
+  };
+}
 
 function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
   let shots = parsed.shots;
@@ -113,26 +124,22 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
   if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
   const names = new Set(request.input.bible.characters.flatMap(characterTerms));
-  const hookWords = storyTerms(request.input.script.hook.text, names);
   const firstShot = shots[0];
   const hookText = [firstShot?.action, firstShot?.dialogue, firstShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
-  if (firstShot && firstShot.durationSeconds > 3) issues.push('/shots/0/durationSeconds: hook shot must be 3 seconds or less');
-  if (firstShot && hookWords.length > 0 && !groundedIn(hookText, hookWords)) issues.push('/shots/0: must stage the approved script hook in action or dialogue/subtitle');
+  const finalShot = shots.at(-1);
+  const finalCaption = [finalShot?.dialogue, finalShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
+  const story = storyContractIssues(hookText, finalShot?.action ?? '', request.input.script, names, finalCaption);
+  if (firstShot && firstShot.durationSeconds > HOOK_SECONDS_MAX) issues.push(`/shots/0/durationSeconds: hook shot must be ${HOOK_SECONDS_MAX} seconds or less`);
+  if (story.hookMissing) issues.push('/shots/0: must stage the approved script hook in action or dialogue/subtitle');
   const interior = shots.slice(1, -1);
   const repeatedAction = new Set(interior.map((shot) => shot.action.trim().toLowerCase())).size !== interior.length;
   const interiorDialogue = interior.map((shot) => (shot.dialogue ?? shot.subtitle)?.trim().toLowerCase()).filter((value): value is string => Boolean(value));
   const repeatedDialogue = new Set(interiorDialogue).size !== interiorDialogue.length;
   if (repeatedAction || repeatedDialogue) issues.push('/shots: interior shots must not repeat the same action or dialogue');
-  const finalShot = shots.at(-1);
-  const finalAction = finalShot?.action ?? '';
-  const finalCaption = [finalShot?.dialogue, finalShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
-  const cliffhangerWords = storyTerms(request.input.script.cliffhanger.text, names);
-  if (finalShot && cliffhangerWords.length > 0 && (!groundedIn(finalAction, cliffhangerWords) || !groundedIn(finalCaption, cliffhangerWords))) {
-    issues.push('/shots/last: must stage and caption the approved script cliffhanger');
-  }
+  if (story.cliffhangerMissing) issues.push('/shots/last: must stage and caption the approved script cliffhanger');
   const shotCount = requiredShotCount(request.input.targetSeconds);
-  if (shots.length < shotCount.min) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots can total at most ${shots.length * 5} s`);
-  else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * 2} s`);
+  if (shots.length < shotCount.min) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots can total at most ${maxShotListSeconds(shots.length)} s`);
+  else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * SHOT_SECONDS_MIN} s`);
   else if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) {
     const durations = issues.length ? undefined : normalizeDurations(shots.map((shot) => shot.durationSeconds), request.input.targetSeconds);
     if (durations) shots = shots.map((shot, index) => ({ ...shot, durationSeconds: durations[index] }));
@@ -157,21 +164,14 @@ function validateScript(script: ScriptInput, request: Extract<GenerationRequest,
     || groundedIn(allText, conflictMarkers.flatMap(wordTerms));
   if (!hasPremiseCharacter || !hasCentralConflict) issues.push('/beats: must include the premise character and central conflict');
 
-  const firstBeatText = [script.beats[0]?.visual, script.beats[0]?.dialogue, script.beats[0]?.caption].filter((value): value is string => Boolean(value)).join(' ');
-  const hookWords = storyTerms(script.hook.text, names);
-  if (!firstBeatText || (hookWords.length > 0 && !groundedIn(firstBeatText, hookWords))) {
-    issues.push('/beats/0: must stage the hook in shot 1 within 3 seconds');
-  }
+  const beatText = (beat: ScriptInput['beats'][number]) => [beat.visual, beat.dialogue, beat.caption].filter(Boolean).join(' ');
+  const story = storyContractIssues(beatText(script.beats[0]), beatText(script.beats[script.beats.length - 1]), script, names);
+  if (story.hookMissing) issues.push(`/beats/0: must stage the hook in shot 1 within ${HOOK_SECONDS_MAX} seconds`);
 
-  const interior = script.beats.slice(1, -1).map((beat) => meaningfulScriptWords(beat.visual).join(' ')).filter(Boolean);
+  const interior = script.beats.slice(1, -1).map((beat) => storyTerms(beat.visual).join(' ')).filter(Boolean);
   if (new Set(interior).size !== interior.length) issues.push('/beats: interior beats must escalate instead of repeating');
 
-  const finalBeat = script.beats.at(-1);
-  const finalBeatText = [finalBeat?.visual, finalBeat?.dialogue, finalBeat?.caption].filter((value): value is string => Boolean(value)).join(' ');
-  const cliffhangerWords = storyTerms(script.cliffhanger.text, names);
-  if (!finalBeatText || (cliffhangerWords.length > 0 && !groundedIn(finalBeatText, cliffhangerWords))) {
-    issues.push(`/beats/${script.beats.length - 1}: final shot must stage the unresolved cliffhanger`);
-  }
+  if (story.cliffhangerMissing) issues.push(`/beats/${script.beats.length - 1}: final shot must stage the unresolved cliffhanger`);
   if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
   return script;
 }

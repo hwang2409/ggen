@@ -10,6 +10,7 @@ vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, resul
 
 import { FalLlmProvider, LlmSchemaError } from '../src/server/providers/fal/llm.js';
 import { GenerationOutputError } from '../src/server/providers/types.js';
+import { requiredShotCount } from '../src/server/pipeline/shot-list.js';
 import { buildPrompt, WRITING_MODEL } from '../src/server/providers/fal/prompts.js';
 import { FalKeyMissingError, resetFalClientForTests } from '../src/server/providers/fal/client.js';
 import { createAssetStorage } from '../src/server/assets/storage.js';
@@ -234,7 +235,7 @@ describe('fal llm provider', () => {
     const response = await fetch(`${url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
     expect(response.status).toBe(422);
-    expect(await response.json()).toEqual({ error: 'shot list targetSeconds 61 cannot fit 6-12 shots of 2-5 seconds' });
+    expect(await response.json()).toEqual({ error: 'shot list targetSeconds 61 must be an integer from 12 through 60' });
     expect(constructProvider).not.toHaveBeenCalled();
     expect(db.prepare('SELECT COUNT(*) AS count FROM jobs').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM generation_attempts').get()).toEqual({ count: 0 });
@@ -305,14 +306,23 @@ describe('prompt format contract', () => {
 
   it.each([
     [12, '6 shots'],
-    [29, '6-12 shots'],
-    [50, '10-12 shots'],
-    [60, '12 shots'],
+    [29, '7-12 shots'],
+    [50, '11-12 shots'],
+    [53, '11-12 shots'],
+    [54, '12 shots'],
+    [55, '12 shots'],
+    [58, '12 shots'],
+    [59, '13 shots'],
+    [60, '13 shots'],
   ])('states the schema-compatible shot count for a %i-second target in initial and repair prompts', (targetSeconds, requirement) => {
     const input = { bible, script: { ...script, targetSeconds }, targetSeconds };
     const repair = { ...input, repair: { invalidOutput: '{"shots":[]}', issues: ['wrong count'] } };
-    expect(buildPrompt('shotList', input).prompt).toContain(`produce ${requirement}`);
-    expect(buildPrompt('shotList', repair).prompt).toContain(`produce ${requirement}`);
+    for (const value of [input, repair]) {
+      const { prompt } = buildPrompt('shotList', value);
+      expect(prompt).toContain(`produce ${requirement} in contiguous ordinal order`);
+      expect(prompt).toContain('shot 1 must be 3 seconds or less');
+      expect(prompt).toContain(`the durations must total exactly ${targetSeconds} seconds`);
+    }
   });
 
   it('requires script-grounded hook, interior, and unresolved cliffhanger captions', () => {
@@ -435,6 +445,36 @@ describe('fal llm behavior table', () => {
     await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ kind: 'shotList' });
   });
 
+  it('offers only reachable shot counts for every valid integer target', () => {
+    const reachableTotals = [new Set([0])];
+    for (let count = 1; count <= 13; count += 1) {
+      const durations = count === 1 ? [2, 3] : [2, 3, 4, 5];
+      reachableTotals.push(new Set([...reachableTotals[count - 1]].flatMap((total) => durations.map((duration) => total + duration))));
+    }
+    for (let target = 12; target <= 60; target += 1) {
+      const { min, max } = requiredShotCount(target);
+      expect(min, `${target}s has a non-empty shot count range`).toBeLessThanOrEqual(max);
+      for (let count = min; count <= max; count += 1) {
+        expect(reachableTotals[count]?.has(target), `${target}s is reachable with ${count} shots`).toBe(true);
+      }
+    }
+  });
+
+  it('accepts 13 shots for a 60-second target with a three-second hook', async () => {
+    submit.mockResolvedValue({ request_id: 'maximum-target' });
+    const [hook, ...rest] = shots.shots;
+    const output = { shots: [
+      { ...hook, durationSeconds: 3 },
+      { ...hook, ordinal: 2, durationSeconds: 2, action: 'Ava hides the note.', subtitle: 'Keep it hidden.' },
+      ...rest.map((shot) => ({ ...shot, ordinal: shot.ordinal + 1, durationSeconds: 5 })),
+    ] };
+    result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
+    const provider = new FalLlmProvider();
+    const submitted = await provider.submit({ kind: 'shotList', input: { bible, script: { ...script, targetSeconds: 60 }, targetSeconds: 60 } }, { reservationId: 'r' });
+    await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ kind: 'shotList', content: output });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it('accepts the six-shot schema minimum for a 12-second target', async () => {
     submit.mockResolvedValue({ request_id: 'minimum-shot-count' });
     const output = { shots: Array.from({ length: 6 }, (_, index) => ({ ...shots.shots[index], ordinal: index + 1, durationSeconds: 2, ...(index === 5 ? { action: 'Ava opens the door.', subtitle: 'The door opens on Ava.' } : {}) })) };
@@ -482,9 +522,9 @@ describe('fal llm behavior table', () => {
 
     expect(error).toBeInstanceOf(LlmSchemaError);
     if (!(error instanceof LlmSchemaError)) throw new Error('expected a shot-list schema error');
-    expect(error.issues).toEqual(expect.arrayContaining(['/shots: produce 10-12 shots; 6 shots can total at most 30 s']));
+    expect(error.issues).toEqual(expect.arrayContaining(['/shots: produce 11-12 shots; 6 shots can total at most 28 s']));
     await provider.submit({ ...shotRequest, input: { ...shotRequest.input, repair: { invalidOutput: error.invalidOutput, issues: error.issues } } }, { reservationId: 'repair-r' });
-    expect(submit.mock.calls[1][1].input.prompt).toContain('produce 10-12 shots; 6 shots can total at most 30 s');
+    expect(submit.mock.calls[1][1].input.prompt).toContain('produce 11-12 shots; 6 shots can total at most 28 s');
     expect(submit).toHaveBeenCalledTimes(2);
   });
   it('rejects a wholly captionless shot list but accepts intentional sparse silence', async () => {
