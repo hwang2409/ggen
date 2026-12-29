@@ -56,6 +56,32 @@ describe('start screen', () => {
     expect(within(row).getAllByText(logline)).toHaveLength(1);
   });
 
+  it('titles an unrenamed project by its script, keeps the logline under it, and shows its first approved keyframe', async () => {
+    const api = installFakeApi({ production: 'board' });
+    const { logline } = api.projects[0];
+    api.projects[0] = { ...api.projects[0], title: logline };
+    renderAt('/', api);
+    const row = within(await screen.findByRole('list')).getByRole('link');
+    expect(within(row).getByText('The Signature')).toHaveAttribute('title', 'The Signature');
+    expect(within(row).getByText(logline)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rename The Signature' })).toBeInTheDocument();
+    const shot1 = api.shots.find((shot) => shot.projectId === ninetyDaysId && shot.ordinal === 1)!;
+    expect(shot1.approvedKeyframeAssetId).not.toBeNull();
+    const still = row.querySelector('.frame img');
+    expect(still).toHaveAttribute('src', `/api/assets/${shot1.approvedKeyframeAssetId}`);
+    expect(still).toHaveAttribute('loading', 'lazy');
+    expect(still).toHaveAttribute('alt', '');
+  });
+
+  it('keeps a renamed title over the script title, and the empty frame when nothing is approved', async () => {
+    renderAt('/', installFakeApi());
+    const row = within(await screen.findByRole('list')).getByRole('link');
+    expect(within(row).getByText('Ninety Days a Wife')).toBeInTheDocument();
+    expect(within(row).queryByText('The Signature')).not.toBeInTheDocument();
+    expect(row.querySelector('.frame')).toHaveClass('empty');
+    expect(row.querySelector('.frame img')).toBeNull();
+  });
+
   // each pair shares a title; the label grows only as far as the rendered text needs: seconds, milliseconds, then an id tail
   const twinCases: { scenario: string; created: [string, string]; quiet: Record<string, 'seconds' | 'millis' | 'id'> }[] = [
     { scenario: 'different seconds', created: ['2026-12-27T10:58:08.000Z', '2026-12-27T10:58:21.271Z'], quiet: { UTC: 'seconds', 'America/New_York': 'seconds' } },

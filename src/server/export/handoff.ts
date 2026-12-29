@@ -66,7 +66,8 @@ export function handoffStatus(db: Database.Database, storage: Storage, projectId
 
 export type ZipRunner = (args: string[]) => Promise<void>;
 
-function titleSlug(title: unknown): string {
+/** An ASCII file-name slug: accents folded, everything else outside a-z0-9 a single dash, at most 64 characters. */
+export function titleSlug(title: unknown): string {
   if (typeof title !== 'string') return '';
   return title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 64).replace(/-$/, '');

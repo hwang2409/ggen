@@ -151,6 +151,42 @@ describe('project summaries', () => {
     app.db.close();
   });
 
+  it('names the approved script and picks the best still: the episode poster, else the first approved keyframe in shot order', () => {
+    const app = setup();
+    const project = app.projects.create({ logline: 'a long logline that is not a title', providerMode: 'mock', targetSeconds: 45 });
+    const script = (title: string, status: string, version: number) => app.db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at)
+      VALUES (?, ?, 'script', ?, ?, ?, ?, ?)`).run(crypto.randomUUID(), project.id, version, status, JSON.stringify({ title }), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    const summary = () => app.summaries.list()[0];
+    expect(summary().scriptTitle).toBeUndefined();
+    expect(summary().thumbnailAssetId).toBeUndefined();
+
+    script('Draft Title', 'draft', 1);
+    expect(summary().scriptTitle).toBe('Draft Title');
+    script('Last Delivery', 'approved', 2);
+    script('Newer Draft', 'draft', 3);
+    expect(summary().scriptTitle).toBe('Last Delivery');
+
+    const first = insertShot(app.db, project.id);
+    insertAsset(app.db, project.id, 'keyframe', { shotId: first }); // made, not approved: not a thumbnail
+    const second = insertShot(app.db, project.id);
+    const secondKeyframe = insertAsset(app.db, project.id, 'keyframe', { shotId: second });
+    app.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(secondKeyframe, second);
+    expect(summary().thumbnailAssetId).toBe(secondKeyframe);
+    const firstKeyframe = insertAsset(app.db, project.id, 'keyframe', { shotId: first }, 2);
+    app.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(firstKeyframe, first);
+    expect(summary().thumbnailAssetId).toBe(firstKeyframe);
+
+    // the assembled episode's poster wins, even when shot 1 has since approved another keyframe
+    const posterKeyframe = insertAsset(app.db, project.id, 'keyframe', { shotId: second }, 2);
+    const clip = insertAsset(app.db, project.id, 'clip', { shotId: second });
+    const episode = insertAsset(app.db, project.id, 'episode', {});
+    app.db.prepare('UPDATE assets SET metadata_json = ? WHERE id = ?').run(JSON.stringify({ sourceAssetId: posterKeyframe }), clip);
+    app.db.prepare('UPDATE assets SET metadata_json = ? WHERE id = ?').run(JSON.stringify({ sourceClipAssetIds: [clip] }), episode);
+    expect(summary().thumbnailAssetId).toBe(posterKeyframe);
+    expect(ProjectSummary.parse(summary())).toEqual(summary());
+    app.db.close();
+  });
+
   it('keeps cast available from an approved bible when its latest version is a draft', () => {
     const app = setup();
     const project = app.projects.create({ logline: 'draft after approval', providerMode: 'mock', targetSeconds: 45 });
