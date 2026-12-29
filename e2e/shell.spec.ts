@@ -131,7 +131,7 @@ test.describe('tablet 900 px', () => {
     const widths = (labels: Locator) => labels.evaluateAll((els) => els.map((el) => [el.textContent, el.getBoundingClientRect().width] as const));
     for (const [word, width] of await widths(page.locator('nav[aria-label="Stages"] .label'))) expect(width, `stage "${word}" is not shown`).toBeGreaterThan(20);
     const rail = await widths(page.locator('nav[aria-label="Story outline"] .rail-item > span:first-child'));
-    expect(rail.map(([word]) => word)).toEqual(['Bible', 'Episode', 'Shots']);
+    expect(rail.map(([word]) => word)).toEqual(['Guide', 'Episode', 'Shots']);
     for (const [word, width] of rail) expect(width, `rail "${word}" is cut`).toBeGreaterThan(30);
     await page.getByRole('button', { name: 'Continuity' }).click();
     await expect(page.getByRole('dialog', { name: 'Continuity' })).toBeVisible();
@@ -181,6 +181,49 @@ test.describe('phone 390 px', () => {
   const maid = 'The Maid Who Was Fired for Insulting the Billionaire Guest Turns Out to Be His Secret Wife, and Now He Needs Her Back Before the Board Meets';
   const magician = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
   const hashtag = 'A street magician must expose #herTwinBeforeMidnightOrLoseTheLastMemoryOfTheirMother tonight.';
+
+  test('cast fits the phone: cards stack, actions stay reachable, and the look strip wraps', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/cast`);
+    await expect(page.getByRole('heading', { name: 'Cast references' })).toBeVisible();
+    const overflow = await page.evaluate(() => ({ width: document.documentElement.scrollWidth - document.documentElement.clientWidth, offenders: [...document.querySelectorAll('*')].map((el) => ({ tag: el.tagName, className: (el as HTMLElement).className, right: el.getBoundingClientRect().right })).filter(({ right }) => right > 390.5).slice(-8) }));
+    expect(overflow.width, `the cast page scrolls sideways: ${JSON.stringify(overflow.offenders)}`).toBe(0);
+
+    const cards = page.locator('.cast-card');
+    const first = await cards.nth(0).boundingBox();
+    const second = await cards.nth(1).boundingBox();
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(second!.y, 'cast cards remain side by side').toBeGreaterThan(first!.y + first!.height - 1);
+
+    const editLook = page.getByRole('link', { name: 'Edit look' });
+    const approve = page.getByRole('button', { name: 'Approve v2' });
+    for (const control of [editLook, approve]) {
+      const box = await control.boundingBox();
+      expect(box, `${await control.getAttribute('aria-label') ?? await control.textContent()} is not visible`).not.toBeNull();
+      expect(box!.x, 'a cast action starts left of the screen').toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width, 'a cast action ends right of the screen').toBeLessThanOrEqual(390);
+    }
+
+    await page.getByRole('button', { name: 'Generate v4' }).first().click();
+    await expect(page.getByText(/One reference generates at a time/).first()).toBeVisible();
+  });
+
+  test('story fits the phone: one document picker, one column, and the actions on screen', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/story`);
+    await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
+    const overflow = await page.evaluate(() => ({ width: document.documentElement.scrollWidth - document.documentElement.clientWidth, offenders: [...document.querySelectorAll('*')].map((el) => ({ tag: el.tagName, className: (el as HTMLElement).className, text: el.textContent?.slice(0, 80), parent: el.parentElement?.className, right: el.getBoundingClientRect().right })).filter(({ right }) => right > 390.5).slice(0, 8) }));
+    expect(overflow.width, `the story page scrolls sideways: ${JSON.stringify(overflow.offenders)}`).toBe(0);
+    await expect(page.getByRole('navigation', { name: 'Story outline' })).toBeHidden();
+    const picker = page.getByRole('combobox', { name: 'Document' });
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    for (const control of [page.getByRole('button', { name: /^Save v/ }), page.getByRole('button', { name: /^Regenerate/ })]) {
+      const box = await control.boundingBox();
+      expect(box, `${await control.textContent()} is not visible`).not.toBeNull();
+      expect(box!.x + box!.width, `${await control.textContent()} ends right of the screen`).toBeLessThanOrEqual(390);
+    }
+    await picker.selectOption({ label: 'Series guide' });
+    await expect(page.getByRole('heading', { level: 2, name: 'Series guide', exact: true })).toBeVisible();
+  });
 
   test('start fits the phone: no sideways scroll, a stacked form, and every row action on screen', async ({ page }) => {
     const server = await mockApi(page, { mediaError: 'ffmpeg was not found on PATH. Install ffmpeg, then restart the server.' });
@@ -247,8 +290,8 @@ test.describe('phone 390 px', () => {
     await page.locator('input[value="fal"]').click({ force: true });
     const paid = page.getByRole('group', { name: 'Confirm paid provider' });
     expect((await box(paid.locator('p'))).width, 'the paid confirm text is squeezed into a column').toBeGreaterThan(240);
-    await onScreen(paid.getByRole('button', { name: 'Keep mock' }), 'keep mock');
-    await onScreen(paid.getByRole('button', { name: 'Use fal · paid' }), 'use fal');
+    await onScreen(paid.getByRole('button', { name: 'Keep free local preview' }), 'keep free local preview');
+    await onScreen(paid.getByRole('button', { name: 'Use paid AI (fal.ai)' }), 'use paid AI');
     expect(await overflow(), 'the paid confirm scrolls sideways').toBe(0);
   });
 });

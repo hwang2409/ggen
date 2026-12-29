@@ -23,7 +23,7 @@ const card = (name: string) => screen.getByRole('article', { name });
 const refreshFails = /^GET .*\/characters$/;
 const premise = 'A pastry chef marries for money.';
 const editPremise = async () => {
-  fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
   fireEvent.change(await screen.findByRole('textbox', { name: 'Premise' }), { target: { value: premise } });
 };
 const saveV4 = () => fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
@@ -52,7 +52,7 @@ const rows: Row[] = [
   {
     name: 'save: write fails, so the draft stays and nothing changed',
     stage: 'story', fail: [/^POST .*\/documents$/], act: async () => { await editPremise(); saveV4(); },
-    alert: /Series bible was not saved\..*v3 and your edits are unchanged\./,
+    alert: /Series guide was not saved\..*v3 and your edits are unchanged\./,
     check: (api) => {
       expect(screen.getByRole('textbox', { name: 'Premise' })).toHaveValue(premise);
       expect(versionsOf(api, 'bible')).toEqual(['v1 draft', 'v2 draft', 'v3 approved']);
@@ -81,10 +81,10 @@ const rows: Row[] = [
     name: 'generate document: write ok, refresh fails',
     stage: 'story', fail: [refreshFails],
     act: () => {
-      fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+      fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
       fireEvent.click(screen.getByRole('button', { name: /^Regenerate/ }));
     },
-    alert: /Series bible v4 was written, but the screen could not refresh\./,
+    alert: /Series guide v4 was written, but the screen could not refresh\./,
     check: async (api, before) => {
       expect(await toolbar('v4 · draft')).toBeInTheDocument();
       expect(versionsOf(api, 'bible')).toEqual(['v1 draft', 'v2 draft', 'v3 approved', 'v4 draft']);
@@ -95,7 +95,7 @@ const rows: Row[] = [
     name: 'generate document: a second click while the job runs queues nothing',
     stage: 'story',
     act: () => {
-      fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+      fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
       fireEvent.click(screen.getByRole('button', { name: /^Regenerate/ }));
       fireEvent.click(screen.getByRole('button', { name: /^Regenerate/ }));
     },
