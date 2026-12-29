@@ -138,8 +138,10 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   let shots = parsed.shots;
   const issues: string[] = [];
   const knownCharacters = new Set(request.input.bible.characters.map((character) => character.slug));
+  const knownProps = new Set((request.input.bible.props ?? []).map((prop) => prop.slug));
   const knownLocations = new Set(request.input.bible.locations.map((location) => location.slug));
   if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
+  if (shots.some((shot) => shot.propSlugs.some((slug) => !knownProps.has(slug)))) issues.push('/shots/propSlugs: unknown prop slug');
   if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
   if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
   if (shots[0].durationSeconds > HOOK_SECONDS_MAX) issues.push(`/shots/0/durationSeconds: hook shot must be ${HOOK_SECONDS_MAX} seconds or less`);
