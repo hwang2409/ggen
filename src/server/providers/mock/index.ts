@@ -141,7 +141,7 @@ function arc(bible: MockBible) {
     [10, { visual: `${rival} blocks the exit, voice low.`, dialogue: `${rival}: Walk away now, and nobody gets hurt.` }],
     [8, { visual: `${lead} steps past ${rival} toward the middle of ${place}.`, dialogue: `${lead}: Everyone is about to hear the truth.` }],
     [11, { visual: `${rival} makes one call, and a lock turns somewhere behind ${lead}.`, caption: 'Someone was waiting.' }],
-    [1, { visual: `Footsteps stop behind the door as ${lead} reaches for the handle.`, dialogue: `${lead}: Whoever you are, show yourself.` }],
+    [1, { visual: `Footsteps stop behind the door as ${lead} pulls the amber scarf tight and reaches for the handle.`, dialogue: `${lead}: Whoever you are, show yourself.` }],
   ];
   const interior = (count: number) => ranked.filter(([rank]) => rank <= count).map(([, beat]) => beat);
   return {
