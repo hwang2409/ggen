@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { readableCaption, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
+import { onScreenCaption, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { Link } from '../../route';
@@ -116,7 +116,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
             <Link href={`${storyHref}?shot=${encodeURIComponent(shot.id)}`} className="btn text sm -mr-2 no-underline">Edit in shot list</Link>
           </div>
           <dl className="inspector-facts inspector-text">
-            <div><dt>Line on screen</dt><dd className="serif text-16">{readableCaption(shot.content) ?? <span className="text-fg-3">none</span>}</dd></div>
+            <div><dt>Line on screen</dt><dd className="serif text-16">{onScreenCaption(shot.content) ?? <span className="text-fg-3">none</span>}</dd></div>
             <div><dt>Image prompt</dt><dd className="font-mono text-12">{shot.content.imagePrompt}</dd></div>
             <div><dt>Motion prompt</dt><dd className="font-mono text-12">{shot.content.motionPrompt}</dd></div>
           </dl>

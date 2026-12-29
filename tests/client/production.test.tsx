@@ -464,7 +464,7 @@ describe('production board', () => {
     expect(api.jobs.filter((j) => j.status === 'queued')).toHaveLength(0);
   });
 
-  it('shows the on-screen line in the inspector, as the shot list does', async () => {
+  it('shows the line burned into the picture in the inspector, without the speaker label', async () => {
     await open(`${board}?shot=${shotId(4)}`, 'board', 'normal', (server) => {
       server.shots = server.shots.map((shot) => {
         if (shot.id !== shotId(4)) return shot;
@@ -474,7 +474,7 @@ describe('production board', () => {
       });
     });
     const text = await within(await screen.findByRole('complementary')).findByRole('region', { name: 'Subtitle and prompts' });
-    expect(within(text).getByText('Line on screen').nextSibling).toHaveTextContent('Mara: You knew all along.');
+    expect(within(text).getByText('Line on screen').nextSibling).toHaveTextContent(/^You knew all along\.$/);
   });
 
   it('names a partial batch failure, keeps finished clips, and retries only the failure', async () => {
