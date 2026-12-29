@@ -112,7 +112,7 @@ describe('cast & look', () => {
     expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeEnabled();
   });
 
-  it('holds every other Generate and approval while one reference job runs, then opens both again', async () => {
+  it('holds every other Generate while one reference job runs, keeps approving open, and opens Generate again after it', async () => {
     const api = await renderAt('/projects/ninety-days/cast');
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     fireEvent.click(within(card('Celeste Vance')).getByRole('button', { name: /^Generate v1/ }));
@@ -122,7 +122,7 @@ describe('cast & look', () => {
     fireEvent.click(maraGenerate);
     fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: /^Generate v3/ }));
     expect(card('Mara Quell')).toHaveTextContent('One reference generates at a time. Generate opens again when Celeste Vance’s reference is done.');
-    expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeDisabled();
+    expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).toBeEnabled();
     await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
     expect(api.writes().filter((w) => w.endsWith('/generate'))).toHaveLength(1);
     expect(card('Mara Quell')).not.toHaveTextContent('One reference generates at a time');

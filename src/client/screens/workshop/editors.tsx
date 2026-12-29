@@ -54,7 +54,7 @@ export function BibleDoc(props: Props<BibleInput>) {
     <>
       <div className="flex flex-col gap-2">
         <span className="doc-label">{label}</span>
-        <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series bible</h2>
+        <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series guide</h2>
       </div>
       <Section id="premise" title="Premise">
         {field('premise', 'Premise', bible.premise, (d, v) => { d.premise = v; }, { look: 'lede' })}

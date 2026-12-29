@@ -169,6 +169,7 @@ describe('story workshop', () => {
     expect(alert).toHaveTextContent('The series guide was not written.');
     expect(alert).toHaveTextContent('The provider timed out after 60 s. It may have been charged up to $0.01; the ledger settles it. v3 is unchanged.');
     expect(await doc()).toHaveAccessibleName('Series guide v3');
+    expect(within(await doc()).getByRole('heading', { level: 2, name: 'Series guide' })).toBeInTheDocument();
     fireEvent.click(within(alert).getByRole('button', { name: priced('Try again', fal) }));
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();

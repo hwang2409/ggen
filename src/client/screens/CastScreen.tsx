@@ -134,7 +134,7 @@ export function CastScreen({ project, api }: Props) {
   return (
     <div className="flex-1 flex flex-col">
       <section className="look" aria-label="Look">
-        <LookItem label="Format"><span className="text-14 num whitespace-nowrap">9:16 · 720×1280</span></LookItem>
+        <LookItem label="Format" className="flex-none"><span className="text-14 num whitespace-nowrap">9:16 · 720×1280</span></LookItem>
         <span className="sep" aria-hidden="true" />
         <LookItem label="Palette"><span className="text-13 text-fg-2">{bible.visualRules.palette.join(' · ')}</span></LookItem>
         <span className="sep" aria-hidden="true" />
@@ -277,7 +277,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, locked,
           : awaiting && shown ? (
             <>
               {generateButton('text')}
-              <Button variant={primary ? 'primary' : 'secondary'} busy={approving} disabled={locked || startedAt !== undefined || waitingFor !== undefined} onClick={() => onApprove(shown)}>
+              <Button variant={primary ? 'primary' : 'secondary'} busy={approving} disabled={locked || startedAt !== undefined} onClick={() => onApprove(shown)}>
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>
