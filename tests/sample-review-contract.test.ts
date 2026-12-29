@@ -156,6 +156,9 @@ describe('sample fixture', () => {
     const tsx = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
     const script = `import { spawn } from 'node:child_process'; const child = spawn(process.execPath, ['--eval', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log(child.pid); child.unref();`;
     const launcher = spawn(tsx, ['--eval', script], { stdio: 'pipe' });
+    // record close from spawn: waitForChildren listens only after the launcher exit, so it cannot see an early close
+    let launcherClosed = false;
+    launcher.once('close', () => { launcherClosed = true; });
     let output = '';
     launcher.stdout?.on('data', (chunk) => { output += chunk; });
     let launcherDeadline: ReturnType<typeof setTimeout> | undefined;
@@ -175,6 +178,7 @@ describe('sample fixture', () => {
         }, 20_000);
       }).finally(() => clearTimeout(launcherDeadline));
       expect(launcher.exitCode, 'the launcher exits on its own after it spawns the grandchild').toBe(0);
+      expect(launcherClosed, 'the grandchild keeps the launcher pipes open').toBe(false);
       safety = setTimeout(() => {
         launcher.stdin?.destroy();
         launcher.stdout?.destroy();
