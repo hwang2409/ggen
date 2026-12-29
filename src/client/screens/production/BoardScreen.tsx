@@ -328,7 +328,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <div className="flex-1 flex flex-col gap-0.5">
                 <span className="what num">{stopped}</span>
                 <span className="text-13 text-fg-2">Assembly still works with the clips you have. {data.spend.paidDisabled
-                  ? 'The pause stays on after a restart, so no new paid call starts.'
+                  ? 'The pause stays on, even after a restart, until you resume it in the ledger.'
                   : `The last ${usd(data.spend.hardCapUsdMicros - data.spend.plannedCapUsdMicros, { whole: true })} before the ${usd(data.spend.hardCapUsdMicros, { whole: true })} hard stop is not used for retries.`}</span>
               </div>
               <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>

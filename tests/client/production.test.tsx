@@ -253,7 +253,7 @@ describe('production board', () => {
     const reasons = screen.getAllByText('Paid generation is paused: a provider charged more than its reserved estimate.');
     expect(within(inspector()).getAllByText('Paid generation is paused: a provider charged more than its reserved estimate.').length).toBeGreaterThan(0);
     expect(reasons.map((el) => el.closest('.banner')).find(Boolean)).toHaveTextContent(
-      'Paid generation is paused: a provider charged more than its reserved estimate.Assembly still works with the clips you have. The pause stays on after a restart, so no new paid call starts.');
+      'Paid generation is paused: a provider charged more than its reserved estimate.Assembly still works with the clips you have. The pause stays on, even after a restart, until you resume it in the ledger.');
     expect(screen.queryByText(/Planned spend reached/)).not.toBeInTheDocument();
     expect(within(inspector()).getByRole('button', { name: /Approve keyframe v1/ })).toBeEnabled();
     expect(screen.getByRole('button', { name: /^Assemble/ })).toBeEnabled();
@@ -270,7 +270,7 @@ describe('production board', () => {
 
   it('counts reservations toward the stop: settled alone under the cap still locks paid work', async () => {
     const { paidLock } = await import('../../src/client/screens/production/model');
-    const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, callsByModel: [], unattributedUsdMicros: 0 });
+    const spend = (settled: number, reserved: number) => ({ settledUsdMicros: settled, reservedUsdMicros: reserved, openReservations: 0, plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000, paidDisabled: false, pausedBy: null, callsByModel: [], unattributedUsdMicros: 0 });
     expect(paidLock(spend(21_500_000, 0), 'fal', 400_000)).toBeNull();
     expect(paidLock(spend(21_500_000, 500_000), 'fal', 9_000)).toMatch(/Paid generation is off/);
     expect(paidLock(spend(21_500_000, 500_000), 'fal', null)).toMatch(/Paid generation is off/);

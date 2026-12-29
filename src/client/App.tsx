@@ -71,7 +71,7 @@ export default function App() {
 
   if (route.screen === 'start') {
     return (
-      <Shell spend={spend} mediaError={mediaError}>
+      <Shell spend={spend} onSpend={setSpend} mediaError={mediaError}>
         <StartScreen load={load} onRetry={reload} onCreate={create} onUpdate={update} onOpened={opened} plannedCapUsdMicros={spend?.plannedCapUsdMicros ?? null} />
       </Shell>
     );
@@ -83,10 +83,10 @@ export default function App() {
       : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
       : <StageScreen project={project} stage={stage} />;
     const reached = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id)?.stage ?? null : null;
-    return <Shell spend={spend} mediaError={mediaError} project={{ project, stage, reached }}>{screen}</Shell>;
+    return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, stage, reached }}>{screen}</Shell>;
   }
   return (
-    <Shell spend={spend} mediaError={mediaError}>
+    <Shell spend={spend} onSpend={setSpend} mediaError={mediaError}>
       <main className="flex-1 px-16 py-16 flex flex-col gap-4 items-start">
         {load.status === 'loading' ? <p role="status" className="text-fg-3">Loading…</p> : (
           <>
