@@ -63,10 +63,11 @@ export function CastScreen({ project, api }: Props) {
     }
   };
   /** One server job for every character without a current reference; each of their cards follows it. */
-  const generateAll = (targets: CastCardData[], price: EstimateResponse) => {
+  const generateAll = (targets: CastCardData[], prices: Record<string, EstimateResponse>) => {
     if (generators.current.size > 0) return;
     const queued = api.generate(project.id, { kind: 'character_ref', target: { scope: 'missing' } });
-    for (const { character, versions } of targets) void generate(character, versions.length + 1, price, undefined, queued);
+    // each card's failure note names its own reference's price, not the whole job's
+    for (const { character, versions } of targets) void generate(character, versions.length + 1, prices[character.id], undefined, queued);
   };
   const approve = async (character: Character, asset: Asset, expectedApprovedId?: string | null) => {
     setFailures((f) => without(f, character.id));
@@ -207,7 +208,7 @@ export function CastScreen({ project, api }: Props) {
           <span className="text-13 text-fg-3 num whitespace-nowrap">{approvedCount} of {cards.length} approved</span>
           {missing.length > 1 && (
             <Button variant={readyRefs.length > 0 || primaryId ? 'secondary' : 'primary'} estimate={estimateLabel(missingPrice)}
-              disabled={Boolean(missingLock) || generating.length > 0 || review.busy || previewing || approvalLocked || Boolean(impactPreview)} onClick={() => generateAll(missing, missingPrice)}>
+              disabled={Boolean(missingLock) || generating.length > 0 || review.busy || previewing || approvalLocked || Boolean(impactPreview)} onClick={() => generateAll(missing, data.estimates.references)}>
               {missingLock && <LockIcon />}Generate all {missing.length}
             </Button>
           )}
