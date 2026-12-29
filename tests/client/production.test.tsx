@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId, uid } from '../support/ninetyDays';
 import { episodeId, shotId, type ProductionVariant, type SpendVariant } from '../support/ninetyDaysProduction';
+import { ShotListShot } from '../../src/shared';
 import { rulerTicks } from '../../src/client/screens/production/ReviewScreen';
 import { deliveryFailures, deliveryReady } from '../support/deliveryFixtures';
 
@@ -512,6 +513,27 @@ describe('production board', () => {
     const rows = within(panel).getAllByRole('listitem');
     expect(rows.map((row) => row.textContent)).toEqual(['Mara Quellv3 · paid', 'Julian VanceNo approved reference']);
     expect(within(rows[1]).queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  it('shows the prop chip and lists its approved reference after the cast', async () => {
+    await open(`${board}?shot=${shotId(3)}`, 'board', 'normal', (api) => {
+      const prop = { slug: 'watch', name: 'Watch', description: 'Brushed steel case with a cream dial.' };
+      const bible = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved');
+      if (bible?.kind !== 'bible') throw new Error('Missing approved bible');
+      bible.content.props = [prop];
+      const ref = { ...api.assets.find((a) => a.id === uid(12))!, id: uid(592), characterId: uid(591), version: 1 };
+      api.assets.push(ref);
+      api.characters.push({ ...api.characters[0], id: uid(591), name: prop.name, slug: prop.slug, description: prop, kind: 'prop', approvedAssetId: ref.id });
+      const shot = api.shots.find((s) => s.id === shotId(3))!;
+      shot.content = { ...ShotListShot.parse(shot.content), propSlugs: [prop.slug] };
+      Object.assign(api.assets.find((a) => a.shotId === shotId(3) && a.kind === 'keyframe')!, { metadata: { referenceAssetIds: [uid(12), ref.id] } });
+    });
+    const panel = await screen.findByRole('complementary');
+    expect(within(card('03')).getByTitle('Watch')).toBeInTheDocument();
+    expect(within(panel).getByText('Cast and prop references')).toBeInTheDocument();
+    const rows = within(panel).getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual(['Mara Quellv3 · paid', 'Watchv1 · paid']);
+    expect(within(rows[1]).getByRole('img', { name: 'Watch reference v1' })).toHaveAttribute('src', `/api/assets/${uid(592)}`);
   });
 
   it('says when a reference went stale or the keyframe was drawn from another version, and keeps mock provenance', async () => {

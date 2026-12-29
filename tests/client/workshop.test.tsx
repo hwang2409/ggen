@@ -120,6 +120,51 @@ describe('story workshop', () => {
     expect(screen.getByRole('button', { name: 'Keep v1 and approve' })).toBeEnabled();
   });
 
+  it('adds and removes bible props, validates the description, and saves the prop fields', async () => {
+    const api = await renderAt('/projects/ninety-days/story');
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add prop' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Prop 1 name' }), { target: { value: 'Watch' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Prop 1 slug' }), { target: { value: 'watch' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
+    const description = screen.getByRole('textbox', { name: 'Prop 1 description' });
+    expect(description).toHaveFocus();
+    expect(description).toHaveAccessibleDescription(/The prop description is empty/);
+    fireEvent.change(description, { target: { value: 'Cream dial on a steel case.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add prop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove prop 2' }));
+    expect(screen.queryByRole('textbox', { name: 'Prop 2 name' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
+    expect(await toolbarState('v4 · draft')).toBeInTheDocument();
+    expect(api.documents.find((d) => d.kind === 'bible' && d.version === 4)?.content).toMatchObject({
+      props: [{ name: 'Watch', slug: 'watch', description: 'Cream dial on a steel case.' }],
+    });
+  });
+
+  it('toggles a prop per shot and saves only the selected tags', async () => {
+    const api = installFakeApi();
+    const bible = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved');
+    if (bible?.kind !== 'bible') throw new Error('Missing approved bible');
+    bible.content.props = [{ name: 'Watch', slug: 'watch', description: 'Cream dial on a steel case.' }];
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    const toggle = (name: string) => within(screen.getByRole('group', { name })).getByRole('button', { name: `${name}: Watch prop` });
+    const first = toggle('Shot 01');
+    expect(first).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(first);
+    expect(first).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(first);
+    expect(first).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggle('Shot 02'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+    const saved = api.documents.find((d) => d.kind === 'shot_list' && d.version === 2);
+    if (saved?.kind !== 'shot_list') throw new Error('Missing saved shot list');
+    expect(saved.content.shots.map((shot) => shot.propSlugs)).toEqual(saved.content.shots.map((_, i) => i === 1 ? ['watch'] : []));
+  });
+
   it('points a too-long or fractional clip at its duration field', async () => {
     await renderAt('/projects/ninety-days/story');
     await doc();

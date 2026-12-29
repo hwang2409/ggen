@@ -1,3 +1,4 @@
+import { styleReferenceIssues } from '../pipeline/style-reference.js';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import type Database from 'better-sqlite3';
@@ -11,7 +12,7 @@ import {
 } from '../db/repositories';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
@@ -40,6 +41,14 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const shots=createShotRepository(db);
   const assets=createAssetRepository(db);
   const rejectProjectWrite = createProjectWriteGuard(db);
+  const validateReference = (projectId: string, input: Pick<import('../../shared/schema').Document, 'kind'> & { content: unknown }) => {
+    if (input.kind === 'script') return [];
+    if (input.kind === 'bible') {
+      const bible = input.content as import('../../shared/schema').BibleInput;
+      return styleReferenceIssues(bible.visualRules.style, bible);
+    }
+    return styleReferenceIssues(approvedBible(db, projectId)?.visualRules.style, input.content as import('../../shared/schema').ShotListInput);
+  };
   router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
   router.get('/projects',(_request,response) => response.json(projects.list()));
   router.get('/projects/summaries',(_request,response) => response.json(summaries.list()));
@@ -73,13 +82,33 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   router.post('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
     if (rejectProjectWrite(request.params.id, response)) return;
-    return response.status(201).json(documents.create(request.params.id,parse(request.body,CreateDocument)));
+    const input = parse(request.body, CreateDocument);
+    if (input.kind === 'bible') {
+      const source = input.sourceDocumentId ? documents.get(input.sourceDocumentId) : documents.list(request.params.id, 'bible').at(-1);
+      if (input.sourceDocumentId && (!source || source.kind !== 'bible' || source.projectId !== request.params.id)) {
+        return response.status(400).json({ error: '/sourceDocumentId: select a bible from this project' });
+      }
+      const previous = source?.kind === 'bible' && source.projectId === request.params.id ? source.content.visualRules.style : undefined;
+      const style = input.content.visualRules.style;
+      if (style?.reference !== previous?.reference || style?.status !== previous?.status
+        || JSON.stringify(style?.avoidTerms) !== JSON.stringify(previous?.avoidTerms)
+        || (previous?.reference && style?.mode !== previous.mode)) {
+        return response.status(400).json({ error: '/visualRules/style/reference: create a style draft to change reference provenance' });
+      }
+    }
+    const issues = validateReference(request.params.id, input);
+    if (issues.length) return response.status(400).json({ error: issues.join('; ') });
+    return response.status(201).json(documents.create(request.params.id, input));
   });
   router.patch('/documents/:id/status',(request,response) => {
     const document=documents.get(request.params.id);
     if (!document) return notFound(response);
     if (rejectProjectWrite(document.projectId, response)) return;
     const {status}=parse(request.body,UpdateDocumentStatus);
+    if (status === 'approved') {
+      const issues = validateReference(document.projectId, document);
+      if (issues.length) return response.status(400).json({ error: issues.join('; ') });
+    }
     const updated=setDocumentStatus(db,request.params.id,status);
     return updated ? response.json(updated) : notFound(response);
   });

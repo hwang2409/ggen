@@ -2,7 +2,7 @@
 // place: the example logline, trope list, logline rule, and fal first-pass figure. Everything else comes from /api.
 import type { CreateProjectRequest } from '../../shared';
 
-export type NewProjectInput = Required<Pick<CreateProjectRequest, 'logline' | 'tropes' | 'targetSeconds' | 'providerMode'>>;
+export type NewProjectInput = Required<Pick<CreateProjectRequest, 'logline' | 'tropes' | 'targetSeconds' | 'providerMode'>> & Pick<CreateProjectRequest, 'visualStyle' | 'styleReference'>;
 
 /** Money is integer USD micros, like the server ledger. */
 export type SpendSummary = {

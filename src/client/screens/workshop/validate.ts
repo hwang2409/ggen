@@ -30,10 +30,21 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
     required(issues, 'premise', bible.premise, 'The premise');
     if (!bible.visualRules.palette.some(filled)) issues['visualRules.palette'] = 'The palette is empty. Name at least one color, one per line.';
     if (!bible.visualRules.lensLighting.some(filled)) issues['visualRules.lensLighting'] = 'Lens and light is empty. Name at least one rule, one per line.';
+    for (const [field, value] of Object.entries(bible.visualRules.style?.brief ?? {})) {
+      if (!filled(value)) issues[`visualRules.style.brief.${field}`] = 'Add an original visual detail.';
+    }
     bible.characters.forEach((c, i) => {
       required(issues, `characters.${i}.name`, c.name, 'The name');
       required(issues, `characters.${i}.wardrobe`, c.wardrobe, 'The wardrobe');
       if (!c.identityRules.some(filled)) issues[`characters.${i}.identityRules`] = 'No identity rules. Add at least one, one per line; references are checked against them.';
+    });
+    const slugs = new Set(bible.characters.map((c) => c.slug.trim()));
+    bible.props?.forEach((prop, i) => {
+      required(issues, `props.${i}.name`, prop.name, 'The prop name');
+      required(issues, `props.${i}.slug`, prop.slug, 'The prop slug');
+      required(issues, `props.${i}.description`, prop.description, 'The prop description');
+      if (slugs.has(prop.slug.trim())) issues[`props.${i}.slug`] = 'This slug is already in use. Give the prop a unique slug.';
+      slugs.add(prop.slug.trim());
     });
     bible.locations.forEach((l, i) => required(issues, `locations.${i}.name`, l.name, 'The location name'));
   } else if (kind === 'script') {

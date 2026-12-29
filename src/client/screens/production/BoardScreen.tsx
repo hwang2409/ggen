@@ -358,7 +358,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       {open && (
         <>
           <button type="button" className="scrim" data-backdrop aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
-          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content.castSlugs, open.keyframe, data.characters, data.assets, data.bible!)} busy={busy} storyHref={stagePath(project.id, 'story')} onClose={onClose} actions={actions(open)} />
+          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} busy={busy} storyHref={stagePath(project.id, 'story')} onClose={onClose} actions={actions(open)} />
         </>
       )}
     </div>

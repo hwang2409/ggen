@@ -1,4 +1,4 @@
-import type { Asset, BibleInput, Character, ProviderMode } from '../../../shared';
+import { referenceSlugs, type Asset, type BibleInput, type Character, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { paidStop, usd } from '../../ui/SpendMeter';
 
@@ -35,9 +35,9 @@ export const timecode = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed
 // chips need a color; the bible stores wardrobe as words, so cast members take the look palette's swatches in bible order
 const chipColors = ['#7a2e2a', '#34383e', '#c8b48a', '#4f5d4a', '#5b4a6b'];
 
-export type CastChip = { slug: string; name: string; initials: string; color: string };
-export const castChips = (bible: BibleInput): CastChip[] => bible.characters.map((c, index) => ({
-  slug: c.slug, name: c.name, color: chipColors[index % chipColors.length],
+export type CastChip = { slug: string; name: string; initials: string; color?: string };
+export const castChips = (bible: BibleInput): CastChip[] => [...bible.characters, ...(bible.props ?? [])].map((c, index) => ({
+  slug: c.slug, name: c.name, color: index < bible.characters.length ? chipColors[index % chipColors.length] : undefined,
   initials: c.name.split(/\s+/).map((word) => word[0]).join('').slice(0, 2).toUpperCase(),
 }));
 /** `L3 study, night`: locations are numbered in bible order. */
@@ -56,18 +56,18 @@ export const modelLabel = (model: string | null) => model === null ? '—' : ({
   ffmpeg: 'ffmpeg',
 }[model] ?? model);
 
-/** One cast member of a shot beside the reference the keyframe must match. `issue` names why the compare is not clean. */
+/** One reference subject of a shot beside the reference the keyframe must match. `issue` names why the compare is not clean. */
 export type CastReference = { slug: string; name: string; reference: Asset | null; issue: string | null };
 
 /**
- * The shot's cast in shot order, each with its approved reference. A missing or stale reference, or a keyframe drawn from
- * another reference version (its `metadata.referenceAssetIds`, recorded in cast order), is named rather than hidden.
+ * The shot's cast, then props, each with its approved reference. A missing or stale reference, or a keyframe drawn from
+ * another reference version (its `metadata.referenceAssetIds`, recorded in that order), is named rather than hidden.
  */
-export function castReferences(castSlugs: string[], keyframe: Asset | null, characters: Character[], assets: Asset[], bible: BibleInput): CastReference[] {
+export function castReferences(shot: Parameters<typeof referenceSlugs>[0], keyframe: Asset | null, characters: Character[], assets: Asset[], bible: BibleInput): CastReference[] {
   const used = (keyframe?.metadata as { referenceAssetIds?: unknown } | null)?.referenceAssetIds;
-  return castSlugs.map((slug, index) => {
+  return referenceSlugs(shot).map((slug, index) => {
     const character = characters.find((c) => c.slug === slug);
-    const name = character?.name ?? bible.characters.find((c) => c.slug === slug)?.name ?? slug;
+    const name = character?.name ?? bible.characters.find((c) => c.slug === slug)?.name ?? bible.props?.find((p) => p.slug === slug)?.name ?? slug;
     const reference = assets.find((a) => a.id === character?.approvedAssetId) ?? null;
     const drawnFrom = Array.isArray(used) ? assets.find((a) => a.id === used[index]) : undefined;
     const issue = !reference ? 'No approved reference'

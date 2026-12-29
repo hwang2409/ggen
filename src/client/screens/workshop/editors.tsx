@@ -1,3 +1,4 @@
+import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared';
@@ -35,8 +36,10 @@ function useEditor<T>({ content, issues, onChange, onTouch }: Props<T>) {
     <DocField id={fieldId(path)} label={label} value={value} error={issues[path]} onBlur={() => onTouch(path)}
       onValue={(v) => edit((draft) => set(draft, v))} {...more} />
   );
-  return { field };
+  return { edit, field };
 }
+
+const paperButton = "min-h-[var(--target)] rounded-[var(--r-1)] border border-paper-line px-3 text-12 text-on-paper hover:bg-paper-2 disabled:opacity-50";
 
 const lines = (items: string[]) => items.join('\n');
 const fromLines = (value: string) => value.split('\n');
@@ -47,15 +50,41 @@ function Section({ id, title, children }: { id: string; title: string; children:
   return <section id={sectionId(id)} className="doc-sec" aria-label={title}><h3 className="doc-label">{title}</h3>{children}</section>;
 }
 
-export function BibleDoc(props: Props<BibleInput>) {
+export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }) {
   const { content: bible, label } = props;
-  const { field } = useEditor(props);
+  const { edit, field } = useEditor(props);
+  const propsList = bible.props ?? [];
+  const addProp = () => edit((d) => {
+    const used = new Set([...d.characters, ...(d.props ?? [])].map((subject) => subject.slug));
+    let n = 1;
+    while (used.has(`prop-${n}`)) n += 1;
+    (d.props ??= []).push({ name: '', slug: `prop-${n}`, description: '' });
+  });
+  const style = bible.visualRules.style;
+  const { mode, brief } = effectiveStyle(bible.visualRules);
   return (
     <>
       <div className="flex flex-col gap-2">
         <span className="doc-label">{label}</span>
         <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series bible</h2>
       </div>
+      <Section id="style" title="Visual style">
+        <div className="flex flex-col gap-1 min-w-0">
+          <p className="text-16 font-semibold">{mode === 'anime' ? 'Anime' : 'Photoreal'}</p>
+          <p className="text-13 [overflow-wrap:anywhere]">{style?.reference ? <>Reference: <strong>{style.reference}</strong> (title only)</> : mode === 'anime' ? 'Built-in anime style' : 'Uses the palette, lens and light below.'}</p>
+          {style?.status === 'unrecognized' && <p className="text-13" role="status">Show not recognized. The draft started with the built-in anime brief.</p>}
+        </div>
+        {brief && <div className="grid grid-cols-2 gap-x-5 gap-y-3 max-[699px]:grid-cols-1">
+          {([
+            ['linework', 'Linework'], ['shading', 'Shading'], ['characterDesign', 'Character design'], ['framing', 'Framing'],
+          ] as const).map(([key, caption]) => <div key={key} className="min-w-0">
+            {field(`visualRules.style.brief.${key}`, caption, brief[key], (d, v) => {
+              d.visualRules.style = { ...style, mode, brief: { ...brief, [key]: v } };
+            }, { showLabel: true, maxLength: 300, className: '[&_textarea]:max-[699px]:!text-16' })}
+          </div>)}
+        </div>}
+        {props.styleActions}
+      </Section>
       <Section id="premise" title="Premise">
         {field('premise', 'Premise', bible.premise, (d, v) => { d.premise = v; }, { look: 'lede' })}
         <div className="grid grid-cols-2 gap-6">
@@ -74,6 +103,23 @@ export function BibleDoc(props: Props<BibleInput>) {
             </div>
           </div>
         ))}
+      </Section>
+      <Section id="props" title={`Props · ${propsList.length}`}>
+        {propsList.map((prop, i) => (
+          <div key={i} className="flex flex-col gap-1">
+            <div className="flex items-center gap-3">
+              <Chip label={initials(prop.name) || `P${i + 1}`} />
+              {field(`props.${i}.name`, `Prop ${i + 1} name`, prop.name, (d, v) => { d.props![i].name = v; }, { look: 'heading', className: 'flex-1', placeholder: 'Prop name' })}
+              <button type="button" className={paperButton} aria-label={`Remove prop ${i + 1}${prop.name ? `: ${prop.name}` : ''}`}
+                onClick={() => edit((d) => { d.props!.splice(i, 1); })}>Remove</button>
+            </div>
+            <div className="pl-8 flex flex-col gap-1">
+              {field(`props.${i}.slug`, `Prop ${i + 1} slug`, prop.slug, (d, v) => { d.props![i].slug = v; }, { caption: 'slug', look: 'small' })}
+              {field(`props.${i}.description`, `Prop ${i + 1} description`, prop.description, (d, v) => { d.props![i].description = v; }, { caption: 'description', look: 'small' })}
+            </div>
+          </div>
+        ))}
+        <button type="button" className={`${paperButton} self-start`} disabled={propsList.length >= 5} onClick={addProp}>Add prop</button>
       </Section>
       <Section id="locations" title={`Locations · ${bible.locations.length}`}>
         {bible.locations.map((l, i) => (
@@ -156,14 +202,15 @@ export function ScriptDoc(props: Props<ScriptInput>) {
 
 type ShotListProps = Props<ShotListInput> & {
   cast: { slug: string; name: string }[];
+  propsList: { slug: string; name: string }[];
   locations: { slug: string; name: string }[];
   /** Ordinal of the one shot being edited: the other shots collapse to one line each. `null` shows every shot. */
   focus: number | null;
 };
 
 export function ShotListDoc(props: ShotListProps) {
-  const { content, saved, label, cast, locations, focus } = props;
-  const { field } = useEditor(props);
+  const { content, saved, label, cast, propsList, locations, focus } = props;
+  const { edit, field } = useEditor(props);
   // collapsed shots the user opened by hand; a shot with a shown issue never collapses, so a failed save can focus it
   const [opened, setOpened] = useState<Set<number>>(new Set());
   const collapsed = (ordinal: number, i: number) => focus !== null && ordinal !== focus && !opened.has(ordinal)
@@ -221,6 +268,20 @@ export function ShotListDoc(props: ShotListProps) {
                     })}
                   </span>
                 </div>
+                {propsList.length > 0 && (
+                  <div role="group" aria-label="Props" className="flex items-center gap-1.5 flex-wrap">
+                    <span className="doc-label mr-1">Props</span>
+                    {propsList.map(({ slug, name }) => {
+                      const inShot = shot.propSlugs?.includes(slug) ?? false;
+                      return <button key={slug} type="button" className={`${paperButton} aria-pressed:bg-on-paper aria-pressed:text-paper`}
+                        aria-pressed={inShot} aria-label={`Shot ${n}: ${name} prop`} disabled={!inShot && (shot.propSlugs?.length ?? 0) >= 5}
+                        onClick={() => edit((d) => {
+                          const slugs = d.shots[i].propSlugs ?? [];
+                          d.shots[i].propSlugs = inShot ? slugs.filter((s) => s !== slug) : [...slugs, slug];
+                        })}>{name}</button>;
+                    })}
+                  </div>
+                )}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
                 {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { d.shots[i].action = v; })}
                 {field(`shots.${i}.subtitle`, `Shot ${n} subtitle`, shot.subtitle ?? '', (d, v) => { d.shots[i].subtitle = v || undefined; }, { look: 'small', caption: 'subtitle', aside: counter(shot.subtitle) })}

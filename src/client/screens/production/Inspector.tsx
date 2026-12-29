@@ -23,7 +23,7 @@ type Props = {
   provider: ProviderMode;
   spend: SpendSummary;
   bible: BibleInput;
-  /** The shot's cast beside their approved references, from `castReferences`. */
+  /** The shot's cast and props beside their approved references, from `castReferences`. */
   references: CastReference[];
   busy: boolean;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
@@ -95,7 +95,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
               : error ? <StatusMarker tone="failed">{`${error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
               : clip ? <StatusMarker tone="complete">{`v${clip.version} in use`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
-            <div><dt>Cast references</dt><dd className="flex flex-col gap-2">
+            <div><dt>{shot.content.propSlugs?.length ? 'Cast and prop references' : 'Cast references'}</dt><dd className="flex flex-col gap-2">
               {references.length === 0 && location === null ? <span className="text-12 text-fg-3">none</span> : null}
               {references.length > 0 && <ul className="cast-refs">{references.map((r) => <CastReferenceRow key={r.slug} {...r} />)}</ul>}
               {location && <span className="ref"><span className="swatch bg-ink-3" aria-hidden="true" />{location}</span>}
@@ -173,7 +173,7 @@ function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view
   );
 }
 
-/** One cast member: the approved reference thumbnail, the name, where the reference came from, and what is off. */
+/** One reference subject: the approved reference thumbnail, the name, where the reference came from, and what is off. */
 function CastReferenceRow({ name, reference, issue }: CastReference) {
   return (
     <li className="cast-ref">

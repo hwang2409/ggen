@@ -1,3 +1,4 @@
+import { applyStyleResolution, styleReferenceIssues } from '../../pipeline/style-reference.js';
 import { effectiveStyle } from '../../../shared/style.js';
 import { Resvg } from '@resvg/resvg-js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -80,6 +81,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
         description: story.who && story.discovery ? `${lead}, a ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
       { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
+    props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
     relationships: [`${lead} and ${rival} share a promise neither will name.`],
     locations: [
       { slug: 'primary', name: place, description: `A compact, cinematic ${place} after midnight.` },
@@ -94,6 +96,27 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
 function episodeTitle(logline: string, who: string | null) {
   const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/).slice(0, 5);
   return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ').slice(0, 120) || 'Episode 1';
+}
+
+function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input'], requestId: string) {
+  const bible = input.styleOnly ?? makeBible(input);
+  const reference = input.style?.reference;
+  if (!reference || !input.resolveStyle) return bible;
+  const seed = hash(reference.toLowerCase());
+  // Use "unknown anime" to exercise fallback without making a paid request.
+  const resolution = /^unknown anime$/i.test(reference) ? { status: 'unrecognized' } : {
+    status: 'resolved',
+    avoidTerms: [`Mock franchise emblem ${seed.slice(48, 56)}`],
+    brief: {
+      linework: `${word(seed, 0, ['Tapered ink', 'Fine pen', 'Bold brush', 'Dry pencil', 'Variable-weight ink'])} contours with ${word(seed, 8, ['spare', 'crosshatched', 'delicate', 'broken'])} interior strokes.`,
+      shading: `${word(seed, 16, ['Hard-edged two-tone', 'Directional cel', 'Soft feathered', 'Flat graphic', 'Broad brushed'])} shadows with ${word(seed, 24, ['narrow', 'broken', 'diffuse', 'sharp'])} highlights.`,
+      characterDesign: `Original faces with ${word(seed, 32, ['angular', 'rounded', 'blocky', 'tall', 'compact'])} silhouettes and distinct proportions.`,
+      framing: `${word(seed, 40, ['Tight reaction close-ups', 'Layered depth', 'Balanced mid-shots', 'Centered silhouettes', 'Off-center close-ups'])} with room for gestures.`,
+    },
+  };
+  const { content, issues } = applyStyleResolution(bible, input.style!, resolution);
+  if (!content || issues.length) throw new GenerationOutputError(0, requestId, 'mock', { invalidOutput: JSON.stringify(resolution), issues, repairAllowed: !input.repair });
+  return content;
 }
 
 function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input']['bible'], targetSeconds: number) {
@@ -119,7 +142,7 @@ function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input
 }
 
 function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script'], targetSeconds: number) {
-  const seed = hash(JSON.stringify({ bible, script }));
+  const seed = hash(JSON.stringify({ bible: { ...bible, visualRules: { ...bible.visualRules, style: undefined } }, script }));
   const totalSeconds = targetSeconds;
   const count = Math.min(12, Math.max(6, Math.round(totalSeconds / 4)));
   const base = Math.floor(totalSeconds / count);
@@ -127,12 +150,16 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
   return ShotList.parse({ shots: durations.map((durationSeconds, index) => ({
     // slugs come from the bible it is given: a fal-written or edited bible names its own people and places
     ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
+    propSlugs: /amber scarf/i.test(script.beats[index % script.beats.length]?.visual ?? '')
+      ? bible.props.filter((prop) => prop.slug === 'amber-scarf').map((prop) => prop.slug) : [],
     locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
     action: script.beats[index % script.beats.length]?.visual ?? 'The silence shifts.',
     dialogue: script.beats[index % script.beats.length]?.dialogue,
     subtitle: script.beats[index % script.beats.length]?.caption,
     continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
-    imagePrompt: `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${script.beats[index % script.beats.length]?.visual ?? ''}`,
+    imagePrompt: bible.visualRules.style?.mode === 'anime'
+      ? script.beats[index % script.beats.length]?.visual ?? 'The cast holds position.'
+      : `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${script.beats[index % script.beats.length]?.visual ?? ''}`,
     motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
   })) });
 }
@@ -224,9 +251,14 @@ export class MockProvider implements GenerationProvider {
   }
 
   private async generate(request: GenerationRequest, providerRequestId: string): Promise<GenerationResult> {
-    if (request.kind === 'bible') return { kind: 'bible', content: makeBible(request.input), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'bible') return { kind: 'bible', content: resolveMockBible(request.input, providerRequestId), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
-    if (request.kind === 'shotList') return { kind: 'shotList', content: makeShotList(request.input.bible, request.input.script, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'shotList') {
+      const content = makeShotList(request.input.bible, request.input.script, request.input.targetSeconds);
+      const issues = styleReferenceIssues(request.input.bible.visualRules.style, content);
+      if (issues.length) throw new GenerationOutputError(0, providerRequestId, 'mock', { invalidOutput: JSON.stringify(content), issues, repairAllowed: !request.input.repair });
+      return { kind: 'shotList', content, actualUsdMicros: 0, model: 'mock', providerRequestId };
+    }
     if (request.kind === 'captions') {
       const lines: Array<{ subtitle?: string; dialogue?: string }> = [];
       for (const beat of request.input.script.beats) {
