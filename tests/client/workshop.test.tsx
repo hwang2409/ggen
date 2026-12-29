@@ -130,7 +130,7 @@ describe('story workshop', () => {
     const line = screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' });
     expect(line).toHaveAttribute('aria-invalid', 'true');
     expect(line).toHaveFocus();
-    expect(line).toHaveAccessibleDescription(/Subtitle is 105 characters. Keep it under 84/);
+    expect(line).toHaveAccessibleDescription(/This line is 105 characters. Keep it under 84/);
     expect(screen.getByText(/1 field needs fixing/)).toBeInTheDocument();
 
     fireEvent.change(line, { target: { value: 'She won’t last a week.' } });
@@ -182,7 +182,6 @@ describe('story workshop', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Add prop' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Prop 1 name' }), { target: { value: 'Watch' } });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Prop 1 slug' }), { target: { value: 'watch' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
     const description = screen.getByRole('textbox', { name: 'Prop 1 description' });
     expect(description).toHaveFocus();
@@ -194,8 +193,38 @@ describe('story workshop', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(api.documents.find((d) => d.kind === 'bible' && d.version === 4)?.content).toMatchObject({
-      props: [{ name: 'Watch', slug: 'watch', description: 'Cream dial on a steel case.' }],
+      props: [{ name: 'Watch', slug: 'prop-1', description: 'Cream dial on a steel case.' }],
     });
+    // the slug is an internal id: generated on add, never shown as a field
+    expect(screen.queryByRole('textbox', { name: /slug/i })).not.toBeInTheDocument();
+  });
+
+  it('shows and edits the one line the viewer reads, even when it lives in the shot dialogue', async () => {
+    const api = installFakeApi();
+    const list = api.documents.find((d) => d.kind === 'shot_list');
+    if (list?.kind !== 'shot_list') throw new Error('Missing shot list');
+    const line = 'Mara: I never sign anything twice, Julian. Not for you, not for the debt, not ever.';
+    Object.assign(list.content.shots[2], { subtitle: undefined, dialogue: line });
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    await doc();
+    const shot = within(screen.getByRole('group', { name: 'Shot 03' }));
+    const field = shot.getAllByRole('textbox').find((box) => (box as HTMLTextAreaElement).value === line);
+    expect(field, 'the burned-in dialogue is shown in the shot editor').toBeDefined();
+    expect(shot.getByText(`${line.length} / 84`)).toBeInTheDocument();
+
+    fireEvent.change(field!, { target: { value: `${line} Never.` } });
+    expect(shot.getByText(`${line.length + 7} / 84`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(field).toHaveAccessibleDescription(`This line is ${line.length + 7} characters. Keep it under 84 so it fits two lines at 720 px.`);
+    fireEvent.change(field!, { target: { value: 'Mara: Not twice.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+    const saved = api.documents.find((d) => d.kind === 'shot_list' && d.version === 2);
+    if (saved?.kind !== 'shot_list') throw new Error('Missing saved shot list');
+    expect(saved.content.shots[2]).toMatchObject({ dialogue: 'Mara: Not twice.' });
+    expect(saved.content.shots[2].subtitle).toBeUndefined();
   });
 
   it('toggles a prop per shot and saves only the selected tags', async () => {
@@ -207,6 +236,7 @@ describe('story workshop', () => {
     await doc();
     fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
     const toggle = (name: string) => within(screen.getByRole('group', { name })).getByRole('button', { name: `${name}: Watch prop` });
+    expect(within(screen.getByRole('group', { name: 'Shot 01' })).getByRole('group', { name: 'Props in frame' })).toBeInTheDocument();
     const first = toggle('Shot 01');
     expect(first).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(first);

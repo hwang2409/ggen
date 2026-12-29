@@ -1,5 +1,5 @@
 import { createDocumentRepository } from '../src/server/db/repositories';
-import { shotFingerprint } from '../src/server/pipeline/staleness';
+import { isAssetSourceCurrent, shotFingerprint } from '../src/server/pipeline/staleness';
 import type { BibleInput } from '../src/shared/schema';
 import fs from 'node:fs';
 import { serve } from './support/listen.js';
@@ -539,6 +539,20 @@ describe('staleness impact planning', () => {
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, impact);
       expect((await fixture.json<Character[]>(`/projects/${fixture.project.id}/characters`)).map(({ slug }) => slug), 'a retired character is not listed').toEqual(['ava', ...bible.props.map(({ slug }) => slug)]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('never counts a fresh reference of a retired character as current', async () => {
+    const fixture = await createFixture();
+    try {
+      const [ava, ben] = fixture.characters;
+      expect(isAssetSourceCurrent(fixture.db, fixture.characterRefs.get('ben')!.id), 'a listed character keeps its fresh reference').toBe(true);
+      // the race: ben leaves the bible while his reference is still publishing, so nothing staled it
+      fixture.db.prepare('UPDATE characters SET retired_at = ? WHERE id = ?').run(staleTimestamp, ben.id);
+      expect(isAssetSourceCurrent(fixture.db, fixture.characterRefs.get('ben')!.id), 'a retired character\'s reference is not current').toBe(false);
+      expect(isAssetSourceCurrent(fixture.db, fixture.characterRefs.get(ava.slug)!.id)).toBe(true);
     } finally {
       await fixture.close();
     }

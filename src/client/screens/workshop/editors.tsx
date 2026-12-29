@@ -1,9 +1,9 @@
 import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared';
+import { captionField, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
 import { DocField } from '../../ui/DocField';
-import { AlertIcon, CrossIcon } from '../../ui/icons';
+import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
 import { Chip, initials, Tag } from '../../ui/Tag';
 import { splitDialogue, subtitleMax, type CheckLine, type Issues, type Jump } from './validate';
 
@@ -89,7 +89,7 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
       <Section id="premise" title="Premise">
         {field('premise', 'Premise', bible.premise, (d, v) => { d.premise = v; }, { look: 'lede' })}
         <div className="grid grid-cols-2 gap-6">
-          {field('genre', 'Genre', bible.genre, (d, v) => { d.genre = v; }, { caption: 'genre', look: 'small' })}
+          {field('genre', 'Genre', bible.genre, (d, v) => { d.genre = v; }, { showLabel: true, look: 'small' })}
           {field('tropes', 'Tropes, comma separated', bible.tropes.join(', '), (d, v) => { d.tropes = v.split(/,\s*/); }, { showLabel: true, look: 'small' })}
         </div>
       </Section>
@@ -99,8 +99,8 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
             <div className="flex items-center gap-3"><Chip label={initials(c.name)} index={i} />{field(`characters.${i}.name`, `Character ${i + 1} name`, c.name, (d, v) => { d.characters[i].name = v; }, { look: 'heading', className: 'flex-1' })}</div>
             <div className="pl-8 flex flex-col gap-1">
               {field(`characters.${i}.role`, `${c.name} role`, c.role, (d, v) => { d.characters[i].role = v; }, { look: 'small' })}
-              {field(`characters.${i}.wardrobe`, `${c.name} wardrobe`, c.wardrobe, (d, v) => { d.characters[i].wardrobe = v; }, { caption: 'wardrobe', look: 'small' })}
-              {field(`characters.${i}.identityRules`, `${c.name} identity rules, one per line`, lines(c.identityRules), (d, v) => { d.characters[i].identityRules = fromLines(v); }, { caption: 'identity rules, one per line', look: 'small' })}
+              {field(`characters.${i}.wardrobe`, `${c.name} wardrobe`, c.wardrobe, (d, v) => { d.characters[i].wardrobe = v; }, { caption: 'Wardrobe', look: 'small' })}
+              {field(`characters.${i}.identityRules`, `${c.name} identity rules, one per line`, lines(c.identityRules), (d, v) => { d.characters[i].identityRules = fromLines(v); }, { caption: 'Identity rules, one per line', look: 'small' })}
             </div>
           </div>
         ))}
@@ -115,8 +115,7 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
                 onClick={() => edit((d) => { d.props!.splice(i, 1); })}>Remove</button>
             </div>
             <div className="pl-8 flex flex-col gap-1">
-              {field(`props.${i}.slug`, `Prop ${i + 1} slug`, prop.slug, (d, v) => { d.props![i].slug = v; }, { caption: 'slug', look: 'small' })}
-              {field(`props.${i}.description`, `Prop ${i + 1} description`, prop.description, (d, v) => { d.props![i].description = v; }, { caption: 'description', look: 'small' })}
+              {field(`props.${i}.description`, `Prop ${i + 1} description`, prop.description, (d, v) => { d.props![i].description = v; }, { caption: 'Description', look: 'small' })}
             </div>
           </div>
         ))}
@@ -246,6 +245,7 @@ export function ShotListDoc(props: ShotListProps) {
             );
           }
           const focused = shot.ordinal === focus;
+          const lineField = captionField(shot) ?? 'subtitle';
           return (
             <div key={i} id={shotRowId(shot.ordinal)} tabIndex={focused ? -1 : undefined} className="doc-row scroll-mt-[calc(var(--topbar-h)+68px)] focus-visible:shadow-none" aria-label={`Shot ${n}`} role="group">
               <span className="n">{n}</span>
@@ -270,28 +270,32 @@ export function ShotListDoc(props: ShotListProps) {
                   </span>
                 </div>
                 {propsList.length > 0 && (
-                  <div role="group" aria-label="Props" className="flex items-center gap-1.5 flex-wrap">
-                    <span className="doc-label mr-1">Props</span>
+                  <div role="group" aria-label="Props in frame" className="flex items-center gap-1.5 flex-wrap">
+                    <span className="doc-label mr-1" aria-hidden="true">Props in frame</span>
                     {propsList.map(({ slug, name }) => {
                       const inShot = shot.propSlugs?.includes(slug) ?? false;
-                      return <button key={slug} type="button" className={`${paperButton} aria-pressed:bg-on-paper aria-pressed:text-paper`}
+                      return <button key={slug} type="button" className={`${paperButton} inline-flex items-center gap-1.5 aria-pressed:bg-on-paper aria-pressed:text-paper`}
                         aria-pressed={inShot} aria-label={`Shot ${n}: ${name} prop`} disabled={!inShot && (shot.propSlugs?.length ?? 0) >= 5}
                         onClick={() => edit((d) => {
                           const slugs = d.shots[i].propSlugs ?? [];
                           d.shots[i].propSlugs = inShot ? slugs.filter((s) => s !== slug) : [...slugs, slug];
-                        })}>{name}</button>;
+                        })}>{inShot && <CheckIcon />}{name}</button>;
                     })}
                   </div>
                 )}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
                 {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { d.shots[i].action = v; })}
-                {field(`shots.${i}.subtitle`, `Shot ${n} subtitle`, shot.subtitle ?? '', (d, v) => { d.shots[i].subtitle = v || undefined; }, { look: 'small', caption: 'subtitle', aside: counter(shot.subtitle) })}
-                {field(`shots.${i}.continuityNotes`, `Shot ${n} continuity`, shot.continuityNotes, (d, v) => { d.shots[i].continuityNotes = v; }, { look: 'small', caption: 'continuity' })}
+                {/* the one line burned in for this shot (subtitle, else dialogue); clearing it leaves the shot silent */}
+                {field(`shots.${i}.line`, `Shot ${n} line on screen`, shot[lineField] ?? '', (d, v) => {
+                  if (v.trim()) d.shots[i][lineField] = v;
+                  else { delete d.shots[i].subtitle; delete d.shots[i].dialogue; }
+                }, { look: 'small', caption: 'Line on screen', aside: counter(readableCaption(shot)) })}
+                {field(`shots.${i}.continuityNotes`, `Shot ${n} continuity`, shot.continuityNotes, (d, v) => { d.shots[i].continuityNotes = v; }, { look: 'small', caption: 'Continuity' })}
                 <details className="prompts" open={focused || Boolean(props.issues[`shots.${i}.imagePrompt`] || props.issues[`shots.${i}.motionPrompt`]) || undefined}>
                   <summary>Image and motion prompts</summary>
                   <div className="workshop-prompt-fields grid grid-cols-2 gap-4 pt-2">
-                    {field(`shots.${i}.imagePrompt`, `Shot ${n} image prompt`, shot.imagePrompt, (d, v) => { d.shots[i].imagePrompt = v; }, { look: 'mono', caption: 'image prompt' })}
-                    {field(`shots.${i}.motionPrompt`, `Shot ${n} motion prompt`, shot.motionPrompt, (d, v) => { d.shots[i].motionPrompt = v; }, { look: 'mono', caption: 'motion prompt' })}
+                    {field(`shots.${i}.imagePrompt`, `Shot ${n} image prompt`, shot.imagePrompt, (d, v) => { d.shots[i].imagePrompt = v; }, { look: 'mono', caption: 'Image prompt' })}
+                    {field(`shots.${i}.motionPrompt`, `Shot ${n} motion prompt`, shot.motionPrompt, (d, v) => { d.shots[i].motionPrompt = v; }, { look: 'mono', caption: 'Motion prompt' })}
                   </div>
                 </details>
               </div>
