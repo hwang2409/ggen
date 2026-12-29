@@ -21,6 +21,7 @@ const readyRefsOf = (cards: ReturnType<typeof castCards>, project: Project, api:
   shown && !character.approvedAssetId ? [{ id: character.id, label: character.name, assetId: shown.id, approve: () => api.approveReference(character.id, shown.id, null) }] : []);
 
 type Props = { project: Project; api: WorkshopApi };
+type CastCardData = ReturnType<typeof castCards>[number];
 
 /** Cast & look: the look strip from the approved bible, then one contact-sheet card per character reference. */
 export function CastScreen({ project, api }: Props) {
@@ -36,19 +37,19 @@ export function CastScreen({ project, api }: Props) {
   const [impactPreview, setImpactPreview] = useState<{ character: Character; asset: Asset; impact: StalenessImpact } | null>(null);
   const [previewing, setPreviewing] = useState(false);
 
-  /** Queues one reference job (or follows `job`, already running after a reload) and waits for the server to store it. */
-  const generate = async (character: Character, version: number, price: EstimateResponse, job?: RunningJob) => {
-    if (!job && generators.current.size > 0) return;
+  /** Queues one reference job (or follows `job`, already running after a reload, or `queued`, the one "Generate all" job) and waits for the server to store it. */
+  const generate = async (character: Character, version: number, price: EstimateResponse, job?: RunningJob, queued?: Promise<string>) => {
+    if (!job && !queued && generators.current.size > 0) return;
     generators.current.add(character.id);
     setGenerating([...generators.current]);
     const state = (s: JobState) => setJobStates((all) => ({ ...all, [character.id]: s }));
-    let queued = Boolean(job);
+    let charged = Boolean(job);
     setFailures((f) => without(f, character.id));
     state(job?.state ?? 'queued');
     const out = await run(character.id, job?.startedAt ?? Date.now(), {
       write: async () => {
-        const jobId = job?.id ?? await api.generate(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: character.id } });
-        queued = true;
+        const jobId = job?.id ?? await (queued ?? api.generate(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: character.id } }));
+        charged = true;
         await api.waitForJob(jobId, state);
       },
       committed: () => setSelected((s) => without(s, character.id)),
@@ -58,8 +59,14 @@ export function CastScreen({ project, api }: Props) {
       setGenerating([...generators.current]);
     });
     if (out.status === 'failed') {
-      setFailures((f) => ({ ...f, [character.id]: { title: `Reference v${version} was not generated.`, detail: `${out.error}. ${chargeNote(queued ? price.maxReservationUsdMicros : 0)}` } }));
+      setFailures((f) => ({ ...f, [character.id]: { title: `Reference v${version} was not generated.`, detail: `${out.error}. ${chargeNote(charged ? price.maxReservationUsdMicros : 0)}` } }));
     }
+  };
+  /** One server job for every character without a current reference; each of their cards follows it. */
+  const generateAll = (targets: CastCardData[], price: EstimateResponse) => {
+    if (generators.current.size > 0) return;
+    const queued = api.generate(project.id, { kind: 'character_ref', target: { scope: 'missing' } });
+    for (const { character, versions } of targets) void generate(character, versions.length + 1, price, undefined, queued);
   };
   const approve = async (character: Character, asset: Asset, expectedApprovedId?: string | null) => {
     setFailures((f) => without(f, character.id));
@@ -152,20 +159,25 @@ export function CastScreen({ project, api }: Props) {
   const props = subjects.filter(({ character }) => character.kind === 'prop');
   // screen order: cast first, then props, so the primary action follows what the user sees
   const cards = [...cast, ...props];
-  const shots = props.length ? approvedOf(data.documents, 'shot_list')?.content.shots ?? [] : [];
+  const shots = approvedOf(data.documents, 'shot_list')?.content.shots;
+  // a character or prop with no current reference: "Generate all" queues one job for all of them
+  const missing = cards.filter(({ versions }) => versions.every((v) => v.staleAt !== null));
   const approvedCount = cards.filter((c) => c.character.approvedAssetId).length;
   const readyRefs = readyRefsOf(cards, project, api).filter((r) => pending[r.id] === undefined);
   // one filled primary per view: the batch approval when it is offered, else the first card waiting for approval, or the way on once every reference is approved
   const primaryId = readyRefs.length > 0 ? undefined : cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
+  const missingPrice = data.estimates.missingReferences;
+  const missingLock = blockedBy(missingPrice);
   // the server runs one reference job per project, so a running one holds every other Generate
-  const generatingName = cards.find((c) => generating.includes(c.character.id))?.character.name;
+  const running = cards.filter((c) => generating.includes(c.character.id));
+  const waitingFor = running.length > 1 ? `the ${running.length} running references are` : running.length ? `${running[0].character.name}’s reference is` : undefined;
 
   const renderCard = ({ character, versions, shown, awaiting }: (typeof cards)[number]) => (
     <CastCard key={character.id} character={character} info={character.kind === 'prop' ? undefined : bible.characters.find((c) => c.slug === character.slug)}
       propDescription={character.kind === 'prop' ? bible.props?.find((p) => p.slug === character.slug)?.description : undefined}
-      usedIn={character.kind === 'prop' ? shots.filter((shot) => shot.propSlugs?.includes(character.slug)).map((shot) => shot.ordinal) : undefined} versions={versions} shown={shown} awaiting={awaiting}
-      primary={primaryId === character.id} locked={review.busy || previewing || approvalLocked || Boolean(impactPreview)} startedAt={pending[character.id]} waitingFor={generatingName} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
+      usedIn={shots?.filter((shot) => (character.kind === 'prop' ? shot.propSlugs ?? [] : shot.castSlugs).includes(character.slug)).map((shot) => shot.ordinal)} versions={versions} shown={shown} awaiting={awaiting}
+      primary={primaryId === character.id} locked={review.busy || previewing || approvalLocked || Boolean(impactPreview)} startedAt={pending[character.id]} waitingFor={waitingFor} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
       estimate={data.estimates.references[character.id]}
       onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
       onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void requestApproval(character, asset)} />
@@ -193,8 +205,16 @@ export function CastScreen({ project, api }: Props) {
             <p className="text-13 text-fg-3">{props.length ? 'Approve one 9:16 reference per character and prop. Each keyframe uses the references for its shot.' : 'One approved 9:16 reference per character. Every keyframe is generated from these.'}</p>
           </div>
           <span className="text-13 text-fg-3 num whitespace-nowrap">{approvedCount} of {cards.length} approved</span>
+          {missing.length > 1 && (
+            <Button variant={readyRefs.length > 0 || primaryId ? 'secondary' : 'primary'} estimate={estimateLabel(missingPrice)}
+              disabled={Boolean(missingLock) || generating.length > 0 || review.busy || previewing || approvalLocked || Boolean(impactPreview)} onClick={() => generateAll(missing, missingPrice)}>
+              {missingLock && <LockIcon />}Generate all {missing.length}
+            </Button>
+          )}
           {readyRefs.length > 0 && <Button variant="primary" busy={review.busy} disabled={approvalLocked} onClick={() => void review.approve('reference', readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
+          {allApproved && <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Production board<ArrowRightIcon /></Link>}
         </div>
+        {missing.length > 1 && missingLock && <p className="text-12 text-fg-3 -mt-4 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue the references: {missingLock}.</p>}
 
         {review.banner({ reference: readyRefs })}
 
@@ -221,7 +241,7 @@ export function CastScreen({ project, api }: Props) {
         <div className="banner">
           <AlertIcon className="i size-[18px] text-fg-3" />
           <p className="flex-1 text-13 text-fg-2">Approving a different version keeps every old one. Shots that used the old reference are marked <span className="text-amber">stale</span>; nothing is regenerated until you ask.</p>
-          <Link href={stagePath(project.id, 'board')} className={`btn ${allApproved ? 'primary' : 'text'} no-underline`}>Production board<ArrowRightIcon /></Link>
+          {!allApproved && <Link href={stagePath(project.id, 'board')} className="btn text no-underline">Production board<ArrowRightIcon /></Link>}
         </div>
       </main>
       <ImpactSheet impact={impactPreview?.impact ?? null} subject={`${impactPreview?.character.name}’s reference change`} writing={impactPreview ? pending[impactPreview.character.id] !== undefined : false}
@@ -247,7 +267,7 @@ type CardProps = {
   locked: boolean;
   /** Set while a call runs: start time for a generation, -1 for an approval. */
   startedAt?: number;
-  /** The character whose reference is generating, if any: only one reference job runs per project. */
+  /** What is generating, if anything ("Sora’s reference is"): only one reference job runs per project. */
   waitingFor?: string;
   jobState: JobState;
   failure?: { title: string; detail: string };
@@ -268,7 +288,7 @@ function CastCard({ character, info, propDescription, usedIn, versions, shown, a
   const generateButton = (variant: 'secondary' | 'text') => (
     <Button variant={variant} disabled={Boolean(lock) || locked || startedAt !== undefined || waitingFor !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
   );
-  const corner = generating ? `v${nextVersion} · generating` : shown ? `v${shown.version}${shown.provider === 'mock' ? ' · mock' : ''}` : undefined;
+  const corner = generating ? `v${nextVersion} · generating` : shown ? `v${shown.version}${shown.provider === 'mock' ? ' · free preview' : ''}` : undefined;
 
   return (
     <article className="cast-card" aria-label={character.name} data-needs-action={awaiting || !approved}>
@@ -312,7 +332,7 @@ function CastCard({ character, info, propDescription, usedIn, versions, shown, a
           )}
         </div>
       </div>
-      {waitingFor && !generating && !lock && <p className="mx-5 mb-4 text-12 text-fg-3">One reference generates at a time. Generate opens again when {waitingFor}’s reference is done.</p>}
+      {waitingFor && !generating && !lock && <p className="mx-5 mb-4 text-12 text-fg-3">One reference generates at a time. Generate opens again when {waitingFor} done.</p>}
       {lock && !generating && <p className="mx-5 mb-4 text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue a new version: {lock}.</p>}
       {failure && (
         <div className="mx-5 mb-4 flex gap-2 items-start text-12 text-red-text" role="alert">
@@ -328,7 +348,7 @@ function CastCard({ character, info, propDescription, usedIn, versions, shown, a
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>
-          ) : <><span className="text-12 text-fg-3">{character.kind === 'prop' ? (approved ? 'In use for every keyframe that shows it' : 'Written from the series guide’s prop description') : approved ? 'In use for every keyframe' : 'Written from the series guide’s identity rules'}</span>{generateButton('secondary')}</>}
+          ) : <><span className="text-12 text-fg-3">{character.kind === 'prop' ? (approved ? 'In use for every keyframe that shows it' : 'Written from the series guide’s prop description') : approved ? 'In use for every keyframe that shows them' : 'Written from the series guide’s identity rules'}</span>{generateButton('secondary')}</>}
       </div>
     </article>
   );

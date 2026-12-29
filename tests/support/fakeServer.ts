@@ -173,7 +173,11 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         : kind === 'character_ref' ? (!has('bible') ? 'an approved bible is required'
           : target.scope === 'character' && !api.characters.some((c) => c.id === target.characterId) ? 'character not found' : null)
         : null;
-      items = [{ key: target.scope === 'character' ? target.characterId : kind, usd: fal ? falCallUsdMicros : 0 }];
+      // src/server/pipeline/orchestrator.ts resolveCharacterReferenceIds: `missing` is every character without a current reference
+      const missing = kind === 'character_ref' && target.scope === 'missing'
+        ? api.characters.filter((c) => c.projectId === project.id && !api.assets.some((a) => a.characterId === c.id && a.kind === 'character_ref' && a.staleAt === null)) : null;
+      items = missing ? missing.map((c) => ({ key: c.id, usd: fal ? falCallUsdMicros : 0 }))
+        : [{ key: target.scope === 'character' ? target.characterId : kind, usd: fal ? falCallUsdMicros : 0 }];
     }
     const blockedReason = api.blockedReason ?? prerequisite ?? undefined;
     if (blockedReason) items = [];

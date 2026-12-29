@@ -107,6 +107,19 @@ describe('cast & look', () => {
     expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeEnabled();
   });
 
+  it('follows a running server pipeline job for every character it plans, started or not, after a reload', async () => {
+    const api = installFakeApi();
+    const [julian, celeste] = ['Julian Vance', 'Celeste Vance'].map((name) => api.characters.find((c) => c.name === name)!);
+    // the server's shape: one attempt per started item, keyed `character:<id>:reference`; the rest wait in input.itemIds
+    const job = api.queueJob('character_ref', [`character:${julian.id}:reference`]);
+    Object.assign(job, { type: 'pipeline', status: 'running', input: { action: 'character-references', intent: 'default', itemIds: [julian.id, celeste.id], requests: [], estimates: [] } });
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    await waitFor(() => expect(within(card('Julian Vance')).getByRole('status')).toHaveTextContent(/generating v3/), slow);
+    expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1/);
+    expect(api.writes()).toEqual([]);
+  });
+
   it('sends one reference job when two Generate buttons are clicked in the same turn', async () => {
     const api = await renderAt('/projects/ninety-days/cast');
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
@@ -138,6 +151,50 @@ describe('cast & look', () => {
     await waitFor(() => expect(within(card('Julian Vance')).getByText('v3 ready for review')).toBeInTheDocument(), slow);
     const [celeste, julian] = ['Celeste Vance', 'Julian Vance'].map((name) => api.characters.find((c) => c.name === name)!.id);
     expect(api.jobs.map((j) => j.items.map((i) => i.itemKey))).toEqual([[celeste], [julian]]);
+  });
+
+  it('generates every missing reference with one job from "Generate all", priced by the server', async () => {
+    const api = installFakeApi();
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
+    api.assets = api.assets.filter((a) => a.characterId !== julian.id);
+    julian.approvedAssetId = null;
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const all = screen.queryByRole('button', { name: /^Generate all 2\s*up to \$0\.02$/ });
+    expect(all, 'one action generates every missing reference').toBeInTheDocument();
+    expect(all).toHaveClass('primary');
+    fireEvent.click(all!);
+    for (const name of ['Julian Vance', 'Celeste Vance']) expect(within(card(name)).getByRole('status')).toHaveTextContent(/generating v1/);
+    expect(card('Mara Quell')).toHaveTextContent('Generate opens again when the 2 running references are done.');
+    for (const name of ['Julian Vance', 'Celeste Vance']) await waitFor(() => expect(within(card(name)).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(api.jobs.map((j) => j.items.map((i) => i.itemKey))).toEqual([[julian.id, celeste.id]]);
+    expect(screen.queryByRole('button', { name: /^Generate all/ })).not.toBeInTheDocument();
+  });
+
+  it('says which shots use each character, and puts the next step at the top once every reference is approved', async () => {
+    const api = installFakeApi();
+    api.projects[0].providerMode = 'mock';
+    const list = api.documents.find((d) => d.kind === 'shot_list')!;
+    list.status = 'approved';
+    for (const character of api.characters) {
+      const asset = { ...api.assets.find((a) => a.kind === 'character_ref')!, id: uid(700 + api.assets.length), characterId: character.id, version: 9, provider: 'mock' };
+      api.assets.push(asset);
+      character.approvedAssetId = asset.id;
+    }
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const celeste = card('Celeste Vance');
+    expect(celeste).toHaveTextContent('used in shots 4, 6');
+    expect(celeste).not.toHaveTextContent('In use for every keyframe.');
+    expect(celeste).toHaveTextContent('In use for every keyframe that shows them');
+    expect(celeste).toHaveTextContent('v9 · free preview');
+    expect(celeste).not.toHaveTextContent(/mock/);
+    const next = screen.getAllByRole('link', { name: 'Production board' });
+    expect(next).toHaveLength(1);
+    expect(next[0]).toHaveClass('primary');
+    // above the cards, not below the fold
+    expect(next[0].compareDocumentPosition(card('Mara Quell')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('keeps the approved cast visible after a newer bible draft is saved, and names the draft', async () => {
