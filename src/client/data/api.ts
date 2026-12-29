@@ -8,9 +8,9 @@ import {
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest, type UpdateProjectRequest,
 } from '../../shared';
 
-/** A refused request: the route's status, its readable text, and its `error` code when it sent one. */
+/** A refused request: the route's status, its readable text, its `error` code when it sent one, and its body. */
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string, readonly body?: unknown) { super(message); }
 }
 
 const patchListeners = new Set<() => void>();
@@ -28,8 +28,8 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
   if (!response.ok) {
     const error = (body as { error?: string; blockedReason?: string; issues?: { path?: (string | number)[]; message?: string }[] } | undefined);
     const issue = error?.issues?.[0];
-    if (error?.blockedReason) throw new ApiError(response.status, `The server refused to queue it: ${error.blockedReason}`, error.error);
-    throw new ApiError(response.status, issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`, error?.error);
+    if (error?.blockedReason) throw new ApiError(response.status, `The server refused to queue it: ${error.blockedReason}`, error.error, body);
+    throw new ApiError(response.status, issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`, error?.error, body);
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new Error(`The server sent an unexpected ${path} response`);

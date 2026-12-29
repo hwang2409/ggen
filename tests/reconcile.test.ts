@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { serve, type Served } from './support/listen.js';
 import type Database from 'better-sqlite3';
 import { migrate, openDatabase } from '../src/server/db';
 import { runGeneration } from '../src/server/jobs/generation';
@@ -8,7 +9,7 @@ import type { GenerationProvider, GenerationRequest, GenerationResult } from '..
 import { getSpendSummary } from '../src/server/spend';
 
 const databases: Database.Database[] = [];
-const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
+const servers: Served[] = [];
 const request: GenerationRequest = { kind: 'bible', input: { logline: 'fail', targetSeconds: 60 } };
 
 async function setupFailedAttempt() {
@@ -28,9 +29,9 @@ async function setupFailedAttempt() {
   };
   await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('submission state for item default is ambiguous');
   const attempt = db.prepare('SELECT id FROM generation_attempts WHERE job_id = ?').get(job.id) as { id: string };
-  const server = createApp({ db }).listen(0);
+  const server = await serve(createApp({ db }));
   servers.push(server);
-  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const url = server.url;
   return { db, job, attempt, url };
 }
 
@@ -43,7 +44,7 @@ function reconcile(url: string, attemptId: string, body: object) {
 }
 
 afterEach(async () => {
-  while (servers.length) await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
+  while (servers.length) await servers.pop()!.close();
   while (databases.length) databases.pop()!.close();
 });
 

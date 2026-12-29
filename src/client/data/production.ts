@@ -100,6 +100,8 @@ export type ProductionApi = {
 };
 
 export const loadSpend = () => call('/spend', SpendSummaryResponse).then(spendView);
+/** `POST /api/spend/resume`: clears the overrun pause; 409 `reservations_open` while a paid call is still open. */
+export const resumePaid = () => call('/spend/resume', SpendSummaryResponse, { method: 'POST', body: {} }).then(spendView);
 
 // ---------- server shapes to board shapes ----------
 
@@ -126,6 +128,10 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
     plannedCapUsdMicros: spend.plannedCapUsdMicros,
     hardCapUsdMicros: spend.hardCapUsdMicros,
     paidDisabled: spend.paidDisabled,
+    pausedBy: spend.paidPausedBy && {
+      operation: spend.paidPausedBy.operation, model: spend.paidPausedBy.model, estimatedUsdMicros: spend.paidPausedBy.estimatedUsdMicros,
+      actualUsdMicros: spend.paidPausedBy.actualUsdMicros ?? 0, createdAt: spend.paidPausedBy.createdAt,
+    },
     callsByModel: [...calls.values()].filter((row) => row.usdMicros > 0),
     unattributedUsdMicros: (spend.unattributedSettledUsdMicros ?? 0) + (spend.unattributedReservedUsdMicros ?? 0),
   };

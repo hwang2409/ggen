@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type Database from 'better-sqlite3';
-import { getSpendSummary, getProjectSpend, activeReservationsForJob } from '../spend/index.js';
+import { getSpendSummary, getProjectSpend, activeReservationsForJob, OpenReservationsError, resumePaid } from '../spend/index.js';
 import { createProjectRepository } from '../db/repositories/projects.js';
 import { activePipelineItems, planPipelineAction, type PipelineAction } from '../pipeline/orchestrator.js';
 import type { GenerationRuntime } from '../generation/stages.js';
@@ -46,6 +46,16 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
   const router = Router();
   const projects = createProjectRepository(db);
   router.get('/spend', (_request, response) => response.json(getSpendSummary(db)));
+  // the user's explicit resume after an overrun pause; nothing resumes on its own
+  router.post('/spend/resume', (_request, response) => {
+    try {
+      resumePaid(db);
+    } catch (error) {
+      if (error instanceof OpenReservationsError) return response.status(409).json({ error: 'reservations_open', openReservations: error.openReservations, message: error.message, open: error.open });
+      throw error;
+    }
+    return response.json(getSpendSummary(db));
+  });
   router.get('/projects/:id/spend', (request, response) => {
     if (!projects.exists(request.params.id)) return response.status(404).json({ error: 'not found' });
     return response.json(getProjectSpend(db, request.params.id));
