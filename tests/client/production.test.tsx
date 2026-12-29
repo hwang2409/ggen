@@ -703,7 +703,7 @@ describe('production board', () => {
   it('assembles once every shot has a clip, and the running job shows once', async () => {
     const api = await open(board, 'ready');
     fireEvent.click(await screen.findByRole('button', { name: /^Assemble/ }));
-    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Assembling episode · ffmpeg · $0');
+    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Assembling episode · local cut · $0');
     expect(screen.getAllByRole('region', { name: 'Running job' })).toHaveLength(1);
     expect(writes(api, /^POST .*assemble$/)).toHaveLength(1);
     expect(api.jobs.find((job) => job.type === 'assemble')?.input).toEqual({ subtitleMode: 'required' });
@@ -1069,7 +1069,8 @@ describe('episode review', () => {
     expect(crumb).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(crumb);
     expect(crumb).toHaveAttribute('aria-expanded', 'true');
-    expect(document.querySelector('.crumb-full')).toHaveTextContent(/^Ninety Days a Wife$/);
+    // the title, then the logline on demand
+    expect(document.querySelector('.crumb-full')).toHaveTextContent(/^Ninety Days a WifeA broke pastry chef signs a 90-day marriage contract/);
     fireEvent.keyDown(crumb, { key: 'Escape' });
     expect(crumb).toHaveAttribute('aria-expanded', 'false');
     expect(document.querySelector('.crumb-full')).toBeNull();
@@ -1079,6 +1080,10 @@ describe('episode review', () => {
     await open(review, 'episode', 'normal', (api) => { api.projects[0] = { ...api.projects[0], title: api.projects[0].logline }; });
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('The Signature');
     expect(screen.getAllByText(/^A broke pastry chef signs a 90-day marriage contract/)).toHaveLength(1);
+    // the header names it like the start list: the script's title, with the logline on demand
+    const crumb = await screen.findByRole('button', { name: /^The Signature/ });
+    fireEvent.click(crumb);
+    expect(document.querySelector('.crumb-full')).toHaveTextContent(/^The SignatureA broke pastry chef signs/);
   });
 
   it('folds provenance under its summary below 1280 px', async () => {
@@ -1117,11 +1122,14 @@ describe('episode review', () => {
   it('shows provenance and cost per shot', async () => {
     await open(review, 'episode');
     const table = await screen.findByRole('table');
-    expect(within(table).getAllByRole('row')[2]).toHaveTextContent('02v2 1 retrylocal push-in$0.00');
+    expect(within(table).getAllByRole('row')[2]).toHaveTextContent('02v2 1 retryfree preview$0.00');
     // the model column names what made the work: these keyframes are free local cards, not a paid model
-    expect(within(table).getByText('12 keyframes').closest('tr')).toHaveTextContent('—12 keyframeslocal card$0.00');
+    expect(within(table).getByText('12 keyframes').closest('tr')).toHaveTextContent('—12 keyframesfree preview$0.00');
     // the clip count says free or paid in words, never a bare provider id
     expect(screen.getByText('Clips').closest('div')).toHaveTextContent(/^Clips10 free local preview$/);
+    // plain words: the series guide, no tool or internal mode names
+    expect(within(table).getByText('series guide, script, shots')).toBeInTheDocument();
+    expect(screen.getByRole('main')).not.toHaveTextContent(/\bbible\b|\bmock\b|ffmpeg/i);
   });
 
   it('names a stored subtitle-free rebuild while it runs', async () => {

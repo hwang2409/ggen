@@ -379,7 +379,8 @@ test.describe('phone 390 px', () => {
     await page.keyboard.press('Tab');
     await expect(crumb).toBeFocused();
     await expect(crumb).toHaveAttribute('aria-expanded', 'true');
-    await expect(full).toHaveText('Ninety Days a Wife');
+    await expect(full).toContainText('Ninety Days a Wife');
+    await expect(full, 'the logline is there on demand').toContainText('A broke pastry chef signs');
     await expect(full).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Escape');
     await expect(full).toBeHidden();

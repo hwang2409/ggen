@@ -54,7 +54,7 @@ describe('handoff export route', () => {
     const server = await serve(appFor(f.db, f.storage)); const base = server.url;
     try {
       const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
-      expect(response.status).toBe(200); expect(response.headers.get('content-type')).toContain('application/zip'); expect(response.headers.get('content-disposition')).toBe('attachment; filename="last-delivery-episode-1-v1-handoff.zip"');
+      expect(response.status).toBe(200); expect(response.headers.get('content-type')).toContain('application/zip'); expect(response.headers.get('content-disposition')).toBe('attachment; filename="last-delivery-v1-handoff.zip"');
       const zip = join(f.dir, 'result.zip'); await writeFile(zip, Buffer.from(await response.arrayBuffer()));
       const listing = await (await import('node:child_process')).execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' });
       expect(listing.trim().split('\n').sort()).toEqual(['episode.mp4', 'metadata.json', 'poster.png', 'subtitles.srt']);
@@ -77,7 +77,7 @@ describe('handoff export route', () => {
     try {
       const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
       expect(response.status).toBe(200);
-      expect(response.headers.get('content-disposition')).toBe(`attachment; filename="${expectedSlug}-episode-1-v1-handoff.zip"`);
+      expect(response.headers.get('content-disposition')).toBe(`attachment; filename="${expectedSlug}-v1-handoff.zip"`);
       await response.arrayBuffer();
     } finally { await server.close(); f.db.close(); }
   });

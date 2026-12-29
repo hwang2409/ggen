@@ -19,7 +19,7 @@ import { FalProvider } from './providers/fal/index';
 import { registerPipelineHandler } from './pipeline/orchestrator';
 import { createProjectRepository } from './db/repositories/projects';
 import { createDocumentRepository } from './db/repositories/documents';
-import { titleSlug } from './export/handoff';
+import { downloadFilename } from './export/handoff';
 import { projectTitle, scriptTitleOf } from '../shared/progress';
 import { getMediaTools, resolveMediaTools, type MediaTools } from './media/tools.js';
 import { importSample } from './sample.js';
@@ -44,11 +44,6 @@ export function checkFalConfiguration(mode = process.env.GENERATION_PROVIDER ?? 
 }
 
 type ByteRange = { start:number; end:number };
-export function downloadFilename(title:string|undefined, version:number, mime:string):string {
-  const slug = titleSlug(title) || 'project';
-  const extension = mime === 'video/mp4' ? 'mp4' : 'srt';
-  return `${slug}-v${version}.${extension}`;
-}
 function parseRange(value:string,size:number):ByteRange|undefined {
   const match=/^bytes=(\d*)-(\d*)$/.exec(value);
   if (!match || (!match[1] && !match[2])) return undefined;
@@ -108,7 +103,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
       if (request.query.download === '1') {
         const project = projects.get(asset.projectId);
         const title = project && projectTitle(project, scriptTitleOf(documents.list(project.id, 'script')));
-        response.set('Content-Disposition', `attachment; filename="${downloadFilename(title, asset.version, asset.mime)}"`);
+        response.set('Content-Disposition', `attachment; filename="${downloadFilename(title, asset.version, asset.mime === 'video/mp4' ? '.mp4' : '.srt')}"`);
       }
       response.set('Content-Type', asset.mime).set('Accept-Ranges','bytes');
       if (range) {

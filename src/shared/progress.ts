@@ -135,13 +135,15 @@ export function batchPlans(views: ShotView[]): { missingKeyframes: BatchPlan; st
 
 export type StageCounts = Pick<ProjectSummary, 'episodeReady' | 'shots' | 'clipsApproved' | 'keyframesApproved'> & { bibleApproved: boolean; scriptApproved: boolean; shotListApproved: boolean; characters: number; charactersApproved: number; documents: number };
 
-export function stageFromCounts(row: StageCounts): Pick<ProjectSummary, 'stage' | 'stageLabel'> {
+/** `reached`: the furthest stage that is open (cast opens with an approved series guide). `stage`: where the work is now, so story until its last document is approved. */
+export function stageFromCounts(row: StageCounts): Pick<ProjectSummary, 'stage' | 'stageLabel' | 'reached'> {
   const storyReady = row.bibleApproved && row.scriptApproved && row.shotListApproved;
   const castReady = storyReady && row.characters === row.charactersApproved;
-  let stage: ProjectSummary['stage'] = 'story';
-  if (row.episodeReady || (row.shots > 0 && row.clipsApproved === row.shots)) stage = 'review';
-  else if (row.shots > 0 || castReady) stage = 'board';
-  else if (row.bibleApproved) stage = 'cast';
+  let reached: ProjectSummary['stage'] = 'story';
+  if (row.episodeReady || (row.shots > 0 && row.clipsApproved === row.shots)) reached = 'review';
+  else if (row.shots > 0 || castReady) reached = 'board';
+  else if (row.bibleApproved) reached = 'cast';
+  const stage = reached === 'cast' && !storyReady ? 'story' : reached;
   let stageLabel = 'no draft yet';
   if (row.episodeReady) stageLabel = 'episode assembled';
   else if (row.clipsApproved > 0) stageLabel = `${row.clipsApproved}/${row.shots} clips`;
@@ -150,5 +152,5 @@ export function stageFromCounts(row: StageCounts): Pick<ProjectSummary, 'stage' 
   else if (row.scriptApproved) stageLabel = 'script approved';
   else if (row.bibleApproved) stageLabel = 'series guide approved';
   else if (row.documents > 0) stageLabel = 'series guide draft';
-  return { stage, stageLabel };
+  return { stage, stageLabel, reached };
 }

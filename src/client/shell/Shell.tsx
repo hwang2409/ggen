@@ -20,7 +20,7 @@ type Props = {
   /** Actionable startup failure for local media assembly. */
   mediaError?: string | null;
   /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. `reached` is the furthest stage with work to show (null: unknown, all open). */
-  project?: { project: Project; stage: StageKey; reached: StageKey | null };
+  project?: { project: Project; title: string; stage: StageKey; reached: StageKey | null };
   children: ReactNode;
 };
 
@@ -35,7 +35,7 @@ export function Shell({ spend, onSpend, mediaError, project, children }: Props) 
         </Link>
         {project && (
           <>
-            <Crumb title={project.project.title} targetSeconds={project.project.targetSeconds} />
+            <Crumb title={project.title} logline={project.project.logline} targetSeconds={project.project.targetSeconds} />
             {!project.project.isSample && <nav className="stages" aria-label="Stages">
               {stages.map((stage, index) => {
                 const inner = <><span className="n" aria-hidden="true">{index + 1}</span><span className="label">{stage.label}</span></>;
@@ -72,9 +72,9 @@ export function Shell({ spend, onSpend, mediaError, project, children }: Props) 
   );
 }
 
-/** The project title, cut to fit the bar. `title` shows all of it on hover; the button is a disclosure that shows all of it
- *  on keyboard focus or a tap, and its name carries the whole title for a screen reader. */
-function Crumb({ title, targetSeconds }: { title: string; targetSeconds: number }) {
+/** The project title, cut to fit the bar. `title` shows all of it and the logline on hover; the button is a disclosure that shows
+ *  them on keyboard focus or a tap, and its name carries the whole title for a screen reader. */
+function Crumb({ title, logline, targetSeconds }: { title: string; logline: string; targetSeconds: number }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   // the full title floats over the page heading and its actions: a tap elsewhere or a scroll puts it away
@@ -91,14 +91,14 @@ function Crumb({ title, targetSeconds }: { title: string; targetSeconds: number 
     };
   }, [open]);
   return (
-    <div className="crumb" title={title} ref={root}>
+    <div className="crumb" title={title === logline ? title : `${title}\n${logline}`} ref={root}>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} onBlur={() => setOpen(false)}
         onFocus={(event) => event.currentTarget.matches(':focus-visible') && setOpen(true)}
         onKeyDown={(event) => event.key === 'Escape' && setOpen(false)}>
         <span className="t ellip">{title}</span>
         <span className="s num">{targetSeconds} s target</span>
       </button>
-      {open && <p className="crumb-full">{title}</p>}
+      {open && <div className="crumb-full"><p className="text-fg">{title}</p>{title !== logline && <p>{logline}</p>}</div>}
     </div>
   );
 }

@@ -74,6 +74,11 @@ export function titleSlug(title: unknown): string {
     .replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 64).replace(/-$/, '');
 }
 
+/** Every download of one cut shares a name: `<title-slug>-v1.mp4`, `.srt`, and `-handoff.zip`. */
+export function downloadFilename(title: string | undefined, version: number, suffix: '.mp4' | '.srt' | '-handoff.zip'): string {
+  return `${titleSlug(title) || 'project'}-v${version}${suffix}`;
+}
+
 export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string, zipRunner: ZipRunner = runZip) {
   const cut = resolveCut(db, storage, projectId); const project = createProjectRepository(db).get(projectId)!; const ext = cut.posterExt;
   const directory = await mkdtemp(join(tmpdir(), 'ggen-handoff-')); let cleaned = false; const cleanup = async () => { if (!cleaned) { cleaned = true; await rm(directory, { recursive: true, force: true }); } };
@@ -85,7 +90,7 @@ export async function createHandoffPackage(db: Database.Database, storage: Stora
     await copyFile(storage.pathForTrustedAsset(cut.episode.id), join(directory, 'episode.mp4')); await copyFile(storage.pathForTrustedAsset(cut.subtitle.id), join(directory, 'subtitles.srt')); await copyFile(storage.pathForTrustedAsset(cut.poster.id), join(directory, `poster.${ext}`)); await writeFile(join(directory, 'metadata.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
     const zipPath = join(directory, 'handoff.zip'); await zipRunner(['-q', '-j', zipPath, join(directory, 'episode.mp4'), join(directory, 'subtitles.srt'), join(directory, `poster.${ext}`), join(directory, 'metadata.json')]);
     validateCutCurrency(storage, cut);
-    const slug = titleSlug(projectTitle(project, scriptTitleOf(createDocumentRepository(db).list(projectId, 'script')))) || 'project';
-    return { path: zipPath, filename: `${slug}-episode-1-v${cut.episode.version}-handoff.zip`, size: (await stat(zipPath)).size, cleanup };
+    const filename = downloadFilename(projectTitle(project, scriptTitleOf(createDocumentRepository(db).list(projectId, 'script'))), cut.episode.version, '-handoff.zip');
+    return { path: zipPath, filename, size: (await stat(zipPath)).size, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }

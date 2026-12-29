@@ -10,6 +10,7 @@ import { ReviewScreen } from './screens/production/ReviewScreen';
 import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
+import { projectTitle } from '../shared/progress';
 
 // progress is extra: when the summary read fails, the rows still list and open every project
 const fetchProjects = () => Promise.all([listProjects(), listProjectSummaries().catch(() => null)])
@@ -82,8 +83,10 @@ export default function App() {
     const screen = stage === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} spend={spend} onSpend={setSpend} />
       : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} spend={spend} onSpend={setSpend} />
       : <StageScreen project={project} stage={stage} />;
-    const reached = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id)?.stage ?? null : null;
-    return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, stage, reached }}>{screen}</Shell>;
+    const summary = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id) : undefined;
+    // the start list's name for the project: the title the user gave it, else its script's title, else its logline
+    const title = projectTitle(project, summary?.scriptTitle);
+    return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, title, stage, reached: summary?.reached ?? null }}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend} onSpend={setSpend} mediaError={mediaError}>
