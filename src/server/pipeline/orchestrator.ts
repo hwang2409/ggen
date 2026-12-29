@@ -435,10 +435,7 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
   });
   const propsBySlug = new Map((bible.props ?? []).map((prop) => [prop.slug, prop]));
   const props = (content.propSlugs ?? []).flatMap((slug) => {
-    const prop = propsBySlug.get(slug) ?? (() => {
-      const row = bySlug.get(slug);
-      return row?.kind === 'prop' ? JSON.parse(row.description_json) as BibleProp : undefined;
-    })();
+    const prop = propsBySlug.get(slug);
     return prop ? [prop] : [];
   });
   return {
