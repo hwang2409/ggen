@@ -1,3 +1,4 @@
+import { applyStyleResolution, styleReferenceIssues } from '../../pipeline/style-reference.js';
 import { CaptionOutput, captionCoverageIssues, hasReadableCaption, readableCaption } from '../../../shared/captions.js';
 import type { CaptionLine } from '../../../shared/captions.js';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
@@ -136,7 +137,7 @@ function normalizeDurations(durations: number[], targetSeconds: number): number[
 
 function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
   let shots = parsed.shots;
-  const issues: string[] = [];
+  const issues = styleReferenceIssues(request.input.bible.visualRules.style, parsed);
   const knownCharacters = new Set(request.input.bible.characters.map((character) => character.slug));
   const knownProps = new Set((request.input.bible.props ?? []).map((prop) => prop.slug));
   const knownLocations = new Set(request.input.bible.locations.map((location) => location.slug));
@@ -160,6 +161,25 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
 
 function parseDocument(request: DocumentLlmRequest, output: string, context: SchemaErrorContext) {
   const repairAllowed = !request.input.repair;
+  if (request.kind === 'bible' && request.input.resolveStyle && request.input.style) {
+    let value: unknown;
+    try { value = JSON.parse(stripFence(output)); } catch { /* report invalid JSON below */ }
+    if (value === undefined) throw new LlmSchemaError({ invalidOutput: output, issues: ['output is not valid JSON'], repairAllowed }, context);
+    const snapshot = request.input.styleOnly;
+    let bible: BibleInput;
+    let resolution: unknown = value;
+    if (snapshot) bible = snapshot;
+    else {
+      // The resolution has its own strict schema; it does not own the stored title or mode.
+      const candidate = value as { visualRules?: { style?: unknown } } | null;
+      resolution = candidate?.visualRules?.style;
+      const story = candidate?.visualRules ? { ...candidate, visualRules: { ...candidate.visualRules, style: undefined } } : candidate;
+      bible = parseJsonDocument('bible', JSON.stringify(story), repairAllowed, context) as BibleInput;
+    }
+    const { content, issues } = applyStyleResolution(bible, request.input.style, resolution);
+    if (!content || issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
+    return { kind: request.kind, content };
+  }
   const parsed = parseJsonDocument(request.kind, output, repairAllowed, context);
   if (request.kind === 'shotList') {
     const content = validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request, context);
@@ -172,7 +192,10 @@ function parseDocument(request: DocumentLlmRequest, output: string, context: Sch
     }
     return { kind: request.kind, content, storyWarnings: scriptStoryWarnings(content, request.input.bible) };
   }
-  return { kind: request.kind, content: parsed as BibleInput };
+  const content = parsed as BibleInput;
+  const issues = styleReferenceIssues(request.input.style, content);
+  if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
+  return { kind: request.kind, content };
 }
 
 const schemaKeys = new Set(['$schema', 'type', 'properties', 'required', 'additionalProperties']);

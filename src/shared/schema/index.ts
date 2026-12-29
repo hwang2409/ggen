@@ -11,14 +11,26 @@ export const ProviderMode = z.enum(['mock', 'fal']);
 export type ProviderMode = z.infer<typeof ProviderMode>;
 
 export const VisualStyleMode = z.enum(['anime', 'photoreal']);
-const StyleSeed = z.object({ mode: VisualStyleMode, reference: optionalText(80) }).strict();
+export const StyleSeed = z.object({ mode: VisualStyleMode, reference: optionalText(80) }).strict();
+export const StyleDraftRequest = StyleSeed.refine(({ mode, reference }) => mode === 'anime' || !reference, {
+  message: 'style reference is only available for anime', path: ['reference'],
+});
+export const StyleBrief = z.object({
+  linework: text(300),
+  shading: text(300),
+  characterDesign: text(300),
+  framing: text(300),
+}).strict();
+const StyleStatus = z.enum(['resolved', 'unrecognized']);
+const StyleAvoidTerms = z.array(text(60)).max(30);
+export const StyleResolution = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('resolved'), brief: StyleBrief, avoidTerms: StyleAvoidTerms }).strict(),
+  z.object({ status: z.literal('unrecognized'), brief: StyleBrief.optional(), avoidTerms: StyleAvoidTerms.optional() }).strict(),
+]);
 const BibleStyle = StyleSeed.extend({
-  brief: z.object({
-    linework: text(300),
-    shading: text(300),
-    characterDesign: text(300),
-    framing: text(300),
-  }).strict().optional(),
+  brief: StyleBrief.optional(),
+  status: StyleStatus.optional(),
+  avoidTerms: StyleAvoidTerms.optional(),
 });
 
 /** One project's progress for the start list: GET /api/projects/summaries answers one per project, archived included. */
