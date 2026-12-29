@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { styleFromSeed } from '../src/shared/style';
 import { sampleBible } from '../src/shared/schema/fixtures';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
@@ -27,13 +28,14 @@ function setup(
   providerMode: 'mock' | 'fal' = 'mock',
   provider?: GenerationProvider,
   createMock?: (context: { db: ReturnType<typeof openDatabase>; storage: ReturnType<typeof createAssetStorage> }) => GenerationProvider,
+  styleReference?: string,
 ) {
   const root = path.join(os.tmpdir(), `pipeline-${crypto.randomUUID()}`);
   roots.push(root);
   const db = openDatabase(path.join(root, 'db.sqlite'));
   databases.push(db);
   migrate(db);
-  const project = createProjectRepository(db).create({ logline: 'A detective meets her double at midnight.', providerMode, targetSeconds: 12 });
+  const project = createProjectRepository(db).create({ logline: 'A detective meets her double at midnight.', providerMode, targetSeconds: 12, styleReference });
   const storage = createAssetStorage(db, path.join(root, 'assets'));
   const mock = createMock?.({ db, storage }) ?? new MockProvider();
   const registry = new JobRegistry();
@@ -85,6 +87,30 @@ async function approveGeneratedAssets(context: ReturnType<typeof setup>, action:
   }
   return { job, assets };
 }
+
+describe('style references', () => {
+  async function draft(reference: string) {
+    const ctx = setup('mock', undefined, undefined, reference);
+    const job = enqueuePipelineAction(ctx, 'bible');
+    await run(ctx.worker, ctx.db, job.id);
+    const doc = createDocumentRepository(ctx.db).list(ctx.project.id, 'bible').at(-1)!;
+    if (doc.kind !== 'bible') throw new Error('expected bible');
+    return doc.content;
+  }
+  it('stores a resolved look with the title only in reference', async () => {
+    const title = 'Cowboy Bebop';
+    const content = await draft(title);
+    const { reference, ...style } = content.visualRules.style!;
+    expect(reference).toBe(title);
+    expect(style).toMatchObject({ mode: 'anime', status: 'resolved', brief: { linework: expect.any(String) } });
+    expect(JSON.stringify({ ...content, visualRules: { ...content.visualRules, style } })).not.toMatch(/cowboy|bebop/i);
+    expect(style.brief).not.toEqual((await draft('Samurai Champloo')).visualRules.style?.brief);
+  });
+  it('stores the built-in brief and notice flag for an unknown title', async () => {
+    const content = await draft('unknown anime');
+    expect(content.visualRules.style).toEqual({ ...styleFromSeed({ mode: 'anime', reference: 'unknown anime' }), status: 'unrecognized', avoidTerms: [] });
+  });
+});
 
 describe('microdrama pipeline', () => {
   it('runs the complete mock flow through real ffmpeg assembly without network', async () => {

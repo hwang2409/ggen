@@ -63,7 +63,7 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
         <div className="flex flex-col gap-1 min-w-0">
           <p className="text-16 font-semibold">{mode === 'anime' ? 'Anime' : 'Photoreal'}</p>
           <p className="text-13 [overflow-wrap:anywhere]">{style?.reference ? <>Reference: <strong>{style.reference}</strong> (title only)</> : mode === 'anime' ? 'Built-in anime style' : 'Uses the palette, lens and light below.'}</p>
-          {style?.status === 'unrecognized' && <p className="text-13" role="status">Show not recognized. This draft uses the built-in anime brief.</p>}
+          {style?.status === 'unrecognized' && <p className="text-13" role="status">Show not recognized. The draft started with the built-in anime brief.</p>}
         </div>
         {brief && <div className="grid grid-cols-2 gap-x-5 gap-y-3 max-[699px]:grid-cols-1">
           {([

@@ -105,7 +105,7 @@ function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['
   // Use "unknown anime" to exercise fallback without making a paid request.
   const resolution = /^unknown anime$/i.test(reference) ? { status: 'unrecognized' } : {
     status: 'resolved',
-    avoidTerms: [`${reference.split(/\s+/u)[0].slice(0, 38)} crest`],
+    avoidTerms: [`Mock franchise emblem ${seed.slice(48, 56)}`],
     brief: {
       linework: `${word(seed, 0, ['Tapered ink', 'Fine pen', 'Bold brush', 'Dry pencil', 'Variable-weight ink'])} contours with ${word(seed, 8, ['spare', 'crosshatched', 'delicate', 'broken'])} interior strokes.`,
       shading: `${word(seed, 16, ['Hard-edged two-tone', 'Directional cel', 'Soft feathered', 'Flat graphic', 'Broad brushed'])} shadows with ${word(seed, 24, ['narrow', 'broken', 'diffuse', 'sharp'])} highlights.`,
@@ -154,7 +154,9 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
     dialogue: script.beats[index % script.beats.length]?.dialogue,
     subtitle: script.beats[index % script.beats.length]?.caption,
     continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
-    imagePrompt: `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${script.beats[index % script.beats.length]?.visual ?? ''}`,
+    imagePrompt: bible.visualRules.style?.mode === 'anime'
+      ? script.beats[index % script.beats.length]?.visual ?? 'The cast holds position.'
+      : `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${script.beats[index % script.beats.length]?.visual ?? ''}`,
     motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
   })) });
 }

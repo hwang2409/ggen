@@ -622,10 +622,15 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
       if (request.kind !== 'captions') throw new Error('captions action requires a captions request');
       await runCaptions(job, context, provider, request, input.estimates[0]);
     } else if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
-      const itemKey = `document:${input.requests[0].kind}:initial`;
-      if (!latestAttempt(context.db, job.id, itemKey)
-        && JSON.stringify(documentRequest(context.db, job.projectId, input.action)) !== JSON.stringify(input.requests[0])) return undefined;
-      await runDocument(job, context, provider, input.action, input.requests[0], input.estimates[0]);
+      const request = input.requests[0];
+      const itemKey = `document:${request.kind}:initial`;
+      if (!latestAttempt(context.db, job.id, itemKey)) {
+        if (request.kind === 'bible' && request.input.styleOnly) {
+          const current = approvedDocument(context.db, job.projectId, 'bible').content;
+          if (JSON.stringify(current) !== JSON.stringify(request.input.styleOnly)) throw new Error('the approved bible changed; start a new style draft');
+        } else if (JSON.stringify(documentRequest(context.db, job.projectId, input.action)) !== JSON.stringify(request)) return undefined;
+      }
+      await runDocument(job, context, provider, input.action, request, input.estimates[0]);
     } else {
       await runMediaBatch(job, context, deps, provider, input);
     }

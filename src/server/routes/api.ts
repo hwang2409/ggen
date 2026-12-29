@@ -84,7 +84,10 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if (rejectProjectWrite(request.params.id, response)) return;
     const input = parse(request.body, CreateDocument);
     if (input.kind === 'bible') {
-      const source = input.sourceDocumentId ? documents.get(input.sourceDocumentId) : documents.list(request.params.id, 'bible')[0];
+      const source = input.sourceDocumentId ? documents.get(input.sourceDocumentId) : documents.list(request.params.id, 'bible').at(-1);
+      if (input.sourceDocumentId && (!source || source.kind !== 'bible' || source.projectId !== request.params.id)) {
+        return response.status(400).json({ error: '/sourceDocumentId: select a bible from this project' });
+      }
       const previous = source?.kind === 'bible' && source.projectId === request.params.id ? source.content.visualRules.style : undefined;
       const style = input.content.visualRules.style;
       if (style?.reference !== previous?.reference || style?.status !== previous?.status
