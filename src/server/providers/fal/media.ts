@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
@@ -7,7 +7,8 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import type { createAssetStorage } from '../../assets/storage.js';
-import type { MediaFile } from '../types.js';
+import { promisify } from 'node:util';
+import { GenerationOutputError, type MediaFile, type MediaSubmission, type ResultMeta } from '../types.js';
 import { getMediaTools } from '../../media/tools.js';
 import { getFalClient } from './client.js';
 
@@ -20,13 +21,13 @@ const HEIGHT = 1280;
 const VIDEO_DURATION_TOLERANCE_SECONDS = 0.25;
 
 type ProbeOutput = {
-  streams?: Array<{ width?: number; height?: number; codec_type?: string; codec_name?: string; pix_fmt?: string; duration?: string }>;
+  streams?: Array<{ width?: number; height?: number; codec_type?: string; codec_name?: string; pix_fmt?: string; duration?: string; avg_frame_rate?: string; nb_frames?: string }>;
   format?: { format_name?: string; duration?: string };
 };
 
 type MediaExpectation =
   | { kind: 'image'; mime: 'image/png'; width: number; height: number }
-  | { kind: 'video'; mime: 'video/mp4'; width: number; height: number; durationSeconds: number };
+  | { kind: 'video'; mime: 'video/mp4'; width: number; height: number; durationSeconds: number; exactFrames?: number };
 
 export function trustedAssetPath(storage: Storage, assetId: string, localPath: string): string {
   const trusted = storage.pathForTrustedAsset(assetId);
@@ -39,12 +40,12 @@ export async function uploadTrustedAsset(storage: Storage, assetId: string, loca
   return getFalClient().storage.upload(new Blob([await readFile(trusted)]));
 }
 
-function probe(file: string): Promise<ProbeOutput> {
+function probe(file: string, allStreams = false): Promise<ProbeOutput> {
   const tools = getMediaTools();
   return new Promise((resolve, reject) => {
     const child = spawn(tools.ffprobe, [
-      '-v', 'error', '-select_streams', 'v:0',
-      '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,duration:format=format_name,duration',
+      '-v', 'error', '-protocol_whitelist', 'file', ...(allStreams ? [] : ['-select_streams', 'v:0']),
+      '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height,duration,avg_frame_rate,nb_frames:format=format_name,duration',
       '-of', 'json', file,
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -71,7 +72,8 @@ function probe(file: string): Promise<ProbeOutput> {
 }
 
 async function validateMedia(file: string, expected: MediaExpectation): Promise<MediaFile> {
-  const parsed = await probe(file);
+  const exactFrames = expected.kind === 'video' ? expected.exactFrames : undefined;
+  const parsed = await probe(file, exactFrames !== undefined);
   const stream = parsed.streams?.[0];
   const formats = parsed.format?.format_name?.split(',') ?? [];
   if (!stream || stream.codec_type !== 'video' || stream.width !== expected.width || stream.height !== expected.height) {
@@ -88,30 +90,63 @@ async function validateMedia(file: string, expected: MediaExpectation): Promise<
   if (!Number.isFinite(duration) || duration <= 0 || Math.abs(duration - expected.durationSeconds) > VIDEO_DURATION_TOLERANCE_SECONDS) {
     throw new Error('fal output has wrong video duration');
   }
+  if (exactFrames !== undefined && (parsed.streams?.length !== 1 || stream.avg_frame_rate !== '24/1'
+    || Number(stream.nb_frames) !== exactFrames || duration !== expected.durationSeconds)) {
+    throw new Error('Turbo output does not have the exact silent shot duration');
+  }
   return { path: file, mime: expected.mime, width: expected.width, height: expected.height, durationSeconds: duration };
 }
 
-async function downloadFalMedia(url: string, expected: MediaExpectation, deadlineMs: number, tempRoot: string): Promise<MediaFile> {
+export class FalMediaContentError extends Error {}
+
+const FAL_MEDIA_HOSTS = ['fal.media'];
+
+function trustedMediaUrl(url: string, hosts: readonly string[]): string {
+  if (!URL.canParse(url)) throw new FalMediaContentError('untrusted fal media URL');
+  const source = new URL(url);
+  if (source.protocol !== 'https:' || source.username || source.password || source.port
+    || !hosts.some((host) => source.hostname === host || source.hostname.endsWith(`.${host}`))) {
+    throw new FalMediaContentError('untrusted fal media URL');
+  }
+  return url;
+}
+
+async function downloadFalMedia(
+  url: string,
+  media: { extension: string; mimes: readonly string[]; trustedHosts?: readonly string[]; normalize?: (source: string, mime: string) => Promise<string> },
+  expected: MediaExpectation,
+  deadlineMs: number,
+  tempRoot: string,
+): Promise<MediaFile> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), deadlineMs);
   let directory: string | undefined;
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = media.trustedHosts
+      ? await fetch(trustedMediaUrl(url, media.trustedHosts), { signal: controller.signal, redirect: 'error' })
+      : await fetch(url, { signal: controller.signal });
     if (!response.ok) throw new Error(`fal download failed: ${response.status}`);
     const mime = (response.headers.get('content-type') ?? '').split(';', 1)[0];
-    if (mime !== expected.mime) throw new Error(`unsupported fal output mime: ${mime || 'missing'}`);
+    if (!media.mimes.includes(mime)) throw new FalMediaContentError(`unsupported fal output mime: ${mime || 'missing'}`);
     if (!response.body) throw new Error('fal download has no body');
     directory = await mkdtemp(path.join(tempRoot, 'microdrama-fal-'));
-    const output = path.join(directory, `output.${expected.kind === 'image' ? 'png' : 'mp4'}`);
+    const output = path.join(directory, `output.${media.extension}`);
     let bytes = 0;
     const counting = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         bytes += chunk.length;
-        callback(bytes > MAX_DOWNLOAD_BYTES ? new Error('fal output is too large') : null, chunk);
+        callback(bytes > MAX_DOWNLOAD_BYTES ? new FalMediaContentError('fal output is too large') : null, chunk);
       },
     });
     await pipeline(Readable.fromWeb(response.body as unknown as NodeReadableStream), counting, createWriteStream(output, { flags: 'wx' }), { signal: controller.signal });
-    return await validateMedia(output, expected);
+    clearTimeout(timer);
+    try {
+      return await validateMedia(media.normalize ? await media.normalize(output, mime) : output, expected);
+    } catch (cause) {
+      // Do not include ffmpeg command lines or temporary paths in attempt errors.
+      const message = cause instanceof Error && !('cmd' in cause) ? cause.message : 'fal media normalization failed';
+      throw new FalMediaContentError(message);
+    }
   } catch (error) {
     if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     if (controller.signal.aborted) throw new Error('fal download timed out');
@@ -127,7 +162,7 @@ export function downloadFalImage(
   deadlineMs = DOWNLOAD_DEADLINE_MS,
   tempRoot = os.tmpdir(),
 ): Promise<MediaFile> {
-  return downloadFalMedia(url, { kind: 'image', mime: 'image/png', ...expected }, deadlineMs, tempRoot);
+  return downloadFalMedia(url, { extension: 'png', mimes: ['image/png'] }, { kind: 'image', mime: 'image/png', ...expected }, deadlineMs, tempRoot);
 }
 
 export function downloadFalVideo(
@@ -136,10 +171,76 @@ export function downloadFalVideo(
   deadlineMs = DOWNLOAD_DEADLINE_MS,
   tempRoot = os.tmpdir(),
 ): Promise<MediaFile> {
-  return downloadFalMedia(url, {
+  return downloadFalMedia(url, { extension: 'mp4', mimes: ['video/mp4'] }, {
     kind: 'video', mime: 'video/mp4', width: expected.width ?? WIDTH, height: expected.height ?? HEIGHT,
     durationSeconds: expected.durationSeconds,
   }, deadlineMs, tempRoot);
+}
+
+const run = promisify(execFile);
+
+async function transcode(source: string, output: string, args: string[]): Promise<void> {
+  await run(getMediaTools().ffmpeg, [
+    '-nostdin', '-v', 'error', '-xerror', '-protocol_whitelist', 'file', '-i', source,
+    '-map', '0:v:0', '-an', '-sn', '-dn', ...args, output,
+  ], { timeout: 30_000, killSignal: 'SIGKILL' });
+}
+
+const scale = `scale=${WIDTH}:${HEIGHT},setsar=1`;
+
+export function downloadSeedreamImage(url: string): Promise<MediaFile> {
+  return downloadFalMedia(url, {
+    extension: 'raw', mimes: ['image/jpeg', 'image/png'], trustedHosts: FAL_MEDIA_HOSTS,
+    normalize: async (source, mime) => {
+      const parsed = await probe(source);
+      const stream = parsed.streams?.[0];
+      const jpeg = mime === 'image/jpeg';
+      if (stream?.codec_name !== (jpeg ? 'mjpeg' : 'png')
+        || parsed.format?.format_name !== (jpeg ? 'jpeg_pipe' : 'png_pipe')
+        || stream.width !== 1440 || stream.height !== 2560) {
+        throw new Error('invalid Seedream source image');
+      }
+      const output = path.join(path.dirname(source), 'normalized.png');
+      await transcode(source, output, ['-vf', scale, '-frames:v', '1', '-c:v', 'png', '-f', 'image2']);
+      return output;
+    },
+  }, { kind: 'image', mime: 'image/png', width: WIDTH, height: HEIGHT }, DOWNLOAD_DEADLINE_MS, os.tmpdir());
+}
+
+export function downloadTurboVideo(url: string, durationSeconds: number): Promise<MediaFile> {
+  const frameCount = durationSeconds * 24;
+  return downloadFalMedia(url, {
+    extension: 'mp4', mimes: ['video/mp4'], trustedHosts: FAL_MEDIA_HOSTS,
+    normalize: async (source) => {
+      const parsed = await probe(source);
+      const stream = parsed.streams?.[0];
+      if (!parsed.format?.format_name?.split(',').includes('mp4')
+        || stream?.codec_name !== 'h264' || stream.width !== WIDTH || stream.height !== HEIGHT) {
+        throw new Error('invalid Turbo source video');
+      }
+      const duration = Number(stream.duration);
+      if (!Number.isFinite(duration) || duration < durationSeconds) throw new Error('Turbo source is shorter than the shot');
+      const output = path.join(path.dirname(source), 'normalized.mp4');
+      await transcode(source, output, [
+        '-vf', `fps=24,trim=end_frame=${frameCount},setsar=1`,
+        '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+      ]);
+      return output;
+    },
+  }, { kind: 'video', mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds, exactFrames: frameCount }, DOWNLOAD_DEADLINE_MS, os.tmpdir());
+}
+
+// Invalid content consumes spend. Transport failures can re-collect the same paid result.
+export async function collectMediaOutput<T>(meta: ResultMeta & { media: MediaSubmission }, collect: () => Promise<T>): Promise<T> {
+  try {
+    return await collect();
+  } catch (cause) {
+    if (!(cause instanceof FalMediaContentError)) throw cause;
+    const error = new GenerationOutputError(meta.actualUsdMicros, meta.providerRequestId, meta.model,
+      undefined, undefined, 'malformed', { ...meta.media, seed: meta.seed });
+    error.message = cause.message;
+    throw error;
+  }
 }
 
 export async function assertDownloadedFile(pathname: string): Promise<void> {

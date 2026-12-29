@@ -10,12 +10,8 @@ import type {
 } from '../types.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falCall, getFalClient } from './client.js';
-import { downloadFalVideo, uploadTrustedAsset } from './media.js';
-
-export const WAN_ENDPOINT = 'fal-ai/wan/v2.7/image-to-video';
-// 720p pricing: https://fal.ai/models/fal-ai/wan/v2.7/image-to-video/llms.txt#pricing
-export const WAN_USD_MICROS_PER_SECOND = 100_000;
-const NEGATIVE_PROMPT = 'identity drift, face distortion, extra limbs, extra people, wardrobe change, object morphing, camera shake, fast motion, cut, transition, text, subtitles, logo';
+import { collectMediaOutput, downloadFalVideo, downloadTurboVideo, FalMediaContentError, uploadTrustedAsset } from './media.js';
+import { falMediaProfile } from './profiles.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type ClipRequest = Extract<GenerationRequest, { kind: 'clip' }>;
@@ -48,9 +44,10 @@ export class FalClipProvider implements GenerationProvider {
 
   estimate(request: GenerationRequest): CostEstimate {
     const clip = clipRequest(request);
+    const route = falMediaProfile(clip.input.mediaProfile).clip;
     return {
-      usdMicros: WAN_USD_MICROS_PER_SECOND * clip.input.durationSeconds,
-      model: WAN_ENDPOINT,
+      usdMicros: route.billing(clip.input.durationSeconds).usdMicros,
+      model: route.endpoint,
       operation: 'clip',
       repair: false,
     };
@@ -60,27 +57,27 @@ export class FalClipProvider implements GenerationProvider {
     if (!options.reservationId?.trim()) throw new Error('reservationId is required');
     const clip = clipRequest(request);
     const imageUrl = await uploadTrustedAsset(this.storage, clip.input.keyframe.assetId, clip.input.keyframe.localPath);
-    const submitted = await falCall('submit', () => getFalClient().queue.submit(WAN_ENDPOINT, { input: {
+    const route = falMediaProfile(clip.input.mediaProfile).clip;
+    const params = {
+      ...route.params(clip.input.durationSeconds),
       image_url: imageUrl,
       prompt: motionPrompt(clip.input.shot, clip.input.durationSeconds, clip.input.visualRules),
-      negative_prompt: NEGATIVE_PROMPT,
-      resolution: '720p',
-      duration: clip.input.durationSeconds,
-      enable_prompt_expansion: false,
-      enable_safety_checker: true,
-    } as never }));
+    };
+    const submitted = await falCall('submit', () => getFalClient().queue.submit(route.endpoint, { input: params as never }));
     return {
       provider: 'fal',
       requestId: requestId(submitted),
       kind: 'clip',
       reservationId: options.reservationId,
       request: clip,
+      media: { endpoint: route.endpoint, params, billing: route.billing(clip.input.durationSeconds) },
     };
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
     if (submitted.provider !== 'fal' || submitted.request.kind !== 'clip') throw new Error('fal clip provider requires a fal clip submission');
-    const status = await falCall('status', () => getFalClient().queue.status(WAN_ENDPOINT, { requestId: submitted.requestId, logs: true }));
+    const endpoint = submitted.media?.endpoint ?? falMediaProfile(submitted.request.input.mediaProfile).clip.endpoint;
+    const status = await falCall('status', () => getFalClient().queue.status(endpoint, { requestId: submitted.requestId, logs: true }));
     const value = status as { status?: string; error?: unknown; logs?: Array<{ message?: string }> };
     const state = String(value.status ?? '').toUpperCase();
     if (state === 'COMPLETED' && value.error) return { state: 'failed', error: typeof value.error === 'string' ? value.error : JSON.stringify(value.error) };
@@ -91,20 +88,19 @@ export class FalClipProvider implements GenerationProvider {
   async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
     if (submitted.provider !== 'fal' || submitted.request.kind !== 'clip') throw new Error('fal clip provider requires a fal clip submission');
     if (status.state !== 'completed') throw new Error(`cannot collect ${status.state} fal clip`);
-    const result = await falCall('result', () => getFalClient().queue.result(WAN_ENDPOINT, { requestId: submitted.requestId })) as QueueResult;
-    const data = result.data ?? result as QueueResult['data'];
-    const sourceUrl = data?.video?.url;
-    if (!sourceUrl) throw new Error('fal clip result has no video');
-    const seconds = submitted.request.input.durationSeconds;
-    const file = await downloadFalVideo(sourceUrl, { durationSeconds: seconds });
-    return {
-      kind: 'clip',
-      file,
-      actualUsdMicros: WAN_USD_MICROS_PER_SECOND * seconds,
-      model: WAN_ENDPOINT,
-      providerRequestId: submitted.requestId,
-      seed: data?.seed,
-      sourceUrl,
-    };
+    const { mediaProfile, durationSeconds } = submitted.request.input;
+    const route = falMediaProfile(mediaProfile).clip;
+    const media = submitted.media ?? { endpoint: route.endpoint, params: route.params(durationSeconds), billing: route.billing(durationSeconds) };
+    const result = await falCall('result', () => getFalClient().queue.result(media.endpoint, { requestId: submitted.requestId })) as QueueResult;
+    const data = result?.data ?? result as QueueResult['data'];
+    const meta = { actualUsdMicros: media.billing.usdMicros, model: media.endpoint, providerRequestId: submitted.requestId, seed: data?.seed, media };
+    return collectMediaOutput(meta, async () => {
+      const sourceUrl = data?.video?.url;
+      if (!sourceUrl) throw new FalMediaContentError('fal clip result has no video');
+      const file = mediaProfile === 'anime'
+        ? await downloadTurboVideo(sourceUrl, durationSeconds)
+        : await downloadFalVideo(sourceUrl, { durationSeconds });
+      return { kind: 'clip', file, ...meta, media: { ...media, deliveredDurationSeconds: file.durationSeconds }, sourceUrl };
+    });
   }
 }
