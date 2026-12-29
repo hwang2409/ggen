@@ -65,7 +65,7 @@ async function episode(provider: MockProvider, logline: string, targetSeconds = 
 
 // the nouns a logline names, read here independently of the mock: the word or two after an article or a possessive
 const premiseNouns = (logline: string) => new Set([...logline.replace(/\u2019/g, "'").toLowerCase()
-  .matchAll(/(?:\b(?:the|a|an|her|his|their|every)|'s)\s+([a-z-]+)(?:\s+([a-z-]+))?/g)]
+  .matchAll(/(?:\b(?:the|a|an|her|his|their|every)|'s)\s+(?=([a-z-]+)(?:\s+([a-z-]+))?)/g)]
   .flatMap((m) => [m[1], m[2]]).filter((w): w is string => Boolean(w) && w.length > 1 && !/^(?:of|to|in|at|on|is|as|it|he|so|by|only|next|final|first|last|own|one|dead|new|small|quiet|whole|wrong|same|that|this|with|from|into|over|before|after|when|while|must|who|and|for|finds|discovers|sees|learns|takes|falls|reveals|steals|predicts|arrives|saves|fakes|lies|hides|cheats|discover|swap|trade|plan|move|sign|fall)$/.test(w)));
 
 
@@ -278,7 +278,10 @@ describe('mock provider', { timeout: 30_000 }, () => {
   });
 
   // the PR #95 review's blocker loglines: each once filled a slot with the wrong kind of phrase
-  const slotBlockers: [string, { rival?: string | null; absent: RegExp }][] = [
+  // `place`: the first location, or null for a seeded generic one; `lead`: the lead's role, or null for the generic lead;
+  // `name`: the rival's name fits a woman's or a man's role
+  type SlotRow = { rival?: string | null; absent: RegExp; place?: string | null; lead?: string | null; name?: 'woman' | 'man' };
+  const slotBlockers: [string, SlotRow][] = [
     ['A cop and a thief swap bodies for a week.', { rival: 'the thief', absent: /secret has seen|killer/ }],
     ['Everyone thinks the heir is dead.', { absent: /has seen/ }],
     ['The mafia boss\'s daughter falls for the detective hunting her father.', { rival: "{lead}'s father", absent: /father's secret/ }],
@@ -298,18 +301,39 @@ describe('mock provider', { timeout: 30_000 }, () => {
     ['A poor student signs a contract marriage with a cold CEO.', { rival: 'the cold CEO', absent: /\bceo\b/ }],
     ['A cop\u2019s daughter steals his badge.', { absent: /killer/ }],
     ['An heir hides his fortune from his greedy fianc\u00e9e.', { absent: /\ba heir\b/ }],
+    // the PR #95 round-2 review: a person, a place, or a "whole/same" phrase read as the object; a phrase head read as the place
+    ['A werewolf prince falls for the hunter sent to kill him.', { rival: 'the hunter', absent: /hunter sent/i }],
+    ['A maid discovers her employer is the man who killed her mother.', { rival: "{lead}'s employer", absent: /\bthe employer\b|mother/i }],
+    ['A vampire and a witch share an apartment.', { rival: 'the witch', name: 'woman', absent: /vampire go|had the vampire|the vampire\b(?!'s)|the apartment/i }],
+    ['A janitor at the hospital is secretly the heir to the whole empire.', { place: 'the hospital', absent: /whole empire/i }],
+    ['The alpha rejects his mate in front of the whole pack.', { absent: /whole pack/i }],
+    ['Two brothers fight over the same woman.', { absent: /same woman's/i }],
+    ['A small-town baker finds a diamond inside a loaf of bread.', { place: 'the bakery', absent: /\bthe loaf\b/i }],
+    ['A widow opens a diner at the edge of town.', { place: 'the diner', absent: /\bthe edge\b/i }],
+    ['A new tenant finds a letter inside the walls of her apartment.', { place: "the new tenant's corner", absent: /\bthe walls\b/i }],
+    ['Every night at midnight, the old clock rewinds her day.', { lead: null, absent: /old clock's|a old clock/i }],
+    // the rival's name fits the role: never "Theo is her mother" or "June is the groom"
+    ['A disgraced lawyer defends the man who ruined her.', { rival: 'the man', name: 'man', absent: /^$/ }],
+    ['A surgeon saves the man who ruined her life.', { rival: 'the man', name: 'man', absent: /^$/ }],
+    ['A poor girl is mistaken for the missing princess.', { rival: 'the missing princess', name: 'woman', absent: /^$/ }],
+    ['A vampire prince hunts the girl who saved him.', { rival: 'the girl', name: 'woman', absent: /^$/ }],
+    ['A bride and her sister swap places at the altar.', { rival: "{lead}'s sister", name: 'woman', absent: /^$/ }],
+    ['When the lights go out at the gala, the heiress sees her father kill a guest.', { rival: "{lead}'s father", name: 'man', absent: /^$/ }],
+    ['A ghost bride haunts the groom who left her.', { rival: 'the groom', name: 'man', absent: /^$/ }],
   ];
 
   it('fills every slot only with a phrase of its own kind, for every corpus logline at 12, 45, and 60 seconds', async () => {
     const provider = new MockProvider();
     const norm = (text: string) => text.replace(/\u2019/g, "'");
-    // read here independently of the mock: closed lists of person nouns, of words that only describe or name a time or event,
-    // and of the words that may follow a whole noun phrase
-    const person = /^(?:killer|thief|groom|bride|husband|wife|ex|ex-wife|ex-husband|stepmother|assassin|journalist|witness|boss|sister|mother|father|son|daughter|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|keeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nurse|intern|uncle|neighbou?r|professor|prince|princess|mate|man|woman|girl|boy|friend|dad|nanny|bodyguard|tycoon|waitress|stepsister|target|assistant|secretary|guard|queen|king|duke|enemy|spy)$/i;
-    const notThing = /^(?:new|old|first|last|next|final|only|dead|real|whole|wrong|own|summer|birthday|crash|funeral|stand|blackout|wedding|night|day|murder|crime|death|truth|one|out|go)$/i;
-    const phraseEnd = /^(?:[,.;:!?]|that|and|or|but|who|which|when|while|where|as|of|at|in|on|for|with|to|from|by|into|over|after|before|is|are|was|has|must|can|will|predicts|repeats|finds|hides|steals|discovers|reveals|returns|falls|sees|learns)?$/i;
-    const anBefore = /\ban (?![aeiou]|h(?:eir|our|onest))[a-z]/i;
-    const aBefore = /\ba (?:[aeio]|heir|hour|honest)/i;
+    // read here independently of the mock, not imported from it: closed lists of people, of holdable things, of places, of
+    // words that only describe a noun, and of the words that may follow a whole noun phrase. A slot holds its kind or nothing.
+    const person = /^(?:killer|thief|groom|bride|husband|wife|ex|ex-wife|ex-husband|stepmother|stepsister|assassin|journalist|witness|boss|sister|brother|mother|mom|father|dad|son|daughter|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|tycoon|keeper|beekeeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nanny|nurse|doctor|surgeon|intern|uncle|neighbou?r|professor|prince|princess|queen|king|duke|mate|alpha|omega|man|woman|girl|boy|friend|girlfriend|bodyguard|guard|waitress|target|assistant|secretary|enemy|spy|hunter|employer|vampire|witch|senator|director|prisoner|judge|hacker|lawyer|violinist|pianist|florist|baker|chef|singer|dancer|racer|stuntwoman|courier|diver|ghost|janitor|orphan|widow|housewife|tenant)$/i;
+    const thing = /^(?:letter|ring|key|phone|necklace|locket|diary|bouquet|song|badge|camera|parrot|dog|bottle|message|photo|contract|diamond|baby|cake|shoe|finger|body|file|ticket|dress|veil|mask|book)$/i;
+    const place = /^(?:altar|airport|gala|prom|hospital|lighthouse|bakery|mansion|office|ward|kitchen|shop|depot|boat|hall|corridor|train|classroom|bar|platform|precinct|diner|cemetery|house|firm)$/i;
+    const describing = /^(?:new|old|first|last|next|final|only|dead|real|whole|same|wrong|own|secret|single|poor|rich|missing|cold)$/i;
+    const phraseEnd = /^(?:[,.;:!?]|that|and|or|but|who|which|when|while|where|as|of|at|in|inside|on|for|with|to|from|by|into|over|after|before|is|are|was|has|must|can|will|predicts|repeats|finds|hides|steals|discovers|reveals|returns|falls|sees|learns)?$/i;
+    const anBefore = /\ban (?![aeiu]|o(?!ne)|h(?:eir|our|onest))[a-z]/i;
+    const aBefore = /\ba (?:[aei]|o(?!ne)|heir|hour|honest)/i;
     for (const logline of corpus) {
       const text = norm(logline);
       const lower = text.toLowerCase();
@@ -322,7 +346,20 @@ describe('mock provider', { timeout: 30_000 }, () => {
         expect(at, `${logline}: object "${story.object}"`).not.toBeNull();
         expect(phraseEnd.test(at?.[1] ?? '') || /^[,.;:!?]/.test(text.slice((at?.index ?? 0) + (at?.[0].length ?? 0)).trimStart()), `${logline}: object "${story.object}" ends at "${at?.[1]}"`).toBe(true);
         expect(words.split(' ').length, `${logline}: object "${story.object}"`).toBeLessThanOrEqual(2);
-        expect(notThing.test(words.split(' ').at(-1)!) || person.test(words.split(' ').at(-1)!), `${logline}: object "${story.object}"`).toBe(false);
+        expect(thing.test(words.split(' ').at(-1)!), `${logline}: object "${story.object}" is not a thing`).toBe(true);
+        expect(words.split(' ').length === 1 || !describing.test(words.split(' ')[0]), `${logline}: object "${story.object}"`).toBe(true);
+      }
+      // the setting names a place, never the first noun of a longer phrase ("a loaf of bread", "the edge of town")
+      if (story.place) {
+        expect(story.place.replace(/^the /, '').split(' ').some((w) => place.test(w)), `${logline}: place "${story.place}" is not a place`).toBe(true);
+        expect(lower, `${logline}: place "${story.place}"`).not.toContain(`${story.place.replace(/^the /, '')} of `);
+      }
+      // the lead and the owner of the stock secret are people ("the old clock" is not a lead, "the same woman" owns as "the woman")
+      if (story.who) expect(person.test(story.who.split(' ').at(-1)!), `${logline}: lead "${story.who}" is not a person`).toBe(true);
+      if (story.owner) {
+        expect(person.test(story.owner.split(' ').at(-1)!), `${logline}: owner "${story.owner}" is not a person`).toBe(true);
+        // the lead keeps their own role ("the new teacher"); any other owner is named by the noun alone
+        if (story.owner !== story.who) expect(describing.test(story.owner.split(' ')[0]) && story.owner.includes(' '), `${logline}: owner "${story.owner}"`).toBe(false);
       }
       // the opponent: a person noun after a determiner, singular, never what the lead is ("she is the alpha king's mate")
       if (story.foe) {
@@ -363,12 +400,18 @@ describe('mock provider', { timeout: 30_000 }, () => {
         for (const line of [script.hook.text, script.cliffhanger.text]) expect(line.length, `${label}: "${line}"`).toBeLessThanOrEqual(34);
       }
     }
-    for (const [logline, { rival, absent }] of slotBlockers) {
+    // names written here, not read from the mock: the rival names it uses for women and for men
+    const names = { woman: /^(?:June|Ada)$/, man: /^(?:Theo|Cal)$/ };
+    for (const [logline, { rival, absent, place, lead: role, name }] of slotBlockers) {
       expect(corpus, logline).toContain(logline);
       const { bible, script, shots } = await episode(provider, logline);
       const [lead, opponent] = bible.characters;
       if (rival !== undefined) expect(opponent.role, logline).toBe(rival === null ? 'the person holding the truth' : rival.replace('{lead}', lead.name));
-      const text = [...bible.characters.flatMap((c) => [c.role, c.description]), script.hook.text, script.cliffhanger.text, ...shots.flatMap((s) => [s.action, s.dialogue ?? '', s.subtitle ?? ''])].join('\n');
+      if (place !== undefined) expect(place === null ? ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema'] : [place], logline).toContain(bible.locations[0].name);
+      if (role !== undefined) expect(lead.role, logline).toBe(role === null ? 'the person who cannot leave' : `the ${role}`);
+      if (name) expect(opponent.name, `${logline}: ${opponent.name} is ${opponent.role}`).toMatch(names[name]);
+      // the lead's description quotes the logline ("..., falls for the hunter sent to kill him."); every other line is written
+      const text = [lead.role, opponent.role, opponent.description, script.hook.text, script.cliffhanger.text, ...shots.flatMap((s) => [s.action, s.dialogue ?? '', s.subtitle ?? ''])].join('\n');
       expect(text, logline).not.toMatch(absent);
     }
     expect((await episode(provider, 'An heir hides his fortune from his greedy fianc\u00e9e.')).bible.characters[0].description).toMatch(/, an heir, hides /);

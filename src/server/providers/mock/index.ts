@@ -42,23 +42,28 @@ const PLACES: [RegExp, string][] = [
   [/ceo|boss|office|intern/i, 'the glass office'], [/subway|metro|underground/i, 'the subway platform'], [/detective|police|cop/i, 'the precinct'], [/mansion|heir|heiress|billionaire/i, 'the mansion'],
   [/lighthouse/i, 'the lighthouse'], [/waitress|diner|cafe/i, 'the diner'], [/funeral|grave|cemetery/i, 'the cemetery'], [/gala|ball\b/i, 'the gala'], [/haunted house/i, 'the haunted house'],
 ];
-// people the logline may name; a closed list, so a slot that needs a person never holds a verb or a thing
-const PERSON = /^(?:killer|murderer|thief|stalker|kidnapper|blackmailer|spy|enemy|groom|bride|husband|wife|ex|ex-wife|ex-husband|boss|sister|brother|mother|father|son|daughter|twins?|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|keeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nurse|doctor|intern|uncle|aunt|neighbou?r|professor|prince|princess|mate|man|woman|girl|boy|partner|friend|dad|mom|nanny|bodyguard|tycoon|alpha|waitress|janitor|surgeon|orphan|widow|bartender|chef|boyfriend|girlfriend|stepmother|stepsister|target|assistant|secretary|waiter|guard|queen|king|duke|assassin|journalist|witness)$/;
-// nouns too vague, or times and events rather than things, to hold up as the story's object ("the final one", "the summer")
-const VAGUE = /^(?:one|ones|way|night|midnight|day|dawn|time|life|lives|death|dead|truth|pattern|everything|nothing|week|month|year|family|places|bodies|love|all|own|rest|end|moment|world|city|town|summer|winter|spring|birthday|crash|funeral|stand|blackout|wedding|eve|birth|party|ceremony|memory|past|future|luna|identity|secrets?|murder|crime|killing)$/;
+// people the logline may name; a closed list, so a slot that needs a person (the lead, the opponent, the owner) never holds a verb or a thing
+const PERSON = /^(?:killer|murderer|thief|stalker|kidnapper|blackmailer|spy|enemy|groom|bride|husband|wife|ex|ex-wife|ex-husband|boss|sister|brother|mother|father|son|daughter|twins?|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|keeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nurse|doctor|intern|uncle|aunt|neighbou?r|professor|prince|princess|mate|man|woman|girl|boy|partner|friend|dad|mom|nanny|bodyguard|tycoon|alpha|waitress|janitor|surgeon|orphan|widow|bartender|chef|boyfriend|girlfriend|stepmother|stepsister|target|assistant|secretary|waiter|guard|queen|king|duke|assassin|journalist|witness|hunter|employer|vampire|witch|werewolf|senator|director|prisoner|judge|defendant|hacker|lawyer|violinist|pianist|florist|baker|singer|dancer|racer|stuntwoman|courier|diver|omega|ghost|housewife|mom|actress|actor|pilot|soldier|officer|agent|butler|driver|chauffeur|landlord|roommate|coworker|artist|writer|photographer|priest|nun|stepfather|stepbrother|beekeeper|zookeeper|housekeeper|fisherman|farmer|sailor|gardener|cleaner|mechanic|tailor|painter|poet|librarian|hairdresser|barista|cashier|clerk|accountant|banker|scientist|engineer|programmer|chemist|vet|paramedic|firefighter|sheriff|ranger|monk|knight|warrior|wizard|mermaid|cowboy|model|influencer|streamer|idol|rapper|drummer|guitarist|producer|reporter|editor|novelist|author|tutor|coach|athlete|boxer|gambler|smuggler|translator|receptionist|concierge|caretaker|babysitter|governess|servant|cook|butcher|vendor|mailman|postman|trucker|captain|astronaut|empress|emperor|lord|lady|countess|sheikh|survivor|refugee|celebrity|superstar|tenant)$/;
+// holdable, filmable things the story's object may be; a closed list, so a person, a place, an event, or a verb never is one
+const THING = /^(?:letter|ring|key|phone|necklace|locket|pendant|bracelet|earring|watch|diary|journal|notebook|bouquet|song|badge|camera|parrot|dog|cat|puppy|bottle|message|note|envelope|photo|photograph|video|tape|recording|contract|diamond|baby|cake|shoe|finger|body|knife|gun|file|folder|map|ticket|passport|wallet|bag|suitcase|box|gift|coin|crown|dress|veil|mask|painting|book|laptop|card|invitation|deed|bone|vial|pill|poison)$/;
+// places a logline may name after "at" or "inside"; a closed list, so "a loaf of bread" or "the edge of town" is never the setting
+const PLACE_NOUN = /^(?:airport|altar|gala|prom|wedding|funeral|party|reunion|hospital|clinic|station|platform|subway|lighthouse|bakery|mansion|castle|palace|church|chapel|hotel|motel|resort|office|school|academy|university|classroom|library|museum|theater|theatre|cinema|bar|club|casino|restaurant|diner|cafe|kitchen|ballroom|cemetery|graveyard|beach|pier|harbor|dock|market|mall|boutique|salon|gym|stadium|courthouse|prison|jail|precinct|farm|ranch|vineyard|apartment|penthouse|villa|cabin|lake|bridge|rooftop|garden|park|lab|studio|stage|embassy|bank|warehouse|factory|garage|orphanage|island|village|firm|company)$/;
+// person nouns by gender, so the rival's name fits the role ("June is her mother", "Theo is the groom")
+const FEMALE = /^(?:bride|wife|ex-wife|sister|stepsister|mother|stepmother|daughter|heiress|fianc[eé]e|princess|woman|girl|mom|queen|aunt|waitress|girlfriend|widow|witch|actress|housewife|stuntwoman|nun)$/;
+const MALE = /^(?:groom|husband|ex-husband|brother|stepbrother|father|stepfather|son|heir|fianc[eé]|prince|man|boy|dad|uncle|king|duke|boyfriend|waiter|actor|butler|priest)$/;
 // words that only describe a noun: a phrase that stops on one ("the new hires" read as "the new") has lost its noun
 const ADJECTIVE = /^(?:new|old|first|last|next|final|only|dead|real|true|rich|poor|same|whole|wrong|other|own|young|cold|single|secret|lost|quiet|small|big|full|empty|alive|blind|married|engaged|pregnant|missing)$/;
 const AUX = /^(?:is|are|was|were|be|been|am|must|can|will|would|could|should|has|have|had|not|never|does|do|did)$/;
 // closed lists: a role holds neither ("bride and her sister", "girl who", "mother of", "her sister", "it"); a plain "-s" verb
 // counts only when a determiner opens its object ("inherits a", "loves her"), so a plural noun ("twins swap") is no verb
 const DETERMINER = /^(?:a|an|the|her|his|their|its|my|our|your|this|that|these|those|every|each|some|no|all|both|one|two|it|he|she|they|him|them|everyone|everybody|someone|somebody|nobody|everything|something|nothing)$/;
-const LINK = /^(?:and|or|but|nor|who|whom|whose|which|when|while|where|if|as|of|at|in|on|for|with|to|from|by|into|over|after|before)$/;
+const LINK = /^(?:and|or|but|nor|who|whom|whose|which|when|while|where|if|as|of|at|in|inside|on|for|with|to|from|by|into|over|after|before)$/;
 const KNOWN_VERB = /^(?:is|has|works|takes|discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/;
 // a phrase that ends here is a whole noun phrase: punctuation, a link word, the end, or a verb from the closed lists
 const CLEAN_END = (next: string) => /^(?:[,.;:!?]|that)$/.test(next) || LINK.test(next) || AUX.test(next) || KNOWN_VERB.test(next);
 const singular = (word: string) => !/[^s]s$/.test(word);
-/** "a" or "an" by sound, not by letter: "an heir", "a unicorn". */
-export const article = (word: string) => /^(?:[aeio]|u(?!ni|s[eu])|hour|heir|honest|honou?r)/i.test(word) ? 'an' : 'a';
+/** "a" or "an" by sound, not by letter: "an heir", "a unicorn", "a one-eyed". */
+export const article = (word: string) => /^(?:[aei]|o(?!ne)|u(?!ni|s[eu])|hour|heir|honest|honou?r)/i.test(word) ? 'an' : 'a';
 const tokens = (text: string) => text.replace(/\u2019/g, "'").match(/[\p{L}'-]+|[,.;:!?]/gu) ?? [];
 
 /**
@@ -117,30 +122,34 @@ function pickOpponent(phrases: Phrase[], lead: { role: string | null; verbAt: nu
 }
 
 /**
- * The story's object, a thing: one or two words after a determiner that end the phrase, a singular noun head that is not a
- * person, a time or event, or a describing word, and not the lead, the opponent, or the place. Else none.
+ * The story's object, a thing: one or two words after a determiner that end the phrase, with a head from the closed THING
+ * list and at most one modifier that is not a describing word ("the hidden camera", never "the whole pack"), and not the
+ * lead, the opponent, or the place. Else none, and the stock object line is used.
  */
 function pickObject(phrases: Phrase[], taken: string[]) {
   const thing = phrases.find((p) => p.det !== "'s" && !p.predicate && !p.aside && p.words.split(' ').length <= 2 && CLEAN_END(p.next)
-    && singular(p.head) && !PERSON.test(p.head) && !VAGUE.test(p.head) && !ADJECTIVE.test(p.head)
+    && THING.test(p.head) && !ADJECTIVE.test(p.words.split(' ')[0].toLowerCase())
     && !taken.some((slot) => slot.toLowerCase().split(' ').includes(p.head) || p.words.toLowerCase().split(' ').includes(slot.toLowerCase().split(' ').at(-1)!)));
   return thing ? `the ${thing.words}` : null;
 }
 
-/** The setting: "at/inside the <noun>" when that noun ends its phrase, else one a role or noun suggests ("maid": the hotel corridor). */
+/**
+ * The setting: "at/inside the <noun>" when that noun is in the closed PLACE_NOUN list and ends its phrase (never before "of":
+ * "a loaf of bread"), else one a role or noun suggests ("maid": the hotel corridor).
+ */
 function pickPlace(text: string) {
-  const named = /\b(?:at|inside) (?:the|a|an) ([a-z-]+)(?=\s*(?:[,.;:!?]|$|\s(?:and|or|but|who|which|when|while|where|of|at|in|on|for|with|to|from|by|into|over|after|before|is|was)\b))/.exec(text)?.[1];
-  return named && !ADJECTIVE.test(named) ? `the ${named}` : PLACES.find(([pattern]) => pattern.test(text))?.[1] ?? null;
+  const named = /\b(?:at|inside) (?:the|a|an) ([a-z-]+)(?=\s*(?:[,.;:!?]|$|\s(?:and|or|but|who|which|when|while|where|at|in|on|for|with|to|from|by|into|over|after|before|is|was)\b))/.exec(text)?.[1];
+  return named && PLACE_NOUN.test(named) ? `the ${named}` : PLACES.find(([pattern]) => pattern.test(text))?.[1] ?? null;
 }
 
 /**
  * Whose secret the story keeps when it names no object: the lead's role, else the first person the logline names, never the
- * opponent ("the mayor has the mayor's secret") and never a predicate or a plural.
+ * opponent ("the mayor has the mayor's secret") and never a predicate or a plural; "the same woman" owns as "the woman".
  */
 function pickOwner(phrases: Phrase[], lead: string | null, foe: Phrase | null) {
   if (lead) return lead.split(' ').at(-1) !== foe?.head ? lead : null;
   const first = phrases.find((p) => PERSON.test(p.head) && p.det !== "'s" && !p.predicate && singular(p.head));
-  return first && first.head !== foe?.head ? first.words : null;
+  return first && first.head !== foe?.head ? (ADJECTIVE.test(first.words.split(' ')[0].toLowerCase()) ? first.head : first.words) : null;
 }
 
 /** "thriller" for crime, "romance" for weddings, exes and revenge, "twist" for secrets and swaps, else "default". */
@@ -151,7 +160,7 @@ const familyOf = (logline: string) => /murder|kill|crime|witness|corpse|\bbod(?:
 /**
  * Reads "A <who> <verb>s <discovery>, and must <stake>" loglines: who the lead is, what they find, what is at stake, a
  * proper name if it gives one, and the slots each picker accepts (opponent, object, place, owner). The lead is accepted only
- * as an article and 1-2 lowercase content words, at the start ("A night-shift florist") or after a scene-setting comma
+ * as an article and 1-2 lowercase content words ending in a PERSON noun, at the start ("A night-shift florist") or after a scene-setting comma
  * ("During her wedding livestream, a bride"), followed by a full clause (verb + object); anything else leaves the generic
  * template. A slot no picker accepts stays empty, and every template line has a line for that case.
  */
@@ -162,11 +171,12 @@ export function readLogline(logline: string) {
   const head = verbAt > 0 ? words.slice(0, verbAt).join(' ') : '';
   // "A lighthouse keeper's parrot is ...": the owner leads, and what they own (the subject) is the story's object
   const owned = head.match(/^(?:An?|The)\s+([a-z][a-z-]{0,30}(?: [a-z][a-z-]{0,30})?)['’]s ([a-z-]+)$/);
-  const ownedThing = owned && !PERSON.test(owned[2]) && !VAGUE.test(owned[2]) && !ADJECTIVE.test(owned[2]) ? owned : null;
+  const ownedThing = owned && THING.test(owned[2]) ? owned : null;
   const role = ownedThing?.[1] ?? head.match(/(?:^(?:[Aa]n?|[Tt]he)|,\s*(?:an?|the))\s+([a-z][a-z-]{0,30}(?: [a-z][a-z-]{0,30})?)$/)?.[1];
   const [verb, object] = words.slice(verbAt);
   const clause = Boolean(object) && (KNOWN_VERB.test(verb) || DETERMINER.test(object));
-  const who = role && clause && !role.split(' ').some((w) => DETERMINER.test(w) || LINK.test(w)) ? role : null;
+  // the lead is a person: "the old clock" leaves the generic lead
+  const who = role && clause && PERSON.test(role.split(' ').at(-1)!) && !role.split(' ').some((w) => DETERMINER.test(w) || LINK.test(w)) ? role : null;
   const action = who ? `${ownedThing ? `whose ${ownedThing[2]} ` : ''}${words.slice(verbAt).join(' ')}` : null;
   const [discovery, stake] = action ? action.split(/,?\s+and\s+(?=must\b|has to\b|needs to\b|tries to\b)/i) : [];
   const first = words[0];
@@ -203,7 +213,8 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   const seed = hash(`${input.logline}|${input.genre ?? ''}|${(input.tropes ?? []).join(',')}`);
   const story = readLogline(input.logline);
   const lead = story.name ?? word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
-  const rival = word(seed, 8, ['Vale', 'June', 'Theo', 'Ren']);
+  const foeHead = story.foe?.split(' ').at(-1)?.toLowerCase() ?? '';
+  const rival = word(seed, 8, !story.foe ? ['Vale', 'June', 'Theo', 'Ren'] : FEMALE.test(foeHead) ? ['June', 'Ada'] : MALE.test(foeHead) ? ['Theo', 'Cal'] : ['Vale', 'Ren']);
   const against = opponent(story, lead);
   // no known place: the lead's own corner keeps the logline's nouns on screen
   const place = story.place ?? (story.who ? `the ${story.who}'s corner` : word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']));
