@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { Asset, BibleInput, EstimateResponse, ProviderMode } from '../../../shared';
+import { readableCaption, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { Link } from '../../route';
@@ -25,8 +25,8 @@ type Props = {
   bible: BibleInput;
   /** The shot's cast and props beside their approved references, from `castReferences`. */
   references: CastReference[];
-  /** Why a new keyframe waits on a shared reference (`referenceLock`); clips and approvals stay open. */
-  referenceLock: string | null;
+  /** Per kind, why a new one waits on the running job of that kind (`jobLock`); approvals stay open. */
+  waits: Record<'keyframe' | 'clip', string | null>;
   busy: boolean;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
   storyHref: string;
@@ -38,7 +38,7 @@ type Props = {
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
 /** Shot inspector: the one place to read a shot's state, pick its versions, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, bible, references, referenceLock, busy, storyHref, onClose, actions }: Props) {
+export function Inspector({ view, index, total, provider, spend, bible, references, waits, busy, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
   // a layout effect, so focus is on the heading in the same commit the inspector shows
@@ -95,7 +95,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
               : <StatusMarker tone="draft">none yet</StatusMarker>}</dd></div>
             <div><dt>Clip</dt><dd>{active ? <StatusMarker tone={active.item.status === 'queued' ? 'queued' : active.item.status === 'downloading' ? 'downloading' : 'generating'}>{active.item.status}</StatusMarker>
               : error ? <StatusMarker tone="failed">{`${error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
-              : clip ? <StatusMarker tone="complete">{`v${clip.version} in use`}</StatusMarker>
+              : clip ? <StatusMarker tone={view.clipCurrent ? 'complete' : 'stale'}>{`v${clip.version} ${view.clipCurrent ? 'in use' : 'stale'}`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
             <div><dt>{shot.content.propSlugs?.length ? 'Cast and prop references' : 'Cast references'}</dt><dd className="flex flex-col gap-2">
               {references.length === 0 && location === null ? <span className="text-12 text-fg-3">none</span> : null}
@@ -116,7 +116,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
             <Link href={`${storyHref}?shot=${encodeURIComponent(shot.id)}`} className="btn text sm -mr-2 no-underline">Edit in shot list</Link>
           </div>
           <dl className="inspector-facts inspector-text">
-            <div><dt>Subtitle</dt><dd className="serif text-16">{shot.content.subtitle ?? <span className="text-fg-3">none</span>}</dd></div>
+            <div><dt>Line on screen</dt><dd className="serif text-16">{readableCaption(shot.content) ?? <span className="text-fg-3">none</span>}</dd></div>
             <div><dt>Image prompt</dt><dd className="font-mono text-12">{shot.content.imagePrompt}</dd></div>
             <div><dt>Motion prompt</dt><dd className="font-mono text-12">{shot.content.motionPrompt}</dd></div>
           </dl>
@@ -141,15 +141,16 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 
       <div className="inspector-f">
         {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
-        {referenceLock && <p className="lock-reason"><LockIcon className="i size-3.5" />{referenceLock}</p>}
+        {waits.keyframe && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.keyframe}</p>}
+        {animatable && waits.clip && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.clip}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {error || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
           ) : (
             <Button variant="text" estimate={estimateLabel(keyframeEstimate?.maxReservationUsdMicros ?? null, provider)} onClick={() => actions.generate('keyframe')}
-              disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(referenceLock)}>New keyframe</Button>
+              disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(waits.keyframe)}>New keyframe</Button>
           )}
-          <PrimaryAction view={view} provider={provider} estimate={next} lock={lock ?? (animatable ? null : referenceLock)} busy={busy} actions={actions} />
+          <PrimaryAction view={view} provider={provider} estimate={next} lock={lock ?? (animatable ? waits.clip : waits.keyframe)} busy={busy} actions={actions} />
         </div>
       </div>
     </aside>

@@ -62,8 +62,13 @@ export type ShotView = {
   /** A keyframe made since the shot's last approval and not approved yet, else the approved one. */
   keyframe: Asset | null;
   keyframeApproved: boolean;
-  /** The approved clip: what assembly cuts. */
+  /** The approved clip, current or not. */
   clip: Asset | null;
+  /**
+   * The approved clip is what assembly cuts now: neither it nor its shot went stale (approving a new keyframe stales the shot's clips).
+   * The one client copy of src/server/jobs/assemble.ts `missingApprovedClipOrdinals`; the board's clip steps and assembly count both read it.
+   */
+  clipCurrent: boolean;
   /** A clip made since the shot's last approval and not approved yet. */
   pendingClip: Asset | null;
   /** The shot's item in a running job. `position` counts within that job. */
@@ -102,6 +107,7 @@ export function shotViews(production: Production): ShotView[] {
       keyframe,
       keyframeApproved: keyframe !== null && keyframe === approvedKeyframe,
       clip: approvedClip ?? null,
+      clipCurrent: Boolean(approvedClip && approvedClip.staleAt === null && shot.staleAt === null),
       pendingClip: pending(clips, approvedClip, shot),
       active: latest && item && isActive(latest) && !done ? { job: latest, item, position: index + 1 } : null,
       failure: latest && item?.status === 'failed' ? { job: latest, item } : null,
@@ -112,13 +118,18 @@ export function shotViews(production: Production): ShotView[] {
 
 export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing'; shots: BoardShot[] };
 
-/** The bulk actions the board offers: keyframes never drawn, stale keyframes to redo, and clips missing behind an approved keyframe. */
-export function batchPlans(views: ShotView[]): { missingKeyframes: BatchPlan; staleKeyframes: BatchPlan; missingClips: BatchPlan } {
+/**
+ * The bulk actions the board offers: keyframes never drawn, stale keyframes to redo, and clips behind a current approved keyframe:
+ * never made, or approved but no longer current (`clipCurrent`). Each plan starts as one job for its shots.
+ */
+export function batchPlans(views: ShotView[]): { missingKeyframes: BatchPlan; staleKeyframes: BatchPlan; missingClips: BatchPlan; staleClips: BatchPlan } {
   const idle = views.filter((v) => !v.active && !v.failure);
+  const animatable = idle.filter((v) => !v.stale && v.keyframeApproved && !v.clipCurrent && !v.pendingClip);
   return {
     missingKeyframes: { type: 'keyframe', why: 'missing', shots: idle.filter((v) => !v.keyframe).map((v) => v.shot) },
     staleKeyframes: { type: 'keyframe', why: 'stale', shots: idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot) },
-    missingClips: { type: 'clip', why: 'missing', shots: idle.filter((v) => !v.stale && v.keyframeApproved && !v.clip && !v.pendingClip).map((v) => v.shot) },
+    missingClips: { type: 'clip', why: 'missing', shots: animatable.filter((v) => !v.clip).map((v) => v.shot) },
+    staleClips: { type: 'clip', why: 'stale', shots: animatable.filter((v) => v.clip).map((v) => v.shot) },
   };
 }
 

@@ -39,14 +39,18 @@ const enterReview = async (n: number, noun: string) => {
   fireEvent.click(await screen.findByRole('button', { name: `Review ${n} ${noun}` }));
   return screen.getByRole('button', { name: new RegExp(`^Approve ${n} ${noun}\\s*\\$0$`) });
 };
-/** Keyframes drawn for every shot and none approved, no clips; shot 01 keeps its approved v1 under a newer v2 it never chose. */
+/**
+ * Keyframes drawn for every shot and none approved, no clips, except shot 01: it is done (keyframe v1 and its clip approved), and the
+ * user approved v1 after a newer v2 was drawn, so v2 is not newer than that choice and is never offered again.
+ */
 const keyframesReady = (server: FakeApi) => {
-  server.assets = server.assets.filter((a) => a.kind !== 'clip');
-  for (const shot of server.shots) Object.assign(shot, { approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null });
   const first = server.shots[0];
+  server.assets = server.assets.filter((a) => a.kind !== 'clip' || a.shotId === first.id);
+  for (const shot of server.shots) Object.assign(shot, { approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null });
   const v1 = server.assets.find((a) => a.shotId === first.id && a.kind === 'keyframe')!;
-  first.approvedKeyframeAssetId = v1.id;
+  const clip = server.assets.find((a) => a.shotId === first.id && a.kind === 'clip')!;
   server.assets.push({ ...v1, id: '00000000-0000-4000-8000-000000009997', version: 2, createdAt: '2026-12-28T08:45:00.000Z' });
+  Object.assign(first, { approvedKeyframeAssetId: v1.id, approvedClipAssetId: clip.id, updatedAt: '2026-12-28T08:46:00.000Z' });
 };
 
 describe('production writes', () => {

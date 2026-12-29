@@ -138,19 +138,19 @@ describe('production board', () => {
 
   it('shows queued and generating cards with what the server reserved, and never invents a percent', async () => {
     const api = await open(board);
-    // shots 06–08 have an approved keyframe and no clip; 09 and 10 cannot be animated, so each shot is its own request
+    // shots 06–08 have an approved keyframe and no clip; 09 and 10 cannot be animated, so the three start as one job for exactly those shots
     const bulk = await screen.findByRole('button', { name: /Generate 3 missing clips/ });
     const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
     await startFrom(confirm, 'Reserve up to $1.30 and start');
-    await waitFor(() => expect(screen.getAllByRole('region', { name: 'Running job' })).toHaveLength(3));
-    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(3);
-    const job = screen.getAllByRole('region', { name: 'Running job' })[0];
-    expect(job).toHaveTextContent('Generate 1 clip');
-    expect(within(job).getByText('done').nextSibling).toHaveTextContent('0 of 1');
+    await waitFor(() => expect(screen.getAllByRole('region', { name: 'Running job' })).toHaveLength(1));
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
+    const job = screen.getByRole('region', { name: 'Running job' });
+    expect(job).toHaveTextContent('Generate 3 clips');
+    expect(within(job).getByText('done').nextSibling).toHaveTextContent('0 of 3');
     expect(job).toHaveTextContent(/^queued/);
     expect(job.textContent).not.toMatch(/%/);
     expect(job.querySelector('.job-track i')).toHaveStyle({ width: '0%' });
-    expect(card('08')).toHaveAccessibleName(/queued 1 of 1/);
+    expect(card('08')).toHaveAccessibleName(/queued 3 of 3/);
     // the ledger reserves per job; the meter and the job rows show it, a card never claims an amount
     expect(card('08')).not.toHaveAccessibleName(/reserved|\$/);
     expect(screen.getByRole('button', { name: /^Spend \$5.22 of \$22 planned/ })).toBeInTheDocument();
@@ -240,18 +240,19 @@ describe('production board', () => {
     expect(await within(await screen.findByRole('complementary')).findByText(/v1 approved/)).toBeInTheDocument();
   });
 
-  it('holds New keyframe on every shot sharing a reference while one draws, across a reload, and keeps other work open', async () => {
+  it('holds New keyframe on every shot while one draws (one keyframe job at a time), names a shared reference, across a reload, and keeps other work open', async () => {
     // shot 03 (Mara, like 01 and 02) has a clip v2 waiting for review; shot 04 is Celeste only
     const api = await open(`${board}?shot=${shotId(1)}`, 'board', 'normal', (server) => {
       const v1 = server.assets.find((a) => a.shotId === shotId(3) && a.kind === 'clip')!;
       server.assets.push({ ...v1, id: '00000000-0000-4000-8000-000000009996', version: 2, createdAt: '2026-12-28T08:50:00.000Z' });
     });
-    const held = 'One reference generates at a time. Generate opens again when shot 01 is done.';
+    const held = "New keyframe opens again when shot 01 is done (they share Mara Quell's reference).";
+    const waits = 'New keyframe opens again when shot 01 is done (one keyframe job runs at a time).';
     const newKeyframe = await within(await screen.findByRole('complementary')).findByRole('button', { name: /^New keyframe/ });
     await waitFor(() => expect(newKeyframe).toBeEnabled());
     // a synchronous triple activation is one write
     fireEvent.click(newKeyframe); fireEvent.click(newKeyframe); fireEvent.click(newKeyframe);
-    await waitFor(() => expect(within(inspector()).getByText(held)).toBeInTheDocument());
+    await waitFor(() => expect(within(inspector()).getByText(waits)).toBeInTheDocument());
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
 
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
@@ -266,9 +267,9 @@ describe('production board', () => {
     await waitFor(() => expect(writes(api, /^PATCH /)).toEqual([`PATCH /api/shots/${shotId(3)}/approved-clip`]));
 
     fireEvent.click(card('04'));
-    const open04 = await within(inspector()).findByRole('button', { name: /^New keyframe/ });
-    await waitFor(() => expect(open04, 'Celeste shares no reference with shot 01').toBeEnabled());
-    expect(within(inspector()).queryByText(held)).not.toBeInTheDocument();
+    // Celeste shares no reference with shot 01, but the server runs one keyframe job at a time: shot 04 waits too, and says why
+    expect(await within(inspector()).findByText(waits)).toBeInTheDocument();
+    expect(within(inspector()).getByRole('button', { name: /^New keyframe/ })).toBeDisabled();
 
     fireEvent.click(card('03'));
     api.finishJobs();

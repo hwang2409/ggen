@@ -11,6 +11,7 @@ import {
   createProjectRepository, createProjectSummaryRepository, createShotRepository,
 } from '../db/repositories';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
+import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
 import type { GenerationRuntime } from '../generation/stages.js';
 import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
@@ -173,6 +174,11 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     } catch (error) {
       if (error instanceof GenerationBlockedError) {
         return response.status(409).json({ error: 'blocked', blockedReason: error.blockedReason });
+      }
+      // one job per action per project: a different set of the same kind waits for the running one; the board shows it as waiting
+      if (error instanceof PipelineJobRunningError) {
+        const noun = { keyframes: 'keyframe', clips: 'clip', 'character-references': 'reference', 'shot-list': 'shot list', bible: 'series guide' }[error.action as string] ?? error.action;
+        return response.status(409).json({ error: 'job_running', activeJobId: error.activeJobId, blockedReason: `a ${noun} job is already running; this one can start when it finishes` });
       }
       if (error instanceof CapExceededError) {
         return response.status(409).json({ error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });

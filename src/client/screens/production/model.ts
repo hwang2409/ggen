@@ -91,7 +91,7 @@ export function castReferences(shot: Parameters<typeof referenceSlugs>[0], keyfr
 }
 
 /** The board header's next step: at most one filled primary. */
-export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'review' | 'captions' | 'assemble' | 'watch';
+export type Step = 'retry' | 'cast' | 'keyframes' | 'redraw' | 'clips' | 'reanimate' | 'review' | 'captions' | 'assemble' | 'watch';
 type Noun = 'keyframe' | 'clip';
 export type StepInput = {
   inspecting: boolean;
@@ -99,9 +99,11 @@ export type StepInput = {
   reviewing: boolean;
   retry: boolean;
   castBlocked: boolean;
-  /** Shots each bulk generate would start; `paidLocked`: the spend stop holds paid starts. */
+  /** Shots each bulk generate would start (missing, then stale: `batchPlans`); `paidLocked`: the spend stop holds paid starts. */
   toDraw: number;
+  toRedraw: number;
   toAnimate: number;
+  toReanimate: number;
   paidLocked: boolean;
   /** Per kind: a shot job of that kind is still queued or running. */
   generating: Record<Noun, boolean>;
@@ -126,7 +128,9 @@ export function nextStep(s: StepInput): { primary: Step | null; review: Noun[]; 
     : s.retry ? 'retry'
     : s.castBlocked ? 'cast'
     : s.toDraw > 0 && !s.paidLocked && idle ? 'keyframes'
+    : s.toRedraw > 0 && !s.paidLocked && idle ? 'redraw'
     : s.toAnimate > 0 && !s.paidLocked && idle ? 'clips'
+    : s.toReanimate > 0 && !s.paidLocked && idle ? 'reanimate'
     : s.uncut > 0 ? (review.length > 0 ? 'review' : null)
     : s.episode?.current ? 'watch'
     : s.captionReady ? 'assemble' : 'captions';
@@ -136,17 +140,21 @@ export function nextStep(s: StepInput): { primary: Step | null; review: Noun[]; 
 }
 
 /**
- * Why `shot` may not start a keyframe now: a keyframe still queued or running (its own or another shot's) draws from a cast or prop reference this shot
- * uses too. Only keyframes read references (a clip reads its own keyframe), so clips, approvals, and shots without a shared
- * reference stay open. From current data only, so a refresh keeps the lock while the job runs; the server still dedups.
+ * Why `shot` may not start a new `kind` now: the server runs one job per kind per project (src/server/pipeline/orchestrator.ts), so while a
+ * keyframe (or clip) job is queued or running, the next one waits for it. The reason names the shots in that job and, for keyframes, the
+ * cast or prop reference they share. From current data only, so a refresh keeps the lock while the job runs; the server still refuses (409).
  */
-export function referenceLock(views: ShotView[], shot: ShotView['shot']): string | null {
-  const mine = new Set(referenceSlugs(shot.content));
-  const busy = views.filter((v) => v.active?.job.type === 'keyframe' && referenceSlugs(v.shot.content).some((slug) => mine.has(slug)));
+export function jobLock(views: ShotView[], shot: ShotView['shot'], kind: 'keyframe' | 'clip', cast: { slug: string; name: string }[]): string | null {
+  const busy = views.filter((v) => v.active?.job.type === kind);
   if (busy.length === 0) return null;
   const names = busy.map((v) => pad2(v.shot.ordinal));
   const who = names.length === 1 ? `shot ${names[0]} is`
     : names.length <= 3 ? `shots ${names.slice(0, -1).join(', ')} and ${names.at(-1)} are`
-    : `the ${names.length} keyframes in progress are`;
-  return `One reference generates at a time. Generate opens again when ${who} done.`;
+    : `the ${names.length} ${kind}s in progress are`;
+  const mine = new Set(referenceSlugs(shot.content));
+  const shared = kind === 'keyframe' ? [...new Set(busy.filter((v) => v.shot.id !== shot.id).flatMap((v) => referenceSlugs(v.shot.content)))].filter((slug) => mine.has(slug)) : [];
+  const owners = shared.map((slug) => `${cast.find((c) => c.slug === slug)?.name ?? slug}'s`);
+  const why = owners.length === 0 ? `one ${kind} job runs at a time`
+    : `they share ${owners.length === 1 ? `${owners[0]} reference` : `${owners.slice(0, -1).join(', ')} and ${owners.at(-1)} references`}`;
+  return `New ${kind} opens again when ${who} done (${why}).`;
 }

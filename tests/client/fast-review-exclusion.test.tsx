@@ -65,10 +65,10 @@ const rows: Row[] = [
     server: () => {
       const api = installFakeApi({ production: 'board' });
       api.projects[0].providerMode = 'mock';
-      // keyframes drawn for every shot, none approved, no clips; shot 01 keeps its approved v1; shot 03 has v1 and a newer v2
+      // keyframes drawn for every shot, none approved, no clips; shot 01 keeps its approved v1 (chosen after every version was drawn); shot 03 has v1 and a newer v2
       api.assets = api.assets.filter((a) => a.kind !== 'clip');
       for (const shot of api.shots) Object.assign(shot, { approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null });
-      api.shots[0].approvedKeyframeAssetId = keyframeOf(api, shotId(1), 1).id;
+      Object.assign(api.shots[0], { approvedKeyframeAssetId: keyframeOf(api, shotId(1), 1).id, updatedAt: '2026-12-28T08:50:00.000Z' });
       api.assets.push({ ...keyframeOf(api, shotId(3), 1), id: '00000000-0000-4000-8000-000000009996', version: 2, createdAt: '2026-12-28T08:45:00.000Z' });
       return api;
     },
@@ -85,7 +85,8 @@ const rows: Row[] = [
       ...screen.getAllByRole('checkbox'),
       ...['Select none', 'Cancel'].map((name) => within(screen.getByRole('region', { name: 'Review keyframes' })).getByRole('button', { name })),
     ],
-    approveElsewhere: (api) => { shot3(api).approvedKeyframeAssetId = keyframeOf(api, shotId(3), 1).id; },
+    // as the approval route does: the approval is the shot's newest write, so v2 is no longer newer than it
+    approveElsewhere: (api) => { Object.assign(shot3(api), { approvedKeyframeAssetId: keyframeOf(api, shotId(3), 1).id, updatedAt: '2026-12-28T08:50:00.000Z' }); },
     secondApproved: (api) => shot3(api).approvedKeyframeAssetId,
     failAt: 4,
     retry: 'Approve 6 remaining',

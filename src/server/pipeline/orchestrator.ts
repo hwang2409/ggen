@@ -168,6 +168,14 @@ function immediate<T>(db: Database.Database, work: () => T): T {
   }
 }
 
+/** A different job of the same action is queued or running: the project runs one per action, so this one must wait for it. */
+export class PipelineJobRunningError extends Error {
+  constructor(readonly action: Exclude<PipelineAction, 'assembly'>, readonly activeJobId: string) {
+    super(`another ${action} job is running for this project; retry after it finishes`);
+    this.name = 'PipelineJobRunningError';
+  }
+}
+
 export type ActivePipelineItems = { jobId: string; itemIds: readonly string[]; intent: 'default' | 'explicit'; requests: readonly GenerationRequest[] };
 
 export function activePipelineItems(db: Database.Database, projectId: string, action: Exclude<PipelineAction, 'assembly'>): ActivePipelineItems | null {
@@ -201,7 +209,7 @@ export function enqueuePipelinePlan(
         : action === 'bible' ? JSON.stringify(active.requests[0]) === JSON.stringify(plan.requests[0])
         : (active.intent === 'default' || intent === 'explicit') && resolved.every((id) => active.itemIds.includes(id));
       if (coversRequest) return getJob(db, active.jobId)!;
-      throw new Error(`another ${action} job is running for this project; retry after it finishes`);
+      throw new PipelineJobRunningError(action, active.jobId);
     }
     return createJob(db, {
       type: 'pipeline',

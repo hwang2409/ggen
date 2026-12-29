@@ -159,10 +159,12 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     if (kind === 'keyframe' || kind === 'clip') {
       const all = api.shots.filter((x) => x.projectId === project.id);
       const shots = target.scope === 'shot' ? all.filter((x) => x.id === target.shotId)
+        : target.scope === 'shots' ? all.filter((x) => target.shotIds.includes(x.id))
         : target.scope === 'missing' ? all.filter((x) => !(kind === 'keyframe' ? x.approvedKeyframeAssetId : x.approvedClipAssetId)) : [];
       // shortcut: the keyframe stage's cast-reference check is not faked; the fixtures stand after the cast was approved
       prerequisite = !has('shot_list') ? 'an approved shot list is required'
         : target.scope === 'shot' && shots.length === 0 ? 'shot not found'
+        : target.scope === 'shots' && shots.length !== new Set(target.shotIds).size ? 'itemIds must be unique ids in this project'
         : target.scope === 'missing' && shots.length === 0 ? `no missing ${kind} items`
         : kind === 'clip' && shots.some((x) => !x.approvedKeyframeAssetId) ? 'an approved keyframe is required for every clip' : null;
       items = shots.map((x) => ({ key: x.id, usd: !fal ? 0 : kind === 'keyframe' ? 9_000 : x.durationSeconds * 100_000 }));
@@ -355,6 +357,10 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (m[2] === 'estimate') return json(200, estimate);
       if (estimate.blockedReason) return json(409, { error: 'blocked', blockedReason: estimate.blockedReason });
       if (estimate.wouldExceedCap && estimate.maxReservationUsdMicros > 0) return json(409, { error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
+      // src/server/pipeline/orchestrator.ts: one job per kind per project; a request inside the running one joins it, another waits (409)
+      const running = api.jobs.find((j) => j.projectId === project.id && j.type === `generate:${estimate.kind}` && (j.status === 'queued' || j.status === 'running'));
+      if (running && itemKeys.every((key) => running.items.some((item) => item.itemKey === key))) return json(202, { jobId: running.id, estimate });
+      if (running) return json(409, { error: 'job_running', activeJobId: running.id, blockedReason: `a ${estimate.kind} job is already running; this one can start when it finishes` });
       const at = now();
       const job: Job = {
         id: id(), projectId: project.id, type: `generate:${estimate.kind}`, provider: project.providerMode, status: 'queued', phase: 'queued',
