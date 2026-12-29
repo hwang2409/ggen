@@ -1,3 +1,4 @@
+import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared';
@@ -49,7 +50,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
   return <section id={sectionId(id)} className="doc-sec" aria-label={title}><h3 className="doc-label">{title}</h3>{children}</section>;
 }
 
-export function BibleDoc(props: Props<BibleInput>) {
+export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }) {
   const { content: bible, label } = props;
   const { edit, field } = useEditor(props);
   const propsList = bible.props ?? [];
@@ -59,12 +60,31 @@ export function BibleDoc(props: Props<BibleInput>) {
     while (used.has(`prop-${n}`)) n += 1;
     (d.props ??= []).push({ name: '', slug: `prop-${n}`, description: '' });
   });
+  const style = bible.visualRules.style;
+  const { mode, brief } = effectiveStyle(bible.visualRules);
   return (
     <>
       <div className="flex flex-col gap-2">
         <span className="doc-label">{label}</span>
         <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series guide</h2>
       </div>
+      <Section id="style" title="Visual style">
+        <div className="flex flex-col gap-1 min-w-0">
+          <p className="text-16 font-semibold">{mode === 'anime' ? 'Anime' : 'Photoreal'}</p>
+          <p className="text-13 [overflow-wrap:anywhere]">{style?.reference ? <>Reference: <strong>{style.reference}</strong> (title only)</> : mode === 'anime' ? 'Built-in anime style' : 'Uses the palette, lens and light below.'}</p>
+          {style?.status === 'unrecognized' && <p className="text-13" role="status">Show not recognized. The draft started with the built-in anime brief.</p>}
+        </div>
+        {brief && <div className="grid grid-cols-2 gap-x-5 gap-y-3 max-[699px]:grid-cols-1">
+          {([
+            ['linework', 'Linework'], ['shading', 'Shading'], ['characterDesign', 'Character design'], ['framing', 'Framing'],
+          ] as const).map(([key, caption]) => <div key={key} className="min-w-0">
+            {field(`visualRules.style.brief.${key}`, caption, brief[key], (d, v) => {
+              d.visualRules.style = { ...style, mode, brief: { ...brief, [key]: v } };
+            }, { showLabel: true, maxLength: 300, className: '[&_textarea]:max-[699px]:!text-16' })}
+          </div>)}
+        </div>}
+        {props.styleActions}
+      </Section>
       <Section id="premise" title="Premise">
         {field('premise', 'Premise', bible.premise, (d, v) => { d.premise = v; }, { look: 'lede' })}
         <div className="grid grid-cols-2 gap-6">
