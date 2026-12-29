@@ -80,6 +80,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
         description: story.who && story.discovery ? `${lead}, a ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
       { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
+    props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
     relationships: [`${lead} and ${rival} share a promise neither will name.`],
     locations: [
       { slug: 'primary', name: place, description: `A compact, cinematic ${place} after midnight.` },
@@ -127,6 +128,8 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
   return ShotList.parse({ shots: durations.map((durationSeconds, index) => ({
     // slugs come from the bible it is given: a fal-written or edited bible names its own people and places
     ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
+    propSlugs: /amber scarf/i.test(script.beats[index % script.beats.length]?.visual ?? '')
+      ? bible.props.filter((prop) => prop.slug === 'amber-scarf').map((prop) => prop.slug) : [],
     locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
     action: script.beats[index % script.beats.length]?.visual ?? 'The silence shifts.',
     dialogue: script.beats[index % script.beats.length]?.dialogue,
