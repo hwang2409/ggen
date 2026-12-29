@@ -40,65 +40,129 @@ const PLACES: [RegExp, string][] = [
   [/diver|ocean|sea\b|ship/i, 'the dive boat'], [/bride|groom|wedding|marriage/i, 'the wedding hall'], [/hotel|maid|concierge/i, 'the hotel corridor'],
   [/train|station|conductor/i, 'the night train'], [/school|teacher|student/i, 'the empty classroom'], [/bar\b|bartender/i, 'the bar after closing'],
   [/ceo|boss|office|intern/i, 'the glass office'], [/subway|metro|underground/i, 'the subway platform'], [/detective|police|cop/i, 'the precinct'], [/mansion|heir|heiress|billionaire/i, 'the mansion'],
-  [/lighthouse/i, 'the lighthouse'], [/waitress|diner|cafe/i, 'the diner'], [/funeral|grave|cemetery/i, 'the cemetery'], [/gala|ball\b/i, 'the gala'],
+  [/lighthouse/i, 'the lighthouse'], [/waitress|diner|cafe/i, 'the diner'], [/funeral|grave|cemetery/i, 'the cemetery'], [/gala|ball\b/i, 'the gala'], [/haunted house/i, 'the haunted house'],
 ];
-// people the logline names beside the lead: the first one after its verb is who the lead is up against
-const PERSON = /^(?:killer|murderer|thief|stalker|kidnapper|blackmailer|spy|enemy|groom|bride|husband|wife|ex|ex-wife|ex-husband|boss|sister|brother|mother|father|son|daughter|twins?|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|keeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nurse|doctor|intern|uncle|aunt|neighbou?r|professor|prince|princess|mate|man|woman|girl|boy|partner|friend|dad|mom|nanny|bodyguard|tycoon|alpha|waitress|janitor|surgeon|orphan|widow|bartender|chef|boyfriend|girlfriend|stepmother|stepsister)$/;
-// nouns too vague to hold up as the story's object ("the final one", "the dead")
-const VAGUE = /^(?:one|ones|way|night|midnight|day|dawn|time|life|lives|death|dead|truth|pattern|everything|nothing|week|month|year|family|places|bodies|love|all|own|rest|end|moment|world|city|town)$/;
+// people the logline may name; a closed list, so a slot that needs a person never holds a verb or a thing
+const PERSON = /^(?:killer|murderer|thief|stalker|kidnapper|blackmailer|spy|enemy|groom|bride|husband|wife|ex|ex-wife|ex-husband|boss|sister|brother|mother|father|son|daughter|twins?|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|keeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nurse|doctor|intern|uncle|aunt|neighbou?r|professor|prince|princess|mate|man|woman|girl|boy|partner|friend|dad|mom|nanny|bodyguard|tycoon|alpha|waitress|janitor|surgeon|orphan|widow|bartender|chef|boyfriend|girlfriend|stepmother|stepsister|target|assistant|secretary|waiter|guard|queen|king|duke|assassin|journalist|witness)$/;
+// nouns too vague, or times and events rather than things, to hold up as the story's object ("the final one", "the summer")
+const VAGUE = /^(?:one|ones|way|night|midnight|day|dawn|time|life|lives|death|dead|truth|pattern|everything|nothing|week|month|year|family|places|bodies|love|all|own|rest|end|moment|world|city|town|summer|winter|spring|birthday|crash|funeral|stand|blackout|wedding|eve|birth|party|ceremony|memory|past|future|luna|identity|secrets?|murder|crime|killing)$/;
+// words that only describe a noun: a phrase that stops on one ("the new hires" read as "the new") has lost its noun
+const ADJECTIVE = /^(?:new|old|first|last|next|final|only|dead|real|true|rich|poor|same|whole|wrong|other|own|young|cold|single|secret|lost|quiet|small|big|full|empty|alive|blind|married|engaged|pregnant|missing)$/;
 const AUX = /^(?:is|are|was|were|be|been|am|must|can|will|would|could|should|has|have|had|not|never|does|do|did)$/;
-const tokens = (text: string) => text.replace(/\u2019/g, "'").toLowerCase().match(/[\p{L}'-]+|[,.;:!?]/gu) ?? [];
-// shortcut: a noun phrase is a determiner and up to three lowercase words before a verb, a link word, or punctuation; english only
-function nounPhrases(text: string) {
+// closed lists: a role holds neither ("bride and her sister", "girl who", "mother of", "her sister", "it"); a plain "-s" verb
+// counts only when a determiner opens its object ("inherits a", "loves her"), so a plural noun ("twins swap") is no verb
+const DETERMINER = /^(?:a|an|the|her|his|their|its|my|our|your|this|that|these|those|every|each|some|no|all|both|one|two|it|he|she|they|him|them|everyone|everybody|someone|somebody|nobody|everything|something|nothing)$/;
+const LINK = /^(?:and|or|but|nor|who|whom|whose|which|when|while|where|if|as|of|at|in|on|for|with|to|from|by|into|over|after|before)$/;
+const KNOWN_VERB = /^(?:is|has|works|takes|discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/;
+// a phrase that ends here is a whole noun phrase: punctuation, a link word, the end, or a verb from the closed lists
+const CLEAN_END = (next: string) => /^(?:[,.;:!?]|that)$/.test(next) || LINK.test(next) || AUX.test(next) || KNOWN_VERB.test(next);
+const singular = (word: string) => !/[^s]s$/.test(word);
+/** "a" or "an" by sound, not by letter: "an heir", "a unicorn". */
+export const article = (word: string) => /^(?:[aeio]|u(?!ni|s[eu])|hour|heir|honest|honou?r)/i.test(word) ? 'an' : 'a';
+const tokens = (text: string) => text.replace(/\u2019/g, "'").match(/[\p{L}'-]+|[,.;:!?]/gu) ?? [];
+
+/**
+ * a determiner and up to three words as written ("the CEO" stays "CEO"), what follows them, if they are a predicate
+ * ("is the X"), and if they are an aside between commas ("Maya, a florist, ...": who Maya is, not a thing).
+ */
+type Phrase = { det: string; words: string; head: string; at: number; next: string; predicate: boolean; aside: boolean };
+// shortcut: english-only heuristics for the mock; the fal writer reads the logline itself
+function nounPhrases(text: string): Phrase[] {
   const list = tokens(text);
-  const found: { det: string; words: string[]; at: number; predicate: boolean }[] = [];
-  let current: (typeof found)[number] | null = null;
-  const close = () => { if (current?.words.length) found.push(current); current = null; };
-  list.forEach((token, index) => {
+  const lower = list.map((token) => token.toLowerCase());
+  const found: Phrase[] = [];
+  let current: { det: string; words: string[]; at: number; predicate: boolean } | null = null;
+  const close = (next: string) => {
+    if (current?.words.length) found.push({ ...current, words: current.words.join(' '), head: current.words.at(-1)!.toLowerCase(), next, aside: lower[current.at - 1] === ',' && next === ',' });
+    current = null;
+  };
+  lower.forEach((token, index) => {
     const owner = token.endsWith("'s");
     const bare = owner ? token.slice(0, -2) : token;
-    const next = list[index + 1] ?? '.';
+    const written = owner ? list[index].slice(0, -2) : list[index];
+    const next = lower[index + 1] ?? '.';
+    // a possessive ("the alpha king's mate") is a predicate when its owner is
+    let ownerPredicate = false;
     if (current) {
       const verb = AUX.test(bare) || KNOWN_VERB.test(bare) || (/[a-z]s$/.test(bare) && !/ss$/.test(bare) && (DETERMINER.test(next) || LINK.test(next)));
-      if (!/^[\p{Ll}-]+$/u.test(bare) || LINK.test(bare) || DETERMINER.test(bare) || verb || current.words.length === 3) close();
+      const word = /^[\p{Ll}-]+$/u.test(written) || /^\p{Lu}{2,}$/u.test(written);
+      if (!word || LINK.test(bare) || DETERMINER.test(bare) || verb || current.words.length === 3) close(token);
       else {
-        if (bare !== 'own') current.words.push(bare);
-        if (PERSON.test(bare)) close();
+        if (bare !== 'own') current.words.push(written);
+        ownerPredicate = current.predicate;
+        if (owner) close("'s");
+        // a person word before another one describes it ("his billionaire uncle")
+        else if (PERSON.test(bare) && !PERSON.test(next)) close(next);
       }
     }
-    if (!current && /^(?:the|a|an|her|his|their|its|every)$/.test(token)) current = { det: token, words: [], at: index, predicate: /^(?:is|are|was|were|secretly|really)$/.test(list[index - 1] ?? '') };
-    if (owner) { close(); current = { det: "'s", words: [], at: index, predicate: false }; }
+    if (!current && /^(?:the|a|an|her|his|their|its|every)$/.test(token)) current = { det: token, words: [], at: index, predicate: /^(?:is|are|was|were|be|becomes|as|secretly|really)$/.test(lower[index - 1] ?? '') };
+    if (owner) { close("'s"); current = { det: "'s", words: [], at: index, predicate: ownerPredicate }; }
   });
-  close();
-  return found.map(({ det, words, at, predicate }) => ({ det, words: words.join(' '), head: words.at(-1)!, at, predicate }));
+  close('.');
+  return found;
+}
+
+/**
+ * The person the lead is up against: a determiner (the, a, her, his, their) and a person noun from the closed list, so the
+ * phrase ends at that noun; not someone's ("the bride's mother"), singular, not what the lead is ("she is the alpha king's mate"), and not the lead's own role. With a read
+ * lead it comes after the lead's verb; with none, it is a later person than the first one named ("a cop and a thief").
+ * A relative ("her sister") wins over a stranger ("a customer").
+ */
+function pickOpponent(phrases: Phrase[], lead: { role: string | null; verbAt: number }) {
+  const people = phrases.filter((p) => PERSON.test(p.head));
+  const later = lead.role ? people.filter((p) => p.at >= lead.verbAt) : people.slice(1);
+  const fits = later.filter((p) => p.det !== "'s" && !p.predicate && singular(p.head)
+    && p.head !== lead.role?.split(' ').at(-1) && p.words.toLowerCase() !== lead.role);
+  return fits.find((p) => /^(?:her|his|their)$/.test(p.det)) ?? fits[0] ?? null;
+}
+
+/**
+ * The story's object, a thing: one or two words after a determiner that end the phrase, a singular noun head that is not a
+ * person, a time or event, or a describing word, and not the lead, the opponent, or the place. Else none.
+ */
+function pickObject(phrases: Phrase[], taken: string[]) {
+  const thing = phrases.find((p) => p.det !== "'s" && !p.predicate && !p.aside && p.words.split(' ').length <= 2 && CLEAN_END(p.next)
+    && singular(p.head) && !PERSON.test(p.head) && !VAGUE.test(p.head) && !ADJECTIVE.test(p.head)
+    && !taken.some((slot) => slot.toLowerCase().split(' ').includes(p.head) || p.words.toLowerCase().split(' ').includes(slot.toLowerCase().split(' ').at(-1)!)));
+  return thing ? `the ${thing.words}` : null;
+}
+
+/** The setting: "at/inside the <noun>" when that noun ends its phrase, else one a role or noun suggests ("maid": the hotel corridor). */
+function pickPlace(text: string) {
+  const named = /\b(?:at|inside) (?:the|a|an) ([a-z-]+)(?=\s*(?:[,.;:!?]|$|\s(?:and|or|but|who|which|when|while|where|of|at|in|on|for|with|to|from|by|into|over|after|before|is|was)\b))/.exec(text)?.[1];
+  return named && !ADJECTIVE.test(named) ? `the ${named}` : PLACES.find(([pattern]) => pattern.test(text))?.[1] ?? null;
+}
+
+/**
+ * Whose secret the story keeps when it names no object: the lead's role, else the first person the logline names, never the
+ * opponent ("the mayor has the mayor's secret") and never a predicate or a plural.
+ */
+function pickOwner(phrases: Phrase[], lead: string | null, foe: Phrase | null) {
+  if (lead) return lead.split(' ').at(-1) !== foe?.head ? lead : null;
+  const first = phrases.find((p) => PERSON.test(p.head) && p.det !== "'s" && !p.predicate && singular(p.head));
+  return first && first.head !== foe?.head ? first.words : null;
 }
 
 /** "thriller" for crime, "romance" for weddings, exes and revenge, "twist" for secrets and swaps, else "default". */
 const familyOf = (logline: string) => /murder|kill|crime|witness|corpse|\bbod(?:y|ies)\b|\bdead\b|death|blood|detective|police|\bcops?\b|stalk|haunt|ghost/i.test(logline) ? 'thriller' as const
   : /wedding|bride|groom|\bex\b|ex-|husband|wife|\blove|marr|divorc|cheat|fianc|vows|revenge|\bceo\b|\bboss\b|\bmate\b/i.test(logline) ? 'romance' as const
   : /secret|identity|hidden|\bhides?\b|\blost\b|disguise|swap|switch|fake|pretend|really|reborn|twins?\b/i.test(logline) ? 'twist' as const : 'default' as const;
-const RELATION = /\b(?:her|his|their)\s+(?:[a-z]+\s+)?(sister|brother|mother|father|husband|wife|ex-wife|ex-husband|ex|boss|fianc[eé]e?|son|daughter|partner|best friend|twin|rival)\b/i;
-// closed lists: a role holds neither ("bride and her sister", "girl who", "mother of", "her sister", "it"); a plain "-s" verb
-// counts only when a determiner opens its object ("inherits a", "loves her"), so a plural noun ("twins swap") is no verb
-const DETERMINER = /^(?:a|an|the|her|his|their|its|my|our|your|this|that|these|those|every|each|some|no|all|both|one|two|it|he|she|they|him|them|everyone|everybody|someone|somebody|nobody|everything|something|nothing)$/;
-const LINK = /^(?:and|or|but|nor|who|whom|whose|which|when|while|where|if|as|of|at|in|on|for|with|to|from|by|into|over|after|before)$/;
-const KNOWN_VERB = /^(?:is|has|works|takes|discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/;
 
 /**
- * Reads "A <who> <verb>s <discovery>, and must <stake>" loglines: who the lead is, what they find, what is at stake,
- * the person the logline names beside them, and a proper name if it gives one. The lead is accepted only as an article and
- * 1-2 lowercase content words, at the start ("A night-shift florist") or after a scene-setting comma ("During her wedding
- * livestream, a bride"), followed by a full clause (verb + object); anything else leaves the generic template.
- * shortcut: english-only heuristics for the mock; the fal writer reads the logline itself.
+ * Reads "A <who> <verb>s <discovery>, and must <stake>" loglines: who the lead is, what they find, what is at stake, a
+ * proper name if it gives one, and the slots each picker accepts (opponent, object, place, owner). The lead is accepted only
+ * as an article and 1-2 lowercase content words, at the start ("A night-shift florist") or after a scene-setting comma
+ * ("During her wedding livestream, a bride"), followed by a full clause (verb + object); anything else leaves the generic
+ * template. A slot no picker accepts stays empty, and every template line has a line for that case.
  */
 export function readLogline(logline: string) {
   const text = logline.trim().replace(/[.!?]+$/, '');
   const words = text.split(/\s+/);
   const verbAt = words.findIndex((w, index) => index > 0 && index <= 9 && /^[a-z]+s$/.test(w) && !/ss$/.test(w));
   const head = verbAt > 0 ? words.slice(0, verbAt).join(' ') : '';
-  // "A lighthouse keeper's parrot is ...": the owner leads, and what they own is the story's object
+  // "A lighthouse keeper's parrot is ...": the owner leads, and what they own (the subject) is the story's object
   const owned = head.match(/^(?:An?|The)\s+([a-z][a-z-]{0,30}(?: [a-z][a-z-]{0,30})?)['’]s ([a-z-]+)$/);
-  const ownedThing = owned && !PERSON.test(owned[2]) ? owned : null;
+  const ownedThing = owned && !PERSON.test(owned[2]) && !VAGUE.test(owned[2]) && !ADJECTIVE.test(owned[2]) ? owned : null;
   const role = ownedThing?.[1] ?? head.match(/(?:^(?:[Aa]n?|[Tt]he)|,\s*(?:an?|the))\s+([a-z][a-z-]{0,30}(?: [a-z][a-z-]{0,30})?)$/)?.[1];
   const [verb, object] = words.slice(verbAt);
   const clause = Boolean(object) && (KNOWN_VERB.test(verb) || DETERMINER.test(object));
@@ -106,34 +170,34 @@ export function readLogline(logline: string) {
   const action = who ? `${ownedThing ? `whose ${ownedThing[2]} ` : ''}${words.slice(verbAt).join(' ')}` : null;
   const [discovery, stake] = action ? action.split(/,?\s+and\s+(?=must\b|has to\b|needs to\b|tries to\b)/i) : [];
   const first = words[0];
-  // a place the logline names ("at a mansion") wins over one its roles suggest ("maid": the hotel corridor)
-  const place = text.match(/\b(?:at|inside) (?:the|a|an) ([a-z]+)\b/)?.slice(1).map((noun) => `the ${noun}`)[0]
-    ?? PLACES.find(([pattern]) => pattern.test(text))?.[1] ?? null;
+  const place = pickPlace(text);
   const phrases = nounPhrases(text);
-  const leadWord = who?.split(' ').at(-1);
-  const afterVerb = tokens(head).length;
-  const people = phrases.filter((p) => PERSON.test(p.head) && p.head !== leadWord && !p.predicate);
-  // a read lead's opponent comes after its verb; with no read lead, the second person named ("a cop and a thief")
-  const foe = who ? people.find((p) => p.at >= afterVerb) : people[1] ?? people.find((p) => p.at >= afterVerb);
-  const thing = phrases.find((p) => !PERSON.test(p.head) && !VAGUE.test(p.head) && !(place && (place.includes(p.head) || p.words.split(' ').includes(place.split(' ').at(-1)!))) && !who?.includes(p.words));
+  const foe = pickOpponent(phrases, { role: who, verbAt: tokens(head).length });
+  const foeText = foe ? `${/^(?:her|his|their)$/.test(foe.det) ? foe.det : 'the'} ${foe.words}` : null;
   return {
     who,
     discovery: discovery ?? null,
     stake: stake ?? null,
-    relation: RELATION.exec(text)?.[1]?.toLowerCase() ?? null,
-    name: text.match(/\b[A-Z][a-z]+\b/g)?.find((w) => w !== first && w !== 'I') ?? null,
+    /** the opponent when the logline names them as the lead's own ("her sister"): "sister" */
+    relation: foe && /^(?:her|his|their)$/.test(foe.det) ? foe.words : null,
+    // a capital after a preposition or an article is a place or a describing word ("In Paris", "an American"), not the lead's name
+    name: [...text.matchAll(/(?:(\w+)\s+)?\b([A-Z][a-z]+)\b/g)].find(([, before, w]) => w !== first && w !== 'I' && !LINK.test(before?.toLowerCase() ?? '') && !DETERMINER.test(before?.toLowerCase() ?? ''))?.[2] ?? null,
     place,
-    /** the person the lead is up against, as written: "the killer", "her enemy" */
-    foe: foe ? `${/^(?:her|his|their)$/.test(foe.det) ? foe.det : 'the'} ${foe.words}` : null,
+    /** the person the lead is up against, as written: "the killer", "her enemy", "the CEO" */
+    foe: foeText,
     /** the story's object: "the parrot", "the song", "the wedding livestream" */
-    object: thing ? `the ${thing.words}` : null,
+    object: ownedThing ? `the ${ownedThing[2]}` : pickObject(phrases, [who ?? '', foe?.words ?? '', place ?? '']),
+    /** whose secret the story keeps when it has no object: the lead's role, never the opponent */
+    owner: pickOwner(phrases, who, foe),
+    /** only a logline about a killing gets lines that name a killer */
+    murder: /murder|\bkill/i.test(text),
     family: familyOf(text),
   };
 }
 
 /** who the rival is to the lead, from the logline: "Mara's sister", "the killer", or null. */
 const opponent = (story: ReturnType<typeof readLogline>, lead: string) =>
-  story.relation ? `${lead}'s ${story.relation}` : story.foe?.replace(/^(?:her|his|their) /, `${lead}'s `) ?? null;
+  story.foe?.replace(/^(?:her|his|their) /, `${lead}'s `) ?? null;
 
 function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']) {
   const seed = hash(`${input.logline}|${input.genre ?? ''}|${(input.tropes ?? []).join(',')}`);
@@ -150,7 +214,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
     visualRules: { aspect: '9:16', palette: ['midnight blue', 'warm amber', 'soft rose'], lensLighting: ['50mm close-ups', 'neon edge light'], style: input.style },
     characters: [
       { slug: 'lead', name: lead, role: story.who ? `the ${story.who}` : 'the person who cannot leave',
-        description: story.who && story.discovery ? `${lead}, ${/^[aeiou]/.test(story.who) ? 'an' : 'a'} ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
+        description: story.who && story.discovery ? `${lead}, ${article(story.who)} ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
       { slug: 'rival', name: rival, role: against ?? 'the person holding the truth', description: against ? `${rival} is ${against}, and knows what the lead has been avoiding.` : `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
     props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
@@ -211,7 +275,8 @@ const spread = <T,>(list: T[], count: number) => count >= list.length ? list
  * The episode arc built from the bible and the slots its premise gives (the lead, who they are up against, the story's
  * object, the place, the stake): a short hook line, interior beats that escalate (aftershock, the rival, confrontation,
  * reversal, a choice, a betrayal) to a setup line, then a cliffhanger that turns on the opponent or the object. The beat
- * wording comes from one of four families picked by the premise's cues. Every line fits two seconds at reading speed.
+ * wording comes from one of four families picked by the premise's cues. Every line is true for any value its slot can hold
+ * and has a line for an empty slot; hooks and cliffhangers fit two seconds at reading speed.
  */
 function arc(bible: MockBible) {
   const L = bible.characters[0]?.name ?? 'The lead';
@@ -220,40 +285,45 @@ function arc(bible: MockBible) {
   const P = bible.locations[0]?.name ?? 'the empty street';
   const foe = opponent(story, L);
   const F = foe ?? R;
+  // the opponent in the lead's own mouth: "Mara's father" -> "my father"
+  const M = F.replace(`${L}'s `, 'my ');
   const tag = foe ? `, ${foe},` : '';
-  // with no object in the premise, the secret belongs to someone it names: the lead ("the surgeon's secret"), else the opponent
-  const owner = story.who ?? story.relation ?? story.foe?.replace(/^(?:the|her|his|their) /, '');
-  const T = story.object ?? (owner ? `the ${owner}'s secret` : { thriller: 'the evidence', romance: 'the ring', twist: 'the locket', default: 'the key' }[story.family]);
+  const { object, murder } = story;
+  // T is a thing a hand can hold or a camera can find ("the parrot", else "the nurse's key"); S is what people talk about,
+  // the owner's secret when the premise names no thing
+  const stock = { thriller: 'file', romance: 'ring', twist: 'locket', default: 'key' }[story.family];
+  const T = object ?? (story.owner ? `the ${story.owner}'s ${stock}` : `the ${stock}`);
+  const S = object ?? (story.owner ? `the ${story.owner}'s secret` : T);
   const cap = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-  // the first candidate that a viewer can read in the shortest shot
-  const fit = (...lines: (string | false | null)[]) => lines.filter((line): line is string => Boolean(line)).find((line) => line.length <= CAPTION_CHARS_MIN_SHOT) ?? lines.filter(Boolean).at(-1) as string;
+  // the first candidate that a viewer can read in the shortest shot; every call ends with a short line, so this never runs long
+  const fit = (...lines: (string | false | null)[]) => lines.find((line): line is string => typeof line === 'string' && line.length <= CAPTION_CHARS_MIN_SHOT) ?? 'Not again.';
   const clock: Beat | null = story.stake ? { visual: `The clock jumps forward: ${L} ${story.stake}.`, caption: 'Time is running out.' } : null;
   const family = {
     thriller: () => ({
-      hook: fit(story.object && `${cap(T)} knows who did it.`, `${L}: I saw who did it.`),
-      opening: `At ${P}, ${L} freezes: ${T} has seen ${foe ?? 'the killer'}.`,
-      cliffhanger: fit(story.object && `${cap(T)} says the killer's name.`, foe && `${cap(foe)} is already inside.`, 'The killer is already inside.'),
+      hook: fit(murder && object && `${cap(T)} knows who did it.`, murder && `${L}: I saw who did it.`, murder && 'I saw who did it.', object && `${cap(T)} is a warning.`, foe && `${L}: ${cap(M)} is here.`, `${L}: Someone is here.`, 'Someone is here.'),
+      opening: murder && object ? `At ${P}, ${L} freezes: ${T} has seen ${foe ?? 'the killer'}.` : `At ${P}, ${L} looks up from ${T}: ${foe ?? 'someone'} is watching.`,
+      cliffhanger: fit(murder && object && `${cap(T)} says the killer's name.`, foe && `${cap(foe)} is already inside.`, object && `${cap(T)} was the warning.`, murder ? 'The killer is already inside.' : 'Someone is already inside.'),
       beats: [
-        [6, { visual: `${L} pulls the amber scarf up, keeps ${T} a secret, and scans ${P} for anyone watching.`, caption: 'Act normal. Breathe.' }],
-        [3, clock ?? { visual: `The lights at ${P} die, and someone whispers about ${T}.`, caption: 'There is no way out.' }],
+        [6, { visual: `${L} pulls the amber scarf up, keeps ${S} hidden, and scans ${P} for anyone watching.`, caption: 'Act normal. Breathe.' }],
+        [3, clock ?? { visual: `The lights at ${P} die, and someone whispers about ${S}.`, caption: 'There is no way out.' }],
         [2, { visual: `${R}${tag} steps out of the dark at ${P}, eyes on ${T}.`, dialogue: `${R}: You look pale.` }],
         [4, { visual: `${L} pulls ${R} away from ${T}.`, dialogue: `${L}: You knew all along.` }],
         [7, { visual: `${R} shows a photo: ${L} at ${P} on the night it happened.`, dialogue: `${R}: Look closer.` }],
-        [5, { visual: `${L} thinks about ${T}, thumb over the call button.`, dialogue: `${L}: If I tell, I am next.` }],
-        [9, { visual: `A message about ${T} arrives, signed with ${L}'s own name.`, dialogue: `${L}: I never sent this.` }],
+        [5, { visual: `${L} thinks about ${S}, thumb over the call button.`, dialogue: `${L}: If I tell, I am next.` }],
+        [9, { visual: `A message about ${S} arrives, signed with ${L}'s own name.`, dialogue: `${L}: I never sent this.` }],
         [10, { visual: `${R} blocks the only way out of ${P}.`, dialogue: `${R}: Leave it alone.` }],
-        [8, { visual: `${L} steps into the light, ready to tell everyone about ${T}.`, dialogue: `${L}: Everyone will know.` }],
+        [8, { visual: `${L} steps into the light, ready to tell everyone about ${S}.`, dialogue: `${L}: Everyone will know.` }],
         [11, { visual: `${R} makes one call, and a lock turns somewhere in ${P}.`, caption: 'Someone was waiting.' }],
-        [1, { visual: `Footsteps cross ${P} and stop; ${L} keeps ${T} close, pulls the amber scarf tight, and reaches for the door.`, dialogue: `${L}: Show yourself.` }],
+        [1, { visual: `Footsteps cross ${P} and stop; ${L} keeps ${S} close, pulls the amber scarf tight, and reaches for the door.`, dialogue: `${L}: Show yourself.` }],
       ],
     }),
     romance: () => ({
-      hook: fit(`${L}: I know what ${F.replace(`${L}'s `, 'my ')} did.`, `${L}: I know what you did.`),
+      hook: fit(`${L}: I know what ${M} did.`, `${L}: I know what you did.`, 'I know what you did.'),
       opening: `At ${P}, ${L} stops smiling and looks straight at ${F}.`,
-      cliffhanger: fit(`${cap(F)} planned all of it.`, `${R} planned all of it.`),
+      cliffhanger: fit(`${cap(F)} planned all of it.`, `${R} planned all of it.`, 'It was all planned.'),
       beats: [
         [6, { visual: `${L} hides a shaking hand in the amber scarf as ${P} fills with guests.`, caption: 'Smile. Not yet.' }],
-        [3, clock ?? { visual: `Music swells across ${P}, and every guest is whispering about ${T}.`, caption: 'Everyone is watching.' }],
+        [3, clock ?? { visual: `Music swells across ${P}, and every guest is whispering about ${S}.`, caption: 'Everyone is watching.' }],
         [2, { visual: `${R}${tag} crosses ${P} toward ${T}, smiling with the mouth only.`, dialogue: `${R}: You look beautiful.` }],
         [4, { visual: `${L} pulls ${R} away from ${T}.`, dialogue: `${L}: You lied to me.` }],
         [7, { visual: `${R} shows a photo taken at ${P} last night.`, dialogue: `${R}: You are in it too.` }],
@@ -266,39 +336,39 @@ function arc(bible: MockBible) {
       ],
     }),
     twist: () => ({
-      hook: `${L}: Who are you really?`,
+      hook: fit(`${L}: Who are you really?`, 'Who are you really?'),
       opening: `At ${P}, ${L} catches ${R} staring at ${T}.`,
-      cliffhanger: fit(`${cap(F)} knew about ${T} first.`, `${cap(F)} knew first.`, `${R} knew first.`),
+      cliffhanger: fit(`${cap(F)} knew about ${S} first.`, `${cap(F)} knew first.`, `${R} knew first.`, 'Someone knew first.'),
       beats: [
         [6, { visual: `${L} pulls the amber scarf up, keeps ${T} out of sight, and studies every face at ${P}.`, caption: 'Nobody can know.' }],
-        [3, clock ?? { visual: `The lights at ${P} flicker, and a stranger asks about ${T}.`, caption: 'Someone knows.' }],
-        [2, { visual: `${R}${tag} steps out at ${P} and asks, quietly, about ${T}.`, dialogue: `${R}: I know what you are.` }],
+        [3, clock ?? { visual: `The lights at ${P} flicker, and a stranger asks about ${S}.`, caption: 'Someone knows.' }],
+        [2, { visual: `${R}${tag} steps out at ${P} and asks, quietly, about ${S}.`, dialogue: `${R}: I know what you are.` }],
         [4, { visual: `${L} pulls ${R} away from ${T}.`, dialogue: `${L}: Who told you?` }],
         [7, { visual: `${R} shows an old photo from ${P}: two faces, one name.`, dialogue: `${R}: Look at the date.` }],
         [5, { visual: `${L} looks from ${T} to the door and does the math.`, dialogue: `${L}: If they find out, I lose.` }],
-        [9, { visual: `A letter about ${T} arrives, signed with ${L}'s real name.`, dialogue: `${L}: Nobody calls me that.` }],
+        [9, { visual: `A letter about ${S} arrives, signed with ${L}'s real name.`, dialogue: `${L}: Nobody calls me that.` }],
         [10, { visual: `${R} blocks the way out of ${P}.`, dialogue: `${R}: Keep the secret.` }],
         [8, { visual: `${L} steps into the light at ${P} with ${T} in plain view.`, dialogue: `${L}: Then let them look.` }],
         [11, { visual: `${R} makes one call, and every phone at ${P} buzzes at once.`, caption: 'The secret is out.' }],
-        [1, { visual: `${L} pulls the amber scarf tight, keeps ${T} close, and turns to face ${F}.`, dialogue: `${L}: Say my real name.` }],
+        [1, { visual: `${L} pulls the amber scarf tight, keeps ${S} close, and turns to face ${F}.`, dialogue: `${L}: Say my real name.` }],
       ],
     }),
     default: () => ({
-      hook: fit(`${L}: Where did ${T} go?`, `${L}: Where did it go?`),
+      hook: fit(`${L}: Where did ${T} go?`, `${L}: Where did it go?`, 'Where did it go?'),
       opening: `At ${P}, ${L} finds the spot where ${T} should be, empty.`,
-      cliffhanger: fit(`${cap(F)} has had ${T} all along.`, `${cap(F)} has ${T}.`, `${cap(F)} has it.`, `${R} has it.`),
+      cliffhanger: fit(`${cap(F)} has had ${T} all along.`, `${cap(F)} has ${T}.`, `${cap(F)} has it.`, `${R} has it.`, 'Someone has it.'),
       beats: [
         [6, { visual: `${L} hides the shock behind the amber scarf and scans ${P} for anyone watching.`, caption: 'Breathe. Act normal.' }],
-        [3, clock ?? { visual: `The lights at ${P} flicker, and someone else is asking about ${T}.`, caption: 'There is no way out.' }],
-        [2, { visual: `${R}${tag} steps from the blue light at ${P}, holding a clue about ${T}.`, dialogue: `${R}: Looking for something?` }],
+        [3, clock ?? { visual: `The lights at ${P} flicker, and someone else is asking about ${S}.`, caption: 'There is no way out.' }],
+        [2, { visual: `${R}${tag} steps from the blue light at ${P}, holding a clue about ${S}.`, dialogue: `${R}: Looking for something?` }],
         [4, { visual: `${L} pulls ${R} aside, away from the empty spot where ${T} was.`, dialogue: `${L}: You knew all along.` }],
         [7, { visual: `${R} shows a photo of ${T} with ${L} at the center of it.`, dialogue: `${R}: Look closer.` }],
-        [5, { visual: `${L} holds the only proof about ${T} and looks at the way out.`, dialogue: `${L}: If I say it, I lose.` }],
-        [9, { visual: `A message about ${T} arrives, signed with ${L}'s own name.`, dialogue: `${L}: I never sent this.` }],
+        [5, { visual: `${L} holds the only proof about ${S} and looks at the way out.`, dialogue: `${L}: If I say it, I lose.` }],
+        [9, { visual: `A message about ${S} arrives, signed with ${L}'s own name.`, dialogue: `${L}: I never sent this.` }],
         [10, { visual: `${R} blocks the exit of ${P}, voice low.`, dialogue: `${R}: Walk away now.` }],
-        [8, { visual: `${L} steps past ${R} into the light, ready to tell everyone about ${T}.`, dialogue: `${L}: Everyone will know.` }],
+        [8, { visual: `${L} steps past ${R} into the light, ready to tell everyone about ${S}.`, dialogue: `${L}: Everyone will know.` }],
         [11, { visual: `${R} makes one call, and a lock turns somewhere in ${P}.`, caption: 'Someone was waiting.' }],
-        [1, { visual: `Footsteps stop behind the door at ${P}; ${L} keeps ${T} close and pulls the amber scarf tight.`, dialogue: `${L}: Show yourself.` }],
+        [1, { visual: `Footsteps stop behind the door at ${P}; ${L} keeps ${S} close and pulls the amber scarf tight.`, dialogue: `${L}: Show yourself.` }],
       ],
     }),
   }[story.family]();

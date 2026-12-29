@@ -138,7 +138,7 @@ function subtitlePolicy({ subtitleMode, subtitleUnknown, subtitleFailure, long, 
   };
   if (fast.length) return {
     state: 'warning', value: `${fast.length} of ${lines.length} lines too fast to read`,
-    reason: fast.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters in ${seconds(v.shot.durationSeconds)}, ${Math.round(line(v)!.length / v.shot.durationSeconds)} a second; keep it under ${READING_CHARS_PER_SECOND_MAX} so it can be read.`).join(' '), shots: fast,
+    reason: fast.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters in ${seconds(v.shot.durationSeconds)}, ${Math.round(line(v)!.length / v.shot.durationSeconds)} a second; keep it at ${READING_CHARS_PER_SECOND_MAX} or less so it can be read.`).join(' '), shots: fast,
   };
   if (!lines.length) return { state: 'warning', value: 'no lines', reason: 'No shot has a line to subtitle. Write captions, then rebuild.', shots: [] };
   return { state: 'pass', value: `${lines.length} lines · ≤ ${subtitleMax} chars`, shots: [] };

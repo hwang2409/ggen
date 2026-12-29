@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import https from 'node:https';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Bible, Script, ShotList } from '../src/shared/schema/index';
 import type { GenerationRequest } from '../src/server/providers/types';
-import { MockProvider, generate } from '../src/server/providers/mock/index';
+import { MockProvider, generate, readLogline } from '../src/server/providers/mock/index';
 import { validateAndNormalizeShotList } from '../src/server/providers/fal/llm';
 import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/providers/fal/story-warnings';
 import { assemble } from '../src/server/media/assembly';
@@ -41,81 +42,9 @@ function firstFrame(path: string, seconds = 0) {
   });
 }
 
-// every logline from the PR #76 review rounds, plus common microdrama shapes; each either reads a clean role or keeps the generic lead
-const corpus = [
-  'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
-  'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
-  'A bride and her sister swap places at the altar.',
-  'A cop and a thief swap bodies for a week.',
-  'A nurse and a patient trade lives.',
-  'A bride and her ex plan a fake wedding as rivals.',
-  'A girl who loves her boss discovers he is engaged.',
-  'A mother of twins discovers one of them is not hers.',
-  'At midnight, her sister finds a letter from the dead.',
-  'After the crash, the twins swap lives.',
-  'At dawn, it rains blood over the city.',
-  'Two sisters inherit a haunted bakery.',
-  'When the lights go out at the gala, the heiress sees her father kill a guest.',
-  'In a small town, everyone knows the mayor lies.',
-  'A man who has everything loses it all in one night.',
-  'A boy who hates girls falls for his new neighbor.',
-  'The girl that nobody sees witnesses a murder at the prom.',
-  'A billionaire and his maid trade places for a month.',
-  'A single dad and his twins move into a haunted house.',
-  'At the funeral, the widow\u2019s lover reveals himself.',
-  'At the funeral, the widow\'s lover reveals himself.',
-  'The CEO falls for the intern who is secretly his ex-wife.',
-  'In Paris, an American heiress discovers her fianc\u00e9 is a spy.',
-  'A widow finds her husband alive in the mansion, and must decide whether to forgive him.',
-  'On her first night, the maid finds a key to the forbidden suite.',
-  'On the first day of school, the new teacher discovers her student is her son.',
-  'During a blackout, a nurse sees a dead patient walk.',
-  'A lighthouse keeper finds a message in a bottle.',
-  'Lena, a widow, hides a letter.',
-  'A night-shift florist discovers every bouquet predicts a customer\u2019s death, and must break the pattern before her sister arrives.',
-  'A baker steals the moon',
-  'A diver finds a second ocean',
-  'A courier falls for her client.',
-  'The billionaire twins switch places at the gala.',
-  'The new hires at the firm discover a body.',
-  'A maid works at a mansion full of secrets.',
-  'A poor girl marries a billionaire to save her family.',
-  'The secret heiress returns to take back her company.',
-  'A divorced wife returns as a billionaire and humiliates her ex.',
-  'A pregnant intern hides her baby from the CEO.',
-  'The ex-wife the CEO abandoned comes back with his son.',
-  'A werewolf alpha rejects his mate on her birthday.',
-  'The rejected mate becomes the luna of a rival pack.',
-  'A contract bride falls in love with her cold husband.',
-  'The substitute bride discovers her groom is blind, and must keep the swap secret before the wedding night.',
-  'An orphan learns she is the lost daughter of a tycoon.',
-  'A janitor reveals he owns the whole company.',
-  'The quiet waitress is secretly a mafia queen.',
-  'A son-in-law everyone mocks is the richest man in the city.',
-  'Her husband cheats, so she marries his billionaire uncle.',
-  'Three brothers fight over one nanny.',
-  'Everyone thinks the heir is dead.',
-  'The heir fakes his death to test his fianc\u00e9e.',
-  'A surgeon saves the man who ruined her life.',
-  'A street racer steals the wrong car.',
-  'A vampire prince hunts the girl who saved him.',
-  'A shy student catches her professor cheating.',
-  'A ghost bride haunts the groom who left her.',
-  'Reborn on her wedding day, the bride takes revenge on her sister.',
-  'After a one-night stand, a waitress learns the stranger is her new boss.',
-  'Love.',
-  'Revenge',
-  'A',
-  ', a bride discovers.',
-  'Una novia descubre que su prometido es un esp\u00eda.',
-  '\u82b1\u5ac1\u304c\u79d8\u5bc6\u3092\u77e5\u308b\u3002',
-  'The twins swap lives.',
-  'A cop\u2019s daughter steals his badge.',
-  'An heiress and a bodyguard fall in love.',
-  'A nanny and the billionaire sign a fake marriage contract.',
-  'A lighthouse keeper\'s parrot is the only witness to a murder, and it repeats the killer\'s last words in the keeper\'s own voice.',
-];
-const lighthouse = corpus.at(-1)!;
+// every logline from the PR #76 and PR #95 review rounds, plus common microdrama shapes; each either reads clean slots or keeps the generic template
+const corpus: string[] = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'mock-loglines.json'), 'utf8'));
+const lighthouse = corpus.find((logline) => logline.startsWith("A lighthouse keeper's parrot"))!;
 const [wedding, subway] = corpus;
 
 /** The bible, script, shots, and caption cues the mock writes for `logline` at `targetSeconds`. */
@@ -156,12 +85,12 @@ describe('mock provider', { timeout: 30_000 }, () => {
     const script = await generate(provider, { kind: 'script', input: { bible: content, targetSeconds: 45 } });
     if (script.kind !== 'script') throw new Error('expected script result');
     const scriptContent = Script.parse(script.content);
-    // the hook is a short event about the premise's object, not the logline read back
-    expect(scriptContent.hook.text).toBe('The bouquet knows who did it.');
+    // the hook is a short event about the premise's object, not the logline read back; no killing, so no killer
+    expect(scriptContent.hook.text).toBe('The bouquet is a warning.');
     const shots = await generate(provider, { kind: 'shotList', input: { bible: content, script: scriptContent, targetSeconds: 45 } });
     if (shots.kind !== 'shotList') throw new Error('expected shot list result');
     const actions = ShotList.parse(shots.content).shots.map((shot) => shot.action);
-    expect(actions[0]).toBe(`At the flower shop, ${content.characters[0].name} freezes: the bouquet has seen ${content.characters[0].name}'s sister.`);
+    expect(actions[0]).toBe(`At the flower shop, ${content.characters[0].name} looks up from the bouquet: ${content.characters[0].name}'s sister is watching.`);
     expect(actions.some((action) => action.includes('before her sister arrives'))).toBe(true);
   });
 
@@ -311,14 +240,15 @@ describe('mock provider', { timeout: 30_000 }, () => {
       for (const text of [script.title, script.hook.text, lead.description]) expect(text, logline).not.toMatch(article);
       if (lead.role === 'the person who cannot leave') continue;
       // a read lead's description goes on with its verb: "Mara, a bride, discovers ..." or "Mara, a keeper, whose parrot is ..."
-      expect(lead.description, logline).toMatch(new RegExp(`^${lead.name}, ${/^the [aeiou]/.test(lead.role) ? 'an' : 'a'} ${lead.role.slice(4)}, `));
-      const after = lead.description.slice(`${lead.name}, a ${lead.role.slice(4)}, `.length + (/^the [aeiou]/.test(lead.role) ? 1 : 0)).split(' ');
+      const an = /^the (?:[aeio]|heir|hour|honest)/.test(lead.role);
+      expect(lead.description, logline).toMatch(new RegExp(`^${lead.name}, ${an ? 'an' : 'a'} ${lead.role.slice(4)}, `));
+      const after = lead.description.slice(`${lead.name}, a ${lead.role.slice(4)}, `.length + (an ? 1 : 0)).split(' ');
       const [verb, ...rest] = after[0] === 'whose' ? after.slice(2) : after;
       expect(verb, `${logline} -> ${lead.description}`).toMatch(/^[a-z]+s$/);
       expect(notVerb.test(verb), `${logline} -> ${lead.description}`).toBe(false);
       expect(rest.length, `${logline} -> ${lead.description}`).toBeGreaterThan(0);
     }
-    expect(corpus.length).toBeGreaterThanOrEqual(42);
+    expect(corpus.length).toBeGreaterThanOrEqual(119);
   });
 
   it('writes every corpus episode from its own premise nouns, with a short hook and captions a viewer can read', async () => {
@@ -347,6 +277,103 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(READING_CHARS_PER_SECOND_MAX).toBe(17);
   });
 
+  // the PR #95 review's blocker loglines: each once filled a slot with the wrong kind of phrase
+  const slotBlockers: [string, { rival?: string | null; absent: RegExp }][] = [
+    ['A cop and a thief swap bodies for a week.', { rival: 'the thief', absent: /secret has seen|killer/ }],
+    ['Everyone thinks the heir is dead.', { absent: /has seen/ }],
+    ['The mafia boss\'s daughter falls for the detective hunting her father.', { rival: "{lead}'s father", absent: /father's secret/ }],
+    ['A rookie cop falls for the thief she must arrest.', { rival: 'the thief', absent: /secret has seen/ }],
+    ['A security guard witnesses his boss commit murder.', { rival: "{lead}'s boss", absent: /secret has seen/ }],
+    ['At dawn, it rains blood over the city.', { absent: /evidence has seen|killer/ }],
+    ['Two sisters inherit a haunted bakery.', { absent: /evidence has seen|killer|saw who did it/ }],
+    ['When the lights go out at the gala, the heiress sees her father kill a guest.', { absent: /lights go out|the lights/ }],
+    ['The new hires at the firm discover a body.', { absent: /\bthe new\b(?! hires)|killer/i }],
+    ['In a small town, everyone knows the mayor lies.', { absent: /mayor ha(?:s|d) [^.]*the mayor's/i }],
+    ['A billionaire and his maid trade places for a month.', { absent: /maid ha(?:s|d) [^.]*the maid's/i }],
+    ['Five years later, she returns with his son, and he wants them back.', { absent: /son ha(?:s|d) [^.]*the son's/i }],
+    ['A rejected omega discovers she is the alpha king\'s fated mate.', { rival: null, absent: /is the fated mate/ }],
+    ['A modern nurse wakes up in 1920 as a duke\'s unwanted wife.', { rival: null, absent: /is the unwanted wife/ }],
+    ['A single dad and his twins move into a haunted house.', { absent: /twins/ }],
+    ['A pregnant intern hides her baby from the CEO.', { rival: 'the CEO', absent: /\bceo\b/ }],
+    ['A poor student signs a contract marriage with a cold CEO.', { rival: 'the cold CEO', absent: /\bceo\b/ }],
+    ['A cop\u2019s daughter steals his badge.', { absent: /killer/ }],
+    ['An heir hides his fortune from his greedy fianc\u00e9e.', { absent: /\ba heir\b/ }],
+  ];
+
+  it('fills every slot only with a phrase of its own kind, for every corpus logline at 12, 45, and 60 seconds', async () => {
+    const provider = new MockProvider();
+    const norm = (text: string) => text.replace(/\u2019/g, "'");
+    // read here independently of the mock: closed lists of person nouns, of words that only describe or name a time or event,
+    // and of the words that may follow a whole noun phrase
+    const person = /^(?:killer|thief|groom|bride|husband|wife|ex|ex-wife|ex-husband|stepmother|assassin|journalist|witness|boss|sister|mother|father|son|daughter|rival|detective|cop|stranger|ceo|heir|heiress|billionaire|keeper|customer|patient|guest|mayor|fianc[eé]e?|lover|client|student|teacher|maid|nurse|intern|uncle|neighbou?r|professor|prince|princess|mate|man|woman|girl|boy|friend|dad|nanny|bodyguard|tycoon|waitress|stepsister|target|assistant|secretary|guard|queen|king|duke|enemy|spy)$/i;
+    const notThing = /^(?:new|old|first|last|next|final|only|dead|real|whole|wrong|own|summer|birthday|crash|funeral|stand|blackout|wedding|night|day|murder|crime|death|truth|one|out|go)$/i;
+    const phraseEnd = /^(?:[,.;:!?]|that|and|or|but|who|which|when|while|where|as|of|at|in|on|for|with|to|from|by|into|over|after|before|is|are|was|has|must|can|will|predicts|repeats|finds|hides|steals|discovers|reveals|returns|falls|sees|learns)?$/i;
+    const anBefore = /\ban (?![aeiou]|h(?:eir|our|onest))[a-z]/i;
+    const aBefore = /\ba (?:[aeio]|heir|hour|honest)/i;
+    for (const logline of corpus) {
+      const text = norm(logline);
+      const lower = text.toLowerCase();
+      const capsWords = text.match(/\b[A-Z]{2,}\b/g)?.filter((w) => w !== 'I') ?? [];
+      const story = readLogline(logline);
+      // the story's object: "the <one or two words>" that follow a determiner in the logline and end that phrase
+      if (story.object) {
+        const words = story.object.replace(/^the /, '');
+        const at = new RegExp(`(?:\\b(?:the|a|an|her|his|their|its|every)|'s) ${words.replace(/[-]/g, '\\$&')}(?: (\\S+?))?(?=[,.;:!?\\s]|$)`, 'i').exec(text);
+        expect(at, `${logline}: object "${story.object}"`).not.toBeNull();
+        expect(phraseEnd.test(at?.[1] ?? '') || /^[,.;:!?]/.test(text.slice((at?.index ?? 0) + (at?.[0].length ?? 0)).trimStart()), `${logline}: object "${story.object}" ends at "${at?.[1]}"`).toBe(true);
+        expect(words.split(' ').length, `${logline}: object "${story.object}"`).toBeLessThanOrEqual(2);
+        expect(notThing.test(words.split(' ').at(-1)!) || person.test(words.split(' ').at(-1)!), `${logline}: object "${story.object}"`).toBe(false);
+      }
+      // the opponent: a person noun after a determiner, singular, never what the lead is ("she is the alpha king's mate")
+      if (story.foe) {
+        const words = story.foe.replace(/^(?:the|her|his|their) /, '');
+        const head = words.split(' ').at(-1)!;
+        expect(person.test(head) && !/[^s]s$/.test(head), `${logline}: opponent "${story.foe}"`).toBe(true);
+        expect(lower, `${logline}: opponent "${story.foe}"`).toMatch(new RegExp(`\\b(?:the|a|an|her|his|their) (?:own )?${words.toLowerCase()}(?!\\p{L})`, 'u'));
+        expect(lower, `${logline}: opponent "${story.foe}" is a predicate`).not.toMatch(new RegExp(`\\b(?:is|are|was|as|becomes|secretly) (?:the|a|an|her|his|their) (?:[\\w-]+'s )?(?:[\\w-]+ )?${words.toLowerCase()}\\b`));
+      }
+      // no slot holds another slot's phrase, or the lead
+      const slots = [story.who && `the ${story.who}`, story.foe?.replace(/^(?:her|his|their) /, 'the '), story.object, story.place].filter(Boolean) as string[];
+      expect(new Set(slots.map((slot) => slot.toLowerCase())).size, `${logline}: slots ${slots.join(' | ')}`).toBe(slots.length);
+      if (story.foe && story.who) expect(story.who.split(' ').at(-1), logline).not.toBe(story.foe.split(' ').at(-1));
+      if (story.owner && story.foe) expect(story.owner.split(' ').at(-1), logline).not.toBe(story.foe.split(' ').at(-1)!.toLowerCase());
+
+      for (const targetSeconds of [12, 45, 60]) {
+        const { bible, script, shots } = await episode(provider, logline, targetSeconds);
+        const label = `${logline} at ${targetSeconds}s`;
+        const [lead, rival] = bible.characters;
+        const lines = [bible.locations[0].name, bible.locations[0].description, bible.relationships[0], ...bible.characters.flatMap((c) => [c.role, c.description]), script.title, script.hook.text, script.cliffhanger.text, ...script.beats.flatMap((beat) => [beat.visual, beat.dialogue ?? '', beat.caption ?? '']), ...shots.flatMap((s) => [s.action, s.dialogue ?? '', s.subtitle ?? ''])];
+        // nobody owns their own secret: "The mayor has the mayor's secret"
+        for (const line of [script.hook.text, script.cliffhanger.text, shots[0].action]) {
+          for (const owner of line.match(/\b[a-z][\w-]*(?='s\b)/g) ?? []) expect(line.replaceAll(`${owner}'s`, ''), `${label}: "${line}"`).not.toMatch(new RegExp(`\\b${owner}\\b`));
+        }
+        for (const line of lines) {
+          // a secret or a piece of evidence cannot see
+          expect(line, label).not.toMatch(/\b(?:secret|evidence) has seen\b/);
+          // only a logline about a killing gets a killer
+          if (!/murder|kill/i.test(text)) expect(line, label).not.toMatch(/\bkiller\b/i);
+          // "CEO" stays "CEO"
+          for (const caps of capsWords) expect(line, `${label}: "${caps}"`).not.toMatch(new RegExp(`\\b${caps.toLowerCase()}\\b`));
+          expect(line, label).not.toMatch(aBefore);
+          expect(line, label).not.toMatch(anBefore);
+        }
+        expect(rival.role.toLowerCase(), label).not.toBe(lead.role.toLowerCase());
+        expect(rival.description, label).not.toContain(`is ${lead.role}`);
+        // hooks and cliffhangers fit the shortest shot at reading speed, so a long name never makes one run over
+        for (const line of [script.hook.text, script.cliffhanger.text]) expect(line.length, `${label}: "${line}"`).toBeLessThanOrEqual(34);
+      }
+    }
+    for (const [logline, { rival, absent }] of slotBlockers) {
+      expect(corpus, logline).toContain(logline);
+      const { bible, script, shots } = await episode(provider, logline);
+      const [lead, opponent] = bible.characters;
+      if (rival !== undefined) expect(opponent.role, logline).toBe(rival === null ? 'the person holding the truth' : rival.replace('{lead}', lead.name));
+      const text = [...bible.characters.flatMap((c) => [c.role, c.description]), script.hook.text, script.cliffhanger.text, ...shots.flatMap((s) => [s.action, s.dialogue ?? '', s.subtitle ?? ''])].join('\n');
+      expect(text, logline).not.toMatch(absent);
+    }
+    expect((await episode(provider, 'An heir hides his fortune from his greedy fianc\u00e9e.')).bible.characters[0].description).toMatch(/, an heir, hides /);
+  });
+
   it('writes different beats for different premises, and the lighthouse, wedding, and subway stories from their own nouns', async () => {
     const provider = new MockProvider();
     const stories = await Promise.all([lighthouse, wedding, subway].map((logline) => episode(provider, logline)));
@@ -365,8 +392,9 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(bride.script.hook.text).toBe(`${bride.bible.characters[0].name}: I know what the groom did.`);
     expect(bride.script.cliffhanger.text).toBe('The groom planned all of it.');
     expect(bride.bible.characters[1].role).toBe('the groom');
-    expect(violinist.script.hook.text).toBe('The song knows who did it.');
-    expect(violinist.script.cliffhanger.text).toBe("The song says the killer's name.");
+    // a crime with no killing: the song is a warning, and nobody names a killer
+    expect(violinist.script.hook.text).toBe('The song is a warning.');
+    expect(violinist.script.cliffhanger.text).toBe('The song was the warning.');
   });
 
   it('names the relation in a grammatical bible line and does not repeat the place in the opening shot', async () => {
