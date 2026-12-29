@@ -383,7 +383,7 @@ async function runDocument(
     ? approvedDocument(context.db, job.projectId, 'bible').id
     : action === 'shot-list' ? approvedDocument(context.db, job.projectId, 'script').id : null;
   return context.db.transaction(() => {
-    const document = documents.create(job.projectId, { kind, content: documentResult.content, sourceDocumentId } as never);
+    const document = documents.create(job.projectId, { kind, content: documentResult.content, sourceDocumentId } as never, documentResult.storyWarnings);
     const saved = { documentId: document.id };
     context.saveItemResult(initialItemKey, saved);
     if (repairItemKey) context.saveItemResult(repairItemKey, saved);

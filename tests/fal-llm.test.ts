@@ -17,7 +17,8 @@ import { FalKeyMissingError, resetFalClientForTests } from '../src/server/provid
 import { createAssetStorage } from '../src/server/assets/storage.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
-import { createJob } from '../src/server/jobs/store.js';
+import { createJob, getJob } from '../src/server/jobs/store.js';
+import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
 
@@ -246,7 +247,7 @@ describe('fal llm provider', () => {
     const repair = { ...shotRequest, input: { ...shotRequest.input, repair: { invalidOutput: '{"shots":[', issues: ['output is not valid JSON'] } } };
     await provider.submit(repair, { reservationId: 'reservation-shot-list-repair' });
 
-    expect(submit.mock.calls.map((call) => call[1].input.max_tokens)).toEqual([8000, 8000]);
+    expect(submit.mock.calls.map((call) => call[1].input.max_tokens)).toEqual([8000, 16000]);
   });
 
   it('reports invalid output as repairable without retrying inside collect', async () => {
@@ -405,7 +406,7 @@ describe('fal llm behavior table', () => {
     await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ issues: ['/targetSeconds: must equal requested targetSeconds'] });
   });
 
-  it('requires any bible character when the premise names none', async () => {
+  it('warns when the script omits all bible characters and the premise names none', async () => {
     submit.mockResolvedValue({ request_id: 'script-unnamed-premise' });
     const provider = new FalLlmProvider();
     const input = { bible: { ...bible, premise: 'A secret comes to light.' }, targetSeconds: 48 };
@@ -414,8 +415,8 @@ describe('fal llm behavior table', () => {
       result.mockResolvedValueOnce({ data: { output: JSON.stringify(withAva).replaceAll('Ava', name), usage: { cost: 0 } } });
       const submitted = await provider.submit({ kind: 'script', input }, { reservationId: 'r' });
       const collected = provider.collect(submitted, { state: 'completed' });
-      if (accepted) await expect(collected).resolves.toMatchObject({ kind: 'script' });
-      else await expect(collected).rejects.toMatchObject({ issues: ['/beats: must include the premise character and central conflict'] });
+      if (accepted) await expect(collected).resolves.toMatchObject({ kind: 'script', storyWarnings: [] });
+      else await expect(collected).resolves.toMatchObject({ storyWarnings: ['Check that the script follows the premise character and central conflict.'] });
     }
   });
 
@@ -435,34 +436,36 @@ describe('fal llm behavior table', () => {
   it.each([
     ['Ava', 'ava', bible.premise, 'Ava waits.'],
     ['欧阳娜娜', 'nana', '欧阳娜娜发现秘密。', '欧阳娜娜。'],
-  ])('rejects correctly named %s when the central conflict is absent', async (name, slug, premise, text) => {
+  ])('warns for correctly named %s when the central conflict is absent', async (name, slug, premise, text) => {
     submit.mockResolvedValue({ request_id: 'script-wrong-conflict' });
     const output = { ...script, hook: { ...script.hook, text }, beats: [{ visual: text }], cliffhanger: { ...script.cliffhanger, text } };
     result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
     const provider = new FalLlmProvider();
     const groundedBible = { ...bible, premise, characters: [{ ...bible.characters[0], name, slug }] };
     const submitted = await provider.submit({ kind: 'script', input: { bible: groundedBible, targetSeconds: 48 } }, { reservationId: 'r' });
-    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ issues: ['/beats: must include the premise character and central conflict'] });
+    await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ storyWarnings: ['Check that the script follows the premise character and central conflict.'] });
   });
 
   it.each([
-    ['omits the premise character and conflict', { ...script, hook: { text: 'A stranger enters.', tag: 'hook' }, beats: [{ visual: 'A stranger enters.' }, { visual: 'A stranger waits.' }], cliffhanger: { text: 'A stranger leaves.', tag: 'cliffhanger' } }, '/beats: must include the premise character and central conflict'],
-    ['does not stage the hook in shot 1', { ...script, beats: [{ visual: 'Ava walks through the station.' }, { visual: 'The door opens on Ava.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, '/beats/0: must stage the hook in shot 1 within 3 seconds'],
-    ['repeats an interior beat', { ...script, beats: [{ visual: 'Ava finds the note.' }, { visual: 'Ava waits.' }, { visual: 'Ava waits.' }, { visual: 'Ava opens the door.' }], cliffhanger: { text: 'Ava opens the door.', tag: 'cliffhanger' } }, '/beats: interior beats must escalate instead of repeating'],
-    ['moves the cliffhanger off the final shot', { ...script, beats: [{ visual: 'Ava finds the note.' }, { visual: 'The door opens on Ava.' }, { visual: 'Ava waits.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, '/beats/2: final shot must stage the unresolved cliffhanger'],
-  ])('rejects a script that %s', async (_case, output, issue) => {
+    ['omits the premise character and conflict', { ...script, hook: { text: 'A stranger enters.', tag: 'hook' }, beats: [{ visual: 'A stranger enters.' }, { visual: 'A stranger waits.' }], cliffhanger: { text: 'A stranger leaves.', tag: 'cliffhanger' } }, 'Check that the script follows the premise character and central conflict.'],
+    ['does not stage the hook in shot 1', { ...script, beats: [{ visual: 'Ava walks through the station.' }, { visual: 'The door opens on Ava.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, 'Check that the first beat delivers the hook.'],
+    ['repeats an interior beat', { ...script, beats: [{ visual: 'Ava finds the note.' }, { visual: 'Ava waits.' }, { visual: 'Ava waits.' }, { visual: 'Ava opens the door.' }], cliffhanger: { text: 'Ava opens the door.', tag: 'cliffhanger' } }, 'Some middle beats repeat. Check that the conflict builds.'],
+    ['moves the cliffhanger off the final shot', { ...script, beats: [{ visual: 'Ava finds the note.' }, { visual: 'The door opens on Ava.' }, { visual: 'Ava waits.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } }, 'Check that the final beat leaves the cliffhanger unresolved.'],
+  ])('warns on a script that %s', async (_case, output, issue) => {
     submit.mockResolvedValue({ request_id: `script-structure-${_case}` }); status.mockResolvedValue({ status: 'COMPLETED' });
     result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
     const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'script', input: { bible, targetSeconds: 48 } }, { reservationId: 'r' });
-    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', issues: [issue] });
+    await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ storyWarnings: [issue] });
   });
 
-  const shotFailure = async (output: object, issue: string) => {
-    submit.mockResolvedValue({ request_id: issue }); status.mockResolvedValue({ status: 'COMPLETED' });
+  const collectShotList = async (output: object) => {
+    submit.mockResolvedValue({ request_id: 'shot-check' }); status.mockResolvedValue({ status: 'COMPLETED' });
     result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
     const provider = new FalLlmProvider(); const submitted = await provider.submit({ kind: 'shotList', input: { bible, script, targetSeconds: 48 } }, { reservationId: 'r' });
-    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', issues: [issue] });
+    return provider.collect(submitted, { state: 'completed' });
   };
+  const shotFailure = (output: object, issue: string) => expect(collectShotList(output)).rejects.toMatchObject({ name: 'LlmSchemaError', issues: [issue] });
+  const shotWarning = (output: object, warning: string) => expect(collectShotList(output)).resolves.toMatchObject({ storyWarnings: [warning] });
   it('accepts unicode and inflected grounding in shot lists', async () => {
     submit.mockResolvedValue({ request_id: 'shot-grounding' });
     const provider = new FalLlmProvider();
@@ -698,9 +701,9 @@ describe('fal llm behavior table', () => {
   });
 
   it('rejects a hook shot longer than three seconds', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, durationSeconds: 4 } : i === 1 ? { ...shot, durationSeconds: 3 } : shot) }, '/shots/0/durationSeconds: hook shot must be 3 seconds or less'));
-  it('rejects a shot list that does not stage the approved hook', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, subtitle: 'Ava waits.' } : shot) }, '/shots/0: must stage the approved script hook in action or dialogue/subtitle'));
-  it('rejects repeated interior action or dialogue', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 2 ? { ...shot, action: shots.shots[1].action } : shot) }, '/shots: interior shots must not repeat the same action or dialogue'));
-  it('rejects a final shot that does not stage and caption the approved cliffhanger', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === shots.shots.length - 1 ? { ...shot, action: 'Ava waits.', subtitle: 'Stay here.' } : shot) }, '/shots/last: must stage and caption the approved script cliffhanger'));
+  it('warns on a shot list that does not stage the approved hook', () => shotWarning({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, subtitle: 'Ava waits.' } : shot) }, 'Check that the first shot delivers the approved hook.'));
+  it('warns on repeated interior action or dialogue', () => shotWarning({ ...shots, shots: shots.shots.map((shot, i) => i === 2 ? { ...shot, action: shots.shots[1].action } : shot) }, 'Some middle shots repeat the same action or line.'));
+  it('warns on a final shot that does not stage and caption the approved cliffhanger', () => shotWarning({ ...shots, shots: shots.shots.map((shot, i) => i === shots.shots.length - 1 ? { ...shot, action: 'Ava waits.', subtitle: 'Stay here.' } : shot) }, 'Check that the final shot and caption deliver the approved cliffhanger.'));
   it('rejects only an unknown cast slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }, '/shots/castSlugs: unknown character slug'));
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));
@@ -715,9 +718,9 @@ describe('fal llm behavior table', () => {
     ['captions', run5CaptionRequest, 4000, 65_000],
   ] as const;
   const repairCases = [
-    ['bible repair', { ...smokeRequest, input: { ...smokeRequest.input, repair } }, 2400, 100_000],
-    ['script repair', { ...scriptRequest, input: { ...scriptRequest.input, repair } }, 2200, 100_000],
-    ['shot list repair', { ...shotListRequest, input: { ...shotListRequest.input, repair } }, 8000, 130_000],
+    ['bible repair', { ...smokeRequest, input: { ...smokeRequest.input, repair } }, 4800, 120_000],
+    ['script repair', { ...scriptRequest, input: { ...scriptRequest.input, repair } }, 4400, 120_000],
+    ['shot list repair', { ...shotListRequest, input: { ...shotListRequest.input, repair } }, 16000, 200_000],
   ] as const;
   it.each([...initialCases, ...repairCases])('reserves from the exact %s request sent to fal', async (_stage, value, limit, ceiling) => {
     const provider = new FalLlmProvider();
@@ -763,5 +766,76 @@ describe('fal llm behavior table', () => {
     const repairRequest = { ...request, input: { ...request.input, repair: { invalidOutput: '{}', issues: ['/premise'] } } };
     const first = new FalLlmProvider(); const persisted = await first.submit(repairRequest, { reservationId: 'r' });
     await expect(new FalLlmProvider().collect(persisted, { state: 'completed' })).rejects.toMatchObject({ name: 'LlmSchemaError', repairAllowed: false });
+  });
+});
+
+describe('paid writing regressions', () => {
+  const fixtures = (name: string) => JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'paid-writing', `${name}.json`), 'utf8'));
+  const [firstScript, firstShotList] = fixtures('initial');
+
+  it.each([firstScript, firstShotList])('accepts the captured $request.kind without repair', async ({ request, output }) => {
+    const provider = new FalLlmProvider();
+    submit.mockResolvedValue({ request_id: 'paid-writing-replay' });
+    result.mockResolvedValue({ data: { output: JSON.stringify(output), usage: { cost: 0 } } });
+    const submitted = await provider.submit(request, { reservationId: 'r' });
+    await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({ kind: request.kind, content: output });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles one bounded repair, preserves its failure kind, and does not resubmit', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-writing-repair-'));
+    temporaryDirectories.push(directory);
+    const db = openDatabase(':memory:');
+    databases.push(db);
+    migrate(db);
+    const provider = new FalLlmProvider();
+    const deps = { providers: { fal: provider, mock: provider }, storage: createAssetStorage(db, directory) };
+    const project = createProjectRepository(db).create({ logline: 'A watch disappears.', targetSeconds: 12, providerMode: 'fal' });
+    const docs = createDocumentRepository(db);
+    const source = docs.create(project.id, { kind: 'bible', content: firstScript.request.input.bible });
+    docs.setStatus(source.id, 'approved');
+    const enqueue = () => enqueuePipelinePlan(db, project.id, 'script', planPipelineAction(db, deps, project.id, 'script')!, 'default');
+    const registry = new JobRegistry();
+    registerPipelineHandler(registry, deps);
+    const worker = new JobWorker(db, registry);
+    const job = enqueue();
+    submit.mockResolvedValueOnce({ request_id: 'bad' }).mockResolvedValueOnce({ request_id: 'cut-off' });
+    status.mockResolvedValue({ status: 'COMPLETED' });
+    const { output } = fixtures('truncated-repair');
+    result.mockResolvedValueOnce({ data: { output: '{}', usage: { cost: 0.001 } } })
+      .mockResolvedValueOnce({ data: { output, usage: { cost: 0.02, completion_tokens: 4400 } } });
+    await worker.runOnce();
+    expect(getJob(db, job.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'truncated' } });
+    expect(submit.mock.calls.map(([, { input }]) => input.max_tokens)).toEqual([2200, 4400]);
+    expect(docs.list(project.id, 'script')).toEqual([]);
+    expect(db.prepare('SELECT state, actual_usd_micros FROM spend_entries WHERE job_id = ? AND repair = 1 AND state = ?').get(job.id, 'settled'))
+      .toEqual({ state: 'settled', actual_usd_micros: 20_000 });
+    await worker.runOnce();
+    expect(submit).toHaveBeenCalledTimes(2);
+
+    const warnedJob = enqueue();
+    submit.mockResolvedValueOnce({ request_id: 'warned' });
+    result.mockResolvedValueOnce({ data: { output: JSON.stringify(firstScript.output), usage: { cost: 0.001 } } });
+    await worker.runOnce();
+    expect(getJob(db, warnedJob.id)?.status).toBe('complete');
+    expect(submit).toHaveBeenCalledTimes(3);
+    expect(docs.list(project.id, 'script')).toMatchObject([{ status: 'draft', storyWarnings: ['Check that the final beat leaves the cliffhanger unresolved.'] }]);
+  });
+
+  it.each([{ finish_reason: 'length' }, { stop_reason: 'MAX_TOKENS' }])('recognizes an explicit cutoff with %j', async (reason) => {
+    const provider = new FalLlmProvider();
+    submit.mockResolvedValue({ request_id: 'cutoff-reason' });
+    result.mockResolvedValue({ data: { ...reason, partial: true, usage: { cost: 0.001 } } });
+    const submitted = await provider.submit(firstScript.request, { reservationId: 'r' });
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ outputErrorKind: 'truncated', repair: undefined });
+  });
+
+  it('classifies the captured truncated repair using its historical 2200-token cap', async () => {
+    const provider = new FalLlmProvider();
+    const { output, usage } = fixtures('truncated-repair');
+    const request = { ...firstScript.request, input: { ...firstScript.request.input, repair: { invalidOutput: JSON.stringify(firstScript.output), issues: ['final beat'] } } };
+    result.mockResolvedValue({ data: { output, usage: { cost: usage.costUsd, completion_tokens: usage.completionTokens } } });
+    await expect(provider.collect({ provider: 'fal', requestId: 'old-repair', reservationId: 'r', kind: 'script', request }, { state: 'completed' }))
+      .rejects.toMatchObject({ outputErrorKind: 'truncated', repair: undefined, usage: { completionTokens: 2196 } });
   });
 });

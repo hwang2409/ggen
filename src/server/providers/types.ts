@@ -21,6 +21,8 @@ export type LlmUsage = {
   cacheWriteTokens?: number;
 };
 
+export type OutputErrorKind = 'malformed' | 'truncated';
+
 export class GenerationOutputError extends Error {
   constructor(
     public readonly actualUsdMicros: number,
@@ -28,8 +30,9 @@ export class GenerationOutputError extends Error {
     public readonly model: string,
     public readonly repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean },
     public readonly usage?: LlmUsage,
+    public readonly outputErrorKind: OutputErrorKind = 'malformed',
   ) {
-    super('generation output was invalid');
+    super(outputErrorKind === 'truncated' ? 'generation output was cut off at the token limit' : 'generation output was invalid');
     this.name = 'GenerationOutputError';
   }
 }
@@ -86,6 +89,7 @@ export type SubmittedGeneration = {
   kind: GenerationKind;
   reservationId: string;
   request: GenerationRequest;
+  maxCompletionTokens?: number;
 };
 
 export type GenerationStatus = {
@@ -105,10 +109,10 @@ export type ResultMeta = {
   usage?: LlmUsage;
 };
 
-type DocumentResult =
+type DocumentResult = { storyWarnings?: string[] } & (
   | ({ kind: 'bible'; content: BibleInput } & ResultMeta)
   | ({ kind: 'script'; content: ScriptInput } & ResultMeta)
-  | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta);
+  | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta));
 
 export type MediaFile = {
   path: string;

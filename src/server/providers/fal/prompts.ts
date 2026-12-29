@@ -11,6 +11,8 @@ const PROMPT_CONFIG = {
   captions: { temperature: 0.4, maxTokens: 4000 },
 } as const;
 
+export const initialWritingCap = (kind: keyof typeof PROMPT_CONFIG) => PROMPT_CONFIG[kind].maxTokens;
+
 const systems = {
   bible: 'You are the story editor for a vertical microdrama studio. Return one JSON object only, with no markdown, commentary, or extra keys. Write concrete production facts, not generic advice. The series must be legible on a phone in 9:16, start from conflict, support short visual beats, and create repeatable reversals and withheld promises. Keep identity, wardrobe, location, and relationship facts stable enough for later image generation.',
   script: 'You are a microdrama episode writer. Return one JSON object only, with no markdown, commentary, or extra keys. Obey the approved bible exactly. Write visual, shootable action and sparse phone-readable dialogue or on-screen text. Begin at conflict, not setup. Build short escalating visual beats and end on a paywall-style reveal, threat, reversal, humiliation, or romantic advance whose resolution is withheld.',
@@ -74,7 +76,8 @@ export function buildPrompt(kind: 'bible' | 'script' | 'shotList' | 'captions', 
   if ('repair' in value && value.repair) {
     const shotRules = kind === 'shotList' ? shotListRequirements((value as { targetSeconds: number }).targetSeconds) : null;
     const source = kind === 'bible' ? null : kind === 'script' ? (value as { bible: BibleInput }).bible : { bible: (value as { bible: BibleInput }).bible, script: (value as { script: ScriptInput }).script };
-    return { systemPrompt: repairSystem, temperature: 0, maxTokens: config.maxTokens, prompt: `Document kind: ${kind}\n${shotRules ? `\nShot list requirements:\n${shotRules}\n` : ''}\nInvalid model output:\n${repairOutput(String(value.repair.invalidOutput))}\n\nValidation issues (JSON Pointer-like paths):\n${JSON.stringify(value.repair.issues).slice(0, 10_000)}\n\nAuthoritative source documents, if any:\n${source ? JSON.stringify(source) : 'none'}\n\n${lineRequirements}\n\n${formatGuides[kind]}\n\nReturn the complete corrected object only.` };
+    // Leave room to rewrite a full first response plus the reasoning needed to correct it.
+    return { systemPrompt: repairSystem, temperature: 0, maxTokens: 2 * config.maxTokens, prompt: `Document kind: ${kind}\n${shotRules ? `\nShot list requirements:\n${shotRules}\n` : ''}\nInvalid model output:\n${repairOutput(String(value.repair.invalidOutput))}\n\nValidation issues (JSON Pointer-like paths):\n${JSON.stringify(value.repair.issues).slice(0, 10_000)}\n\nAuthoritative source documents, if any:\n${source ? JSON.stringify(source) : 'none'}\n\n${lineRequirements}\n\n${formatGuides[kind]}\n\nReturn the complete corrected object only.` };
   }
   return { systemPrompt: systems[kind], prompt: users[kind](value as never), temperature: config.temperature, maxTokens: config.maxTokens };
 }
