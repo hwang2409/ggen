@@ -325,7 +325,11 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
     return true;
   }, stagePath(project.id, 'review'));
 
-  const clipsBy = (provider: string) => cut.filter((v) => v.clip?.provider === provider).length;
+  const clipsBy = (provider: string, name: string) => {
+    const n = cut.filter((v) => v.clip?.provider === provider).length;
+    return n > 0 ? `${n} ${name}` : null;
+  };
+  const clipSources = [clipsBy('fal', 'paid AI (fal.ai)'), clipsBy('mock', 'free local preview')].filter(Boolean).join(' · ') || 'none';
   const entriesFor = (ops: string[]) => data.entries.filter((e) => e.state === 'settled' && ops.includes(e.operation));
   // the model column names what actually made each row; '—' when nothing did yet
   const models = (names: (string | null)[]) => [...new Set(names.map(modelLabel))].join(', ') || '—';
@@ -414,7 +418,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
           <div><dt>Shots</dt><dd>{cut.length}{cut.length < views.length && ` of ${views.length}`}</dd></div>
           <div><dt>Video</dt><dd>{readOnly ? '360×640' : '720×1280'} · MP4</dd></div>
           <div><dt>Subtitles</dt><dd>{subtitleMode === 'none' ? 'none' : 'burned in + .srt'}</dd></div>
-          <div><dt>Clips</dt><dd>{clipsBy('fal')} fal · {clipsBy('mock')} mock</dd></div>
+          <div><dt>Clips</dt><dd>{clipSources}</dd></div>
         </dl>
         <div className="review-downloads">
           <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
