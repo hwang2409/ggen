@@ -65,7 +65,7 @@ function normalizeDurations(durations: number[], targetSeconds: number): number[
   for (const original of durations) {
     const next = new Map<number, Candidate>();
     for (const [total, candidate] of totals) {
-      for (let duration = 2; duration <= 5; duration += 1) {
+      for (let duration = 2; duration <= (candidate.values.length === 0 ? 3 : 5); duration += 1) {
         const value = {
           values: [...candidate.values, duration],
           changed: candidate.changed + Number(duration !== original),
@@ -88,15 +88,21 @@ const wordStem = (word: string): string => {
   for (const suffix of ['ing', 'ed', 'es', 's']) if (word.length > suffix.length + 2 && word.endsWith(suffix)) return word.slice(0, -suffix.length);
   return word;
 };
+const isAsciiWord = (word: string) => /^[a-z0-9]+$/u.test(word);
 const meaningfulScriptWords = (text: string) => scriptWords(text).filter((word) => word.length > 2 && !scriptStopWords.has(word)).map(wordStem);
-const groundingTerms = (text: string): string[] => scriptWords(text).flatMap((word) => {
-  if (/^[a-z0-9]+$/u.test(word)) return [wordStem(word)];
+const wordTerms = (word: string): string[] => {
+  if (isAsciiWord(word)) return [wordStem(word)];
   return word.length < 2 ? [] : Array.from({ length: word.length - 1 }, (_, index) => word.slice(index, index + 2));
-});
-const groundedIn = (text: string, source: string): boolean => {
-  const target = new Set(groundingTerms(text));
-  return groundingTerms(source).some((term) => target.has(term));
 };
+const groundingTerms = (text: string): string[] => scriptWords(text).flatMap(wordTerms);
+const groundedIn = (text: string, sourceTerms: readonly string[]): boolean => {
+  const target = new Set(groundingTerms(text));
+  return sourceTerms.some((term) => target.has(term));
+};
+const characterTerms = (character: BibleInput['characters'][number]) => groundingTerms(`${character.name} ${character.slug}`);
+const storyTerms = (text: string, names: Set<string>): string[] => scriptWords(text)
+  .filter((word) => !isAsciiWord(word) || (word.length > 2 && !scriptStopWords.has(word)))
+  .flatMap(wordTerms).filter((term) => !names.has(term));
 
 function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
   let shots = parsed.shots;
@@ -106,12 +112,12 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
   if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
   if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
-  const storyText = (text: string) => meaningfulScriptWords(text).filter((word) => !request.input.bible.characters.some((character) => meaningfulScriptWords(`${character.name} ${character.slug}`).includes(word))).join(' ');
-  const storyGroundedIn = (text: string, source: string) => groundedIn(text, storyText(source));
+  const names = new Set(request.input.bible.characters.flatMap(characterTerms));
+  const hookWords = storyTerms(request.input.script.hook.text, names);
   const firstShot = shots[0];
   const hookText = [firstShot?.action, firstShot?.dialogue, firstShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
   if (firstShot && firstShot.durationSeconds > 3) issues.push('/shots/0/durationSeconds: hook shot must be 3 seconds or less');
-  if (firstShot && !storyGroundedIn(hookText, request.input.script.hook.text)) issues.push('/shots/0: must stage the approved script hook in action or dialogue/subtitle');
+  if (firstShot && hookWords.length > 0 && !groundedIn(hookText, hookWords)) issues.push('/shots/0: must stage the approved script hook in action or dialogue/subtitle');
   const interior = shots.slice(1, -1);
   const repeatedAction = new Set(interior.map((shot) => shot.action.trim().toLowerCase())).size !== interior.length;
   const interiorDialogue = interior.map((shot) => (shot.dialogue ?? shot.subtitle)?.trim().toLowerCase()).filter((value): value is string => Boolean(value));
@@ -120,7 +126,8 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   const finalShot = shots.at(-1);
   const finalAction = finalShot?.action ?? '';
   const finalCaption = [finalShot?.dialogue, finalShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
-  if (finalShot && (!storyGroundedIn(finalAction, request.input.script.cliffhanger.text) || !storyGroundedIn(finalCaption, request.input.script.cliffhanger.text))) {
+  const cliffhangerWords = storyTerms(request.input.script.cliffhanger.text, names);
+  if (finalShot && cliffhangerWords.length > 0 && (!groundedIn(finalAction, cliffhangerWords) || !groundedIn(finalCaption, cliffhangerWords))) {
     issues.push('/shots/last: must stage and caption the approved script cliffhanger');
   }
   const shotCount = requiredShotCount(request.input.targetSeconds);
@@ -140,19 +147,19 @@ const scriptText = (script: ScriptInput) => [script.hook.text, ...script.beats.f
 function validateScript(script: ScriptInput, request: Extract<GenerationRequest, { kind: 'script' }>, output: string, repairAllowed: boolean, context: SchemaErrorContext): ScriptInput {
   const issues: string[] = [];
   const allText = scriptText(script);
-  const characterWords: string[] = request.input.bible.characters.flatMap((character) => [character.name, character.slug]).flatMap((value: string) => meaningfulScriptWords(value));
-  const premiseCharacters = request.input.bible.characters.filter((character) => groundedIn(request.input.bible.premise, `${character.name} ${character.slug}`));
-  const hasPremiseCharacter = premiseCharacters.some((character) => groundedIn(allText, `${character.name} ${character.slug}`));
-  const premiseConcept = meaningfulScriptWords(request.input.bible.premise)
-    .filter((word) => !characterWords.includes(word)).join(' ');
+  const characters = request.input.bible.characters.map(characterTerms);
+  const names = new Set(characters.flat());
+  const premiseCharacters = characters.filter((terms) => groundedIn(request.input.bible.premise, terms));
+  const hasPremiseCharacter = (premiseCharacters.length ? premiseCharacters : characters).some((terms) => groundedIn(allText, terms));
+  const premiseConcept = storyTerms(request.input.bible.premise, names);
   const conflictMarkers = ['betray', 'conflict', 'confront', 'danger', 'escape', 'lie', 'lose', 'proof', 'secret', 'threat'];
   const hasCentralConflict = groundedIn(allText, premiseConcept)
-    || conflictMarkers.some((marker) => groundedIn(allText, marker));
+    || groundedIn(allText, conflictMarkers.flatMap(wordTerms));
   if (!hasPremiseCharacter || !hasCentralConflict) issues.push('/beats: must include the premise character and central conflict');
 
   const firstBeatText = [script.beats[0]?.visual, script.beats[0]?.dialogue, script.beats[0]?.caption].filter((value): value is string => Boolean(value)).join(' ');
-  const hookWords = meaningfulScriptWords(script.hook.text).filter((word) => !characterWords.includes(word));
-  if (!firstBeatText || (hookWords.length > 0 && !hookWords.some((word) => scriptWords(firstBeatText).includes(word)))) {
+  const hookWords = storyTerms(script.hook.text, names);
+  if (!firstBeatText || (hookWords.length > 0 && !groundedIn(firstBeatText, hookWords))) {
     issues.push('/beats/0: must stage the hook in shot 1 within 3 seconds');
   }
 
@@ -161,8 +168,8 @@ function validateScript(script: ScriptInput, request: Extract<GenerationRequest,
 
   const finalBeat = script.beats.at(-1);
   const finalBeatText = [finalBeat?.visual, finalBeat?.dialogue, finalBeat?.caption].filter((value): value is string => Boolean(value)).join(' ');
-  const cliffhangerWords = meaningfulScriptWords(script.cliffhanger.text).filter((word) => !characterWords.includes(word));
-  if (!finalBeatText || (cliffhangerWords.length > 0 && !cliffhangerWords.some((word) => scriptWords(finalBeatText).includes(word)))) {
+  const cliffhangerWords = storyTerms(script.cliffhanger.text, names);
+  if (!finalBeatText || (cliffhangerWords.length > 0 && !groundedIn(finalBeatText, cliffhangerWords))) {
     issues.push(`/beats/${script.beats.length - 1}: final shot must stage the unresolved cliffhanger`);
   }
   if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
