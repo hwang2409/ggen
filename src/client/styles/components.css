@@ -218,6 +218,8 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .scan { position: relative; overflow: hidden; }
 .scan::after { content: ""; position: absolute; inset: 0; opacity: .9; animation: scan var(--scan-dur) linear infinite;
   background: linear-gradient(to bottom, transparent 0, transparent calc(100% - 2px), var(--lime) calc(100% - 2px)); }
+/* on a text row the line passes behind the words, never through them */
+.banner.scan > * { position: relative; z-index: 1; padding: 0 8px; margin: 0 -8px; background: var(--ink-1); }
 
 /* ---------- tags and chips ---------- */
 .tag { height: 20px; padding: 0 6px; display: inline-flex; align-items: center; border-radius: var(--r-1); border: 1px solid var(--red); color: var(--red-text); font-size: 11px; line-height: 14px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; flex: none; }

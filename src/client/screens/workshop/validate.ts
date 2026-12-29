@@ -1,5 +1,5 @@
 import type { ContentOf } from '../../data/workshop';
-import type { BibleInput, DocumentKind, ScriptInput, ShotListInput } from '../../../shared';
+import { readableCaption, type BibleInput, type DocumentKind, type ScriptInput, type ShotListInput } from '../../../shared';
 
 /** Field path (also the control's DOM id) -> message naming the problem and the fix. */
 export type Issues = Record<string, string>;
@@ -14,7 +14,7 @@ const required = (issues: Issues, path: string, value: string | undefined, what:
 };
 const subtitle = (issues: Issues, path: string, value: string | undefined) => {
   const length = value?.trim().length ?? 0;
-  if (length > subtitleMax) issues[path] = `Subtitle is ${length} characters. Keep it under ${subtitleMax} so it fits two lines at 720 px.`;
+  if (length > subtitleMax) issues[path] = `This line is ${length} characters. Keep it under ${subtitleMax} so it fits two lines at 720 px.`;
 };
 
 /** Speaker and line of a script dialogue (`"Julian: Sign."`); a line without a speaker keeps the whole text. */
@@ -38,13 +38,9 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
       required(issues, `characters.${i}.wardrobe`, c.wardrobe, 'The wardrobe');
       if (!c.identityRules.some(filled)) issues[`characters.${i}.identityRules`] = 'No identity rules. Add at least one, one per line; references are checked against them.';
     });
-    const slugs = new Set(bible.characters.map((c) => c.slug.trim()));
     bible.props?.forEach((prop, i) => {
       required(issues, `props.${i}.name`, prop.name, 'The prop name');
-      required(issues, `props.${i}.slug`, prop.slug, 'The prop slug');
       required(issues, `props.${i}.description`, prop.description, 'The prop description');
-      if (slugs.has(prop.slug.trim())) issues[`props.${i}.slug`] = 'This slug is already in use. Give the prop a unique slug.';
-      slugs.add(prop.slug.trim());
     });
     bible.locations.forEach((l, i) => required(issues, `locations.${i}.name`, l.name, 'The location name'));
   } else if (kind === 'script') {
@@ -62,7 +58,7 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
       if (!(s.durationSeconds >= 2 && s.durationSeconds <= 5)) issues[`shots.${i}.durationSeconds`] = 'Clips are 2–5 s in v0. Split the beat into two shots or shorten it.';
       else if (!Number.isInteger(s.durationSeconds)) issues[`shots.${i}.durationSeconds`] = 'Clips are whole seconds in v0. Round it to 2, 3, 4, or 5 s.';
       required(issues, `shots.${i}.action`, s.action, 'The action');
-      subtitle(issues, `shots.${i}.subtitle`, s.subtitle);
+      subtitle(issues, `shots.${i}.line`, readableCaption(s));
       required(issues, `shots.${i}.imagePrompt`, s.imagePrompt, 'The image prompt');
       required(issues, `shots.${i}.motionPrompt`, s.motionPrompt, 'The motion prompt');
     });
@@ -150,14 +146,14 @@ function shotListOpening(shotList: ShotListInput): CheckLine[] {
     if (!(Number.isFinite(seconds) && seconds > 0)) { unknown = i; break; }
     start += seconds;
   }
-  const at = onScreen.findIndex((shot) => has(shot.subtitle ?? shot.dialogue));
+  const at = onScreen.findIndex((shot) => readableCaption(shot));
   const spoken = onScreen[at];
-  if (spoken) return [opening, { label: 'Line', text: `${two(spoken.ordinal)} · ${spoken.subtitle ?? spoken.dialogue}`, jump: { kind: 'shot_list', path: `shots.${at}.subtitle` } }];
+  if (spoken) return [opening, { label: 'Line', text: `${two(spoken.ordinal)} · ${readableCaption(spoken)}`, jump: { kind: 'shot_list', path: `shots.${at}.line` } }];
   if (unknown !== undefined) {
     const ordinal = two(shotList.shots[unknown].ordinal);
     return [opening, { label: 'Line', text: `Shot ${ordinal} has no duration, so timing after shot ${ordinal} is unknown.`, warning: true, jump: { kind: 'shot_list', path: `shots.${unknown}.durationSeconds` } }];
   }
-  return [opening, { label: 'Line', text: 'No subtitle before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.subtitle' } }];
+  return [opening, { label: 'Line', text: 'No line on screen before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } }];
 }
 
 /** The hook's conflict, from the script. */
