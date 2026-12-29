@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  AssetQuery, CreateDocument, DocumentKind, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  AssetQuery, CreateDocument, DocumentKind, GenerateRequest, Id, NewProject, StalenessImpactResponse, UpdateDocumentStatus, UpdateProject,
 } from '../../shared/schema';
 import {
   createAssetRepository, createCharacterRepository, createDocumentRepository,
@@ -11,9 +11,14 @@ import {
 } from '../db/repositories';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
+
+const ImpactQuery = z.union([
+  z.object({ documentId: Id }).strict(),
+  z.object({ characterId: Id, assetId: Id }).strict(),
+]);
 
 type HttpError = Error & { status?:number; issues?:unknown };
 const parse = <T>(value:unknown, schema:ZodType<T>):T => {
@@ -51,6 +56,19 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if (!projects.exists(request.params.id)) return notFound(response);
     const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
     return response.json(documents.list(request.params.id,kind));
+  });
+  router.get('/projects/:id/impact',(request,response) => {
+    const query = parse(request.query, ImpactQuery);
+    if (!projects.exists(request.params.id)) return notFound(response);
+    if ('documentId' in query) {
+      const document = documents.get(query.documentId);
+      if (!document || document.projectId !== request.params.id) return notFound(response);
+      return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
+    }
+    const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;
+    if (!character || character.project_id !== request.params.id) return notFound(response);
+    const impact = planCharacterReferenceStaleness(db, query.characterId, query.assetId);
+    return impact ? response.json(StalenessImpactResponse.parse(impact)) : notFound(response);
   });
   router.post('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
