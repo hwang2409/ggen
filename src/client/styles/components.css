@@ -58,9 +58,9 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
   .stage .n { display: none; }
   .stage[aria-current="page"]::after { left: 10px; right: 10px; }
 }
-/* writing needs 900 px; the review screen (the 9:16 player) and the production board (read cards, open a shot) go narrower,
-   so only their top bar collapses further */
-body:has(.app:is([data-stage="review"], [data-stage="board"])) { min-width: 0; }
+/* writing needs 900 px; the start screen, the review screen (the 9:16 player) and the production board (read cards, open a shot)
+   go narrower, so only their top bar collapses further */
+body:has(.app:is([data-stage="review"], [data-stage="board"]), main.start) { min-width: 0; }
 @media (max-width: 899px) {
   :is([data-stage="review"], [data-stage="board"]) .topbar { padding-right: 16px; }
   /* the project stays named: up to two lines of title in whatever room the bar has left; a tap shows all of it */
@@ -97,6 +97,7 @@ body:has(.app:is([data-stage="review"], [data-stage="board"])) { min-width: 0; }
 .meter[data-level="warn"] .bar b { background: repeating-linear-gradient(90deg, var(--amber) 0 2px, transparent 2px 4px); }
 .meter[data-level="stop"] { border-color: #6b2a24; } .meter[data-level="stop"] .v { color: var(--red-text); } .meter[data-level="stop"] .bar i { background: var(--red); }
 .meter[aria-expanded="true"] { box-shadow: var(--focus); }
+.topbar .meter:focus-visible { outline: 3px solid var(--lime); outline-offset: 2px; box-shadow: 0 0 0 1px var(--ink); }
 
 /* floating layers: native [popover] in the top layer, one tight shadow */
 .popover { width: 340px; margin: 0; inset: auto; top: calc(var(--topbar-h) - 5px); /* 8 px under the 46 px meter */ right: 24px; position: fixed; color: var(--fg); background: var(--ink-1); border: 0; border-radius: var(--r-3); box-shadow: var(--shadow-float); padding: 16px; flex-direction: column; gap: 12px;
