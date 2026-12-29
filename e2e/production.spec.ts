@@ -17,7 +17,8 @@ test('board with a running job', async ({ page }) => {
   await open(page, board);
   await page.getByRole('button', { name: /Generate 3 missing clips/ }).click();
   await page.getByRole('button', { name: 'Reserve up to $1.30 and start' }).click();
-  await expect(page.getByRole('region', { name: 'Running job' })).toHaveCount(3);
+  // one job for the three shots
+  await expect(page.getByRole('region', { name: 'Running job' })).toHaveCount(1);
   await expect(page).toHaveScreenshot('board-running-job.png', { fullPage: true });
 });
 
@@ -95,7 +96,7 @@ test('the mock contact sheet reviews by keyboard: a 44 px pick per ready card, n
   await expect(page.getByRole('button', { name: /^Generate 10 missing clips/ })).toBeFocused();
 });
 
-test('a double-clicked New keyframe starts once and holds every shot that shares its reference', async ({ page }) => {
+test('a double-clicked New keyframe starts once and holds every other shot, naming a shared reference', async ({ page }) => {
   const starts: string[] = [];
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/generate')) starts.push(r.url()); });
   await open(page, `${board}?shot=${shotId(1)}`);
@@ -103,8 +104,9 @@ test('a double-clicked New keyframe starts once and holds every shot that shares
   const newKeyframe = sheet.getByRole('button', { name: /^New keyframe/ });
   await expect(newKeyframe).toBeEnabled();
   await newKeyframe.dblclick();
-  const held = 'One reference generates at a time. Generate opens again when shot 01 is done.';
-  await expect(sheet.getByText(held)).toBeVisible();
+  // shot 01's own primary says it is in the job
+  await expect(sheet.getByRole('button', { name: /^(In queue|Drawing)/ })).toBeVisible();
+  const held = "New keyframe opens again when shot 01 is done (they share Mara Quell's reference).";
   // shot 02 shares Mara: its New keyframe holds with the reason in view
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('heading', { name: 'Shot 02' })).toBeVisible();

@@ -5,8 +5,8 @@ import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** A write that did not commit: nothing changed. `key` is the write's key; `status` is the route's HTTP status when it refused. */
-export type WriteFailure = { message: string; key?: string; status?: number };
+/** A write that did not commit: nothing changed. `key` is the write's key; `status` and `code` are the route's HTTP status and `error` code when it refused. */
+export type WriteFailure = { message: string; key?: string; status?: number; code?: string };
 
 /** `busy`: the same write is already running, so nothing was sent. `failed`: nothing changed. `written`: it committed. */
 export type Outcome<T> = { status: 'busy' } | { status: 'failed'; failure: WriteFailure } | { status: 'written'; result: T };
@@ -53,7 +53,7 @@ export function useWrites(reload: () => Promise<unknown>) {
       try {
         result = await write(lifetime.current.signal);
       } catch (error) {
-        const failed = { message: messageOf(error), key, ...(error instanceof ApiError && { status: error.status }) };
+        const failed = { message: messageOf(error), key, ...(error instanceof ApiError && { status: error.status, code: error.code }) };
         setFailure(failed);
         return { status: 'failed', failure: failed };
       }

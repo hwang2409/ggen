@@ -24,6 +24,7 @@ function adapterInput(input: GenerateRequestType): AdapterInput {
     : input.kind === 'clip' ? 'clips' : input.kind;
   if (input.target.scope === 'character') return { action, itemIds: [input.target.characterId] };
   if (input.target.scope === 'shot') return { action, itemIds: [input.target.shotId] };
+  if (input.target.scope === 'shots') return { action, itemIds: input.target.shotIds };
   return { action };
 }
 
