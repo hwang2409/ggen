@@ -58,31 +58,30 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
   .stage .n { display: none; }
   .stage[aria-current="page"]::after { left: 10px; right: 10px; }
 }
-/* writing needs 900 px; the start screen, the review screen (the 9:16 player) and the production board (read cards, open a shot)
-   go narrower, so only their top bar collapses further */
-body:has(.app:is([data-stage="review"], [data-stage="board"]), main.start) { min-width: 0; }
+/* These screens fit smaller widths; collapse their top bar to match. */
+body:has(.app:is([data-stage="review"], [data-stage="board"], [data-stage="story"]), main.start) { min-width: 0; }
 @media (max-width: 899px) {
-  :is([data-stage="review"], [data-stage="board"]) .topbar { padding-right: 16px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .topbar { padding-right: 16px; }
   /* the project stays named: up to two lines of title in whatever room the bar has left; a tap shows all of it */
-  :is([data-stage="review"], [data-stage="board"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb > button { padding: 0 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb .s { display: none; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb-full { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
-  :is([data-stage="review"], [data-stage="board"]) .stages { margin-left: 0; }
-  :is([data-stage="review"], [data-stage="board"]) .stage { padding: 0 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .topbar .right { gap: 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .crumb > button { padding: 0 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .crumb .s { display: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .crumb-full { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .stages { margin-left: 0; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .stage { padding: 0 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .topbar .right { gap: 12px; }
   /* Stack the amounts so the denominator does not take width from the project title. */
-  :is([data-stage="review"], [data-stage="board"]) .meter { width: auto; padding-block: 4px; gap: 4px; }
-  :is([data-stage="review"], [data-stage="board"]) .meter .row { align-items: center; line-height: 14px; }
-  :is([data-stage="review"], [data-stage="board"]) .meter .cap { display: block; }
-  :is([data-stage="review"], [data-stage="board"]) .meter .cap-word { display: none; }
-  :is([data-stage="review"], [data-stage="board"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .meter { width: auto; padding-block: 4px; gap: 4px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .meter .row { align-items: center; line-height: 14px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .meter .cap { display: block; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .meter .cap-word { display: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
 }
-/* phone: authoring is out, so the bar keeps the home mark, the current stage, the mode, and the spend meter */
+/* phone: the bar keeps the home mark, the current stage, the mode, and the spend meter */
 @media (max-width: 699px) {
-  :is([data-stage="review"], [data-stage="board"]) .stage:not([aria-current="page"]) { display: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="story"]) .stage:not([aria-current="page"]) { display: none; }
 }
 .rail { width: var(--rail-stage); flex: none; border-right: 1px solid var(--line); background: var(--ink-1); padding: 24px 16px; display: flex; flex-direction: column; gap: 24px; }
 .sec-h { font-size: 12px; line-height: 16px; color: var(--fg-3); font-weight: 500; display: flex; justify-content: space-between; align-items: center; }

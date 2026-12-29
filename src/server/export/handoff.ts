@@ -32,6 +32,8 @@ type ResolvedCut = {
 /** The newest episode and every source it was cut from, each still current: the one rule for both the status and the download. */
 function resolveCut(db: Database.Database, storage: Storage, projectId: string): ResolvedCut {
   const project = createProjectRepository(db).get(projectId); if (!project) throw new HandoffError(404, 'project not found');
+  // the sample ships only its preview cut (no keyframes, no approved script), so it has no package to build
+  if (project.isSample) throw new HandoffError(409, 'the sample episode has no handoff package');
   const assets = createAssetRepository(db).list(projectId); const meta = (asset: Asset) => object(asset.metadata);
   const episode = assets.filter((asset) => asset.kind === 'episode').sort((a, b) => b.version - a.version)[0]; if (!episode) throw new HandoffError(404, 'episode not found');
   if (episode.staleAt) throw new HandoffError(409, 'episode source is no longer current');
