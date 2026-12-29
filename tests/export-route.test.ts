@@ -13,10 +13,12 @@ import { exportRouter } from '../src/server/routes/export.js';
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
-async function fixture() {
+async function fixture(scriptTitle = 'Last Delivery', projectTitle?: string) {
   const dir = await mkdtemp(join('/tmp', 'ggen-export-')); dirs.push(dir);
   const db = openDatabase(join(dir, 'db.sqlite')); migrate(db);
-  const project = createProjectRepository(db).create({ logline: 'A courier has one last secret.', providerMode: 'mock', targetSeconds: 12 });
+  const projects = createProjectRepository(db);
+  const project = projects.create({ logline: 'A courier has one last secret.', providerMode: 'mock', targetSeconds: 12 });
+  if (projectTitle !== undefined) projects.update(project.id, { title: projectTitle });
   const storage = createAssetStorage(db, join(dir, 'assets'));
   const shotId = crypto.randomUUID();
   db.prepare('INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, 1, 2, ?, NULL, NULL, NULL, ?, ?)').run(shotId, project.id, '{}', new Date().toISOString(), new Date().toISOString());
@@ -27,7 +29,7 @@ async function fixture() {
     { input: Buffer.from('mp4'), meta: { projectId: project.id, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4', width: 720, height: 1280, durationSeconds: 2, metadata: { sourceClipAssetIds: [clip.id] } } },
     { input: Buffer.from('srt'), meta: { projectId: project.id, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip', durationSeconds: 2, metadata: {} } },
   ]);
-  const script = createDocumentRepository(db).create(project.id, { kind: 'script', content: { title: 'Last Delivery', targetSeconds: 12, hook: { text: 'Run.', tag: 'hook' }, beats: [{ visual: 'Run.' }], cliffhanger: { text: 'The door opens.', tag: 'end' } } });
+  const script = createDocumentRepository(db).create(project.id, { kind: 'script', content: { title: scriptTitle, targetSeconds: 12, hook: { text: 'Run.', tag: 'hook' }, beats: [{ visual: 'Run.' }], cliffhanger: { text: 'The door opens.', tag: 'end' } } });
   createDocumentRepository(db).setStatus(script.id, 'approved');
   return { dir, db, project, storage, clip, pair };
 }
@@ -52,7 +54,7 @@ describe('handoff export route', () => {
     const server = await serve(appFor(f.db, f.storage)); const base = server.url;
     try {
       const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
-      expect(response.status).toBe(200); expect(response.headers.get('content-type')).toContain('application/zip'); expect(response.headers.get('content-disposition')).toContain('a-courier-has-one-last-secret-episode-1-v1-handoff.zip');
+      expect(response.status).toBe(200); expect(response.headers.get('content-type')).toContain('application/zip'); expect(response.headers.get('content-disposition')).toBe('attachment; filename="last-delivery-episode-1-v1-handoff.zip"');
       const zip = join(f.dir, 'result.zip'); await writeFile(zip, Buffer.from(await response.arrayBuffer()));
       const listing = await (await import('node:child_process')).execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' });
       expect(listing.trim().split('\n').sort()).toEqual(['episode.mp4', 'metadata.json', 'poster.png', 'subtitles.srt']);
@@ -63,6 +65,23 @@ describe('handoff export route', () => {
       expect((await (await import('node:child_process')).execFileSync('unzip', ['-p', zip, 'poster.png']))).toEqual(Buffer.from('poster'));
     } finally { await server.close(); f.db.close(); }
   });
+  it.each([
+    ['sanitizes path and header characters and folds accents', '../Café \\ "Night"\r\n* | ?', 'Other Title', 'cafe-night'],
+    ['bounds the slug and removes a cut-off separator', `${'A'.repeat(63)} midnight`, 'Other Title', 'a'.repeat(63)],
+    ['falls back to the project title when the script title cannot form a slug', '午前零時', 'Night Shift', 'night-shift'],
+    ['uses a stable default when neither title can form a slug', '午前零時', '?!', 'project'],
+  ])('%s', async (_label, scriptTitle, projectTitle, expectedSlug) => {
+    const f = await fixture(scriptTitle, projectTitle);
+    const server = appFor(f.db, f.storage).listen(0);
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-disposition')).toBe(`attachment; filename="${expectedSlug}-episode-1-v1-handoff.zip"`);
+      await response.arrayBuffer();
+    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+  });
+
   it('mounts export through createApp with the configured asset storage', async () => {
     const f = await fixture();
     const server = await serve(createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }));
