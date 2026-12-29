@@ -22,7 +22,7 @@ import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler } from
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
 
-const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
+const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], props: [], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const run5Fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'run5', `${name}.json`), 'utf8').trim();
 const request = { kind: 'bible' as const, input: { logline: 'A secret changes everything.', targetSeconds: 45 } };
 const smokeRequest = { kind: 'bible' as const, input: {
@@ -67,7 +67,7 @@ describe('fal llm provider', () => {
     result.mockResolvedValue({ requestId: 'req-1', data: { output: '```json\n' + JSON.stringify(bible) + '\n```', usage: { cost: 0.0000011 } } });
     const provider = new FalLlmProvider();
     const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
-    expect(submit).toHaveBeenCalledWith('openrouter/router', { input: expect.objectContaining({ model: 'google/gemini-3.8-flash', temperature: 0.5, max_tokens: 2400, reasoning: true, enable_web_search: false, enable_safety_checker: true }) });
+    expect(submit).toHaveBeenCalledWith('openrouter/router', { input: expect.objectContaining({ model: 'google/gemini-3.8-flash', temperature: 0.5, max_tokens: 2800, reasoning: true, enable_web_search: false, enable_safety_checker: true }) });
     const collected = await provider.collect(submitted, await provider.poll(submitted));
     expect(collected.kind).toBe('bible');
     expect(collected.actualUsdMicros).toBe(2);
@@ -295,7 +295,7 @@ describe('fal llm provider', () => {
 });
 
 const script = { title: 'last door', targetSeconds: 48, hook: { text: 'Ava finds the note.', tag: 'hook' }, beats: [{ visual: 'Ava opens the door.' }], cliffhanger: { text: 'The door opens on Ava.', tag: 'cliffhanger' } };
-const shots = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: index === 0 ? 2 : index < 3 ? 5 : 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: index === 11 ? 'Ava opens the door.' : `Ava moves ${index + 1}.`, continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.', ...(index === 0 ? { subtitle: 'The note is mine.' } : index === 11 ? { subtitle: 'The door opens on Ava.' } : {}) })) };
+const shots = { shots: Array.from({ length: 12 }, (_, index) => ({ ordinal: index + 1, durationSeconds: index === 0 ? 2 : index < 3 ? 5 : 4, castSlugs: ['ava'], locationSlug: 'station', framing: 'close', action: index === 11 ? 'Ava opens the door.' : `Ava moves ${index + 1}.`, continuityNotes: 'same coat', imagePrompt: 'Ava in a station.', motionPrompt: 'Ava turns.', propSlugs: [] as string[], ...(index === 0 ? { subtitle: 'The note is mine.' } : index === 11 ? { subtitle: 'The door opens on Ava.' } : {}) })) };
 const run5Actions = [
   'Elena holds the phone up to her face; its screen shows Victor.',
   'Elena screams as flames illuminate her face.',
@@ -380,6 +380,18 @@ describe('prompt format contract', () => {
     expect(prompt).toContain('interior shots, taken together, must include at least one readable story dialogue or caption grounded in the approved script');
     expect(prompt).toContain('the last supplied shot must have a readable unresolved cliffhanger dialogue or caption grounded in the approved script');
     expect(prompt).toContain('never copy or paraphrase action, framing, prompts, or continuity notes as stage directions');
+  });
+
+  it('asks the bible prompt for 0-5 described props and the shot list prompt for propSlugs', () => {
+    const biblePrompt = buildPrompt('bible', { logline: 'A secret changes everything.', targetSeconds: 48 }).prompt;
+    expect(biblePrompt).toContain('0-5');
+    expect(biblePrompt).toContain('props');
+    expect(biblePrompt).toContain('shape, material, colors, markings, and wear');
+    expect(biblePrompt).toContain('unique across characters and props');
+
+    const shotListPrompt = buildPrompt('shotList', { bible, script, targetSeconds: 48 }).prompt;
+    expect(shotListPrompt).toContain('propSlugs');
+    expect(shotListPrompt).toContain('every prop visible in frame');
   });
 });
 
@@ -705,6 +717,7 @@ describe('fal llm behavior table', () => {
   it('warns on repeated interior action or dialogue', () => shotWarning({ ...shots, shots: shots.shots.map((shot, i) => i === 2 ? { ...shot, action: shots.shots[1].action } : shot) }, 'Some middle shots repeat the same action or line.'));
   it('warns on a final shot that does not stage and caption the approved cliffhanger', () => shotWarning({ ...shots, shots: shots.shots.map((shot, i) => i === shots.shots.length - 1 ? { ...shot, action: 'Ava waits.', subtitle: 'Stay here.' } : shot) }, 'Check that the final shot and caption deliver the approved cliffhanger.'));
   it('rejects only an unknown cast slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, castSlugs: ['missing'] } : shot) }, '/shots/castSlugs: unknown character slug'));
+  it('rejects only an unknown prop slug as a repairable structural issue', () => expect(collectShotList({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, propSlugs: ['missing'] } : shot) })).rejects.toMatchObject({ name: 'LlmSchemaError', repairAllowed: true, issues: ['/shots/propSlugs: unknown prop slug'] }));
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));
 
@@ -712,13 +725,13 @@ describe('fal llm behavior table', () => {
   const shotListRequest = { kind: 'shotList' as const, input: { bible, script, targetSeconds: 48 } };
   const repair = { invalidOutput: 'x'.repeat(30_000), issues: ['y'.repeat(15_000)] };
   const initialCases = [
-    ['bible', smokeRequest, 2400, 50_000],
+    ['bible', smokeRequest, 2800, 50_000],
     ['script', scriptRequest, 2200, 50_000],
     ['shot list', shotListRequest, 8000, 100_000],
     ['captions', run5CaptionRequest, 4000, 65_000],
   ] as const;
   const repairCases = [
-    ['bible repair', { ...smokeRequest, input: { ...smokeRequest.input, repair } }, 4800, 120_000],
+    ['bible repair', { ...smokeRequest, input: { ...smokeRequest.input, repair } }, 5600, 120_000],
     ['script repair', { ...scriptRequest, input: { ...scriptRequest.input, repair } }, 4400, 120_000],
     ['shot list repair', { ...shotListRequest, input: { ...shotListRequest.input, repair } }, 16000, 200_000],
   ] as const;
@@ -837,5 +850,24 @@ describe('paid writing regressions', () => {
     result.mockResolvedValue({ data: { output, usage: { cost: usage.costUsd, completion_tokens: usage.completionTokens } } });
     await expect(provider.collect({ provider: 'fal', requestId: 'old-repair', reservationId: 'r', kind: 'script', request }, { state: 'completed' }))
       .rejects.toMatchObject({ outputErrorKind: 'truncated', repair: undefined, usage: { completionTokens: 2196 } });
+  });
+
+  it('parses the recorded watch bible and shot list fixture with props and propSlugs', async () => {
+    const provider = new FalLlmProvider();
+    const watch = fixtures('watch-props');
+    submit.mockResolvedValueOnce({ request_id: 'watch-bible' }).mockResolvedValueOnce({ request_id: 'watch-shots' });
+    result
+      .mockResolvedValueOnce({ data: { output: JSON.stringify(watch.bible), usage: { cost: 0 } } })
+      .mockResolvedValueOnce({ data: { output: JSON.stringify(watch.shotList), usage: { cost: 0 } } });
+
+    const bibleSubmitted = await provider.submit({ kind: 'bible', input: { logline: watch.bible.premise, targetSeconds: 12 } }, { reservationId: 'r1' });
+    const parsedBible = await provider.collect(bibleSubmitted, { state: 'completed' });
+    expect(parsedBible).toMatchObject({ kind: 'bible', content: { props: [expect.objectContaining({ slug: 'watch', name: 'Watch' })] } });
+
+    const shotListSubmitted = await provider.submit({ kind: 'shotList', input: { bible: watch.bible, script: firstScript.output, targetSeconds: 12 } }, { reservationId: 'r2' });
+    const parsedShotList = await provider.collect(shotListSubmitted, { state: 'completed' });
+    expect(parsedShotList.kind).toBe('shotList');
+    if (parsedShotList.kind !== 'shotList') throw new Error('expected a shot list');
+    expect(parsedShotList.content.shots.map((shot) => shot.propSlugs)).toEqual([['watch'], ['watch'], ['watch'], [], [], []]);
   });
 });

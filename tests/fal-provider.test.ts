@@ -12,9 +12,9 @@ function child(label: string): GenerationProvider {
   };
 }
 
-const bible = { premise: 'x', genre: 'thriller', tropes: [], visualRules: { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft'] }, characters: [{ slug: 'maya', name: 'Maya', role: 'lead', description: 'detective', wardrobe: 'coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'roof', name: 'Roof', description: 'rainy roof' }], promises: [], continuityNotes: [] };
+const bible = { premise: 'x', genre: 'thriller', tropes: [], visualRules: { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft'] }, characters: [{ slug: 'maya', name: 'Maya', role: 'lead', description: 'detective', wardrobe: 'coat', identityRules: ['short hair'] }], props: [], relationships: [], locations: [{ slug: 'roof', name: 'Roof', description: 'rainy roof' }], promises: [], continuityNotes: [] };
 const script = { title: 'x', targetSeconds: 12, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } };
-const shot = { ordinal: 1, durationSeconds: 2, castSlugs: [], locationSlug: 'roof', framing: 'wide', action: 'waits', continuityNotes: 'same coat', imagePrompt: 'rain', motionPrompt: 'slow rain' };
+const shot = { ordinal: 1, durationSeconds: 2, castSlugs: [], locationSlug: 'roof', framing: 'wide', action: 'waits', continuityNotes: 'same coat', imagePrompt: 'rain', motionPrompt: 'slow rain', propSlugs: [] };
 const requests: GenerationRequest[] = [
   { kind: 'bible', input: { logline: 'x', targetSeconds: 12 } },
   { kind: 'script', input: { bible, targetSeconds: 12 } },

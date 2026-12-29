@@ -13,6 +13,7 @@ import { MockProvider } from '../src/server/providers/mock/index';
 import type { GenerationRequest, GenerationStatus, SubmittedGeneration } from '../src/server/providers/types';
 import { getSpendSummary } from '../src/server/spend/index';
 import { EstimateResponse, GenerateResponse } from '../src/shared/schema/index';
+import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
 const cleanup:string[]=[];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map((entry) => fsp.rm(entry,{recursive:true,force:true}))); });
@@ -31,7 +32,7 @@ class FailsSecondCharacterOnceProvider extends PricedMockProvider {
   override async submit(request:GenerationRequest,options:{reservationId:string}):Promise<SubmittedGeneration> {
     const submitted=await super.submit(request,options);
     if (request.kind === 'characterReference') {
-      const slug=request.input.character.slug;
+      const slug='prop' in request.input ? request.input.prop.slug : request.input.character.slug;
       this.submitsBySlug.set(slug,(this.submitsBySlug.get(slug) ?? 0)+1);
       this.slugsByRequest.set(submitted.requestId,slug);
     }
@@ -318,4 +319,66 @@ describe('generic generation routes',() => {
       expect(assets.filter((asset) => asset.characterId === characters[0].id)).toHaveLength(1);
     } finally { await app.close(); }
   });
+
+  it('blocks keyframe estimate and generate with prop wording until the prop reference is approved', async () => {
+    const app = await setup();
+    try {
+      const project = await (await post(app.request, '/projects', { logline: 'A watchmaker protects a backward watch.' })).json() as { id: string };
+      const bibleDoc = await (await post(app.request, `/projects/${project.id}/documents`, {
+        kind: 'bible',
+        content: {
+          ...sampleBible,
+          characters: [{ ...sampleBible.characters[0], slug: 'maren', name: 'Maren' }],
+          props: [{ slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial, brown leather strap' }],
+        },
+      })).json() as { id: string };
+      expect((await patch(app.request, `/documents/${bibleDoc.id}/status`, { status: 'approved' })).status).toBe(200);
+      const scriptDoc = await (await post(app.request, `/projects/${project.id}/documents`, { kind: 'script', content: sampleScript })).json() as { id: string };
+      expect((await patch(app.request, `/documents/${scriptDoc.id}/status`, { status: 'approved' })).status).toBe(200);
+      const shotListDoc = await (await post(app.request, `/projects/${project.id}/documents`, {
+        kind: 'shot_list',
+        content: {
+          shots: sampleShotList.shots.map((shot, index) => ({
+            ...shot,
+            castSlugs: ['maren'],
+            propSlugs: index === 0 ? ['watch'] : [],
+          })),
+        },
+      })).json() as { id: string };
+      expect((await patch(app.request, `/documents/${shotListDoc.id}/status`, { status: 'approved' })).status).toBe(200);
+
+      const subjects = await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{ id: string; slug: string; kind: string }>;
+      const maren = subjects.find((subject) => subject.slug === 'maren')!;
+      const watch = subjects.find((subject) => subject.slug === 'watch')!;
+      expect(watch.kind).toBe('prop');
+
+      await generate(app, project.id, { kind: 'character_ref', target: { scope: 'character', characterId: maren.id } });
+      const marenRef = (await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{ id: string; characterId: string }>)
+        .find((asset) => asset.characterId === maren.id)!;
+      expect((await patch(app.request, `/characters/${maren.id}/approved-asset`, { assetId: marenRef.id })).status).toBe(200);
+
+      const shots = await (await app.request(`/projects/${project.id}/shots`)).json() as Array<{ id: string; ordinal: number }>;
+      const watchShot = shots.find((shot) => shot.ordinal === 1)!;
+      const blockedEstimate = EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, {
+        kind: 'keyframe', target: { scope: 'shot', shotId: watchShot.id },
+      })).json());
+      expect(blockedEstimate.blockedReason).toBe('an approved prop reference is required for Watch');
+      const blockedGenerate = await post(app.request, `/projects/${project.id}/generate`, {
+        kind: 'keyframe', target: { scope: 'shot', shotId: watchShot.id },
+      });
+      expect(blockedGenerate.status).toBe(409);
+      expect(await blockedGenerate.json()).toEqual({ error: 'blocked', blockedReason: 'an approved prop reference is required for Watch' });
+
+      await generate(app, project.id, { kind: 'character_ref', target: { scope: 'character', characterId: watch.id } });
+      const watchRef = (await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{ id: string; characterId: string }>)
+        .find((asset) => asset.characterId === watch.id)!;
+      expect((await patch(app.request, `/characters/${watch.id}/approved-asset`, { assetId: watchRef.id })).status).toBe(200);
+
+      const readyEstimate = EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, {
+        kind: 'keyframe', target: { scope: 'shot', shotId: watchShot.id },
+      })).json());
+      expect(readyEstimate.blockedReason).toBeUndefined();
+      expect(readyEstimate.calls).toBe(1);
+    } finally { await app.close(); }
+  }, 30_000);
 });

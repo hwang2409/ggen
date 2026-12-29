@@ -28,7 +28,7 @@ import { resetFalClientForTests } from '../src/server/providers/fal/client';
 import { downloadFalVideo, removeDownloadedFile } from '../src/server/providers/fal/media';
 import { FalClipProvider, WAN_ENDPOINT } from '../src/server/providers/fal/video';
 
-const shot = { ordinal: 1, durationSeconds: 2, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'watchful pose', motionPrompt: 'Maya slowly raises one eyebrow' };
+const shot = { ordinal: 1, durationSeconds: 2, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'watchful pose', motionPrompt: 'Maya slowly raises one eyebrow', propSlugs: [] };
 let directory = '';
 let mediaRoot = '';
 let db: ReturnType<typeof openDatabase> | undefined;

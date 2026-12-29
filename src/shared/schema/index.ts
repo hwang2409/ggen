@@ -60,6 +60,23 @@ export const UpdateProject = z.object({
 export type UpdateProjectInput = z.infer<typeof UpdateProject>;
 
 const Tagged = z.object({ text: text(), tag: text(100) }).strict();
+export const BibleCharacter = z.object({
+  slug: text(100),
+  name: text(200),
+  role: text(200),
+  description: text(),
+  wardrobe: text(),
+  identityRules: z.array(text()).min(1).max(30),
+}).strict();
+export type BibleCharacter = z.infer<typeof BibleCharacter>;
+
+export const BibleProp = z.object({
+  slug: text(100),
+  name: text(200),
+  description: text(),
+}).strict();
+export type BibleProp = z.infer<typeof BibleProp>;
+
 export const Bible = z.object({
   premise: text(),
   genre: text(200),
@@ -69,19 +86,16 @@ export const Bible = z.object({
     palette: z.array(text(200)).min(1).max(20),
     lensLighting: z.array(text(200)).min(1).max(20),
   }).strict(),
-  characters: z.array(z.object({
-    slug: text(100),
-    name: text(200),
-    role: text(200),
-    description: text(),
-    wardrobe: text(),
-    identityRules: z.array(text()).min(1).max(30),
-  }).strict()).min(1).max(30),
+  characters: z.array(BibleCharacter).min(1).max(30),
+  props: z.array(BibleProp).max(5).default([]),
   relationships: z.array(text()).max(100),
   locations: z.array(z.object({ slug: text(100), name: text(200), description: text() }).strict()).min(1).max(50),
   promises: z.array(text()).max(100),
   continuityNotes: z.array(text()).max(100),
-}).strict();
+}).strict().refine((value) => {
+  const slugs = [...value.characters.map((character) => character.slug), ...value.props.map((prop) => prop.slug)];
+  return new Set(slugs).size === slugs.length;
+}, 'character and prop slugs must be unique');
 export type BibleInput = z.infer<typeof Bible>;
 
 export const Script = z.object({
@@ -97,22 +111,32 @@ export const Script = z.object({
 }).strict();
 export type ScriptInput = z.infer<typeof Script>;
 
+export const ShotListShot = z.object({
+  ordinal: z.number().int().positive(),
+  durationSeconds: z.number().int().min(SHOT_SECONDS_MIN).max(SHOT_SECONDS_MAX),
+  castSlugs: z.array(text(100)).max(30),
+  locationSlug: text(100),
+  framing: text(500),
+  action: text(),
+  dialogue: optionalText(),
+  subtitle: optionalText(),
+  continuityNotes: text(),
+  imagePrompt: text(),
+  motionPrompt: text(),
+  propSlugs: z.array(text(100)).max(5).default([]),
+}).strict();
+export type ShotListShot = z.infer<typeof ShotListShot>;
+
 export const ShotList = z.object({
-  shots: z.array(z.object({
-    ordinal: z.number().int().positive(),
-    durationSeconds: z.number().int().min(SHOT_SECONDS_MIN).max(SHOT_SECONDS_MAX),
-    castSlugs: z.array(text(100)).max(30),
-    locationSlug: text(100),
-    framing: text(500),
-    action: text(),
-    dialogue: optionalText(),
-    subtitle: optionalText(),
-    continuityNotes: text(),
-    imagePrompt: text(),
-    motionPrompt: text(),
-  }).strict()).min(SHOT_COUNT_FLOOR).max(SHOT_COUNT_MAX),
+  shots: z.array(ShotListShot).min(SHOT_COUNT_FLOOR).max(SHOT_COUNT_MAX),
 }).strict();
 export type ShotListInput = z.infer<typeof ShotList>;
+
+/** Ordered reference subjects for one shot: cast members followed by props. */
+export const referenceSlugs = (shot: { castSlugs: readonly string[]; propSlugs?: readonly string[] }): string[] => [
+  ...shot.castSlugs,
+  ...(shot.propSlugs ?? []),
+];
 
 export const DocumentKind = z.enum(['bible', 'script', 'shot_list']);
 export type DocumentKind = z.infer<typeof DocumentKind>;
@@ -145,11 +169,15 @@ export type CreateDocumentInput = z.infer<typeof CreateDocument>;
 export const UpdateDocumentStatus = z.object({ status: DocumentStatus }).strict();
 export type UpdateDocumentStatusInput = z.infer<typeof UpdateDocumentStatus>;
 
+export const CharacterKind = z.enum(['character', 'prop']);
+export type CharacterKind = z.infer<typeof CharacterKind>;
+
 export const Character = z.object({
   id: Id,
   projectId: Id,
   slug: text(100),
   name: text(200),
+  kind: CharacterKind,
   description: z.unknown(),
   approvedAssetId: Id.nullable(),
   staleAt: timestamp.nullable(),
