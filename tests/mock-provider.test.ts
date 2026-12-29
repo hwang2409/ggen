@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Bible, Script, ShotList } from '../src/shared/schema/index';
 import type { GenerationRequest } from '../src/server/providers/types';
 import { MockProvider, generate } from '../src/server/providers/mock/index';
+import { validateAndNormalizeShotList, validateScript } from '../src/server/providers/fal/llm';
 import { assemble } from '../src/server/media/assembly';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
@@ -59,6 +60,37 @@ describe('mock provider', { timeout: 30_000 }, () => {
     const actions = ShotList.parse(shots.content).shots.map((shot) => shot.action);
     expect(actions.some((action) => action.includes('bouquet') && action.includes('flower shop'))).toBe(true);
     expect(actions.some((action) => action.includes('before her sister arrives'))).toBe(true);
+  });
+
+  it('keeps the audited wedding and subway stories on one validated arc', async () => {
+    const provider = new MockProvider();
+    for (const logline of [
+      'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
+      'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
+    ]) {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const bible = Bible.parse(bibleResult.content);
+      expect(bible.locations[0].description).not.toContain('a the ');
+      expect(bible.relationships[0]).toContain(bible.characters[0].name);
+      const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+      if (scriptResult.kind !== 'script') throw new Error('expected script result');
+      const script = validateScript(Script.parse(scriptResult.content), { kind: 'script', input: { bible, targetSeconds: 45 } }, JSON.stringify(scriptResult.content), false, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } });
+      const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } });
+      if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
+      const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), JSON.stringify(shotsResult.content), false, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
+      expect(shots[0].durationSeconds).toBeLessThanOrEqual(3);
+      expect(shots[0].action).toContain(script.hook.text);
+      expect(shots.at(-1)?.action).toContain(script.cliffhanger.text);
+      expect(shots.at(-1)?.subtitle).toContain(script.cliffhanger.text);
+      expect(shots.reduce((sum, shot) => sum + shot.durationSeconds, 0)).toBe(45);
+      const interior = shots.slice(1, -1);
+      expect(new Set(interior.map((shot) => shot.action))).toHaveLength(interior.length);
+      const captionResult = await generate(provider, { kind: 'captions', input: { scriptDocumentId: 'script', shotListDocumentId: 'shots', script, shots: shots.map((content, index) => ({ id: `shot-${index + 1}`, ordinal: content.ordinal, durationSeconds: content.durationSeconds, content })) } });
+      if (captionResult.kind !== 'captions') throw new Error('expected caption result');
+      expect(captionResult.captions[0].subtitle).toContain(script.hook.text);
+      expect(captionResult.captions.at(-1)?.subtitle).toContain(script.cliffhanger.text);
+    }
   });
 
   it('names the episode, the first location, and shots from a logline with no known place', async () => {

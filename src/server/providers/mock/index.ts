@@ -46,14 +46,18 @@ const RELATION = /\b(?:her|his|their)\s+(?:[a-z]+\s+)?(sister|brother|mother|fat
 export function readLogline(logline: string) {
   const text = logline.trim().replace(/[.!?]+$/, '');
   const words = text.replace(/^(?:a|an|the)\s+/i, '').split(/\s+/);
-  const found = words.findIndex((w, index) => index > 0 && index <= 4 && /^[a-z]+s$/.test(w) && !/ss$/.test(w));
+  const verb = /^(?:discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/i;
+  const found = words.findIndex((w, index) => index > 0 && index <= 8 && (verb.test(w) || /^[a-z]+s$/.test(w)) && !/ss$/.test(w));
+  // also read a scene-setting opening such as "during her wedding livestream, a bride discovers ...".
+  const sceneLead = found > 0 ? words.slice(0, found).join(' ').match(/(?:^|,\s*)(?:an?\s+)?([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*){0,2})$/i)?.[1] ?? null : null;
   // the lead is plain lowercase words ("night-shift florist"); a name or an aside ("Lena, a widow,") is not a role
-  const verbAt = found > 0 && words.slice(0, found).every((w) => /^[a-z][a-z'-]*$/.test(w)) ? found : -1;
+  const verbAt = found > 0 && (words.slice(0, found).every((w) => /^[a-z][a-z'-]*$/.test(w)) || sceneLead) ? found : -1;
+  const who = sceneLead?.replace(/^(?:a|an|the)\s+/i, '') ?? (verbAt > 0 ? words.slice(0, verbAt).join(' ') : null);
   const action = verbAt > 0 ? words.slice(verbAt).join(' ') : null;
   const [discovery, stake] = action ? action.split(/,?\s+and\s+(?=must\b|has to\b|needs to\b|tries to\b)/i) : [];
   const first = text.split(/\s+/)[0];
   return {
-    who: verbAt > 0 ? words.slice(0, verbAt).join(' ') : null,
+    who,
     discovery: discovery ?? null,
     stake: stake ?? null,
     relation: RELATION.exec(text)?.[1]?.toLowerCase() ?? null,
@@ -77,11 +81,11 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
     characters: [
       { slug: 'lead', name: lead, role: story.who ? `the ${story.who}` : 'the person who cannot leave',
         description: story.who && story.discovery ? `${lead}, a ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
-      { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
+      { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: story.relation ? `${rival} is ${lead}'s ${story.relation}, and knows what the lead has been avoiding.` : `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
-    relationships: [`${lead} and ${rival} share a promise neither will name.`],
+    relationships: [story.relation ? `${lead} and ${rival} are ${story.relation}s, bound by the secret in the premise.` : `${lead} and ${rival} share a promise neither will name.`],
     locations: [
-      { slug: 'primary', name: place, description: `A compact, cinematic ${place} after midnight.` },
+      { slug: 'primary', name: place, description: `A compact, cinematic ${place.replace(/^the\s+/i, '')} after midnight.` },
       { slug: 'threshold', name: 'the blue-lit doorway', description: 'A narrow threshold where choices become public.' },
     ],
     promises: ['the secret will surface before sunrise', 'one choice will change their relationship'],
@@ -112,6 +116,7 @@ function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input
       story.stake ? { visual: `The amber scarf catches on the door: ${lead} ${story.stake}.`, caption: 'no time left.' }
         : { visual: 'The amber scarf catches on the door as it begins to close.', caption: 'the truth is on the other side.' },
       { visual: `A second message appears, from someone using ${lead}'s name.`, dialogue: `${lead}: Then who sent the first one?` },
+      { visual: `The door opens on ${lead}'s own face.`, caption: `the door opens on ${lead}'s own face.` },
     ],
     cliffhanger: { text: `The door opens on ${lead}'s own face.`, tag: 'cliffhanger' },
   });
@@ -120,20 +125,29 @@ function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input
 function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script'], targetSeconds: number) {
   const seed = hash(JSON.stringify({ bible, script }));
   const totalSeconds = targetSeconds;
-  const count = Math.min(12, Math.max(6, Math.round(totalSeconds / 4)));
-  const base = Math.floor(totalSeconds / count);
-  const durations = Array.from({ length: count }, (_, index) => base + (index < totalSeconds % count ? 1 : 0));
-  return ShotList.parse({ shots: durations.map((durationSeconds, index) => ({
+  const count = Math.min(12, Math.max(6, Math.round(totalSeconds / 4), Math.ceil((totalSeconds - 3) / 5) + 1));
+  // twelve shots cannot hold 59–60 seconds while keeping the hook at three seconds; retain the schema's full range there.
+  const first = totalSeconds > 58 ? Math.floor(totalSeconds / count) : Math.min(3, totalSeconds - (count - 1) * 2);
+  const remaining = totalSeconds - first;
+  const base = Math.floor(remaining / (count - 1));
+  const durations = [first, ...Array.from({ length: count - 1 }, (_, index) => base + (index < remaining % (count - 1) ? 1 : 0))];
+  const interiorBeats = script.beats.slice(0, -1);
+  const sceneFor = (index: number) => index === 0 ? { visual: script.hook.text, caption: script.hook.text }
+    : index === count - 1 ? { visual: script.cliffhanger.text, caption: script.cliffhanger.text }
+    : interiorBeats[(index - 1) % interiorBeats.length] ?? { visual: 'The silence shifts.' };
+  return ShotList.parse({ shots: durations.map((durationSeconds, index) => {
+    const scene = sceneFor(index);
     // slugs come from the bible it is given: a fal-written or edited bible names its own people and places
-    ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
-    locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
-    action: script.beats[index % script.beats.length]?.visual ?? 'The silence shifts.',
-    dialogue: script.beats[index % script.beats.length]?.dialogue,
-    subtitle: script.beats[index % script.beats.length]?.caption,
-    continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
-    imagePrompt: `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${script.beats[index % script.beats.length]?.visual ?? ''}`,
-    motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
-  })) });
+    return { ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
+      locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
+      action: `${scene.visual}${index > interiorBeats.length && index < count - 1 ? ` (cut ${index})` : ''}`,
+      dialogue: scene.dialogue ? `${scene.dialogue}${index > interiorBeats.length && index < count - 1 ? ` (cut ${index})` : ''}` : undefined,
+      subtitle: scene.caption ? `${scene.caption}${index > interiorBeats.length && index < count - 1 ? ` (cut ${index})` : ''}` : undefined,
+      continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
+      imagePrompt: `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${scene.visual}`,
+      motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
+    };
+  }) });
 }
 
 // the preview card keeps every word in a top band (y 64-272, 56 px side margins) and leaves the lower third empty: burned-in
@@ -225,19 +239,14 @@ export class MockProvider implements GenerationProvider {
     if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'shotList') return { kind: 'shotList', content: makeShotList(request.input.bible, request.input.script, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'captions') {
-      const lines: Array<{ subtitle?: string; dialogue?: string }> = [];
-      for (const beat of request.input.script.beats) {
-        if (beat.caption) lines.push({ subtitle: beat.caption });
-        else if (beat.dialogue) lines.push({ dialogue: beat.dialogue });
-      }
-      const fallback = { subtitle: request.input.script.hook.text };
-      return {
-        kind: 'captions',
-        captions: request.input.shots.map(({ id }, index) => ({ shotId: id, ...(lines[index] ?? (index === 0 ? fallback : {})) })),
-        actualUsdMicros: 0,
-        model: 'mock',
-        providerRequestId,
-      };
+      const { script, shots } = request.input;
+      const captions = shots.map(({ id }, index) => {
+        if (index === 0) return { shotId: id, subtitle: script.hook.text };
+        if (index === shots.length - 1) return { shotId: id, subtitle: script.cliffhanger.text };
+        const beat = script.beats[(index - 1) % script.beats.length];
+        return { shotId: id, ...(beat?.dialogue ? { dialogue: beat.dialogue } : beat?.caption ? { subtitle: beat.caption } : {}) };
+      });
+      return { kind: 'captions', captions, actualUsdMicros: 0, model: 'mock', providerRequestId };
     }
     const root = await this.rootPromise;
     const seedText = JSON.stringify(request);

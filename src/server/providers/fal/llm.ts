@@ -148,7 +148,7 @@ function storyContractIssues(firstText: string, lastText: string, script: Script
   };
 }
 
-function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
+export function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
   let shots = parsed.shots;
   const issues: string[] = [];
   const knownCharacters = new Set(request.input.bible.characters.map((character) => character.slug));
@@ -184,7 +184,7 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
 }
 
 const scriptText = (script: ScriptInput) => [script.hook.text, ...script.beats.flatMap((beat) => [beat.visual, beat.dialogue, beat.caption].filter((value): value is string => Boolean(value))), script.cliffhanger.text].join(' ');
-function validateScript(script: ScriptInput, request: Extract<GenerationRequest, { kind: 'script' }>, output: string, repairAllowed: boolean, context: SchemaErrorContext): ScriptInput {
+export function validateScript(script: ScriptInput, request: Extract<GenerationRequest, { kind: 'script' }>, output: string, repairAllowed: boolean, context: SchemaErrorContext): ScriptInput {
   const issues: string[] = [];
   const allText = scriptText(script);
   const characters = request.input.bible.characters.map(characterTerms);
