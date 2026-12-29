@@ -323,6 +323,8 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
   const [tropes, setTropes] = useState<string[]>([]);
   const [targetSeconds, setTargetSeconds] = useState(45);
   const [providerMode, setProviderMode] = useState<ProviderMode>('mock');
+  const [visualStyle, setVisualStyle] = useState<'anime' | 'photoreal'>('anime');
+  const [styleReference, setStyleReference] = useState('');
   const [confirmFal, setConfirmFal] = useState(false);
   // validate on blur and on submit, then live while the error shows
   const [touched, setTouched] = useState(false);
@@ -339,7 +341,8 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
     setBusy(true);
     setCreateError(undefined);
     try {
-      await onCreate({ logline: logline.trim(), tropes, targetSeconds, providerMode });
+      await onCreate({ logline: logline.trim(), tropes, targetSeconds, providerMode, visualStyle,
+        styleReference: visualStyle === 'anime' ? styleReference.trim() || undefined : undefined });
     } catch (cause) {
       setCreateError(cause instanceof Error ? cause.message : String(cause));
       setBusy(false);
@@ -378,6 +381,19 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
           </div>
         )}
       </Field>
+      <div className="flex flex-col gap-3">
+        <Field label="Visual style" group>
+          {() => <div className="seg">{(['anime', 'photoreal'] as const).map((mode) => (
+            <label key={mode} className="max-[699px]:min-h-11">
+              <input className="sr-only" type="radio" name="visual-style" value={mode} checked={visualStyle === mode} onChange={() => setVisualStyle(mode)} />
+              {mode === 'anime' ? 'Anime' : 'Photoreal'}
+            </label>
+          ))}</div>}
+        </Field>
+        {visualStyle === 'anime' && <Field label="Anime style reference" aside="optional" help="Use this show's visual traits, not its characters or world.">
+          {(control) => <input {...control} className="input min-h-11 max-[699px]:!text-16" maxLength={80} value={styleReference} onChange={(event) => setStyleReference(event.target.value)} placeholder="Show title" />}
+        </Field>}
+      </div>
       <Field label="Provider" group>
         {() => (
           <div className="flex gap-3 items-stretch max-[699px]:flex-col">
