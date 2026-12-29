@@ -151,6 +151,59 @@ describe('project summaries', () => {
     app.db.close();
   });
 
+  it('names the approved script and picks the best still: the episode poster, else the first approved keyframe in shot order', () => {
+    const app = setup();
+    const project = app.projects.create({ logline: 'a long logline that is not a title', providerMode: 'mock', targetSeconds: 45 });
+    const script = (title: string, status: string, version: number) => app.db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at)
+      VALUES (?, ?, 'script', ?, ?, ?, ?, ?)`).run(crypto.randomUUID(), project.id, version, status, JSON.stringify({ title }), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    const summary = () => app.summaries.list()[0];
+    expect(summary().scriptTitle).toBeUndefined();
+    expect(summary().thumbnailAssetId).toBeUndefined();
+
+    script('Draft Title', 'draft', 1);
+    expect(summary().scriptTitle).toBe('Draft Title');
+    script('Last Delivery', 'approved', 2);
+    script('Newer Draft', 'draft', 3);
+    expect(summary().scriptTitle).toBe('Last Delivery');
+
+    const first = insertShot(app.db, project.id);
+    insertAsset(app.db, project.id, 'keyframe', { shotId: first }); // made, not approved: not a thumbnail
+    const second = insertShot(app.db, project.id);
+    const secondKeyframe = insertAsset(app.db, project.id, 'keyframe', { shotId: second });
+    app.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(secondKeyframe, second);
+    expect(summary().thumbnailAssetId).toBe(secondKeyframe);
+    const firstKeyframe = insertAsset(app.db, project.id, 'keyframe', { shotId: first }, 2);
+    app.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(firstKeyframe, first);
+    expect(summary().thumbnailAssetId).toBe(firstKeyframe);
+
+    // the assembled episode's poster wins, even when shot 1 has since approved another keyframe
+    const posterKeyframe = insertAsset(app.db, project.id, 'keyframe', { shotId: second }, 2);
+    const clip = insertAsset(app.db, project.id, 'clip', { shotId: second });
+    const episode = insertAsset(app.db, project.id, 'episode', {});
+    app.db.prepare('UPDATE assets SET metadata_json = ? WHERE id = ?').run(JSON.stringify({ sourceAssetId: posterKeyframe }), clip);
+    app.db.prepare('UPDATE assets SET metadata_json = ? WHERE id = ?').run(JSON.stringify({ sourceClipAssetIds: [clip] }), episode);
+    expect(summary().thumbnailAssetId).toBe(posterKeyframe);
+    expect(ProjectSummary.parse(summary())).toEqual(summary());
+
+    // never a stale or retired still: a stale episode or poster falls back to the first current approved keyframe
+    const stale = (id: string, at: string | null) => app.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(at, id);
+    const now = new Date().toISOString();
+    stale(episode, now);
+    expect(summary().thumbnailAssetId, 'stale episode: its poster is not shown').toBe(firstKeyframe);
+    stale(firstKeyframe, now);
+    expect(summary().thumbnailAssetId, 'stale approved keyframe: skipped').toBe(secondKeyframe);
+    stale(episode, null); stale(firstKeyframe, null);
+    stale(posterKeyframe, now);
+    expect(summary().thumbnailAssetId, 'stale poster keyframe: not shown').toBe(firstKeyframe);
+    stale(posterKeyframe, null);
+    expect(summary().thumbnailAssetId).toBe(posterKeyframe);
+    // the poster's shot retired after assembly: its keyframe is not shown, even before the episode is marked stale
+    app.db.prepare('UPDATE shots SET retired_at = ? WHERE id = ?').run(now, second);
+    expect(summary().shots).toBe(1);
+    expect(summary().thumbnailAssetId, 'retired shot: its keyframe is not shown').toBe(firstKeyframe);
+    app.db.close();
+  });
+
   it('keeps cast available from an approved bible when its latest version is a draft', () => {
     const app = setup();
     const project = app.projects.create({ logline: 'draft after approval', providerMode: 'mock', targetSeconds: 45 });

@@ -79,9 +79,16 @@ body:has(.app:is([data-stage="review"], [data-stage="board"], [data-stage="cast"
   :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .meter .cap-word { display: none; }
   :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
 }
-/* phone: the bar keeps the home mark, the current stage, the mode, and the spend meter */
+/* phone: two rows. the home mark, the title, the mode, and the spend meter on top; all four stages, one tap each, under them */
 @media (max-width: 699px) {
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .stage:not([aria-current="page"]) { display: none; }
+  .app:has(.stages) { --topbar-h: 102px; /* 56 + 45 (a 44 px tab under its rule) + the bar's 1 px rule */ }
+  .topbar:has(.stages) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: 56px 45px; align-items: center; padding-right: 0; }
+  .topbar:has(.stages) .brand { height: 56px; }
+  .topbar:has(.stages) .right { grid-area: 1 / 3; padding-right: 16px; }
+  .stages { grid-area: 2 / 1 / 3 / -1; height: 45px; border-top: 1px solid var(--line); }
+  .stages .stage { flex: 1 1 0; padding: 0 4px; }
+  /* the right half's reasons open leftward, so they stay on screen */
+  .stages .stage:nth-child(n + 3) .why { left: auto; right: 8px; }
 }
 .rail { width: var(--rail-stage); flex: none; border-right: 1px solid var(--line); background: var(--ink-1); padding: 24px 16px; display: flex; flex-direction: column; gap: 24px; }
 .sec-h { font-size: 12px; line-height: 16px; color: var(--fg-3); font-weight: 500; display: flex; justify-content: space-between; align-items: center; }

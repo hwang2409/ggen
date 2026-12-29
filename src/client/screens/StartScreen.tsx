@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Project, ProjectSummary, ProviderMode, UpdateProjectRequest } from '../../shared';
+import { projectTitle } from '../../shared/progress';
+import { assetUrl } from '../data/api';
 import { countWords, exampleLogline, falFirstPassUsdMicros, loglineError, tropeOptions, type NewProjectInput } from '../data/fixtures';
 import { Link, stagePath, stages, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';
@@ -130,10 +132,12 @@ function UserProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExam
     );
   }
   const shown = load.projects.filter((project) => isArchived(project) === (filter === 'archived'));
+  const summaryOf = (id: string) => load.summaries?.find((s) => s.projectId === id);
+  const titleOf = (project: Project) => projectTitle(project, summaryOf(project.id)?.scriptTitle);
   const undo = archived && filter === 'active' && (
     <div role="status" className="flex items-center gap-3 px-4 min-h-11 text-13 text-fg-2 border border-line rounded-sm">
       <span className={undoError ? 'flex-1 min-w-0 text-red-text' : 'flex-1 min-w-0 ellip'}>
-        {undoError ? `${undoError}. It is still archived.` : `Archived “${archived.title}”. Nothing was deleted.`}
+        {undoError ? `${undoError}. It is still archived.` : `Archived “${titleOf(archived)}”. Nothing was deleted.`}
       </span>
       <Button ref={undoRef} variant="text" size="sm" onClick={() => onUpdate(archived.id, { status: 'active' }).then(
         () => { setArchived(undefined); setUndoError(undefined); },
@@ -158,12 +162,11 @@ function UserProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExam
       </>
     );
   }
-  const summaryOf = (id: string) => load.summaries?.find((s) => s.projectId === id);
   // rows that share a title show when each was made, so their actions can be told apart:
   // seconds normally, milliseconds when two land in one second, then the shortest id tail that differs.
   // every step compares the label people see, not the instant: a DST fold or another year can print the same
   const createdLabel = (project: Project) => {
-    const twins = shown.filter((other) => other !== project && other.title === project.title);
+    const twins = shown.filter((other) => other !== project && titleOf(other) === titleOf(project));
     if (twins.length === 0) return undefined;
     const seconds = createdStamp(project.createdAt);
     const sameSecond = twins.filter((other) => createdStamp(other.createdAt) === seconds);
@@ -202,7 +205,9 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
   const confirmRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (mode === 'archive') confirmRef.current?.focus(); }, [mode]);
   const archived = isArchived(project);
-  const name = created ? `${project.title} (created ${created})` : project.title;
+  const title = projectTitle(project, summary?.scriptTitle);
+  const name = created ? `${title} (created ${created})` : title;
+  const frame = <Frame width={45}>{summary?.thumbnailAssetId && <img src={assetUrl(summary.thumbnailAssetId)} alt="" loading="lazy" decoding="async" />}</Frame>;
 
   const run = async (input: UpdateProjectRequest, after: () => void) => {
     setBusy(true);
@@ -219,22 +224,22 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
   // leaving rename or archive returns focus to the action that opened it
   const back = (trigger: typeof renameRef) => { setMode('view'); setError(undefined); requestAnimationFrame(() => trigger.current?.focus()); };
 
-  if (mode === 'rename') return <RenameForm project={project} busy={busy} error={error} onCancel={() => back(renameRef)} onSave={(title) => run({ title }, () => back(renameRef))} />;
+  if (mode === 'rename') return <RenameForm project={project} title={title} frame={frame} busy={busy} error={error} onCancel={() => back(renameRef)} onSave={(title) => run({ title }, () => back(renameRef))} />;
 
   const stageIndex = summary ? stages.findIndex((s) => s.key === summary.stage) : -1;
   return (
     <div>
       {/* phone: the actions move under the row, so the title keeps the width */}
       <div className="flex gap-2 max-[699px]:flex-col max-[699px]:gap-0">
-        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex gap-4 p-4 max-[699px]:pb-3 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
-          <Frame width={45} />
+        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex items-start gap-4 p-4 max-[699px]:pb-3 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
+          {frame}
           <div className="flex flex-col gap-1 flex-1 min-w-0">
             <div className="flex justify-between gap-3 items-baseline">
-              <span className="serif text-20 ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere max-[699px]:whitespace-normal max-[699px]:wrap-anywhere max-[699px]:line-clamp-2 max-[699px]:group-focus-visible:line-clamp-none" title={project.title}>{project.title}</span>
+              <span className="serif text-20 ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere max-[699px]:whitespace-normal max-[699px]:wrap-anywhere max-[699px]:line-clamp-2 max-[699px]:group-focus-visible:line-clamp-none" title={title}>{title}</span>
               <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
             </div>
             {/* a new project's title is its logline: say it once */}
-            {project.title !== project.logline && <span className="ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
+            {title !== project.logline && <span className="ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
             {created && <span className="num text-12 text-fg-3">created {created}</span>}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
               {summary && (
@@ -270,18 +275,18 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
   );
 }
 
-function RenameForm({ project, busy, error, onCancel, onSave }: { project: Project; busy: boolean; error?: string; onCancel: () => void; onSave: (title: string) => void }) {
-  const [title, setTitle] = useState(project.title);
+function RenameForm({ project, title: shownTitle, frame, busy, error, onCancel, onSave }: { project: Project; title: string; frame: ReactNode; busy: boolean; error?: string; onCancel: () => void; onSave: (title: string) => void }) {
+  const [title, setTitle] = useState(shownTitle);
   const [empty, setEmpty] = useState(false);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!title.trim()) { setEmpty(true); return; }
-    if (title.trim() === project.title) { onCancel(); return; }
+    if (title.trim() === shownTitle) { onCancel(); return; }
     onSave(title.trim());
   };
   return (
-    <form noValidate onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel(); }} className="flex gap-4 p-4">
-      <Frame width={45} />
+    <form noValidate onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel(); }} className="flex items-start gap-4 p-4">
+      {frame}
       <div className="flex flex-col gap-3 flex-1 min-w-0">
         <Field label="Project title" error={empty ? 'Give the project a title.' : error && `${error}. The old title is kept.`}>
           {(control) => <input {...control} autoFocus className="input" maxLength={200} value={title} onChange={(event) => { setTitle(event.target.value); setEmpty(false); }} />}
