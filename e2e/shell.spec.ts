@@ -102,7 +102,9 @@ test('topbar spend meter shows a visible keyboard focus ring', async ({ page }) 
 test('project shell, keyboard to a stage', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('link', { name: /Ninety Days a Wife/ }).click();
-  // the row opens the furthest stage: the sample's bible is approved, so cast
+  // the row opens where the work is: the sample's shot list is not approved, so story; cast is open already
+  await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/story$`));
+  await page.getByRole('link', { name: /cast/ }).click();
   await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/cast$`));
   // production has no shots yet: its tab says why instead of opening an empty board
   await page.getByRole('link', { name: /production/ }).focus();
