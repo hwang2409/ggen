@@ -10,6 +10,7 @@ import type { GenerationRequest } from '../src/server/providers/types';
 import { MockProvider, generate } from '../src/server/providers/mock/index';
 import { validateAndNormalizeShotList, validateScript } from '../src/server/providers/fal/llm';
 import { assemble } from '../src/server/media/assembly';
+import { requiredShotCount } from '../src/server/pipeline/shot-list';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
 const shot = { ordinal: 1, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', framing: 'close-up', action: 'turns', continuityNotes: 'keep the eyeline', imagePrompt: 'vertical frame', motionPrompt: 'subtle push-in' };
@@ -169,7 +170,7 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(shots.reduce((total, { durationSeconds }) => total + durationSeconds, 0)).toBe(37);
   });
 
-  it('distributes every supported target into 6-12 integer shots with an exact sum', async () => {
+  it('distributes every supported target into the allowed shot count with a short hook and an exact sum', async () => {
     const provider = new MockProvider();
     const bible = await generate(provider, bibleRequest('A baker steals the moon'));
     if (bible.kind !== 'bible') throw new Error('expected bible result');
@@ -179,10 +180,65 @@ describe('mock provider', { timeout: 30_000 }, () => {
       const shotList = await generate(provider, { kind: 'shotList', input: { bible: bible.content, script: script.content, targetSeconds } });
       if (shotList.kind !== 'shotList') throw new Error('expected shot list result');
       const shots = ShotList.parse(shotList.content).shots;
-      expect(shots.length, `target ${targetSeconds}`).toBeGreaterThanOrEqual(6);
-      expect(shots.length, `target ${targetSeconds}`).toBeLessThanOrEqual(12);
+      const { min, max } = requiredShotCount(targetSeconds);
+      expect(shots.length, `target ${targetSeconds}`).toBeGreaterThanOrEqual(min);
+      expect(shots.length, `target ${targetSeconds}`).toBeLessThanOrEqual(max);
+      expect(shots[0].durationSeconds, `target ${targetSeconds}: hook seconds`).toBeLessThanOrEqual(3);
       expect(shots.every(({ durationSeconds }) => Number.isInteger(durationSeconds) && durationSeconds >= 2 && durationSeconds <= 5), `target ${targetSeconds}`).toBe(true);
       expect(shots.reduce((total, { durationSeconds }) => total + durationSeconds, 0), `target ${targetSeconds}`).toBe(targetSeconds);
+    }
+  });
+
+  it('plays every interior shot as its own sentence-case story beat for the wedding and subway fixtures at every length', async () => {
+    const provider = new MockProvider();
+    // a later cut that replays an earlier beat with a "(cut n)" label still reads as a repeat
+    const normalize = (value: string | undefined) => (value ?? '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+    for (const logline of [
+      'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
+      'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
+    ]) {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const bible = Bible.parse(bibleResult.content);
+      const names = bible.characters.map((c) => c.name);
+      for (const targetSeconds of [12, 30, 45, 58, 59, 60]) {
+        const label = `${logline.slice(0, 20)} at ${targetSeconds}s`;
+        const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds } });
+        if (scriptResult.kind !== 'script') throw new Error('expected script result');
+        const script = validateScript(Script.parse(scriptResult.content), { kind: 'script', input: { bible, targetSeconds } }, '{}', false, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } });
+        const lines = (beat: { visual: string; dialogue?: string; caption?: string }) => [beat.visual, beat.dialogue, beat.caption].map(normalize);
+        // the beat before the cliffhanger sets it up; it never says the cliffhanger line itself
+        expect(lines(script.beats.at(-2)!), label).not.toContain(normalize(script.cliffhanger.text));
+        const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds } });
+        if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
+        const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), '{}', false, { kind: 'shotList', input: { bible, script, targetSeconds } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
+        expect(shots[0].durationSeconds, label).toBeLessThanOrEqual(3);
+        const interior = shots.slice(1, -1);
+        expect(new Set(interior.map((s) => normalize(s.action))).size, `${label}: interior actions`).toBe(interior.length);
+        const spoken = interior.map((s) => normalize(s.dialogue ?? s.subtitle)).filter(Boolean);
+        expect(new Set(spoken).size, `${label}: interior lines`).toBe(spoken.length);
+        for (const [index, s] of shots.entries()) {
+          expect(s.action, `${label}: shot ${index + 1} action`).not.toMatch(/\(cut \d+\)/);
+          for (const line of [s.dialogue, s.subtitle].filter((value): value is string => Boolean(value))) {
+            expect(/^[A-Z]/.test(line) || names.some((name) => line.startsWith(`${name}:`)), `${label}: shot ${index + 1} caption "${line}"`).toBe(true);
+          }
+          if (index === 0) continue;
+          const previous = shots[index - 1];
+          // shot 2 follows on from the hook instead of restating it
+          expect(normalize(s.action), `${label}: shot ${index + 1} repeats shot ${index}`).not.toBe(normalize(previous.action));
+          expect(normalize(s.action), `${label}: shot ${index + 1} restates the hook`).not.toContain(normalize(script.hook.text));
+        }
+        // an edited script that keeps only three beats is topped up from the bible's arc, never by replaying a beat
+        const short = { ...script, beats: [script.beats[0], script.beats[1], script.beats.at(-1)!] };
+        const topped = await generate(provider, { kind: 'shotList', input: { bible, script: short, targetSeconds } });
+        if (topped.kind !== 'shotList') throw new Error('expected shot list result');
+        const toppedInterior = ShotList.parse(topped.content).shots.slice(1, -1).map((s) => normalize(s.action));
+        expect(toppedInterior[0], label).toBe(normalize(script.beats[1].visual));
+        expect(new Set(toppedInterior).size, `${label}: topped-up interior`).toBe(toppedInterior.length);
+        const captions = await generate(provider, { kind: 'captions', input: { scriptDocumentId: 'script', shotListDocumentId: 'shots', script, shots: shots.map((content, index) => ({ id: `shot-${index + 1}`, ordinal: content.ordinal, durationSeconds: content.durationSeconds, content })) } });
+        if (captions.kind !== 'captions') throw new Error('expected caption result');
+        expect(captions.captions.map((c) => c.dialogue ?? c.subtitle), label).toEqual(shots.map((s, index) => index === 0 ? script.hook.text : index === shots.length - 1 ? script.cliffhanger.text : s.dialogue ?? s.subtitle));
+      }
     }
   });
 

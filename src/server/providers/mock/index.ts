@@ -6,6 +6,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import { getMediaTools } from '../../media/tools.js';
+import { requiredShotCount } from '../../pipeline/shot-list.js';
+import { HOOK_SECONDS_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits.js';
 import { GenerationOutputError } from '../types.js';
 import type {
   GenerationProvider,
@@ -99,50 +101,86 @@ function episodeTitle(logline: string, who: string | null) {
   return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ').slice(0, 120) || 'Episode 1';
 }
 
-function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input']['bible'], targetSeconds: number) {
-  const lead = bible.characters[0]?.name ?? 'the lead';
-  const rival = bible.characters[1]?.name ?? 'the rival';
+type MockBible = Extract<GenerationRequest, { kind: 'script' }>['input']['bible'];
+type Beat = { visual: string; dialogue?: string; caption?: string };
+
+/** one shot per beat, like the fal writer: the count fits the target with a hook of at most three seconds. */
+const mockShotCount = (targetSeconds: number) => {
+  const { min, max } = requiredShotCount(targetSeconds);
+  return Math.min(max, Math.max(min, Math.round(targetSeconds / 4)));
+};
+
+/** spreads `count` picks across `list` in order, always keeping the first and the last. */
+const spread = <T,>(list: T[], count: number) => count >= list.length ? list
+  : Array.from({ length: count }, (_, index) => list[count === 1 ? list.length - 1 : Math.round((index * (list.length - 1)) / (count - 1))]);
+
+/**
+ * The episode arc built from the bible: the hook, then interior beats that escalate (aftershock, the rival, confrontation,
+ * reversal, a choice, a betrayal) to a setup line, then the cliffhanger. Every interior beat is its own story beat.
+ */
+function arc(bible: MockBible) {
+  const lead = bible.characters[0]?.name ?? 'The lead';
+  const rival = bible.characters[1]?.name ?? 'The rival';
   const story = readLogline(bible.premise);
+  const relation = story.relation ? `, ${lead}'s ${story.relation},` : '';
   const place = bible.locations[0]?.name ?? 'the empty street';
-  const hook = story.discovery ? `${lead} ${story.discovery}.` : `${lead} finds ${rival}'s promise written on the wrong door.`;
+  const hook = `${lead} ${story.discovery ?? `finds ${rival}'s promise written on the wrong door`}.`;
+  const cliffhanger = `The door opens on ${lead}'s own face.`;
+  // story order; `rank` says which beats a short episode keeps first (1 = always), so every length keeps a full arc
+  const ranked: [number, Beat][] = [
+    [6, { visual: `${lead} hides the shock and scans ${place} for anyone watching.`, caption: 'Keep breathing. Keep smiling.' }],
+    [3, story.stake ? { visual: `The clock jumps forward: ${lead} ${story.stake}.`, caption: 'Time is running out.' }
+      : { visual: 'The lights flicker and the exits close one by one.', caption: 'There is no way out.' }],
+    [2, { visual: `${rival}${relation} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: You look like you have seen a ghost.` }],
+    [4, { visual: `${lead} pulls ${rival} into the quietest corner of ${place}.`, dialogue: `${lead}: You knew. You knew all along.` }],
+    [7, { visual: `${rival} shows a photo that puts ${lead} at the center of it all.`, dialogue: `${rival}: Look closer. You are in it too.` }],
+    [5, { visual: `${lead} holds the proof in one hand and the way out in the other.`, dialogue: `${lead}: If I say it, I lose everything.` }],
+    [9, { visual: `A message arrives on ${lead}'s phone, signed with ${lead}'s own name.`, dialogue: `${lead}: I never sent this.` }],
+    [10, { visual: `${rival} blocks the exit, voice low.`, dialogue: `${rival}: Walk away now, and nobody gets hurt.` }],
+    [8, { visual: `${lead} steps past ${rival} toward the middle of ${place}.`, dialogue: `${lead}: Everyone is about to hear the truth.` }],
+    [11, { visual: `${rival} makes one call, and a lock turns somewhere behind ${lead}.`, caption: 'Someone was waiting.' }],
+    [1, { visual: `Footsteps stop behind the door as ${lead} reaches for the handle.`, dialogue: `${lead}: Whoever you are, show yourself.` }],
+  ];
+  const interior = (count: number) => ranked.filter(([rank]) => rank <= count).map(([, beat]) => beat);
+  return {
+    lead, story, hook, cliffhanger, interior,
+    opening: { visual: `At ${place}, ${hook}`, caption: hook },
+    closing: { visual: `${lead} turns the handle. ${cliffhanger}`, caption: cliffhanger },
+  };
+}
+
+function makeScript(bible: MockBible, targetSeconds: number) {
+  const episode = arc(bible);
   return Script.parse({
-    title: episodeTitle(bible.premise, story.who), targetSeconds,
-    hook: { text: hook, tag: 'hook' },
-    beats: [
-      story.discovery ? { visual: `At ${place}, ${lead} ${story.discovery}.`, caption: 'it starts tonight.' }
-        : { visual: `A phone glows in ${lead}'s hand; the message says to come alone.`, caption: 'come alone.' },
-      { visual: `${lead} crosses ${place} while the city holds its breath.`, dialogue: `${lead}: You said you would never come back.` },
-      { visual: `${rival} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: I came back for the part you stole.` },
-      story.stake ? { visual: `The amber scarf catches on the door: ${lead} ${story.stake}.`, caption: 'no time left.' }
-        : { visual: 'The amber scarf catches on the door as it begins to close.', caption: 'the truth is on the other side.' },
-      { visual: `A second message appears, from someone using ${lead}'s name.`, dialogue: `${lead}: Then who sent the first one?` },
-      { visual: `The door opens on ${lead}'s own face.`, caption: `the door opens on ${lead}'s own face.` },
-    ],
-    cliffhanger: { text: `The door opens on ${lead}'s own face.`, tag: 'cliffhanger' },
+    title: episodeTitle(bible.premise, episode.story.who), targetSeconds,
+    hook: { text: episode.hook, tag: 'hook' },
+    beats: [episode.opening, ...episode.interior(mockShotCount(targetSeconds) - 2), episode.closing],
+    cliffhanger: { text: episode.cliffhanger, tag: 'cliffhanger' },
   });
 }
 
 function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script'], targetSeconds: number) {
   const seed = hash(JSON.stringify({ bible, script }));
-  const totalSeconds = targetSeconds;
-  const count = Math.min(12, Math.max(6, Math.round(totalSeconds / 4), Math.ceil((totalSeconds - 3) / 5) + 1));
-  // twelve shots cannot hold 59–60 seconds while keeping the hook at three seconds; retain the schema's full range there.
-  const first = totalSeconds > 58 ? Math.floor(totalSeconds / count) : Math.min(3, totalSeconds - (count - 1) * 2);
-  const remaining = totalSeconds - first;
+  const count = mockShotCount(targetSeconds);
+  const first = Math.min(HOOK_SECONDS_MAX, targetSeconds - (count - 1) * SHOT_SECONDS_MIN);
+  const remaining = targetSeconds - first;
   const base = Math.floor(remaining / (count - 1));
   const durations = [first, ...Array.from({ length: count - 1 }, (_, index) => base + (index < remaining % (count - 1) ? 1 : 0))];
-  const interiorBeats = script.beats.slice(0, -1);
-  const sceneFor = (index: number) => index === 0 ? { visual: script.hook.text, caption: script.hook.text }
-    : index === count - 1 ? { visual: script.cliffhanger.text, caption: script.cliffhanger.text }
-    : interiorBeats[(index - 1) % interiorBeats.length] ?? { visual: 'The silence shifts.' };
+  // an edited script with too few beats is topped up from the bible's own arc, so no interior beat plays twice
+  const written: Beat[] = script.beats.slice(1, -1);
+  const seen = new Set(written.map((beat) => beat.visual));
+  const interior = spread([...written, ...arc(bible).interior(Infinity).filter((beat) => !seen.has(beat.visual))].slice(0, Math.max(written.length, count - 2)), count - 2);
+  const scenes: Beat[] = [
+    { visual: script.beats.length > 1 ? script.beats[0].visual : script.hook.text, caption: script.hook.text },
+    ...interior,
+    { visual: script.beats.length > 1 ? script.beats[script.beats.length - 1].visual : script.cliffhanger.text, caption: script.cliffhanger.text },
+  ];
   return ShotList.parse({ shots: durations.map((durationSeconds, index) => {
-    const scene = sceneFor(index);
+    const scene = scenes[index];
     // slugs come from the bible it is given: a fal-written or edited bible names its own people and places
     return { ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
       locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
-      action: `${scene.visual}${index > interiorBeats.length && index < count - 1 ? ` (cut ${index})` : ''}`,
-      dialogue: scene.dialogue ? `${scene.dialogue}${index > interiorBeats.length && index < count - 1 ? ` (cut ${index})` : ''}` : undefined,
-      subtitle: scene.caption ? `${scene.caption}${index > interiorBeats.length && index < count - 1 ? ` (cut ${index})` : ''}` : undefined,
+      action: scene.visual, dialogue: scene.dialogue, subtitle: scene.caption,
       continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
       imagePrompt: `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${scene.visual}`,
       motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
@@ -243,8 +281,8 @@ export class MockProvider implements GenerationProvider {
       const captions = shots.map(({ id }, index) => {
         if (index === 0) return { shotId: id, subtitle: script.hook.text };
         if (index === shots.length - 1) return { shotId: id, subtitle: script.cliffhanger.text };
-        const beat = script.beats[(index - 1) % script.beats.length];
-        return { shotId: id, ...(beat?.dialogue ? { dialogue: beat.dialogue } : beat?.caption ? { subtitle: beat.caption } : {}) };
+        const { dialogue, subtitle } = shots[index].content;
+        return { shotId: id, ...(dialogue ? { dialogue } : subtitle ? { subtitle } : {}) };
       });
       return { kind: 'captions', captions, actualUsdMicros: 0, model: 'mock', providerRequestId };
     }
