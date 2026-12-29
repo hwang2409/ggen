@@ -51,6 +51,9 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await page.getByRole('button', { name: 'Start a new episode' }).click();
 
   await expect(page).toHaveURL(/\/projects\/[^/]+\/story$/);
+  const projectAtStory = page.url().match(/\/projects\/([^/]+)/)?.[1];
+  const project = await page.request.get(new URL(`/api/projects/${projectAtStory}`, page.url()).toString());
+  expect(await project.json()).toMatchObject({ styleSeed: { mode: 'anime' } });
   await expect(page.getByRole('heading', { level: 1, name: 'Series guide', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /write series guide/i }).click();
   await waitForIdle(page);
@@ -61,7 +64,6 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await approveDocument(page, /approve & write shot list/i);
   await approveDocument(page, /approve shot list/i);
 
-  const projectAtStory = page.url().match(/\/projects\/([^/]+)/)?.[1];
   const storyShots = await (await page.request.get(new URL(`/api/projects/${projectAtStory}/shots`, page.url()).toString())).json() as Array<{ content: { action: string } }>;
   expect(storyShots.some((row) => row.content.action.includes('subway platform') && row.content.action.includes('every song predicts'))).toBe(true);
 
