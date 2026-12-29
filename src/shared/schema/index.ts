@@ -74,7 +74,6 @@ export const NewProject = z.object({
 }).strict().refine((value) => value.visualStyle === 'anime' || value.styleReference === undefined, {
   message: 'style reference is only available for anime', path: ['styleReference'],
 });
-export type NewProjectInput = z.infer<typeof NewProject>;
 
 export const UpdateProject = z.object({
   title: optionalText(200),

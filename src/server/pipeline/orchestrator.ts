@@ -310,7 +310,7 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
   const storyBible = { ...bible, visualRules };
   return action === 'script'
     ? { kind: 'script', input: { bible: storyBible, targetSeconds: project.targetSeconds } }
-    : { kind: 'shotList', input: { bible: bible.visualRules.style?.reference ? bible : storyBible, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
+    : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
 }
 
 function captionRequest(db: Database.Database, projectId: string): Extract<GenerationRequest, { kind: 'captions' }> {
