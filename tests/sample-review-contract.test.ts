@@ -150,7 +150,7 @@ describe('sample fixture', () => {
 
     const db = openDatabase(dbPath);
     expect((db.prepare('SELECT count(*) count FROM projects WHERE is_sample = 1').get() as { count: number }).count).toBe(1);
-    expect((db.prepare('SELECT count(*) count FROM assets WHERE project_id = ?').get(sampleId) as { count: number }).count).toBe(11);
+    expect((db.prepare('SELECT count(*) count FROM assets WHERE project_id = ?').get(sampleId) as { count: number }).count).toBe(12);
     const media = db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind IN ('episode', 'subtitle') ORDER BY kind").all(sampleId) as Array<{ local_path: string }>;
     expect(media).toHaveLength(2);
     expect(new Set(media.map(({ local_path }) => local_path.split(path.sep)[0])).size, 'one winning import owns one unique media directory').toBe(1);
