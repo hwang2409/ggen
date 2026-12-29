@@ -311,10 +311,11 @@ describe('fal image provider', () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
     const marenRef = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
-    const watchRef = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
-    fal.storage.upload
-      .mockResolvedValueOnce('https://upload.invalid/maren.png')
-      .mockResolvedValueOnce('https://upload.invalid/watch.png');
+    const watchBytes = Buffer.concat([pngBytes, Buffer.from('watch')]);
+    const watchRef = await storage.put(watchBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    // uploads run in parallel; name each url by the bytes it received, not by call order.
+    const urlForBytes = async (...args: unknown[]) => ((args[0] as Blob).size === watchBytes.length ? 'https://upload.invalid/watch.png' : 'https://upload.invalid/maren.png');
+    fal.storage.upload.mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes);
     const watch = { slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial, brown leather strap' };
     const propShot = { ...shot, castSlugs: ['maren'], propSlugs: ['watch'] };
     await new FalImageProvider(storage).submit({

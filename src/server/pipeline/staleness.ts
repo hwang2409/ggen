@@ -19,6 +19,15 @@ function normalizeStoredJson<T>(schema: ZodType<T>, json: string): string {
   }
 }
 
+/** reference subjects of a stored shot row; legacy rows may lack propSlugs. */
+function storedReferenceSlugs(contentJson: string): string[] {
+  const content = JSON.parse(contentJson) as { castSlugs?: unknown; propSlugs?: unknown };
+  return referenceSlugs({
+    castSlugs: Array.isArray(content.castSlugs) ? content.castSlugs as string[] : [],
+    propSlugs: Array.isArray(content.propSlugs) ? content.propSlugs as string[] : [],
+  });
+}
+
 function staleAssets(
   db: Database.Database,
   timestamp: string,
@@ -192,13 +201,7 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
   if (character.approved_asset_id === assetId) return finishImpact(db, character.project_id, impact);
   const shots = (db.prepare('SELECT id, content_json FROM shots WHERE project_id = ? ORDER BY ordinal')
     .all(character.project_id) as Array<{ id: string; content_json: string }>)
-    .filter((shot) => {
-      const content = JSON.parse(shot.content_json) as { castSlugs?: unknown; propSlugs?: unknown };
-      return referenceSlugs({
-        castSlugs: Array.isArray(content.castSlugs) ? content.castSlugs as string[] : [],
-        propSlugs: Array.isArray(content.propSlugs) ? content.propSlugs as string[] : [],
-      }).includes(character.slug);
-    });
+    .filter((shot) => storedReferenceSlugs(shot.content_json).includes(character.slug));
   // character approval keeps shot rows current; only their derived outputs transition.
   for (const shot of shots) addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [shot.id]);
   addAssets(db, impact, "project_id = ? AND kind = 'episode'", [character.project_id]);
@@ -264,16 +267,12 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
       && isAssetSourceCurrent(db, metadata.sourceAssetId);
   }
 
-  const content = JSON.parse(shot.content_json) as { castSlugs?: unknown; propSlugs?: unknown };
-  const slugs = referenceSlugs({
-    castSlugs: Array.isArray(content.castSlugs) ? content.castSlugs as string[] : [],
-    propSlugs: Array.isArray(content.propSlugs) ? content.propSlugs as string[] : [],
-  });
+  const slugs = storedReferenceSlugs(shot.content_json);
   const referenceAssetIds = metadata.referenceAssetIds;
   if (!Array.isArray(referenceAssetIds)) return false;
   const approvedBySlug = new Map((db.prepare(`SELECT slug, approved_asset_id FROM characters WHERE project_id = ?`)
     .all(asset.project_id) as Array<{ slug: string; approved_asset_id: string | null }>).map((row) => [row.slug, row.approved_asset_id]));
-  const current = slugs.map((slug) => typeof slug === 'string' ? approvedBySlug.get(slug) : undefined);
+  const current = slugs.map((slug) => approvedBySlug.get(slug));
   return current.every((id): id is string => typeof id === 'string' && isAssetSourceCurrent(db, id))
     && current.length === referenceAssetIds.length
     && current.every((id, index) => id === referenceAssetIds[index]);
