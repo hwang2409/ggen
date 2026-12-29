@@ -25,11 +25,14 @@ const requests: GenerationRequest[] = [
 ];
 
 describe('FalProvider', () => {
-  it('sums the child estimates for a concept first pass', () => {
+  it('sums the child estimates for a concept first pass using the new-project media profile', () => {
     const estimator = child('estimate');
     const total = estimateFalConceptFirstPass(estimator, { targetSeconds: 13, castCount: 2, maxShots: 6 });
     expect(total).toBe(17);
     expect(estimator.estimate).toHaveBeenCalledTimes(3 + 2 + 6 + 6);
+    for (const [request] of vi.mocked(estimator.estimate).mock.calls.slice(3)) {
+      expect(request.input).toMatchObject({ mediaProfile: 'anime' });
+    }
   });
 
   it.each(requests.map((request) => [request.kind, request] as const))('routes %s through the matching child for every method', async (kind, request) => {

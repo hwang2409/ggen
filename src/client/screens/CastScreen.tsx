@@ -121,7 +121,12 @@ export function CastScreen({ project, api }: Props) {
     );
   }
 
-  const cards = castCards(data, selected).map((card) => ({ ...card, info: bible.characters.find((c) => c.slug === card.character.slug) }));
+  const subjects = castCards(data, selected);
+  const cast = subjects.filter(({ character }) => character.kind !== 'prop');
+  const props = subjects.filter(({ character }) => character.kind === 'prop');
+  // screen order: cast first, then props, so the primary action follows what the user sees
+  const cards = [...cast, ...props];
+  const shots = props.length ? approvedOf(data.documents, 'shot_list')?.content.shots ?? [] : [];
   const approvedCount = cards.filter((c) => c.character.approvedAssetId).length;
   const readyRefs = readyRefsOf(cards, project, api).filter((r) => pending[r.id] === undefined);
   // one filled primary per view: the batch approval when it is offered, else the first card waiting for approval, or the way on once every reference is approved
@@ -130,6 +135,15 @@ export function CastScreen({ project, api }: Props) {
   // the server runs one reference job per project, so a running one holds every other Generate
   const generatingName = cards.find((c) => generating.includes(c.character.id))?.character.name;
 
+  const renderCard = ({ character, versions, shown, awaiting }: (typeof cards)[number]) => (
+    <CastCard key={character.id} character={character} info={character.kind === 'prop' ? undefined : bible.characters.find((c) => c.slug === character.slug)}
+      propDescription={character.kind === 'prop' ? bible.props?.find((p) => p.slug === character.slug)?.description : undefined}
+      usedIn={character.kind === 'prop' ? shots.filter((shot) => shot.propSlugs?.includes(character.slug)).map((shot) => shot.ordinal) : undefined} versions={versions} shown={shown} awaiting={awaiting}
+      primary={primaryId === character.id} locked={review.busy} startedAt={pending[character.id]} waitingFor={generatingName} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
+      estimate={data.estimates.references[character.id]}
+      onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
+      onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void approve(character, asset)} />
+  );
 
   return (
     <div className="flex-1 flex flex-col">
@@ -150,7 +164,7 @@ export function CastScreen({ project, api }: Props) {
         <div className="flex items-end gap-6">
           <div className="flex flex-col gap-1 mr-auto">
             <h1 className="text-20 font-semibold">Cast references</h1>
-            <p className="text-13 text-fg-3">One approved 9:16 reference per character. Every keyframe is generated from these.</p>
+            <p className="text-13 text-fg-3">{props.length ? 'Approve one 9:16 reference per character and prop. Each keyframe uses the references for its shot.' : 'One approved 9:16 reference per character. Every keyframe is generated from these.'}</p>
           </div>
           <span className="text-13 text-fg-3 num whitespace-nowrap">{approvedCount} of {cards.length} approved</span>
           {readyRefs.length > 0 && <Button variant="primary" busy={review.busy} onClick={() => void review.approve('reference', readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
@@ -169,14 +183,14 @@ export function CastScreen({ project, api }: Props) {
         {refreshAlert()}
 
         <div className="cast-grid">
-          {cards.map(({ character, info, versions, shown, awaiting }) => (
-            <CastCard key={character.id} character={character} info={info} versions={versions} shown={shown} awaiting={awaiting}
-              primary={primaryId === character.id} locked={review.busy} startedAt={pending[character.id]} waitingFor={generatingName} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
-              estimate={data.estimates.references[character.id]}
-              onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
-              onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void approve(character, asset)} />
-          ))}
+          {cast.map(renderCard)}
         </div>
+        {props.length > 0 && (
+          <section aria-labelledby="cast-props" className="flex flex-col gap-4">
+            <h2 id="cast-props" className="text-20 font-semibold">Props</h2>
+            <div className="cast-grid">{props.map(renderCard)}</div>
+          </section>
+        )}
 
         <div className="banner">
           <AlertIcon className="i size-[18px] text-fg-3" />
@@ -195,6 +209,8 @@ function LookItem({ label, className, children }: { label: string; className?: s
 type CardProps = {
   character: Character;
   info?: BibleInput['characters'][number];
+  propDescription?: string;
+  usedIn?: number[];
   versions: Asset[];
   shown?: Asset;
   awaiting: boolean;
@@ -213,7 +229,8 @@ type CardProps = {
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
+function CastCard({ character, info, propDescription, usedIn, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
+  const Heading = character.kind === 'prop' ? 'h3' : 'h2';
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
   const elapsed = useElapsed(generating ? startedAt : undefined);
@@ -234,8 +251,9 @@ function CastCard({ character, info, versions, shown, awaiting, primary, locked,
         </div>
         <div className="flex-1 min-w-0 flex flex-col gap-3">
           <div className="flex flex-col gap-1">
-            <h2 className="serif text-[22px] leading-7 font-normal">{character.name}</h2>
+            <Heading className="serif text-[22px] leading-7 font-normal">{character.name}</Heading>
             {info && <span className="text-13 text-fg-3">{info.role}</span>}
+            {usedIn && <span className="text-13 text-fg-3">{usedIn.length ? `used in shots ${usedIn.join(', ')}` : 'not used in any approved shots'}</span>}
           </div>
           {generating ? (
             <div className="flex flex-col gap-1" role="status">
@@ -250,6 +268,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, locked,
               {info.identityRules.map((rule) => <li key={rule} className="flex gap-2"><span aria-hidden="true" className="text-fg-3">-</span>{rule}</li>)}
             </ul>
           )}
+          {propDescription && <p className="text-13 leading-[18px] text-fg-2">{propDescription}</p>}
           {versions.length > 0 && (
             <div className="flex flex-col gap-2 mt-1">
               <span className="text-12 text-fg-3">Versions</span>
@@ -281,7 +300,7 @@ function CastCard({ character, info, versions, shown, awaiting, primary, locked,
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>
-          ) : <><span className="text-12 text-fg-3">{approved ? 'In use for every keyframe' : 'Written from the bible’s identity rules'}</span>{generateButton('secondary')}</>}
+          ) : <><span className="text-12 text-fg-3">{character.kind === 'prop' ? (approved ? 'In use for every keyframe that shows it' : 'Written from the bible’s prop description') : approved ? 'In use for every keyframe' : 'Written from the bible’s identity rules'}</span>{generateButton('secondary')}</>}
       </div>
     </article>
   );
