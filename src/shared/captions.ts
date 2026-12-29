@@ -13,13 +13,17 @@ export type CaptionLine = z.infer<typeof CaptionLine>;
 export const CaptionOutput = z.object({ captions: z.array(CaptionLine) }).strict();
 export type CaptionOutput = z.infer<typeof CaptionOutput>;
 
-export function readableCaption(value: unknown): string | undefined {
+/** The field whose text is burned in for a shot: its subtitle when it has text, else its dialogue. */
+export function captionField(value: unknown): 'subtitle' | 'dialogue' | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const content = value as Record<string, unknown>;
-  for (const candidate of [content.subtitle, content.dialogue]) {
-    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
-  }
-  return undefined;
+  return (['subtitle', 'dialogue'] as const).find((field) => typeof content[field] === 'string' && (content[field] as string).trim());
+}
+
+/** The line the viewer reads on screen for a shot or caption row. */
+export function readableCaption(value: unknown): string | undefined {
+  const field = captionField(value);
+  return field && (value as Record<string, string>)[field].trim();
 }
 
 export function hasReadableCaption(values: readonly unknown[]): boolean {
