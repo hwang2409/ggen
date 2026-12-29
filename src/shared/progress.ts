@@ -101,7 +101,7 @@ export function stageFromCounts(row: StageCounts): Pick<ProjectSummary, 'stage' 
   else if (row.shots > 0) stageLabel = `${row.keyframesApproved}/${row.shots} keyframes`;
   else if (row.shotListApproved) stageLabel = 'shot list approved';
   else if (row.scriptApproved) stageLabel = 'script approved';
-  else if (row.bibleApproved) stageLabel = 'series bible approved';
-  else if (row.documents > 0) stageLabel = 'series bible draft';
+  else if (row.bibleApproved) stageLabel = 'series guide approved';
+  else if (row.documents > 0) stageLabel = 'series guide draft';
   return { stage, stageLabel };
 }
