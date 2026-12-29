@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { referenceSlugs, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type ShotListInput } from '../../shared/schema/index.js';
+import { Bible, referenceSlugs, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type ShotListInput } from '../../shared/schema/index.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import {
   createAssetRepository,
@@ -15,7 +15,8 @@ import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/im
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
 import { requiredShotCount } from './shot-list.js';
-import { finalizeAssetSourceCurrency } from './staleness.js';
+import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent } from './staleness.js';
+import { effectiveStyle, styleFingerprint, styleFromSeed } from '../../shared/style.js';
 
 export const PipelineActionSchema = z.enum([
   'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'clips', 'assembly',
@@ -221,7 +222,7 @@ function mediaPrompt(request: GenerationRequest): string {
       : characterPrompt(request.input.character, request.input.visualRules);
   }
   if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
-  if (request.kind === 'clip') return motionPrompt(request.input.shot, request.input.durationSeconds);
+  if (request.kind === 'clip') return motionPrompt(request.input.shot, request.input.durationSeconds, request.input.visualRules);
   throw new Error('document requests do not have media prompts');
 }
 
@@ -271,6 +272,7 @@ async function publishMedia(
         itemKey,
         providerRequestId: result.providerRequestId,
         referenceAssetIds,
+        ...(request.input.visualRules ? { styleFingerprint: styleFingerprint(request.input.visualRules) } : {}),
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
       },
     }, {
@@ -287,11 +289,20 @@ async function publishMedia(
 
 function documentRequest(db: Database.Database, projectId: string, action: 'bible' | 'script' | 'shot-list'): GenerationRequest {
   const project = createProjectRepository(db).get(projectId)!;
-  return action === 'bible'
-    ? { kind: 'bible', input: { logline: project.logline, genre: project.genre, tropes: project.tropes, targetSeconds: project.targetSeconds } }
-    : action === 'script'
-      ? { kind: 'script', input: { bible: approvedDocument(db, projectId, 'bible').content, targetSeconds: project.targetSeconds } }
-      : { kind: 'shotList', input: { bible: approvedDocument(db, projectId, 'bible').content, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
+  if (action === 'bible') {
+    const approved = approvedBible(db, projectId);
+    // The implicit photoreal snapshot also keeps pre-migration queued bible requests compatible.
+    const style = approved ? approved.visualRules.style
+      : project.styleSeed.mode === 'anime' ? styleFromSeed(project.styleSeed) : undefined;
+    return { kind: 'bible', input: { logline: project.logline, genre: project.genre, tropes: project.tropes, targetSeconds: project.targetSeconds, ...(style ? { style } : {}) } };
+  }
+  const bible = approvedDocument(db, projectId, 'bible').content;
+  const visualRules = { ...bible.visualRules };
+  delete visualRules.style;
+  const storyBible = { ...bible, visualRules };
+  return action === 'script'
+    ? { kind: 'script', input: { bible: storyBible, targetSeconds: project.targetSeconds } }
+    : { kind: 'shotList', input: { bible: storyBible, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
 }
 
 function captionRequest(db: Database.Database, projectId: string): Extract<GenerationRequest, { kind: 'captions' }> {
@@ -395,7 +406,10 @@ async function runDocument(
     ? approvedDocument(context.db, job.projectId, 'bible').id
     : action === 'shot-list' ? approvedDocument(context.db, job.projectId, 'script').id : null;
   return context.db.transaction(() => {
-    const document = documents.create(job.projectId, { kind, content: documentResult.content, sourceDocumentId } as never, documentResult.storyWarnings);
+    const content = documentResult.kind === 'bible' && request.kind === 'bible'
+      ? Bible.parse({ ...documentResult.content, visualRules: { ...documentResult.content.visualRules, style: request.input.style } })
+      : documentResult.content;
+    const document = documents.create(job.projectId, { kind, content, sourceDocumentId } as never, documentResult.storyWarnings);
     const saved = { documentId: document.id };
     context.saveItemResult(initialItemKey, saved);
     if (repairItemKey) context.saveItemResult(repairItemKey, saved);
@@ -453,7 +467,7 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
   };
 }
 
-function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[]): MediaWork {
+function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], visualRules: BibleInput['visualRules']): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
   return {
@@ -462,6 +476,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[]): MediaWor
       shot: content,
       keyframe: { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) },
       durationSeconds: row.duration_seconds,
+      visualRules,
     } },
     identity: { shotId: id },
   };
@@ -470,7 +485,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[]): MediaWor
 function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
   if (action === 'character-references') return characterReferenceWork(id, bible, characterRows);
   if (action === 'keyframes') return keyframeWork(id, deps, bible, characterRows, shotRows);
-  if (action === 'clips') return clipWork(id, deps, shotRows);
+  if (action === 'clips') return clipWork(id, deps, shotRows, bible.visualRules);
   throw new Error(`action ${action} does not generate media`);
 }
 
@@ -481,10 +496,6 @@ function mediaItem(action: PipelineInput['action'], id: string) {
   throw new Error(`action ${action} does not generate media`);
 }
 
-function hasAttempt(db: Database.Database, jobId: string, itemKey: string): boolean {
-  return Boolean(db.prepare('SELECT 1 FROM generation_attempts WHERE job_id = ? AND item_key = ? LIMIT 1').get(jobId, itemKey));
-}
-
 function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps, input: PipelineInput, index: number): boolean {
   const id = input.itemIds[index];
   const kind = input.action === 'character-references' ? 'character_ref' : input.action === 'keyframes' ? 'keyframe' : 'clip';
@@ -492,18 +503,28 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
   if (input.intent === 'default' && currentAssetExists(db, column, id, kind)) return false;
   try {
     const planned = input.requests[index];
-    if (input.action === 'clips' && planned.kind === 'clip') {
-      return shots(db, job.projectId).find((shot) => shot.id === id)?.approved_keyframe_asset_id === planned.input.keyframe.assetId;
+    if (planned.kind !== 'clip' && planned.kind !== 'keyframe' && planned.kind !== 'characterReference') return false;
+    const bible = approvedBible(db, job.projectId);
+    if (!bible) return false;
+    const plannedRules = planned.input.visualRules;
+    // Old clip plans have no style snapshot; their approved source still has to be current.
+    if (plannedRules ? styleFingerprint(plannedRules) !== styleFingerprint(bible.visualRules)
+      : effectiveStyle(bible.visualRules).mode !== 'photoreal') return false;
+    const shotRows = shots(db, job.projectId).filter((shot) => shot.stale_at === null);
+    const characterRows = characters(db, job.projectId).filter((character) => character.stale_at === null);
+    const current = mediaWork(input.action, id, deps, bible, characterRows, shotRows);
+    if (planned.kind === 'clip' && current.request.kind === 'clip') {
+      return current.request.input.keyframe.assetId === planned.input.keyframe.assetId
+        && isAssetSourceCurrent(db, planned.input.keyframe.assetId);
     }
-    const current = mediaWork(input.action, id, deps, approvedDocument(db, job.projectId, 'bible').content, characters(db, job.projectId), shots(db, job.projectId));
-    if (input.action === 'keyframes' && planned.kind === 'keyframe' && current.request.kind === 'keyframe') {
-      return current.request.input.referenceAssets.map(({ assetId }) => assetId).join() === planned.input.referenceAssets.map(({ assetId }) => assetId).join();
+    if (planned.kind === 'keyframe' && current.request.kind === 'keyframe') {
+      const plannedIds = planned.input.referenceAssets.map(({ assetId }) => assetId);
+      return current.request.input.referenceAssets.map(({ assetId }) => assetId).join() === plannedIds.join()
+        && plannedIds.every((assetId) => isAssetSourceCurrent(db, assetId));
     }
-    if (input.action === 'character-references' && planned.kind === 'characterReference' && current.request.kind === 'characterReference') {
-      const currentSubject = 'prop' in current.request.input ? { prop: current.request.input.prop } : { character: current.request.input.character };
-      const plannedSubject = 'prop' in planned.input ? { prop: planned.input.prop } : { character: planned.input.character };
-      return JSON.stringify(currentSubject) === JSON.stringify(plannedSubject)
-        && JSON.stringify(current.request.input.visualRules) === JSON.stringify(planned.input.visualRules);
+    if (planned.kind === 'characterReference' && current.request.kind === 'characterReference') {
+      const subject = (input: typeof planned.input) => 'prop' in input ? { prop: input.prop } : { character: input.character };
+      return JSON.stringify(subject(current.request.input)) === JSON.stringify(subject(planned.input));
     }
     return false;
   } catch {
@@ -517,7 +538,9 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
     if (context.isCancellationRequested()) break;
     const work = mediaItem(input.action, id);
     if (context.completedItemIds().has(work.itemKey)) continue;
-    if (!hasAttempt(context.db, job.id, work.itemKey) && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
+    const attempt = latestAttempt(context.db, job.id, work.itemKey);
+    if ((!attempt || attempt.state === 'reserved' || attempt.state === 'released')
+      && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
     try {
       const request = input.requests[index];
       if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') throw new Error('media plan contains a non-media request');
@@ -583,7 +606,7 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
       await runCaptions(job, context, provider, request, input.estimates[0]);
     } else if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
       const itemKey = `document:${input.requests[0].kind}:initial`;
-      if (!hasAttempt(context.db, job.id, itemKey)
+      if (!latestAttempt(context.db, job.id, itemKey)
         && JSON.stringify(documentRequest(context.db, job.projectId, input.action)) !== JSON.stringify(input.requests[0])) return undefined;
       await runDocument(job, context, provider, input.action, input.requests[0], input.estimates[0]);
     } else {
