@@ -147,6 +147,7 @@ const emptyImpact = (): StalenessImpact => ({
     assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as AssetKind[]).map((kind) => [kind, bucket([])])) as Record<AssetKind, ImpactBucket>,
   },
   retired: { characters: bucket([]), shots: bucket([]) },
+  subjects: {},
   episodeHasPath: false,
 });
 
@@ -164,6 +165,19 @@ function addAssets(db: Database.Database, impact: StalenessImpact, where: string
   for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) impact.stale.assets[kind].count = impact.stale.assets[kind].ids.length;
 }
 function finishImpact(db: Database.Database, projectId: string, impact: StalenessImpact): StalenessImpact {
+  const ids = (table: 'characters' | 'shots') => [...new Set([...impact.stale[table].ids, ...impact.retired[table].ids])];
+  const characterIds = ids('characters');
+  const shotIds = ids('shots');
+  if (characterIds.length) {
+    for (const row of db.prepare(`SELECT id, kind, name FROM characters WHERE id IN (${characterIds.map(() => '?').join(',')})`).all(...characterIds) as Array<{ id: string; kind: CharacterKind; name: string }>) {
+      impact.subjects[row.id] = { kind: row.kind, name: row.name };
+    }
+  }
+  if (shotIds.length) {
+    for (const row of db.prepare(`SELECT id, ordinal FROM shots WHERE id IN (${shotIds.map(() => '?').join(',')})`).all(...shotIds) as Array<{ id: string; ordinal: number }>) {
+      impact.subjects[row.id] = { kind: 'shot', ordinal: row.ordinal };
+    }
+  }
   const episode = db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind = 'episode' ORDER BY created_at DESC LIMIT 1").get(projectId) as { local_path: string } | undefined;
   impact.episodeHasPath = Boolean(episode?.local_path);
   return impact;
@@ -287,8 +301,8 @@ export function setDocumentStatus(
         SET status = 'draft', updated_at = ?
         WHERE project_id = ? AND kind = ? AND status = 'approved' AND id != ?`)
         .run(timestamp, row.project_id, row.kind, id);
-      db.prepare("UPDATE documents SET status = 'approved', updated_at = ? WHERE id = ?")
-        .run(timestamp, id);
+      db.prepare("UPDATE documents SET status = 'approved', updated_at = ?, approved_at = ? WHERE id = ?")
+        .run(timestamp, timestamp, id);
       if (document.kind === 'bible') materializeBible(db, document, timestamp);
       if (document.kind === 'shot_list') materializeShotList(db, document, timestamp);
       staleDocumentDependents(db, timestamp, impact);

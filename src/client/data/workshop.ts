@@ -3,7 +3,7 @@
 import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot, StalenessImpact } from '../../shared';
 import {
   approveCharacterAsset, characterReferenceImpact, createDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
-  setDocumentStatus, type Job,
+  setDocumentStatus, writingEstimate, type Job,
 } from './api';
 import { generationJobKind } from './production';
 
@@ -25,7 +25,8 @@ export type WorkshopData = {
   references: Asset[];
   /** The board's shot rows, so a `?shot=<id>` link from the board opens that shot in the shot list. */
   shots: Shot[];
-  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse> };
+  /** `writing`: what a paid AI writing pass would reserve, shown on a free project's placeholder story; null in paid mode or when it did not load. */
+  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse>; writing: number | null };
   jobs: RunningJob[];
 };
 
@@ -90,15 +91,18 @@ export function createWorkshopApi(): WorkshopApi {
         listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'), listJobs(project.id), listShots(project.id),
       ]);
       const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
-      const [documentPrices, referencePrices] = await Promise.all([
+      const [documentPrices, referencePrices, writing] = await Promise.all([
         Promise.all(kinds.map((kind) => estimateGeneration(project.id, { kind, target: { scope: 'project' } }))),
         Promise.all(characters.map((c) => estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
+        // only a price in a label: the story still loads without it
+        project.providerMode === 'mock' ? writingEstimate(project.id).then((e) => e.maxReservationUsdMicros, () => null) : null,
       ]);
       return {
         documents, characters, references, shots,
         estimates: {
           documents: Object.fromEntries(kinds.map((k, i) => [k, documentPrices[i]])) as Record<DocumentKind, EstimateResponse>,
           references: Object.fromEntries(characters.map((c, i) => [c.id, referencePrices[i]])),
+          writing,
         },
         jobs: jobs.map(asRunning).filter((j): j is RunningJob => j !== null),
       };

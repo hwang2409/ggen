@@ -612,6 +612,47 @@ describe('staleness impact planning', () => {
     }
   });
 
+  it('names what each impacted row is: a removed prop is a prop, and a removed middle shot keeps the other shots current', async () => {
+    const fixture = await createFixture({ ...bible, props: [{ slug: 'watch', name: 'Watch', description: 'Brass case with a blue dial' }] });
+    try {
+      const { project, json } = fixture;
+      const watch = fixture.characters.find(({ slug }) => slug === 'watch')!;
+      const withoutProp = await fixture.postDocument(project.id, 'bible', { ...bible, props: [] });
+      const propImpact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: withoutProp.id }));
+      expect(propImpact.retired.characters.ids).toEqual([watch.id]);
+      expect(propImpact.subjects?.[watch.id], 'the impact says the retired row is a prop').toEqual({ kind: 'prop', name: 'Watch' });
+
+      const third = fixture.shots[2];
+      const candidate = await fixture.postDocument(project.id, 'shot_list', { shots: shotList.shots.filter(({ ordinal }) => ordinal !== 3) });
+      const before = staleIds(fixture);
+      const shotImpact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: candidate.id }));
+      expect(shotImpact.retired.shots.ids, 'only shot 03 leaves').toEqual([third.id]);
+      expect(shotImpact.stale.shots.ids, 'the shots around the removed one stay current').toEqual([third.id]);
+      expect(shotImpact.subjects?.[third.id], 'the impact names the retired shot').toEqual({ kind: 'shot', ordinal: 3 });
+      await fixture.approveDocument(candidate.id);
+      expectImpact(fixture, before, shotImpact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('keeps the approval time of a version that a newer approval replaced', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, json } = fixture;
+      const first = (await json<Document[]>(`/projects/${project.id}/documents`)).find((d) => d.kind === 'script' && d.version === 1)!;
+      expect(first.approvedAt, 'an approved version says when it was approved').toBe(first.updatedAt);
+      const second = await fixture.postDocument(project.id, 'script', { ...sampleScript, title: 'script v2' });
+      await fixture.approveDocument(second.id);
+      const [v1, v2] = (await json<Document[]>(`/projects/${project.id}/documents`)).filter((d) => d.kind === 'script');
+      expect(v1.status).toBe('draft');
+      expect(v1.approvedAt, 'the replaced version keeps its own approval time').toBe(first.approvedAt);
+      expect(v2.approvedAt).toBe(v2.updatedAt);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('previews the exact script approval impact without changing database rows', async () => {
     const fixture = await createFixture();
     try {

@@ -5,25 +5,51 @@ import { SideSheet } from '../../ui/SideSheet';
 
 const nouns: Record<AssetKind, string> = { character_ref: 'cast reference', keyframe: 'keyframe', clip: 'clip', episode: 'episode cut', subtitle: 'subtitle file' };
 
+type Subject = StalenessImpact['subjects'][string];
+type Noun = 'character' | 'prop' | 'shot';
+const nounOf = (subject: Subject | undefined, fallback: Noun): Noun => subject?.kind ?? fallback;
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+const join = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] ?? '');
+
+/** Character and shot ids by what the planner says they are; a character row may be a prop. */
+const byNoun = (impact: StalenessImpact, ids: string[], fallback: Noun) => {
+  const groups: Record<Noun, string[]> = { shot: [], character: [], prop: [] };
+  for (const id of ids) groups[nounOf(impact.subjects[id], fallback)].push(id);
+  return groups;
+};
+
 // a retired row is also marked stale by the planner; it is counted once, as leaving the episode
-const notRetired = (stale: { ids: string[] }, retired: { ids: string[] }) => stale.ids.filter((id) => !retired.ids.includes(id)).length;
-const staleBuckets = (impact: StalenessImpact): [string, number][] => [
-  ['document', impact.stale.documents.count], ['character', notRetired(impact.stale.characters, impact.retired.characters)], ['shot', notRetired(impact.stale.shots, impact.retired.shots)],
-  ...(Object.keys(nouns) as AssetKind[]).map((kind): [string, number] => [nouns[kind], impact.stale.assets[kind]?.count ?? 0]),
-];
-const retiredBuckets = (impact: StalenessImpact): [string, number][] => [['shot', impact.retired.shots.count], ['character', impact.retired.characters.count]];
-const list = (buckets: [string, number][]) => {
-  const parts = buckets.filter(([, count]) => count > 0).map(([noun, count]) => `${count} ${noun}${count === 1 ? '' : 's'}`);
-  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] ?? '';
+const notRetired = (stale: { ids: string[] }, retired: { ids: string[] }) => stale.ids.filter((id) => !retired.ids.includes(id));
+const staleParts = (impact: StalenessImpact): [string, number][] => {
+  const rows = { ...byNoun(impact, notRetired(impact.stale.characters, impact.retired.characters), 'character'), shot: notRetired(impact.stale.shots, impact.retired.shots) };
+  return [
+    ['document', impact.stale.documents.count], ['character', rows.character.length], ['prop', rows.prop.length], ['shot', rows.shot.length],
+    ...(Object.keys(nouns) as AssetKind[]).map((kind): [string, number] => [nouns[kind], impact.stale.assets[kind]?.count ?? 0]),
+  ];
+};
+/** "shot 05", "shots 05 and 07", "the prop Amber scarf", "the characters Ben and Ava"; a long list falls back to a count. */
+const named = (impact: StalenessImpact, noun: Noun, ids: string[]) => {
+  if (ids.length === 0) return null;
+  const names = ids.map((id) => {
+    const subject = impact.subjects[id];
+    return subject?.kind === 'shot' ? String(subject.ordinal).padStart(2, '0') : subject?.name;
+  });
+  if (ids.length > 4 || names.some((name) => !name)) return plural(ids.length, noun);
+  if (noun === 'shot') return `${ids.length === 1 ? 'shot' : 'shots'} ${join(names as string[])}`;
+  return `the ${ids.length === 1 ? noun : `${noun}s`} ${join(names as string[])}`;
+};
+const retiredParts = (impact: StalenessImpact) => {
+  const subjects = byNoun(impact, impact.retired.characters.ids, 'character');
+  return [named(impact, 'shot', impact.retired.shots.ids), named(impact, 'character', subjects.character), named(impact, 'prop', subjects.prop)].filter((part): part is string => part !== null);
 };
 
 /** Whether an approval would mark anything downstream stale or retire it; only then does it ask for a confirmation. */
-export const hasImpact = (impact: StalenessImpact) => [...staleBuckets(impact), ...retiredBuckets(impact)].some(([, count]) => count > 0);
+export const hasImpact = (impact: StalenessImpact) => staleParts(impact).some(([, count]) => count > 0) || retiredParts(impact).length > 0;
 
-/** "This approval will make 2 shots and 2 keyframes stale and take 1 shot out of the episode (kept in history)." */
+/** "This approval will make 2 shots and 2 keyframes stale and take shot 05 out of the episode (kept in history)." */
 export function impactSentence(subject: string, impact: StalenessImpact) {
-  const stale = list(staleBuckets(impact));
-  const retired = list(retiredBuckets(impact));
+  const stale = join(staleParts(impact).filter(([, count]) => count > 0).map(([noun, count]) => plural(count, noun)));
+  const retired = join(retiredParts(impact));
   const body = [stale && `make ${stale} stale`, retired && `take ${retired} out of the episode (kept in history)`].filter(Boolean).join(' and ');
   return `${subject} will ${body}${impact.episodeHasPath ? '; the current episode stays playable' : ''}.`;
 }
