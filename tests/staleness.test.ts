@@ -8,6 +8,7 @@ import { createApp } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
 import type { Asset, Character, Document, Shot, StalenessImpact } from '../src/shared/schema';
+import { styleFromSeed } from '../src/shared/style';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
 const cleanup: string[] = [];
@@ -53,7 +54,7 @@ const shotList = {
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
-async function createFixture() {
+async function createFixture(content = bible) {
   const app = await setup();
   const json = async <T>(route: string, init?: RequestInit) => {
     const response = await app.request(route, init);
@@ -72,10 +73,10 @@ async function createFixture() {
     method: 'POST',
     body: JSON.stringify({ logline: 'A detective learns the suspect is family.' }),
   });
-  const firstBible = await postDocument(project.id, 'bible', bible);
+  const firstBible = await postDocument(project.id, 'bible', content);
   await approveDocument(firstBible.id);
   const characters = await json<Character[]>(`/projects/${project.id}/characters`);
-  expect(characters.map(({ slug }) => slug)).toEqual(['ava', 'ben']);
+  expect(characters.map(({ slug }) => slug)).toEqual(['ava', 'ben', ...content.props.map(({ slug }) => slug)]);
   const script = await postDocument(project.id, 'script', sampleScript);
   await approveDocument(script.id);
   const firstShotList = await postDocument(project.id, 'shot_list', shotList);
@@ -427,6 +428,45 @@ function expectImpact(fixture: Fixture, before: ReturnType<typeof staleIds>, pre
 }
 
 describe('staleness impact planning', () => {
+  it.each(['brief', 'title', 'exact no-op', 'narrative and brief'] as const)('matches bible approval for a %s edit', async (edit) => {
+    const style = styleFromSeed({ mode: 'anime', reference: 'Original title' });
+    const approved = {
+      ...bible,
+      props: [{ slug: 'watch', name: 'Watch', description: 'Brass case with a blue dial' }],
+      visualRules: { ...bible.visualRules, style },
+    };
+    const fixture = await createFixture(approved);
+    try {
+      const styleChanged = edit === 'brief' || edit === 'narrative and brief';
+      const narrativeChanged = edit === 'narrative and brief';
+      const candidate = await fixture.postDocument(fixture.project.id, 'bible', {
+        ...approved,
+        characters: narrativeChanged ? [{ ...approved.characters[0], wardrobe: 'green coat' }, approved.characters[1]] : approved.characters,
+        visualRules: { ...approved.visualRules, style: {
+          ...style,
+          ...(styleChanged ? { brief: { ...style.brief!, shading: 'Hard-edged shadow blocks.' } } : {}),
+          ...(edit === 'title' ? { reference: 'Current title' } : {}),
+        } },
+      });
+      const before = staleIds(fixture);
+      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact?documentId=${candidate.id}`);
+      expect(staleIds(fixture)).toEqual(before);
+      const ids = (assets: Map<unknown, Asset>) => [...assets.values()].map(({ id }) => id).sort();
+      expect(impact.stale.assets.character_ref.ids).toEqual(styleChanged ? ids(fixture.characterRefs) : []);
+      expect(impact.stale.assets.keyframe.ids).toEqual(styleChanged ? ids(fixture.keyframes) : []);
+      expect(impact.stale.assets.clip.ids).toEqual(styleChanged ? ids(fixture.clips) : []);
+      expect(impact.stale.assets.episode.ids).toEqual(styleChanged ? [fixture.episode.id] : []);
+      expect(impact.stale.assets.subtitle.ids).toEqual([]);
+      expect(impact.stale.documents.ids).toEqual(narrativeChanged ? [fixture.script.id, fixture.firstShotList.id].sort() : []);
+      expect(impact.stale.characters.ids).toEqual(narrativeChanged ? [fixture.characters[0].id] : []);
+      expect(impact.stale.shots.ids).toEqual(narrativeChanged ? fixture.shots.map(({ id }) => id) : []);
+      await fixture.approveDocument(candidate.id);
+      expectImpact(fixture, before, impact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('matches bible approval when an already-stale character has a fresh reference', async () => {
     const fixture = await createFixture();
     try {

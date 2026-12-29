@@ -51,7 +51,7 @@ describe('slice 1 routes', () => {
       const createdResponse=await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'A bride learns the groom is her enemy.',genre:'romance',tropes:['hidden identity']})});
       expect(createdResponse.status).toBe(201);
       const created=CreateProjectResponse.parse(await createdResponse.json());
-      expect(created).toMatchObject({title:'A bride learns the groom is her enemy.',genre:'romance',tropes:['hidden identity'],providerMode:'mock',targetSeconds:45});
+      expect(created).toMatchObject({title:'A bride learns the groom is her enemy.',genre:'romance',tropes:['hidden identity'],providerMode:'mock',targetSeconds:45,styleSeed:{mode:'anime'}});
       const list=ListProjectsResponse.parse(await (await app.request('/projects')).json());
       expect(list.filter((project) => !project.isSample)).toEqual([created]);
       expect(list.filter((project) => project.isSample)).toHaveLength(1);
@@ -68,7 +68,9 @@ describe('slice 1 routes', () => {
     try {
       expect((await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).status).toBe(201);
       expect((await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x',extra:true})})).status).toBe(400);
-      const created=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'y'})})).json());
+      expect((await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x',visualStyle:'photoreal',styleReference:'title'})})).status).toBe(400);
+      const created=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'y',styleReference:'Title cue'})})).json());
+      expect(created.styleSeed).toEqual({ mode: 'anime', reference: 'Title cue' });
       expect((await app.request(`/projects/${created.id}`,{method:'PATCH',body:JSON.stringify({unknown:true})})).status).toBe(400);
     } finally { await app.close(); }
   });

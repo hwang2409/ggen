@@ -33,8 +33,11 @@ import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server
 import { openDatabase, migrate } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { FalImageProvider, propPrompt } from '../src/server/providers/fal/images';
+import { characterPrompt, FalImageProvider, keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
 import { downloadFalImage, removeDownloadedFile } from '../src/server/providers/fal/media';
+
+import { motionPrompt } from '../src/server/providers/fal/video';
+import { styleFromSeed } from '../src/shared/style';
 
 const character = { slug: 'maya', name: 'Maya', role: 'detective', description: 'sharp eyes', wardrobe: 'blue coat', identityRules: ['short hair'] }; 
 const visualRules = { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft light'] };
@@ -369,4 +372,38 @@ describe('fal image provider', () => {
     expect(prompt).not.toMatch(/one person|portrait|wardrobe|facial/i);
     db.close();
   });
+});
+
+const promptsFor = (rules: Parameters<typeof characterPrompt>[1]) => [
+  characterPrompt(character, rules),
+  propPrompt({ slug: 'watch', name: 'Watch', description: 'brass case' }, rules),
+  keyframePrompt(shot, rules),
+  motionPrompt(shot, 3, rules),
+];
+
+it('retains the exact legacy media prompts in photoreal mode', () => {
+  const legacy = [
+    `Canonical character reference for Maya, detective. One person only. sharp eyes. Stable facial geometry and visible identity. Distinctive identity anchors: short hair. Exact canonical wardrobe: blue coat. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette blue, lens and lighting guidance soft light. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`,
+    `Canonical product reference of Watch. brass case. One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette blue, lens and lighting guidance soft light. No hands, no person, no added text, no logo, no collage, no duplicate object.`,
+    `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n- the first image is the canonical identity and wardrobe reference for maya; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.\n\nTarget frame: close-up. waits. Shot image direction: unused. Location: roof. Continuity: keep the coat. Preserve screen direction and eyelines. Palette blue; lens and lighting guidance soft light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`,
+    `Animate the supplied keyframe as one continuous 3-second shot. Preserve the exact composition, character identity, facial geometry, wardrobe, props, location, lighting, and 9:16 framing. Subject motion only: unused. Camera motion: locked off or one subtle move. Keep motion slow, physically plausible, and low amplitude. Maintain eyelines and screen direction. End in a stable clean pose for editing. No cut, transition, new person, face change, wardrobe change, object morph, location change, camera whip, zoom jump, text, subtitle, logo, lip-sync, speech, music, or audio.`,
+  ];
+  expect(promptsFor(visualRules)).toEqual(legacy);
+  expect(promptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } })).toEqual(legacy);
+});
+
+it('renders anime guidance after keyframe bindings and blocking, without leaking the title', () => {
+  const reference = 'Provenance only';
+  const prompts = promptsFor({ ...visualRules, style: styleFromSeed({ mode: 'anime', reference }) });
+  const [cast, prop, keyframe, clip] = prompts;
+  expect(keyframe).toMatch(/Reference binding:\n- the first image[\s\S]+Target frame: close-up[\s\S]+Anime rendering style:/);
+  expect(keyframe.match(/Anime rendering style:/g)).toHaveLength(1);
+  expect(keyframe).toContain('Never recolor established wardrobe or props.');
+  for (const ref of [cast, prop]) expect(ref).toContain('neutral flat backdrop, no decorative border');
+  for (const prompt of prompts) {
+    expect(prompt).not.toContain(reference);
+    expect(prompt).not.toMatch(/true-to-life skin|cinematic|lens and lighting guidance/i);
+  }
+  expect(clip).toMatch(/one small movement early, then hold[\s\S]+clean line art and flat cel shading stable; no morphing/);
+  expect(clip).not.toContain('Anime rendering style:');
 });

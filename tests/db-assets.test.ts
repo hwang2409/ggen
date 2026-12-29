@@ -8,6 +8,7 @@ import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase, migrate } from '../src/server/db';
 import { createCharacterRepository, createProjectRepository } from '../src/server/db/repositories';
 import { Bible, ShotList } from '../src/shared/schema';
+import { effectiveStyle } from '../src/shared/style';
 import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
 
 const cleanup:string[]=[];
@@ -68,19 +69,25 @@ describe('database migrations', () => {
     }
     const db = openDatabase(path.join(directory, 'db.sqlite'));
     migrate(db, prePropMigrations);
-    const project = createProjectRepository(db).create({ logline: 'A watchmaker uncovers a secret.', providerMode: 'mock', targetSeconds: 45 });
+    const projectId = crypto.randomUUID();
     const timestamp = new Date().toISOString();
+    db.prepare(`INSERT INTO projects (id, title, logline, provider_mode, target_seconds, status, created_at, updated_at)
+      VALUES (?, 'legacy', 'A watchmaker uncovers a secret.', 'mock', 45, 'active', ?, ?)`)
+      .run(projectId, timestamp, timestamp);
     db.prepare('INSERT INTO characters (id, project_id, slug, name, description_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(crypto.randomUUID(), project.id, 'maren', 'Maren', JSON.stringify(sampleBible.characters[0]), timestamp, timestamp);
+      .run(crypto.randomUUID(), projectId, 'maren', 'Maren', JSON.stringify(sampleBible.characters[0]), timestamp, timestamp);
 
     migrate(db);
-    const rows = createCharacterRepository(db).list(project.id);
+    expect(createProjectRepository(db).get(projectId)?.styleSeed).toEqual({ mode: 'photoreal' });
+    const rows = createCharacterRepository(db).list(projectId);
     expect(rows).toHaveLength(1);
     expect(rows[0].kind).toBe('character');
 
     const legacyBible: Record<string, unknown> = structuredClone(sampleBible);
     delete legacyBible.props;
-    expect(Bible.parse(legacyBible).props).toEqual([]);
+    const parsedBible = Bible.parse(legacyBible);
+    expect(parsedBible.props).toEqual([]);
+    expect(effectiveStyle(parsedBible.visualRules).mode).toBe('photoreal');
 
     const legacyShotList = {
       shots: sampleShotList.shots.map((shot) => {

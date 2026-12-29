@@ -225,7 +225,7 @@ describe('generic generation routes',() => {
 
       const response=await post(app.request,`/projects/${project.id}/estimate`,{kind:'character_ref',target:{scope:'missing'}});
       const estimate=EstimateResponse.parse(await response.json());
-      expect(estimate).toMatchObject({calls:2,perCallUsdMicros:[15,15],maxReservationUsdMicros:30,wouldExceedCap:true});
+      expect(estimate).toMatchObject({calls:3,perCallUsdMicros:[15,15,15],maxReservationUsdMicros:45,wouldExceedCap:true});
       const blocked=await post(app.request,`/projects/${project.id}/generate`,{kind:'character_ref',target:{scope:'missing'}});
       expect(blocked.status).toBe(409);
       expect(await blocked.json()).toEqual({error:'cap_exceeded',blockedReason:'reservation would exceed the spend cap'});
@@ -238,7 +238,7 @@ describe('generic generation routes',() => {
       const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
       await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       await approveLatestDocument(app,project.id,'bible');
-      app.db.prepare('UPDATE settings SET planned_cap_usd_micros = 30, hard_cap_usd_micros = 30 WHERE id = 1').run();
+      app.db.prepare('UPDATE settings SET planned_cap_usd_micros = 45, hard_cap_usd_micros = 45 WHERE id = 1').run();
       const body={kind:'character_ref',target:{scope:'missing'}};
 
       const responses=await Promise.all([
@@ -289,13 +289,6 @@ describe('generic generation routes',() => {
       const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
       await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       await approveLatestDocument(app,project.id,'bible');
-      const approved=app.db.prepare("SELECT id, content_json FROM documents WHERE project_id = ? AND kind = 'bible' AND status = 'approved'").get(project.id) as {id:string;content_json:string};
-      const bible=JSON.parse(approved.content_json) as {characters:Array<Record<string,unknown>>};
-      bible.characters.push({...bible.characters[0],slug:'third',name:'Third'});
-      app.db.prepare('UPDATE documents SET content_json = ? WHERE id = ?').run(JSON.stringify(bible),approved.id);
-      const timestamp=new Date().toISOString();
-      app.db.prepare(`INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at)
-        VALUES ('00000000-0000-4000-8000-000000000003', ?, 'third', 'Third', ?, NULL, NULL, ?, ?)`).run(project.id,JSON.stringify(bible.characters.at(-1)),timestamp,timestamp);
       const characters=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{id:string;slug:string}>;
       expect(characters).toHaveLength(3);
 
