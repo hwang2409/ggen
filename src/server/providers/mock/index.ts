@@ -52,8 +52,10 @@ export function readLogline(logline: string) {
   const words = text.replace(/^(?:a|an|the)\s+/i, '').split(/\s+/);
   const verb = /^(?:discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/i;
   const found = words.findIndex((w, index) => index > 0 && index <= 8 && (verb.test(w) || /^[a-z]+s$/.test(w)) && !/ss$/.test(w));
-  // also read a scene-setting opening such as "during her wedding livestream, a bride discovers ...".
-  const sceneLead = found > 0 ? words.slice(0, found).join(' ').match(/(?:^|,\s*)(?:an?\s+)?([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*){0,2})$/i)?.[1] ?? null : null;
+  // also read a scene-setting opening such as "during her wedding livestream, a bride discovers ...": a lowercase role
+  // after the comma, never a pronoun ("in a small town, everyone knows ...")
+  const sceneMatch = found > 0 ? words.slice(0, found).join(' ').match(/,\s*(?:an?\s+)?([a-z][a-z'-]*(?:\s+[a-z][a-z'-]*){0,2})$/)?.[1] : undefined;
+  const sceneLead = sceneMatch && !/^(?:everyone|everybody|someone|somebody|nobody|he|she|they)\b/.test(sceneMatch) ? sceneMatch : null;
   // the lead is plain lowercase words ("night-shift florist"); a name or an aside ("Lena, a widow,") is not a role
   const verbAt = found > 0 && (words.slice(0, found).every((w) => /^[a-z][a-z'-]*$/.test(w)) || sceneLead) ? found : -1;
   const who = sceneLead?.replace(/^(?:a|an|the)\s+/i, '') ?? (verbAt > 0 ? words.slice(0, verbAt).join(' ') : null);
@@ -88,7 +90,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
       { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: story.relation ? `${rival} is ${lead}'s ${story.relation}, and knows what the lead has been avoiding.` : `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
     props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
-    relationships: [story.relation ? `${lead} and ${rival} are ${story.relation}s, bound by the secret in the premise.` : `${lead} and ${rival} share a promise neither will name.`],
+    relationships: [story.relation ? `${rival} is ${lead}'s ${story.relation}, and both keep the secret in the premise.` : `${lead} and ${rival} share a promise neither will name.`],
     locations: [
       { slug: 'primary', name: place, description: `A compact, cinematic ${place.replace(/^the\s+/i, '')} after midnight.` },
       { slug: 'threshold', name: 'the blue-lit doorway', description: 'A narrow threshold where choices become public.' },
@@ -168,7 +170,7 @@ function arc(bible: MockBible) {
   const interior = (count: number) => ranked.filter(([rank]) => rank <= count).map(([, beat]) => beat);
   return {
     lead, story, hook, cliffhanger, interior,
-    opening: { visual: `At ${place}, ${hook}`, caption: hook },
+    opening: { visual: hook.toLowerCase().includes(place.toLowerCase()) ? hook : `At ${place}, ${hook}`, caption: hook },
     closing: { visual: `${lead} turns the handle. ${cliffhanger}`, caption: cliffhanger },
   };
 }

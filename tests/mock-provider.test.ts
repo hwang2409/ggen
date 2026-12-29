@@ -147,6 +147,40 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(Bible.parse(bible.content).characters[0]).toMatchObject({ name: 'Lena', role: 'the person who cannot leave' });
   });
 
+  it('keeps the generic lead and hook when the opening words are not a role', async () => {
+    const provider = new MockProvider();
+    for (const logline of [
+      'Two sisters inherit a haunted bakery.',
+      'When the lights go out at the gala, the heiress sees her father kill a guest.',
+      'In a small town, everyone knows the mayor lies.',
+    ]) {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const bible = Bible.parse(bibleResult.content);
+      const [lead, rival] = bible.characters;
+      expect(lead.role, logline).toBe('the person who cannot leave');
+      const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+      if (scriptResult.kind !== 'script') throw new Error('expected script result');
+      expect(Script.parse(scriptResult.content).hook.text, logline).toBe(`${lead.name} finds ${rival.name}'s promise written on the wrong door.`);
+    }
+  });
+
+  it('names the relation in a grammatical bible line and does not repeat the place in the opening shot', async () => {
+    const provider = new MockProvider();
+    const bibleResult = await generate(provider, bibleRequest('A widow finds her husband alive in the mansion, and must decide whether to forgive him.'));
+    if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+    const bible = Bible.parse(bibleResult.content);
+    const [lead, rival] = bible.characters;
+    expect(bible.relationships[0]).toBe(`${rival.name} is ${lead.name}'s husband, and both keep the secret in the premise.`);
+    const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+    if (scriptResult.kind !== 'script') throw new Error('expected script result');
+    const script = Script.parse(scriptResult.content);
+    const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } });
+    if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
+    const opening = ShotList.parse(shotsResult.content).shots[0].action;
+    expect(opening.match(/the mansion/g), opening).toHaveLength(1);
+  });
+
   it('generates deterministic, schema-valid documents that vary by logline', async () => {
     const provider = new MockProvider();
     const first = await generate(provider, bibleRequest('A baker steals the moon'));
