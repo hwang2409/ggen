@@ -239,6 +239,8 @@ export const StalenessImpact = z.object({
     shots: StalenessIds,
     assets: z.record(AssetKind, StalenessIds),
   }).strict(),
+  // rows whose slug or ordinal leaves the approved document: kept as history, never generated or assembled
+  retired: z.object({ characters: StalenessIds, shots: StalenessIds }).strict(),
   episodeHasPath: z.boolean(),
 }).strict();
 export type StalenessImpact = z.infer<typeof StalenessImpact>;

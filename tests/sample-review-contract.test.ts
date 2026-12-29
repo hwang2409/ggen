@@ -140,7 +140,7 @@ describe('sample fixture', () => {
 
     const db = openDatabase(dbPath);
     expect((db.prepare('SELECT count(*) count FROM projects WHERE is_sample = 1').get() as { count: number }).count).toBe(1);
-    expect((db.prepare('SELECT count(*) count FROM assets WHERE project_id = ?').get(sampleId) as { count: number }).count).toBe(11);
+    expect((db.prepare('SELECT count(*) count FROM assets WHERE project_id = ?').get(sampleId) as { count: number }).count).toBe(12);
     const media = db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind IN ('episode', 'subtitle') ORDER BY kind").all(sampleId) as Array<{ local_path: string }>;
     expect(media).toHaveLength(2);
     expect(new Set(media.map(({ local_path }) => local_path.split(path.sep)[0])).size, 'one winning import owns one unique media directory').toBe(1);
@@ -368,10 +368,11 @@ describe('sample write boundary', () => {
       ['character approval', 'PATCH', `/characters/${userCharacter}/approved-asset`, '/characters/00000000-0000-4000-8000-000000000010/approved-asset', { assetId: userKeyframe }, 200],
       ['keyframe approval', 'PATCH', `/shots/${userShot}/approved-keyframe`, '/shots/00000000-0000-4000-8000-000000000011/approved-keyframe', { assetId: userKeyframe.replace(/009$/, '011') }, 200],
       ['clip approval', 'PATCH', `/shots/${userShot}/approved-clip`, '/shots/00000000-0000-4000-8000-000000000011/approved-clip', { assetId: userClip }, 200],
+      // before the bible approval below, which stales the user shot's clip and so blocks assembly
+      ['assembly', 'POST', `/projects/${app.userId}/assemble`, `/projects/${sampleId}/assemble`, { subtitleMode: 'none' }, 202],
       ['document status', 'PATCH', `/documents/${userDocument}/status`, `/documents/${sampleDocument}/status`, { status: 'approved' }, 200],
       ['generation', 'POST', `/projects/${app.userId}/generate`, `/projects/${sampleId}/generate`, { kind: 'bible', target: { scope: 'project' } }, 202],
       ['job create', 'POST', `/projects/${app.userId}/jobs`, `/projects/${sampleId}/jobs`, { type: 'test', provider: 'mock' }, 202],
-      ['assembly', 'POST', `/projects/${app.userId}/assemble`, `/projects/${sampleId}/assemble`, { subtitleMode: 'none' }, 202],
       ['pipeline', 'POST', `/projects/${app.userId}/actions/bible`, `/projects/${sampleId}/actions/bible`, {}, 202],
       ['cancel', 'POST', `/jobs/${userJob}/cancel`, `/jobs/${sampleJob}/cancel`, {}, 202],
       ['reconcile', 'POST', `/attempts/${userAttempt}/reconcile`, `/attempts/${sampleAttempt}/reconcile`, { action: 'release', reason: 'operator checked' }, 200],

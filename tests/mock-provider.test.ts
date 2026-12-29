@@ -8,7 +8,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Bible, Script, ShotList } from '../src/shared/schema/index';
 import type { GenerationRequest } from '../src/server/providers/types';
 import { MockProvider, generate } from '../src/server/providers/mock/index';
+import { validateAndNormalizeShotList } from '../src/server/providers/fal/llm';
+import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/providers/fal/story-warnings';
 import { assemble } from '../src/server/media/assembly';
+import { requiredShotCount } from '../src/server/pipeline/shot-list';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
 const shot = { ordinal: 1, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', framing: 'close-up', action: 'turns', continuityNotes: 'keep the eyeline', imagePrompt: 'vertical frame', motionPrompt: 'subtle push-in', propSlugs: [] };
@@ -61,6 +64,39 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(actions.some((action) => action.includes('before her sister arrives'))).toBe(true);
   });
 
+  it('keeps the audited wedding and subway stories on one validated arc', async () => {
+    const provider = new MockProvider();
+    for (const logline of [
+      'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
+      'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
+    ]) {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const bible = Bible.parse(bibleResult.content);
+      expect(bible.locations[0].description).not.toContain('a the ');
+      expect(bible.relationships[0]).toContain(bible.characters[0].name);
+      const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+      if (scriptResult.kind !== 'script') throw new Error('expected script result');
+      const script = Script.parse(scriptResult.content);
+      expect(scriptStoryWarnings(script, bible)).toEqual([]);
+      const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } });
+      if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
+      const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), JSON.stringify(shotsResult.content), false, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
+      expect(shotStoryWarnings({ shots }, bible, script)).toEqual([]);
+      expect(shots[0].durationSeconds).toBeLessThanOrEqual(3);
+      expect(shots[0].action).toContain(script.hook.text);
+      expect(shots.at(-1)?.action).toContain(script.cliffhanger.text);
+      expect(shots.at(-1)?.subtitle).toContain(script.cliffhanger.text);
+      expect(shots.reduce((sum, shot) => sum + shot.durationSeconds, 0)).toBe(45);
+      const interior = shots.slice(1, -1);
+      expect(new Set(interior.map((shot) => shot.action))).toHaveLength(interior.length);
+      const captionResult = await generate(provider, { kind: 'captions', input: { scriptDocumentId: 'script', shotListDocumentId: 'shots', script, shots: shots.map((content, index) => ({ id: `shot-${index + 1}`, ordinal: content.ordinal, durationSeconds: content.durationSeconds, content })) } });
+      if (captionResult.kind !== 'captions') throw new Error('expected caption result');
+      expect(captionResult.captions[0].subtitle).toContain(script.hook.text);
+      expect(captionResult.captions.at(-1)?.subtitle).toContain(script.cliffhanger.text);
+    }
+  });
+
   it('names the episode, the first location, and shots from a logline with no known place', async () => {
     const provider = new MockProvider();
     const bible = await generate(provider, bibleRequest('A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.'));
@@ -111,6 +147,161 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(Bible.parse(bible.content).characters[0]).toMatchObject({ name: 'Lena', role: 'the person who cannot leave' });
   });
 
+  it('reads the lead only from an article and a lowercase role, and otherwise keeps the generic lead, for every audited logline', async () => {
+    const provider = new MockProvider();
+    // [logline, role or null for the generic lead, title, first location or null for a seeded generic place, hook after the lead's name]
+    const rows: [string, string | null, string, string | null, string][] = [
+      ['During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.', 'bride', 'The Bride', 'the wedding hall', 'discovers the groom is her enemy.'],
+      ['A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.', 'subway violinist', 'The Subway Violinist', 'the subway platform', 'discovers every song predicts the next crime.'],
+      ['A widow finds her husband alive in the mansion, and must decide whether to forgive him.', 'widow', 'The Widow', 'the mansion', 'finds her husband alive in the mansion.'],
+      ['On her first night, the maid finds a key to the forbidden suite.', 'maid', 'The Maid', 'the hotel corridor', 'finds a key to the forbidden suite.'],
+      ['On the first day of school, the new teacher discovers her student is her son.', 'new teacher', 'The New Teacher', 'the empty classroom', 'discovers her student is her son.'],
+      ['During a blackout, a nurse sees a dead patient walk.', 'nurse', 'The Nurse', 'the hospital ward', 'sees a dead patient walk.'],
+      ['A lighthouse keeper finds a message in a bottle.', 'lighthouse keeper', 'The Lighthouse Keeper', "the lighthouse keeper's corner", 'finds a message in a bottle.'],
+      ['Two sisters inherit a haunted bakery.', null, 'Two Sisters Inherit a Haunted Bakery', 'the bakery', ''],
+      ['When the lights go out at the gala, the heiress sees her father kill a guest.', null, 'When the Lights Go Out at the Gala', 'the mansion', ''],
+      ['In a small town, everyone knows the mayor lies.', null, 'In a Small Town', 'the campaign office', ''],
+      ['At midnight, her sister finds a letter from the dead.', null, 'At Midnight', null, ''],
+      ['After the crash, the twins swap lives.', null, 'After the Crash', null, ''],
+      ['At dawn, it rains blood over the city.', null, 'At Dawn', null, ''],
+      ['Lena, a widow, hides a letter.', null, 'Lena', null, ''],
+    ];
+    for (const [logline, role, title, location, hook] of rows) {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const bible = Bible.parse(bibleResult.content);
+      const [lead, rival] = bible.characters;
+      expect(lead.role, logline).toBe(role ? `the ${role}` : 'the person who cannot leave');
+      expect(lead.description, logline).toBe(role ? `${lead.name}, a ${role}, ${hook.slice(0, -1)}.` : `${lead.name} carries the unanswered part of the premise.`);
+      expect(location ? [location] : ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema'], logline).toContain(bible.locations[0].name);
+      const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+      if (scriptResult.kind !== 'script') throw new Error('expected script result');
+      const script = Script.parse(scriptResult.content);
+      expect(script.title, logline).toBe(title);
+      // the lead's own place never doubles up ("the quietest corner of the lighthouse keeper's corner")
+      expect(script.beats.map((beat) => beat.visual).join(' '), logline).not.toMatch(/corner of [^.]*corner/);
+      expect(script.hook.text, logline).toBe(`${lead.name} ${hook || `finds ${rival.name}'s promise written on the wrong door.`}`);
+    }
+  });
+
+  it('reads a lead from every corpus logline only as an article and 1-2 content words, with a full clause after the name', async () => {
+    const provider = new MockProvider();
+    // every logline from the PR #76 review rounds, plus common microdrama shapes; each either reads a clean role or keeps the generic lead
+    const corpus = [
+      'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
+      'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
+      'A bride and her sister swap places at the altar.',
+      'A cop and a thief swap bodies for a week.',
+      'A nurse and a patient trade lives.',
+      'A bride and her ex plan a fake wedding as rivals.',
+      'A girl who loves her boss discovers he is engaged.',
+      'A mother of twins discovers one of them is not hers.',
+      'At midnight, her sister finds a letter from the dead.',
+      'After the crash, the twins swap lives.',
+      'At dawn, it rains blood over the city.',
+      'Two sisters inherit a haunted bakery.',
+      'When the lights go out at the gala, the heiress sees her father kill a guest.',
+      'In a small town, everyone knows the mayor lies.',
+      'A man who has everything loses it all in one night.',
+      'A boy who hates girls falls for his new neighbor.',
+      'The girl that nobody sees witnesses a murder at the prom.',
+      'A billionaire and his maid trade places for a month.',
+      'A single dad and his twins move into a haunted house.',
+      'At the funeral, the widow\u2019s lover reveals himself.',
+      'At the funeral, the widow\'s lover reveals himself.',
+      'The CEO falls for the intern who is secretly his ex-wife.',
+      'In Paris, an American heiress discovers her fianc\u00e9 is a spy.',
+      'A widow finds her husband alive in the mansion, and must decide whether to forgive him.',
+      'On her first night, the maid finds a key to the forbidden suite.',
+      'On the first day of school, the new teacher discovers her student is her son.',
+      'During a blackout, a nurse sees a dead patient walk.',
+      'A lighthouse keeper finds a message in a bottle.',
+      'Lena, a widow, hides a letter.',
+      'A night-shift florist discovers every bouquet predicts a customer\u2019s death, and must break the pattern before her sister arrives.',
+      'A baker steals the moon',
+      'A diver finds a second ocean',
+      'A courier falls for her client.',
+      'The billionaire twins switch places at the gala.',
+      'The new hires at the firm discover a body.',
+      'A maid works at a mansion full of secrets.',
+      'A poor girl marries a billionaire to save her family.',
+      'The secret heiress returns to take back her company.',
+      'A divorced wife returns as a billionaire and humiliates her ex.',
+      'A pregnant intern hides her baby from the CEO.',
+      'The ex-wife the CEO abandoned comes back with his son.',
+      'A werewolf alpha rejects his mate on her birthday.',
+      'The rejected mate becomes the luna of a rival pack.',
+      'A contract bride falls in love with her cold husband.',
+      'The substitute bride discovers her groom is blind, and must keep the swap secret before the wedding night.',
+      'An orphan learns she is the lost daughter of a tycoon.',
+      'A janitor reveals he owns the whole company.',
+      'The quiet waitress is secretly a mafia queen.',
+      'A son-in-law everyone mocks is the richest man in the city.',
+      'Her husband cheats, so she marries his billionaire uncle.',
+      'Three brothers fight over one nanny.',
+      'Everyone thinks the heir is dead.',
+      'The heir fakes his death to test his fianc\u00e9e.',
+      'A surgeon saves the man who ruined her life.',
+      'A street racer steals the wrong car.',
+      'A vampire prince hunts the girl who saved him.',
+      'A shy student catches her professor cheating.',
+      'A ghost bride haunts the groom who left her.',
+      'Reborn on her wedding day, the bride takes revenge on her sister.',
+      'After a one-night stand, a waitress learns the stranger is her new boss.',
+      'Love.',
+      'Revenge',
+      'A',
+      ', a bride discovers.',
+      'Una novia descubre que su prometido es un esp\u00eda.',
+      '\u82b1\u5ac1\u304c\u79d8\u5bc6\u3092\u77e5\u308b\u3002',
+      'The twins swap lives.',
+      'A cop\u2019s daughter steals his badge.',
+      'An heiress and a bodyguard fall in love.',
+      'A nanny and the billionaire sign a fake marriage contract.',
+    ];
+    const article = /\b(?:the|a|an) (?:the|a|an|her|his|their|its)\b/i;
+    const functionWord = /^(?:a|an|the|and|or|but|who|that|which|of|at|in|on|for|with|to|her|his|their|its|it|everyone|someone|nobody|he|she|they|two|three)$/;
+    // a plural noun read as the verb ("Nico places at the altar", "Iris bodies for a week") is the failure this guards
+    const notVerb = /^(?:places|bodies|lives|twins|sisters|brothers|lights|rivals|hires|people|friends)$/;
+    for (const logline of corpus) {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const bible = Bible.parse(bibleResult.content);
+      const [lead] = bible.characters;
+      const roleWords = lead.role.split(' ').slice(1);
+      if (lead.role !== 'the person who cannot leave') {
+        expect(lead.role, logline).toMatch(/^the [a-z][a-z-]*(?: [a-z][a-z-]*)?$/);
+        expect(roleWords.filter((w) => functionWord.test(w)), logline).toEqual([]);
+      }
+      const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+      if (scriptResult.kind !== 'script') throw new Error('expected script result');
+      const script = Script.parse(scriptResult.content);
+      for (const text of [script.title, script.hook.text, lead.description]) expect(text, logline).not.toMatch(article);
+      const [name, verb, ...rest] = script.hook.text.split(' ');
+      expect(name, logline).toBe(lead.name);
+      expect(verb, `${logline} -> ${script.hook.text}`).toMatch(/^[a-z]+s$/);
+      expect(notVerb.test(verb), `${logline} -> ${script.hook.text}`).toBe(false);
+      expect(rest.length, `${logline} -> ${script.hook.text}`).toBeGreaterThan(0);
+    }
+    expect(corpus.length).toBeGreaterThanOrEqual(42);
+  });
+
+  it('names the relation in a grammatical bible line and does not repeat the place in the opening shot', async () => {
+    const provider = new MockProvider();
+    const bibleResult = await generate(provider, bibleRequest('A widow finds her husband alive in the mansion, and must decide whether to forgive him.'));
+    if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+    const bible = Bible.parse(bibleResult.content);
+    const [lead, rival] = bible.characters;
+    expect(bible.relationships[0]).toBe(`${rival.name} is ${lead.name}'s husband, and both keep the secret in the premise.`);
+    const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
+    if (scriptResult.kind !== 'script') throw new Error('expected script result');
+    const script = Script.parse(scriptResult.content);
+    const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } });
+    if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
+    const opening = ShotList.parse(shotsResult.content).shots[0].action;
+    expect(opening.match(/the mansion/g), opening).toHaveLength(1);
+  });
+
   it('generates deterministic, schema-valid documents that vary by logline', async () => {
     const provider = new MockProvider();
     const first = await generate(provider, bibleRequest('A baker steals the moon'));
@@ -137,7 +328,7 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(shots.reduce((total, { durationSeconds }) => total + durationSeconds, 0)).toBe(37);
   });
 
-  it('distributes every supported target into 6-12 integer shots with an exact sum', async () => {
+  it('distributes every supported target into the allowed shot count with a short hook and an exact sum', async () => {
     const provider = new MockProvider();
     const bible = await generate(provider, bibleRequest('A baker steals the moon'));
     if (bible.kind !== 'bible') throw new Error('expected bible result');
@@ -147,10 +338,67 @@ describe('mock provider', { timeout: 30_000 }, () => {
       const shotList = await generate(provider, { kind: 'shotList', input: { bible: bible.content, script: script.content, targetSeconds } });
       if (shotList.kind !== 'shotList') throw new Error('expected shot list result');
       const shots = ShotList.parse(shotList.content).shots;
-      expect(shots.length, `target ${targetSeconds}`).toBeGreaterThanOrEqual(6);
-      expect(shots.length, `target ${targetSeconds}`).toBeLessThanOrEqual(12);
+      const { min, max } = requiredShotCount(targetSeconds);
+      expect(shots.length, `target ${targetSeconds}`).toBeGreaterThanOrEqual(min);
+      expect(shots.length, `target ${targetSeconds}`).toBeLessThanOrEqual(max);
+      expect(shots[0].durationSeconds, `target ${targetSeconds}: hook seconds`).toBeLessThanOrEqual(3);
       expect(shots.every(({ durationSeconds }) => Number.isInteger(durationSeconds) && durationSeconds >= 2 && durationSeconds <= 5), `target ${targetSeconds}`).toBe(true);
       expect(shots.reduce((total, { durationSeconds }) => total + durationSeconds, 0), `target ${targetSeconds}`).toBe(targetSeconds);
+    }
+  });
+
+  it('plays every interior shot as its own sentence-case story beat for the wedding and subway fixtures at every length', async () => {
+    const provider = new MockProvider();
+    // a later cut that replays an earlier beat with a "(cut n)" label still reads as a repeat
+    const normalize = (value: string | undefined) => (value ?? '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+    for (const logline of [
+      'During her wedding livestream, a bride discovers the groom is her enemy, and must expose him before the vows are complete.',
+      'A subway violinist discovers every song predicts the next crime, and must stop the final one before midnight.',
+    ]) {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const bible = Bible.parse(bibleResult.content);
+      const names = bible.characters.map((c) => c.name);
+      for (const targetSeconds of [12, 30, 45, 58, 59, 60]) {
+        const label = `${logline.slice(0, 20)} at ${targetSeconds}s`;
+        const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds } });
+        if (scriptResult.kind !== 'script') throw new Error('expected script result');
+        const script = Script.parse(scriptResult.content);
+        expect(scriptStoryWarnings(script, bible), label).toEqual([]);
+        const lines = (beat: { visual: string; dialogue?: string; caption?: string }) => [beat.visual, beat.dialogue, beat.caption].map(normalize);
+        // the beat before the cliffhanger sets it up; it never says the cliffhanger line itself
+        expect(lines(script.beats.at(-2)!), label).not.toContain(normalize(script.cliffhanger.text));
+        const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds } });
+        if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
+        const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), '{}', false, { kind: 'shotList', input: { bible, script, targetSeconds } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
+        expect(shotStoryWarnings({ shots }, bible, script), label).toEqual([]);
+        expect(shots[0].durationSeconds, label).toBeLessThanOrEqual(3);
+        const interior = shots.slice(1, -1);
+        expect(new Set(interior.map((s) => normalize(s.action))).size, `${label}: interior actions`).toBe(interior.length);
+        const spoken = interior.map((s) => normalize(s.dialogue ?? s.subtitle)).filter(Boolean);
+        expect(new Set(spoken).size, `${label}: interior lines`).toBe(spoken.length);
+        for (const [index, s] of shots.entries()) {
+          expect(s.action, `${label}: shot ${index + 1} action`).not.toMatch(/\(cut \d+\)/);
+          for (const line of [s.dialogue, s.subtitle].filter((value): value is string => Boolean(value))) {
+            expect(/^[A-Z]/.test(line) || names.some((name) => line.startsWith(`${name}:`)), `${label}: shot ${index + 1} caption "${line}"`).toBe(true);
+          }
+          if (index === 0) continue;
+          const previous = shots[index - 1];
+          // shot 2 follows on from the hook instead of restating it
+          expect(normalize(s.action), `${label}: shot ${index + 1} repeats shot ${index}`).not.toBe(normalize(previous.action));
+          expect(normalize(s.action), `${label}: shot ${index + 1} restates the hook`).not.toContain(normalize(script.hook.text));
+        }
+        // an edited script that keeps only three beats is topped up from the bible's arc, never by replaying a beat
+        const short = { ...script, beats: [script.beats[0], script.beats[1], script.beats.at(-1)!] };
+        const topped = await generate(provider, { kind: 'shotList', input: { bible, script: short, targetSeconds } });
+        if (topped.kind !== 'shotList') throw new Error('expected shot list result');
+        const toppedInterior = ShotList.parse(topped.content).shots.slice(1, -1).map((s) => normalize(s.action));
+        expect(toppedInterior[0], label).toBe(normalize(script.beats[1].visual));
+        expect(new Set(toppedInterior).size, `${label}: topped-up interior`).toBe(toppedInterior.length);
+        const captions = await generate(provider, { kind: 'captions', input: { scriptDocumentId: 'script', shotListDocumentId: 'shots', script, shots: shots.map((content, index) => ({ id: `shot-${index + 1}`, ordinal: content.ordinal, durationSeconds: content.durationSeconds, content })) } });
+        if (captions.kind !== 'captions') throw new Error('expected caption result');
+        expect(captions.captions.map((c) => c.dialogue ?? c.subtitle), label).toEqual(shots.map((s, index) => index === 0 ? script.hook.text : index === shots.length - 1 ? script.cliffhanger.text : s.dialogue ?? s.subtitle));
+      }
     }
   });
 

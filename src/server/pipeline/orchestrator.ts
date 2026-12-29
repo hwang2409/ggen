@@ -16,8 +16,9 @@ import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/im
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
 import { requiredShotCount } from './shot-list.js';
-import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent } from './staleness.js';
+import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
 import { effectiveStyle, styleFingerprint, styleFromSeed } from '../../shared/style.js';
+import { listed } from '../db/repositories/listed.js';
 
 export const PipelineActionSchema = z.enum([
   'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'clips', 'assembly',
@@ -64,12 +65,12 @@ function approvedDocument<K extends Document['kind']>(db: Database.Database, pro
 }
 
 function characters(db: Database.Database, projectId: string): CharacterRow[] {
-  return db.prepare('SELECT id, slug, kind, description_json, approved_asset_id, stale_at FROM characters WHERE project_id = ? ORDER BY created_at')
+  return db.prepare(`SELECT id, slug, kind, description_json, approved_asset_id, stale_at FROM characters WHERE project_id = ? AND ${listed()} ORDER BY created_at`)
     .all(projectId) as CharacterRow[];
 }
 
 function shots(db: Database.Database, projectId: string): ShotRow[] {
-  return db.prepare('SELECT id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at FROM shots WHERE project_id = ? ORDER BY ordinal')
+  return db.prepare(`SELECT id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at FROM shots WHERE project_id = ? AND ${listed()} ORDER BY ordinal`)
     .all(projectId) as ShotRow[];
 }
 
@@ -87,7 +88,7 @@ function selectIds(all: string[], requested: string[] | undefined, hasCurrent: (
 
 function resolveCharacterReferenceIds(db: Database.Database, projectId: string, requested: string[] | undefined): string[] {
   approvedDocument(db, projectId, 'bible');
-  const rows = characters(db, projectId).filter((character) => character.stale_at === null);
+  const rows = characters(db, projectId);
   return selectIds(rows.map(({ id }) => id), requested, (id) => currentAssetExists(db, 'character_id', id, 'character_ref'));
 }
 
@@ -120,7 +121,7 @@ function validateKeyframeGate(db: Database.Database, projectId: string, shot: Sh
 
 function resolveShotIds(db: Database.Database, projectId: string, action: 'keyframes' | 'clips', requested: string[] | undefined): string[] {
   approvedDocument(db, projectId, 'shot_list');
-  const rows = shots(db, projectId).filter((shot) => shot.stale_at === null);
+  const rows = shots(db, projectId);
   const ids = selectIds(rows.map(({ id }) => id), requested, (id) => currentAssetExists(db, 'shot_id', id, action === 'keyframes' ? 'keyframe' : 'clip'));
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
     if (action === 'clips') validateClipGate(db, shot);
@@ -146,7 +147,7 @@ function validateAndResolveItems(
     if (requested) throw new Error('captions is a project-wide action');
     approvedDocument(db, projectId, 'script');
     approvedDocument(db, projectId, 'shot_list');
-    if (!shots(db, projectId).some((shot) => shot.stale_at === null)) throw new Error('current shots are required');
+    if (!shots(db, projectId).length) throw new Error('current shots are required');
     return undefined;
   }
   if (action === 'character-references') return resolveCharacterReferenceIds(db, projectId, requested);
@@ -283,6 +284,7 @@ async function publishMedia(
         ...(result.media ? { media: result.media } : {}),
         ...(request.input.visualRules ? { styleFingerprint: styleFingerprint(request.input.visualRules) } : {}),
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
+        ...(request.kind !== 'characterReference' ? { shotFingerprint: shotFingerprint(request.input.shot) } : {}),
       },
     }, {
       finalize: ([inserted]) => {
@@ -323,7 +325,7 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
 function captionRequest(db: Database.Database, projectId: string): Extract<GenerationRequest, { kind: 'captions' }> {
   const script = approvedDocument(db, projectId, 'script');
   const shotList = approvedDocument(db, projectId, 'shot_list');
-  const currentShots = shots(db, projectId).filter((shot) => shot.stale_at === null);
+  const currentShots = shots(db, projectId);
   if (!currentShots.length) throw new Error('current shots are required');
   return {
     kind: 'captions',
@@ -536,9 +538,12 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
     // Old clip plans have no style snapshot; their approved source still has to be current.
     if (plannedRules ? styleFingerprint(plannedRules) !== styleFingerprint(bible.visualRules)
       : effectiveStyle(bible.visualRules).mode !== 'photoreal') return false;
-    const shotRows = shots(db, job.projectId).filter((shot) => shot.stale_at === null);
-    const characterRows = characters(db, job.projectId).filter((character) => character.stale_at === null);
-    const current = mediaWork(input.action, id, deps, bible, characterRows, shotRows);
+    const characterRows = characters(db, job.projectId);
+    if (planned.kind !== 'characterReference') approvedDocument(db, job.projectId, 'shot_list');
+    const current = mediaWork(input.action, id, deps, bible, characterRows, shots(db, job.projectId));
+    // the shot list may have changed this shot since the plan
+    if (current.request.kind !== 'characterReference' && planned.kind !== 'characterReference'
+      && shotFingerprint(current.request.input.shot) !== shotFingerprint(planned.input.shot)) return false;
     if (planned.kind === 'clip' && current.request.kind === 'clip') {
       return current.request.input.keyframe.assetId === planned.input.keyframe.assetId
         && isAssetSourceCurrent(db, planned.input.keyframe.assetId);

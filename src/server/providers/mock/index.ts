@@ -8,6 +8,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import { getMediaTools } from '../../media/tools.js';
+import { requiredShotCount } from '../../pipeline/shot-list.js';
+import { HOOK_SECONDS_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits.js';
 import { GenerationOutputError } from '../types.js';
 import type {
   GenerationProvider,
@@ -39,23 +41,33 @@ const PLACES: [RegExp, string][] = [
   [/ceo|boss|office|intern/i, 'the glass office'], [/subway|metro|underground/i, 'the subway platform'], [/detective|police|cop/i, 'the precinct'], [/mansion|heir|heiress|billionaire/i, 'the mansion'],
 ];
 const RELATION = /\b(?:her|his|their)\s+(?:[a-z]+\s+)?(sister|brother|mother|father|husband|wife|ex|boss|fianc[eé]e?|son|daughter|partner|best friend|twin|rival)\b/i;
+// closed lists: a role holds neither ("bride and her sister", "girl who", "mother of", "her sister", "it"); a plain "-s" verb
+// counts only when a determiner opens its object ("inherits a", "loves her"), so a plural noun ("twins swap") is no verb
+const DETERMINER = /^(?:a|an|the|her|his|their|its|my|our|your|this|that|these|those|every|each|some|no|all|both|one|two|it|he|she|they|him|them|everyone|everybody|someone|somebody|nobody|everything|something|nothing)$/;
+const LINK = /^(?:and|or|but|nor|who|whom|whose|which|when|while|where|if|as|of|at|in|on|for|with|to|from|by|into|over|after|before)$/;
+const KNOWN_VERB = /^(?:is|has|works|takes|discovers|finds|learns|sees|witnesses|catches|steals|hides|predicts|returns|falls|breaks|loses|meets|gets|opens|reveals)$/;
 
 /**
  * Reads "A <who> <verb>s <discovery>, and must <stake>" loglines: who the lead is, what they find, what is at stake,
- * the person the logline names beside them, and a proper name if it gives one. Anything else leaves the generic template.
+ * the person the logline names beside them, and a proper name if it gives one. The lead is accepted only as an article and
+ * 1-2 lowercase content words, at the start ("A night-shift florist") or after a scene-setting comma ("During her wedding
+ * livestream, a bride"), followed by a full clause (verb + object); anything else leaves the generic template.
  * shortcut: english-only heuristics for the mock; the fal writer reads the logline itself.
  */
 export function readLogline(logline: string) {
   const text = logline.trim().replace(/[.!?]+$/, '');
-  const words = text.replace(/^(?:a|an|the)\s+/i, '').split(/\s+/);
-  const found = words.findIndex((w, index) => index > 0 && index <= 4 && /^[a-z]+s$/.test(w) && !/ss$/.test(w));
-  // the lead is plain lowercase words ("night-shift florist"); a name or an aside ("Lena, a widow,") is not a role
-  const verbAt = found > 0 && words.slice(0, found).every((w) => /^[a-z][a-z'-]*$/.test(w)) ? found : -1;
-  const action = verbAt > 0 ? words.slice(verbAt).join(' ') : null;
+  const words = text.split(/\s+/);
+  const verbAt = words.findIndex((w, index) => index > 0 && index <= 9 && /^[a-z]+s$/.test(w) && !/ss$/.test(w));
+  const head = verbAt > 0 ? words.slice(0, verbAt).join(' ') : '';
+  const role = head.match(/(?:^(?:[Aa]n?|[Tt]he)|,\s*(?:an?|the))\s+([a-z][a-z-]{0,30}(?: [a-z][a-z-]{0,30})?)$/)?.[1];
+  const [verb, object] = words.slice(verbAt);
+  const clause = Boolean(object) && (KNOWN_VERB.test(verb) || DETERMINER.test(object));
+  const who = role && clause && !role.split(' ').some((w) => DETERMINER.test(w) || LINK.test(w)) ? role : null;
+  const action = who ? words.slice(verbAt).join(' ') : null;
   const [discovery, stake] = action ? action.split(/,?\s+and\s+(?=must\b|has to\b|needs to\b|tries to\b)/i) : [];
-  const first = text.split(/\s+/)[0];
+  const first = words[0];
   return {
-    who: verbAt > 0 ? words.slice(0, verbAt).join(' ') : null,
+    who,
     discovery: discovery ?? null,
     stake: stake ?? null,
     relation: RELATION.exec(text)?.[1]?.toLowerCase() ?? null,
@@ -79,12 +91,12 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
     characters: [
       { slug: 'lead', name: lead, role: story.who ? `the ${story.who}` : 'the person who cannot leave',
         description: story.who && story.discovery ? `${lead}, a ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
-      { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
+      { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: story.relation ? `${rival} is ${lead}'s ${story.relation}, and knows what the lead has been avoiding.` : `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
     props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
-    relationships: [`${lead} and ${rival} share a promise neither will name.`],
+    relationships: [story.relation ? `${rival} is ${lead}'s ${story.relation}, and both keep the secret in the premise.` : `${lead} and ${rival} share a promise neither will name.`],
     locations: [
-      { slug: 'primary', name: place, description: `A compact, cinematic ${place} after midnight.` },
+      { slug: 'primary', name: place, description: `A compact, cinematic ${place.replace(/^the\s+/i, '')} after midnight.` },
       { slug: 'threshold', name: 'the blue-lit doorway', description: 'A narrow threshold where choices become public.' },
     ],
     promises: ['the secret will surface before sunrise', 'one choice will change their relationship'],
@@ -92,10 +104,11 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   });
 }
 
-/** "The Subway Violinist" from the lead's role, else the logline's first words: never one fixed title. */
+/** "The Subway Violinist" from the lead's role, else the logline's first clause ("In a Small Town"): never one fixed title. */
 function episodeTitle(logline: string, who: string | null) {
-  const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/).slice(0, 5);
-  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ').slice(0, 120) || 'Episode 1';
+  const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/);
+  return words.map((w, index) => index > 0 && /^(?:a|an|the|of|in|on|at|to|for|and|or|but|as|by|from|with|into|over)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ').slice(0, 120) || 'Episode 1';
 }
 
 function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input'], requestId: string) {
@@ -119,49 +132,92 @@ function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['
   return content;
 }
 
-function makeScript(bible: Extract<GenerationRequest, { kind: 'script' }>['input']['bible'], targetSeconds: number) {
-  const lead = bible.characters[0]?.name ?? 'the lead';
-  const rival = bible.characters[1]?.name ?? 'the rival';
+type MockBible = Extract<GenerationRequest, { kind: 'script' }>['input']['bible'];
+type Beat = { visual: string; dialogue?: string; caption?: string };
+
+/** one shot per beat, like the fal writer: the count fits the target with a hook of at most three seconds. */
+const mockShotCount = (targetSeconds: number) => {
+  const { min, max } = requiredShotCount(targetSeconds);
+  return Math.min(max, Math.max(min, Math.round(targetSeconds / 4)));
+};
+
+/** spreads `count` picks across `list` in order, always keeping the first and the last. */
+const spread = <T,>(list: T[], count: number) => count >= list.length ? list
+  : Array.from({ length: count }, (_, index) => list[count === 1 ? list.length - 1 : Math.round((index * (list.length - 1)) / (count - 1))]);
+
+/**
+ * The episode arc built from the bible: the hook, then interior beats that escalate (aftershock, the rival, confrontation,
+ * reversal, a choice, a betrayal) to a setup line, then the cliffhanger. Every interior beat is its own story beat.
+ */
+function arc(bible: MockBible) {
+  const lead = bible.characters[0]?.name ?? 'The lead';
+  const rival = bible.characters[1]?.name ?? 'The rival';
   const story = readLogline(bible.premise);
+  const relation = story.relation ? `, ${lead}'s ${story.relation},` : '';
   const place = bible.locations[0]?.name ?? 'the empty street';
-  const hook = story.discovery ? `${lead} ${story.discovery}.` : `${lead} finds ${rival}'s promise written on the wrong door.`;
+  const hook = `${lead} ${story.discovery ?? `finds ${rival}'s promise written on the wrong door`}.`;
+  const cliffhanger = `The door opens on ${lead}'s own face.`;
+  // story order; `rank` says which beats a short episode keeps first (1 = always), so every length keeps a full arc
+  const ranked: [number, Beat][] = [
+    [6, { visual: `${lead} hides the shock behind the amber scarf and scans ${place} for anyone watching.`, caption: 'Breathe. Act normal.' }],
+    [3, story.stake ? { visual: `The clock jumps forward: ${lead} ${story.stake}.`, caption: 'Time is running out.' }
+      : { visual: 'The lights flicker and the exits close one by one.', caption: 'There is no way out.' }],
+    [2, { visual: `${rival}${relation} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: You look like you have seen a ghost.` }],
+    [4, { visual: `${lead} pulls ${rival} aside, out of earshot.`, dialogue: `${lead}: You knew. You knew all along.` }],
+    [7, { visual: `${rival} shows a photo that puts ${lead} at the center of it all.`, dialogue: `${rival}: Look closer. You are in it too.` }],
+    [5, { visual: `${lead} holds the proof in one hand and the way out in the other.`, dialogue: `${lead}: If I say it, I lose everything.` }],
+    [9, { visual: `A message arrives on ${lead}'s phone, signed with ${lead}'s own name.`, dialogue: `${lead}: I never sent this.` }],
+    [10, { visual: `${rival} blocks the exit, voice low.`, dialogue: `${rival}: Walk away now, and nobody gets hurt.` }],
+    [8, { visual: `${lead} steps past ${rival} into the light, where everyone can see.`, dialogue: `${lead}: Everyone is about to hear the truth.` }],
+    [11, { visual: `${rival} makes one call, and a lock turns somewhere behind ${lead}.`, caption: 'Someone was waiting.' }],
+    [1, { visual: `Footsteps stop behind the door as ${lead} pulls the amber scarf tight and reaches for the handle.`, dialogue: `${lead}: Whoever you are, show yourself.` }],
+  ];
+  const interior = (count: number) => ranked.filter(([rank]) => rank <= count).map(([, beat]) => beat);
+  return {
+    lead, story, hook, cliffhanger, interior,
+    opening: { visual: hook.toLowerCase().includes(place.toLowerCase()) ? hook : `At ${place}, ${hook}`, caption: hook },
+    closing: { visual: `${lead} turns the handle. ${cliffhanger}`, caption: cliffhanger },
+  };
+}
+
+function makeScript(bible: MockBible, targetSeconds: number) {
+  const episode = arc(bible);
   return Script.parse({
-    title: episodeTitle(bible.premise, story.who), targetSeconds,
-    hook: { text: hook, tag: 'hook' },
-    beats: [
-      story.discovery ? { visual: `At ${place}, ${lead} ${story.discovery}.`, caption: 'it starts tonight.' }
-        : { visual: `A phone glows in ${lead}'s hand; the message says to come alone.`, caption: 'come alone.' },
-      { visual: `${lead} crosses ${place} while the city holds its breath.`, dialogue: `${lead}: You said you would never come back.` },
-      { visual: `${rival} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: I came back for the part you stole.` },
-      story.stake ? { visual: `The amber scarf catches on the door: ${lead} ${story.stake}.`, caption: 'no time left.' }
-        : { visual: 'The amber scarf catches on the door as it begins to close.', caption: 'the truth is on the other side.' },
-      { visual: `A second message appears, from someone using ${lead}'s name.`, dialogue: `${lead}: Then who sent the first one?` },
-    ],
-    cliffhanger: { text: `The door opens on ${lead}'s own face.`, tag: 'cliffhanger' },
+    title: episodeTitle(bible.premise, episode.story.who), targetSeconds,
+    hook: { text: episode.hook, tag: 'hook' },
+    beats: [episode.opening, ...episode.interior(mockShotCount(targetSeconds) - 2), episode.closing],
+    cliffhanger: { text: episode.cliffhanger, tag: 'cliffhanger' },
   });
 }
 
 function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script'], targetSeconds: number) {
   const seed = hash(JSON.stringify({ bible: { ...bible, visualRules: { ...bible.visualRules, style: undefined } }, script }));
-  const totalSeconds = targetSeconds;
-  const count = Math.min(12, Math.max(6, Math.round(totalSeconds / 4)));
-  const base = Math.floor(totalSeconds / count);
-  const durations = Array.from({ length: count }, (_, index) => base + (index < totalSeconds % count ? 1 : 0));
-  return ShotList.parse({ shots: durations.map((durationSeconds, index) => ({
+  const count = mockShotCount(targetSeconds);
+  const first = Math.min(HOOK_SECONDS_MAX, targetSeconds - (count - 1) * SHOT_SECONDS_MIN);
+  const remaining = targetSeconds - first;
+  const base = Math.floor(remaining / (count - 1));
+  const durations = [first, ...Array.from({ length: count - 1 }, (_, index) => base + (index < remaining % (count - 1) ? 1 : 0))];
+  // an edited script with too few beats is topped up from the bible's own arc, so no interior beat plays twice
+  const written: Beat[] = script.beats.slice(1, -1);
+  const seen = new Set(written.map((beat) => beat.visual));
+  const interior = spread([...written, ...arc(bible).interior(Infinity).filter((beat) => !seen.has(beat.visual))].slice(0, Math.max(written.length, count - 2)), count - 2);
+  const scenes: Beat[] = [
+    { visual: script.beats.length > 1 ? script.beats[0].visual : script.hook.text, caption: script.hook.text },
+    ...interior,
+    { visual: script.beats.length > 1 ? script.beats[script.beats.length - 1].visual : script.cliffhanger.text, caption: script.cliffhanger.text },
+  ];
+  return ShotList.parse({ shots: durations.map((durationSeconds, index) => {
+    const scene = scenes[index];
     // slugs come from the bible it is given: a fal-written or edited bible names its own people and places
-    ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
-    propSlugs: /amber scarf/i.test(script.beats[index % script.beats.length]?.visual ?? '')
-      ? bible.props.filter((prop) => prop.slug === 'amber-scarf').map((prop) => prop.slug) : [],
-    locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
-    action: script.beats[index % script.beats.length]?.visual ?? 'The silence shifts.',
-    dialogue: script.beats[index % script.beats.length]?.dialogue,
-    subtitle: script.beats[index % script.beats.length]?.caption,
-    continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
-    imagePrompt: bible.visualRules.style?.mode === 'anime'
-      ? script.beats[index % script.beats.length]?.visual ?? 'The cast holds position.'
-      : `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${script.beats[index % script.beats.length]?.visual ?? ''}`,
-    motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
-  })) });
+    return { ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
+      propSlugs: /amber scarf/i.test(scene.visual) ? bible.props.filter((prop) => prop.slug === 'amber-scarf').map((prop) => prop.slug) : [],
+      locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
+      action: scene.visual, dialogue: scene.dialogue, subtitle: scene.caption,
+      continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
+      imagePrompt: bible.visualRules.style?.mode === 'anime' ? scene.visual : `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${scene.visual}`,
+      motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
+    };
+  }) });
 }
 
 // the preview card keeps every word in a top band (y 64-272, 56 px side margins) and leaves the lower third empty: burned-in
@@ -260,19 +316,14 @@ export class MockProvider implements GenerationProvider {
       return { kind: 'shotList', content, actualUsdMicros: 0, model: 'mock', providerRequestId };
     }
     if (request.kind === 'captions') {
-      const lines: Array<{ subtitle?: string; dialogue?: string }> = [];
-      for (const beat of request.input.script.beats) {
-        if (beat.caption) lines.push({ subtitle: beat.caption });
-        else if (beat.dialogue) lines.push({ dialogue: beat.dialogue });
-      }
-      const fallback = { subtitle: request.input.script.hook.text };
-      return {
-        kind: 'captions',
-        captions: request.input.shots.map(({ id }, index) => ({ shotId: id, ...(lines[index] ?? (index === 0 ? fallback : {})) })),
-        actualUsdMicros: 0,
-        model: 'mock',
-        providerRequestId,
-      };
+      const { script, shots } = request.input;
+      const captions = shots.map(({ id }, index) => {
+        if (index === 0) return { shotId: id, subtitle: script.hook.text };
+        if (index === shots.length - 1) return { shotId: id, subtitle: script.cliffhanger.text };
+        const { dialogue, subtitle } = shots[index].content;
+        return { shotId: id, ...(dialogue ? { dialogue } : subtitle ? { subtitle } : {}) };
+      });
+      return { kind: 'captions', captions, actualUsdMicros: 0, model: 'mock', providerRequestId };
     }
     const root = await this.rootPromise;
     const { visualRules } = request.input;

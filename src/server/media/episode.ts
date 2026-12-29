@@ -37,7 +37,7 @@ function changedSnapshotOrdinals(
   snapshot: Array<{ shot: Shot; clipAssetId: string; captionText: string }>,
   subtitleMode: SubtitleMode,
 ): number[] {
-  const current = deps.shots.list(projectId).filter((shot) => shot.staleAt === null);
+  const current = deps.shots.list(projectId);
   const currentById = new Map(current.map((shot) => [shot.id, shot]));
   const changed = snapshot.filter(({ shot, clipAssetId, captionText }) => {
     const latest = currentById.get(shot.id);
@@ -57,7 +57,7 @@ export async function assembleEpisode(
   options: { onProgress?: AssemblyProgress; subtitleMode?: SubtitleMode } = {},
 ): Promise<AssembleEpisodeResult> {
   const subtitleMode = options.subtitleMode ?? 'required';
-  const shots = deps.shots.list(projectId).filter((shot) => shot.staleAt === null).sort((left, right) => left.ordinal - right.ordinal);
+  const shots = deps.shots.list(projectId).sort((left, right) => left.ordinal - right.ordinal);
   if (subtitleMode === 'required' && !hasReadableCaption(shots.map(({ content }) => content))) throw new Error('assembly requires at least one readable subtitle or dialogue line');
   const clips = shots.map((shot) => ({
     shot,
