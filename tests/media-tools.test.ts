@@ -1,4 +1,5 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { serve } from './support/listen.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -35,9 +36,9 @@ describe('media tool startup', () => {
     process.env.GGEN_FFPROBE = path.join(directory, 'ffprobe');
 
     const mediaTools = resolveMediaTools({ env: { GGEN_FFMPEG: process.env.GGEN_FFMPEG, GGEN_FFPROBE: process.env.GGEN_FFPROBE } });
-    const server = createApp({ mediaTools }).listen(0);
+    const server = await serve(createApp({ mediaTools }));
     try {
-      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/health`);
+      const response = await fetch(`${server.url}/api/health`);
       const body = await response.json();
       expect(body).toMatchObject({
         ok: true,
@@ -46,7 +47,7 @@ describe('media tool startup', () => {
       });
       expect(JSON.stringify(body)).not.toContain(directory);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.close();
     }
   });
 
@@ -90,15 +91,15 @@ describe('media tool startup', () => {
 
   it('refuses assembly before project work when startup media capability is unavailable', async () => {
     const mediaTools = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: false, error: MEDIA_TOOLS_ERROR } as const;
-    const server = createApp({ mediaTools }).listen(0);
+    const server = await serve(createApp({ mediaTools }));
     try {
-      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/missing/assemble`, {
+      const response = await fetch(`${server.url}/api/projects/missing/assemble`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subtitleMode: 'required' }),
       });
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: MEDIA_TOOLS_ERROR });
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.close();
     }
   });
 });

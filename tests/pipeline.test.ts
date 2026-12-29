@@ -1,4 +1,5 @@
 import fsp from 'node:fs/promises';
+import { serve } from './support/listen.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -299,15 +300,13 @@ describe('microdrama pipeline', () => {
     expect(overlapping.id).toBe(first.id);
     expect(first.provider).toBe('mock');
     expect(second.provider).toBe('fal');
-    const app = createApp({ db: context.db, assetsRoot: path.join(context.root, 'route-assets') }).listen(0);
+    const app = await serve(createApp({ db: context.db, assetsRoot: path.join(context.root, 'route-assets') }));
     try {
-      const address = app.address();
-      if (!address || typeof address === 'string') throw new Error('server did not start');
-      const response = await fetch(`http://127.0.0.1:${address.port}/api/projects/${context.project.id}/actions/bible`, {
+      const response = await fetch(`${app.url}/api/projects/${context.project.id}/actions/bible`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'mock' }),
       });
       expect(response.status).toBe(400);
-    } finally { await new Promise<void>((resolve) => app.close(() => resolve())); }
+    } finally { await app.close(); }
   });
 
   it('continues a partial batch and a retry reserves and submits only the missing item', async () => {
