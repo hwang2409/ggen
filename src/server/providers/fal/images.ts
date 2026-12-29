@@ -1,20 +1,24 @@
 import { referenceSlugs, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
-import { downloadFalImage, trustedAssetPath, uploadTrustedAsset } from './media.js';
+import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
+import { falMediaProfile } from './profiles.js';
 
-// One 720 × 1280 output (~0.92 MP) is in the 1K tier for both generation and editing.
-// https://fal.ai/models/blackforestlabs/flux-3/klein/text-to-image/llms.txt#pricing
-// https://fal.ai/models/blackforestlabs/flux-3/klein/edit-image/llms.txt#pricing
-export const FAL_IMAGE_PRICES = {
-  characterReference: 9_000,
-  keyframe: 9_000,
-} as const;
 const MIN_ESTIMATE = 10_000;
-const CHARACTER_MODEL = 'blackforestlabs/flux-3/klein/text-to-image';
-const KEYFRAME_MODEL = 'blackforestlabs/flux-3/klein/edit-image';
-const SIZE = { width: 720, height: 1280 } as const;
+type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
+
+function imageRequest(request: GenerationRequest): ImageRequest {
+  if (request.kind !== 'characterReference' && request.kind !== 'keyframe') throw new Error(`fal image provider does not support ${request.kind}`);
+  return request;
+}
+
+function checkReferences(request: ImageRequest): void {
+  if (request.kind !== 'keyframe') return;
+  const count = request.input.referenceAssets.length;
+  if (count < 1 || count > 10) throw new Error('keyframe requires 1 to 10 reference assets');
+  if (count < referenceSlugs(request.input.shot).length) throw new Error('keyframe requires at least one reference per cast member and prop');
+}
 
 type FalImage = { url: string; content_type?: string; width?: number; height?: number };
 type QueueResult = { data: { images: FalImage[]; seed?: number; has_nsfw_concepts?: boolean[]; prompt?: string } };
@@ -53,7 +57,7 @@ export function keyframePrompt(
 }
 function ordinal(index: number): string { return ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'][index - 1] ?? `${index}th`; }
 function requestId(value: unknown): string { const id = (value as { request_id?: string }).request_id; if (!id) throw new Error('fal did not return a request id'); return id; }
-function resultData(value: unknown): QueueResult['data'] { return (value as QueueResult).data ?? value as QueueResult['data']; }
+function resultData(value: unknown): QueueResult['data'] { return (value as QueueResult | undefined)?.data ?? value as QueueResult['data']; }
 
 type Storage = ReturnType<typeof createAssetStorage>;
 
@@ -61,36 +65,36 @@ export class FalImageProvider implements GenerationProvider {
   readonly name = 'fal' as const;
   constructor(private readonly storage: Storage) {}
   estimate(request: GenerationRequest): CostEstimate {
-    if (request.kind !== 'characterReference' && request.kind !== 'keyframe') throw new Error(`fal image provider does not support ${request.kind}`);
-    const operation = request.kind;
-    return { usdMicros: Math.max(MIN_ESTIMATE, FAL_IMAGE_PRICES[operation]), model: operation === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL, operation, repair: false };
+    const image = imageRequest(request);
+    checkReferences(image);
+    const { endpoint, usdMicros } = falMediaProfile(image.input.mediaProfile)[image.kind];
+    return { usdMicros: Math.max(MIN_ESTIMATE, usdMicros), model: endpoint, operation: image.kind, repair: false };
   }
 
   async submit(request: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId?.trim()) throw new Error('reservationId is required');
-    if (request.kind !== 'characterReference' && request.kind !== 'keyframe') throw new Error(`fal image provider does not support ${request.kind}`);
-    const fal = getFalClient();
-    const endpoint = request.kind === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL;
-    const prompt = request.kind === 'characterReference'
-      ? ('prop' in request.input ? propPrompt(request.input.prop, request.input.visualRules) : characterPrompt(request.input.character, request.input.visualRules))
-      : keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
-    const input: Record<string, unknown> = {
-      prompt, image_size: SIZE, num_images: 1, output_format: 'png', enable_prompt_expansion: false,
-      enable_safety_checker: true, sync_mode: false,
-    };
-    if (request.input.seed !== undefined) input.seed = request.input.seed;
-    if (request.kind === 'keyframe') {
-      if (request.input.referenceAssets.length < referenceSlugs(request.input.shot).length) throw new Error('keyframe requires at least one reference per cast member and prop');
-      if (request.input.referenceAssets.length < 1 || request.input.referenceAssets.length > 10) throw new Error('keyframe requires 1 to 10 reference assets');
-      request.input.referenceAssets.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
-      input.image_urls = await Promise.all(request.input.referenceAssets.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
+    const image = imageRequest(request);
+    checkReferences(image);
+    const { endpoint, params, usdMicros } = falMediaProfile(image.input.mediaProfile)[image.kind];
+    const prompt = image.kind === 'characterReference'
+      ? ('prop' in image.input ? propPrompt(image.input.prop, image.input.visualRules) : characterPrompt(image.input.character, image.input.visualRules))
+      : keyframePrompt(image.input.shot, image.input.visualRules, image.input.referenceAssets.length, image.input.props);
+    const input: Record<string, unknown> = { ...params, prompt };
+    if (image.input.seed !== undefined) input.seed = image.input.seed;
+    if (image.kind === 'keyframe') {
+      image.input.referenceAssets.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
+      input.image_urls = await Promise.all(image.input.referenceAssets.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
     }
-    const submitted = await falCall('submit', () => fal.queue.submit(endpoint, { input: input as never }));
-    return { provider: 'fal', requestId: requestId(submitted), kind: request.kind, reservationId: options.reservationId, request };
+    const submitted = await falCall('submit', () => getFalClient().queue.submit(endpoint, { input: input as never }));
+    return {
+      provider: 'fal', requestId: requestId(submitted), kind: image.kind, reservationId: options.reservationId, request: image,
+      media: { endpoint, params: input, billing: { unit: 'image', units: 1, usdMicros } },
+    };
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
-    const endpoint = submitted.kind === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL;
+    const { kind, input } = imageRequest(submitted.request);
+    const endpoint = submitted.media?.endpoint ?? falMediaProfile(input.mediaProfile)[kind].endpoint;
     const status = await falCall('status', () => getFalClient().queue.status(endpoint, { requestId: submitted.requestId, logs: true }));
     const state = String((status as { status?: string }).status ?? '').toUpperCase();
     if (state === 'COMPLETED') return { state: 'completed', logs: (status as { logs?: Array<{ message?: string }> }).logs?.map((entry) => entry.message ?? '') };
@@ -100,15 +104,20 @@ export class FalImageProvider implements GenerationProvider {
 
   async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
     if (status.state !== 'completed') throw new Error(`cannot collect ${status.state} fal image`);
-    const kind = submitted.kind as 'characterReference' | 'keyframe';
-    const endpoint = kind === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL;
-    const result = await falCall('result', () => getFalClient().queue.result(endpoint, { requestId: submitted.requestId })) as unknown;
+    const { kind, input } = imageRequest(submitted.request);
+    const profile = falMediaProfile(input.mediaProfile)[kind];
+    const media = submitted.media ?? {
+      endpoint: profile.endpoint, params: profile.params, billing: { unit: 'image', units: 1, usdMicros: profile.usdMicros },
+    };
+    const result = await falCall('result', () => getFalClient().queue.result(media.endpoint, { requestId: submitted.requestId })) as unknown;
     const data = resultData(result);
-    if (data.has_nsfw_concepts?.some(Boolean)) throw new Error('fal image result was rejected as unsafe');
-    const image = data.images?.[0];
-    if (!image?.url) throw new Error('fal image result has no image');
-    const file = await downloadFalImage(image.url);
-    return { kind, file, actualUsdMicros: FAL_IMAGE_PRICES[kind], model: endpoint, providerRequestId: submitted.requestId, seed: data.seed, sourceUrl: image.url };
+    const meta = { actualUsdMicros: media.billing.usdMicros, model: media.endpoint, providerRequestId: submitted.requestId, seed: data?.seed ?? input.seed, media };
+    return collectMediaOutput(meta, async () => {
+      if (data?.has_nsfw_concepts?.some(Boolean)) throw new Error('fal image result was rejected as unsafe');
+      const sourceUrl = data?.images?.[0]?.url;
+      if (!sourceUrl) throw new Error('fal image result has no image');
+      const file = await (input.mediaProfile === 'anime' ? downloadSeedreamImage(sourceUrl) : downloadFalImage(sourceUrl));
+      return { kind, file, ...meta, sourceUrl };
+    });
   }
 }
-

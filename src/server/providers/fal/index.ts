@@ -79,7 +79,7 @@ export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeco
     { kind: 'script', input: { bible, targetSeconds } },
     { kind: 'shotList', input: { bible, script, targetSeconds } },
     ...Array.from({ length: castCount }, () => ({ kind: 'characterReference', input: { character: bible.characters[0], visualRules: bible.visualRules } } as GenerationRequest)),
-    ...Array.from({ length: maxShots }, () => ({ kind: 'keyframe', input: { shot: {} as ShotListInput['shots'][number], referenceAssets: [], visualRules: bible.visualRules } } as GenerationRequest)),
+    ...Array.from({ length: maxShots }, () => ({ kind: 'keyframe', input: { shot: { castSlugs: ['lead'] } as ShotListInput['shots'][number], referenceAssets: [{ assetId: 'estimate', localPath: 'estimate' }], visualRules: bible.visualRules } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'clip', input: { shot: {} as ShotListInput['shots'][number], keyframe: { assetId: 'estimate', localPath: 'estimate' }, durationSeconds: Math.floor(targetSeconds / maxShots) + (index < targetSeconds % maxShots ? 1 : 0) } } as GenerationRequest)),
   ];
   return requests.reduce((sum, request) => sum + provider.estimate(request).usdMicros, 0);

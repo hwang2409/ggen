@@ -24,9 +24,11 @@ const fal = vi.hoisted(() => ({
   },
 }));
 vi.mock('@fal-ai/client', () => ({ fal }));
+vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 
 import { createAssetStorage } from '../src/server/assets/storage';
 import { createApp } from '../src/server/index';
+import { runGeneration } from '../src/server/jobs/generation';
 import { createJob } from '../src/server/jobs/store';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker';
 import { openDatabase, migrate } from '../src/server/db';
@@ -112,16 +114,23 @@ describe('fal image provider', () => {
     db.close();
   });
 
-  it('rejects zero and more than ten references before uploading or submitting', async () => {
+  it('rejects zero and more than ten references before reserving or uploading', async () => {
     process.env.FAL_KEY = 'test-only';
-    const { db, storage } = setup();
+    const { db, project, storage } = setup();
     const provider = new FalImageProvider(storage);
-    await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: [], visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow();
     const eleven = Array.from({ length: 11 }, (_, index) => ({ assetId: `asset-${index}`, localPath: '/not-used' }));
-    await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: eleven, visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow('1 to 10');
-    expect(fal.storage.upload).not.toHaveBeenCalled();
-    expect(fal.queue.submit).not.toHaveBeenCalled();
-    db.close();
+    try {
+      for (const referenceAssets of [[], eleven]) {
+        const request = { kind: 'keyframe', input: { mediaProfile: 'anime', shot, referenceAssets, visualRules } } as const;
+        const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+        await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('1 to 10');
+      }
+      expect(db.prepare('SELECT COUNT(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });
+      expect(fal.storage.upload).not.toHaveBeenCalled();
+      expect(fal.queue.submit).not.toHaveBeenCalled();
+    } finally {
+      db.close();
+    }
   });
 
   it('accepts exactly ten references and uploads them in order', async () => {
@@ -301,7 +310,7 @@ describe('fal image provider', () => {
     process.env.FAL_KEY = 'test-only';
     const { db, storage } = setup();
     const provider = new FalImageProvider(storage);
-    expect(provider.estimate({ kind: 'keyframe', input: { shot, referenceAssets: [], visualRules } }).usdMicros).toBeGreaterThanOrEqual(10_000);
+    expect(provider.estimate({ kind: 'characterReference', input: { character, visualRules } }).usdMicros).toBeGreaterThanOrEqual(10_000);
     await expect(provider.submit({ kind: 'characterReference', input: { character, visualRules } }, { reservationId: '' })).rejects.toThrow('reservationId');
     expect(fal.queue.submit).not.toHaveBeenCalled();
     db.close();
@@ -342,6 +351,48 @@ describe('fal image provider', () => {
       '- the second image is the canonical design reference for the Watch (38 mm brushed steel case, cream dial, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. if the shot direction describes this object differently, this reference wins.',
     );
     db.close();
+  });
+
+  it.each(['characterReference', 'keyframe'] as const)('settles one anime %s within its estimate and normalizes JPEG to PNG', async (kind) => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const jpeg = await makeFixture('jpg', '1440x2560');
+    const provider = new FalImageProvider(storage);
+    const sourceUrl = 'https://v3.fal.media/result.jpg';
+    const originalFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array(jpeg), { headers: { 'content-type': 'image/jpeg' } }));
+    fal.queue.result.mockResolvedValueOnce({ data: { images: [{ url: sourceUrl }], seed: 42 } });
+    try {
+      const watch = { slug: 'watch', name: 'Watch', description: 'steel case' };
+      const referenceAssets = await Promise.all([pngBytes, Buffer.concat([pngBytes, Buffer.from('watch')])].map(async (bytes) => {
+        const asset = await storage.put(bytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+        return { assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) };
+      }));
+      const upload = async (...args: unknown[]) => (args[0] as Blob).size === pngBytes.length ? 'https://upload.invalid/cast' : 'https://upload.invalid/prop';
+      if (kind === 'keyframe') fal.storage.upload.mockImplementationOnce(upload).mockImplementationOnce(upload);
+      const request = kind === 'keyframe'
+        ? { kind, input: { mediaProfile: 'anime' as const, shot: { ...shot, propSlugs: [watch.slug] }, referenceAssets, visualRules, props: [watch] } }
+        : { kind, input: { mediaProfile: 'anime' as const, character, visualRules } };
+      const endpoint = `fal-ai/bytedance/seedream/v4.5/${kind === 'keyframe' ? 'edit' : 'text-to-image'}`;
+      const estimate = provider.estimate(request);
+      const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+      const result = await runGeneration(db, job.id, provider, request);
+      if (!('file' in result)) throw new Error('expected an image file');
+      try {
+        expect(fal.queue.submit).toHaveBeenCalledWith(endpoint, { input: expect.objectContaining({
+          image_size: { width: 1440, height: 2560 }, enable_safety_checker: true, num_images: 1, max_images: 1,
+          ...(kind === 'keyframe' ? { image_urls: ['https://upload.invalid/cast', 'https://upload.invalid/prop'] } : {}),
+        }) });
+        expect(originalFetch).toHaveBeenCalledWith(sourceUrl, expect.objectContaining({ redirect: 'error' }));
+        expect(result.file).toMatchObject({ mime: 'image/png', width: 720, height: 1280 });
+        expect(result).toMatchObject({ seed: 42, media: { endpoint, billing: { unit: 'image', units: 1, usdMicros: 40_000 } } });
+        expect(estimate.usdMicros).toBeGreaterThanOrEqual(result.actualUsdMicros);
+        expect(db.prepare('SELECT state, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', actual_usd_micros: 40_000 });
+      } finally {
+        await removeDownloadedFile(result.file.path);
+      }
+    } finally {
+      db.close();
+    }
   });
 
   it('builds a product-style prop reference prompt with no person at 720x1280', async () => {
