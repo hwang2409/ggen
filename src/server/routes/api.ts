@@ -84,8 +84,9 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const document=documents.get(request.params.id);
     if (!document) return notFound(response);
     if (rejectProjectWrite(document.projectId, response)) return;
-    const {status}=parse(request.body,UpdateDocumentStatus);
-    const updated=setDocumentStatus(db,request.params.id,status);
+    const {status, expectedApprovedId}=parse(request.body,UpdateDocumentStatus);
+    const updated=setDocumentStatus(db,request.params.id,status,expectedApprovedId);
+    if (updated && 'conflict' in updated) return response.status(409).json({error:'approval changed', currentApprovedId:updated.currentApprovedId});
     return updated ? response.json(updated) : notFound(response);
   });
   router.patch('/characters/:id/approved-asset',(request,response) => {

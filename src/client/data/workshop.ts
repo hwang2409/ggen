@@ -42,7 +42,7 @@ export type WorkshopApi = {
   /** Saves edits as a new draft version and returns it; versions never overwrite. */
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
-  setDocumentStatus(documentId: string, status: DocumentStatus): Promise<void>;
+  setDocumentStatus(documentId: string, status: DocumentStatus, expectedApprovedId?: string | null): Promise<void>;
   documentImpact(projectId: string, documentId: string, candidate?: ContentOf<DocumentKind>): Promise<StalenessImpact>;
   characterReferenceImpact(projectId: string, characterId: string, assetId: string): Promise<StalenessImpact>;
   /** Points the character at one reference version; older versions stay. `expectedApprovedId`: see `approveCharacterAsset`. */
@@ -124,8 +124,8 @@ export function createWorkshopApi(): WorkshopApi {
       }
     },
     saveDocument: (projectId, input) => createDocument(projectId, input),
-    async setDocumentStatus(documentId, status) {
-      await setDocumentStatus(documentId, status);
+    async setDocumentStatus(documentId, status, expectedApprovedId) {
+      await setDocumentStatus(documentId, status, expectedApprovedId);
     },
     documentImpact,
     characterReferenceImpact,

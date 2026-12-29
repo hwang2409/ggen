@@ -54,7 +54,9 @@ export const documentImpact = (projectId: string, documentId: string, candidate?
 };
 export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) => call(`/projects/${id(projectId)}/impact?characterId=${id(characterId)}&assetId=${id(assetId)}`, StalenessImpactResponse);
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
-export const setDocumentStatus = (documentId: string, status: DocumentStatus) => call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status } });
+/** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
+export const setDocumentStatus = (documentId: string, status: DocumentStatus, expectedApprovedId?: string | null) =>
+  call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status, expectedApprovedId } });
 /**
  * Points a character at one stored reference; the server marks shots that used the old one stale in the same write.
  * With `expectedApprovedId` the server writes only while that is still the approved one (null: none), else 409 `approval changed`.

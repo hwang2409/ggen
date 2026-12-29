@@ -476,6 +476,8 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
       const document = api.documents.find((d) => d.id === m![1]);
       if (!document) return json(404, { error: 'not found' });
+      const approvedNow = api.documents.find((d) => d.projectId === document.projectId && d.kind === document.kind && d.status === 'approved')?.id ?? null;
+      if (input.data.expectedApprovedId !== undefined && approvedNow !== input.data.expectedApprovedId) return json(409, { error: 'approval changed', currentApprovedId: approvedNow });
       const at = now();
       // the server's approval rules (src/server/pipeline/staleness.ts) for the documents and characters this fake keeps
       if (input.data.status === 'approved') {

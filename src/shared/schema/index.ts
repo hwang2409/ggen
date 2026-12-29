@@ -166,7 +166,8 @@ export const CreateDocument = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('shot_list'), content: ShotList, sourceDocumentId: Id.nullable().optional() }).strict(),
 ]);
 export type CreateDocumentInput = z.infer<typeof CreateDocument>;
-export const UpdateDocumentStatus = z.object({ status: DocumentStatus }).strict();
+/** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
+export const UpdateDocumentStatus = z.object({ status: DocumentStatus, expectedApprovedId: Id.nullable().optional() }).strict();
 export type UpdateDocumentStatusInput = z.infer<typeof UpdateDocumentStatus>;
 
 export const CharacterKind = z.enum(['character', 'prop']);

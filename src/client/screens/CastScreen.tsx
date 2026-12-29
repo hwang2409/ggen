@@ -8,10 +8,10 @@ import { EmptyState } from '../ui/EmptyState';
 import { Frame } from '../ui/Frame';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
 import { StatusMarker } from '../ui/StatusMarker';
-import { SideSheet } from '../ui/SideSheet';
 import { approveEach, approveLabel, BATCH, useFastReview, type Approval } from './production/useWrites';
 import { Chip } from '../ui/Tag';
 import { useMutations } from './workshop/useMutations';
+import { hasImpact, ImpactSheet } from './workshop/impact';
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useWorkshopData } from './workshop/useWorkshop';
 
 const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
@@ -27,7 +27,6 @@ export function CastScreen({ project, api }: Props) {
   const { load, retry, refresh } = useWorkshopData(api, project);
   // per character: start time while generating, -1 while approving
   const { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval } = useMutations<number>(refresh);
-  const confirmButton = useRef<HTMLButtonElement | null>(null);
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [jobStates, setJobStates] = useState<Record<string, JobState>>({});
@@ -68,8 +67,10 @@ export function CastScreen({ project, api }: Props) {
       write: () => api.approveReference(character.id, asset.id, expectedApprovedId),
       written: () => `${character.name} reference v${asset.version} was approved`,
     });
-    if (out.status === 'failed') {
-      if (out.error.includes('409') || out.error.includes('approval changed')) await refresh();
+    if (out.status === 'failed' && out.error.includes('approval changed')) {
+      await refresh().catch(() => undefined);
+      setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved: ${character.name} changed elsewhere meanwhile.`, detail: 'The impact you confirmed is out of date. The card shows the current reference; approve again to see the new impact.' } }));
+    } else if (out.status === 'failed') {
       setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${out.error}. Nothing was charged, and the approved reference is unchanged.` } }));
     }
   };
@@ -78,7 +79,7 @@ export function CastScreen({ project, api }: Props) {
     setPreviewing(true);
     try {
       const impact = await api.characterReferenceImpact(project.id, character.id, asset.id);
-      if (impact.stale.shots.count || Object.values(impact.stale.assets).some((bucket) => bucket.count)) setImpactPreview({ character, asset, impact });
+      if (hasImpact(impact)) setImpactPreview({ character, asset, impact });
       else { await approve(character, asset, character.approvedAssetId); endApproval(); }
     } catch (error) {
       setFailures((f) => ({ ...f, [character.id]: { title: `v${asset.version} was not approved.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read.'} Nothing was charged.` } }));
@@ -209,20 +210,10 @@ export function CastScreen({ project, api }: Props) {
           <Link href={stagePath(project.id, 'board')} className={`btn ${allApproved ? 'primary' : 'text'} no-underline`}>Production board<ArrowRightIcon /></Link>
         </div>
       </main>
-      <SideSheet open={Boolean(impactPreview)} title="Confirm approval impact" onClose={() => { if (Object.keys(pending).length === 0) cancelImpact(); }} busy={Object.keys(pending).length > 0} initialFocus={confirmButton}>
-        {impactPreview && <div className="flex flex-col gap-5">
-          <p className="text-14 text-fg-2">{impactPreview.character.name}’s reference change will make {impactCount(impactPreview.impact)} stale{impactPreview.impact.episodeHasPath ? '; the current episode stays playable' : ''}.</p>
-          <div className="flex gap-2 justify-end"><Button variant="text" onClick={cancelImpact}>Cancel</Button><Button ref={confirmButton} variant="primary" busy={pending[impactPreview.character.id] === -1} disabled={pending[impactPreview.character.id] !== undefined} onClick={() => void confirmImpact()}>Confirm approval</Button></div>
-        </div>}
-      </SideSheet>
+      <ImpactSheet impact={impactPreview?.impact ?? null} subject={`${impactPreview?.character.name}’s reference change`} writing={impactPreview ? pending[impactPreview.character.id] !== undefined : false}
+        onCancel={cancelImpact} onConfirm={() => void confirmImpact()} />
     </div>
   );
-}
-
-function impactCount(impact: StalenessImpact) {
-  const parts = Object.entries(impact.stale.assets).filter(([, bucket]) => bucket.count).map(([kind, bucket]) => `${bucket.count} ${kind.replace('_', ' ')}${bucket.count === 1 ? '' : 's'}`);
-  if (impact.stale.shots.count) parts.unshift(`${impact.stale.shots.count} shot${impact.stale.shots.count === 1 ? '' : 's'}`);
-  return parts.join(' and ') || 'no downstream work';
 }
 
 function LookItem({ label, className, children }: { label: string; className?: string; children: React.ReactNode }) {

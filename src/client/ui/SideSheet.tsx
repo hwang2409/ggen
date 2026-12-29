@@ -12,7 +12,7 @@ export function SideSheet({ open, title, onClose, children, initialFocus, busy =
     if (open) initialFocus?.current?.focus();
   }, [open, initialFocus]);
   return (
-    <dialog ref={ref} className="sheet" aria-label={title} onClose={onClose} onClick={(event) => { if (event.target === ref.current && !busy) onClose(); }}>
+    <dialog ref={ref} className="sheet" aria-label={title} onClose={onClose} onCancel={(event) => { if (busy) event.preventDefault(); }} onClick={(event) => { if (event.target === ref.current && !busy) onClose(); }}>
       <div className="sheet-h"><h2>{title}</h2><Button variant="text" size="sm" disabled={busy} onClick={onClose}>Close</Button></div>
       <div className="sheet-b">{children}</div>
     </dialog>

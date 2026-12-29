@@ -16,6 +16,7 @@ import { blockedBy, chargeNote, estimateLabel, useElapsed, useFocusedShot, useWo
 import { useMutations, type Mutation } from './workshop/useMutations';
 import { clean, firstSeconds, validate, type Issues, type Jump } from './workshop/validate';
 import { versionDiff } from './workshop/versionDiff';
+import { hasImpact, ImpactSheet } from './workshop/impact';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 const names: Record<DocumentKind, { rail: string; title: string; noun: string }> = {
@@ -25,13 +26,6 @@ const names: Record<DocumentKind, { rail: string; title: string; noun: string }>
 };
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const impactCount = (impact: StalenessImpact) => {
-  const parts = Object.entries(impact.stale.assets).filter(([, bucket]) => bucket.count).map(([kind, bucket]) => `${bucket.count} ${kind.replace('_', ' ')}${bucket.count === 1 ? '' : 's'}`);
-  if (impact.stale.documents.count) parts.unshift(`${impact.stale.documents.count} document${impact.stale.documents.count === 1 ? '' : 's'}`);
-  if (impact.stale.characters.count) parts.unshift(`${impact.stale.characters.count} character${impact.stale.characters.count === 1 ? '' : 's'}`);
-  if (impact.stale.shots.count) parts.unshift(`${impact.stale.shots.count} shot${impact.stale.shots.count === 1 ? '' : 's'}`);
-  return parts.join(' and ') || 'no downstream work';
-};
 /** Opens, scrolls to, and focuses one document field (a collapsed prompt section opens first). */
 const reveal = (field: HTMLElement) => {
   field.closest('details')?.setAttribute('open', '');
@@ -82,9 +76,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
-  const [impactPreview, setImpactPreview] = useState<{ document: Document; content: ContentOf<DocumentKind>; impact: StalenessImpact } | null>(null);
+  const [impactPreview, setImpactPreview] = useState<{ document: Document; content: ContentOf<DocumentKind>; impact: StalenessImpact; expectedApprovedId: string | null } | null>(null);
   const [previewing, setPreviewing] = useState(false);
-  const confirmButton = useRef<HTMLButtonElement | null>(null);
   const [jobState, setJobState] = useState<JobState>('queued');
   const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
   const mutation = useMutations<Busy>(refresh);
@@ -229,15 +222,17 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const approve = async () => {
     if (!doc || !content || !checkValid() || !beginApproval()) return;
     const candidate = clean(kind, content) as ContentOf<DocumentKind>;
+    // the preview is planned against this approved version; the write refuses (409) if it changed meanwhile
+    const expectedApprovedId = approvedOf(data.documents, kind)?.id ?? null;
     setPreviewing(true);
     try {
       const impact = await api.documentImpact(project.id, doc.id, candidate);
-      if (impact.stale.documents.count || impact.stale.characters.count || impact.stale.shots.count || Object.values(impact.stale.assets).some((bucket) => bucket.count)) setImpactPreview({ document: doc, content: candidate, impact });
-      else if (!dirty) { await approveVersion(doc, false); endApproval(); }
+      if (hasImpact(impact)) setImpactPreview({ document: doc, content: candidate, impact, expectedApprovedId });
+      else if (!dirty) { await approveVersion(doc, false, expectedApprovedId); endApproval(); }
       else {
         const saved = await saveAs(kind, doc, candidate, 'approve');
         if (saved.status === 'failed') { setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' }); endApproval(); }
-        else if (saved.status === 'written') { await approveVersion(saved.result, true); endApproval(); }
+        else if (saved.status === 'written') { await approveVersion(saved.result, true, expectedApprovedId); endApproval(); }
       }
     } catch (error) {
       setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read.'}`, retry: () => void approve(), retryLabel: 'Try again' });
@@ -245,27 +240,36 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     } finally { setPreviewing(false); }
   };
 
+  // a retry offered after a refresh must preview the refreshed data, not the closure it was made in
+  const approveLatest = useRef(approve);
+  approveLatest.current = approve;
+
   const cancelImpact = () => { setImpactPreview(null); endApproval(); };
   const confirmImpact = async () => {
     if (!impactPreview) return;
-    const { document: target, content: candidate } = impactPreview;
+    const { document: target, content: candidate, expectedApprovedId } = impactPreview;
     try {
-      if (same(candidate, target.content)) { await approveVersion(target, false); return; }
+      if (same(candidate, target.content)) { await approveVersion(target, false, expectedApprovedId); return; }
       const saved = await saveAs(kind, target, candidate, 'approve');
       if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
-      if (saved.status === 'written') await approveVersion(saved.result, true);
+      if (saved.status === 'written') await approveVersion(saved.result, true, expectedApprovedId);
     } finally { setImpactPreview(null); endApproval(); }
   };
 
-  const approveVersion = async (target: Document, savedNow: boolean) => {
+  const approveVersion = async (target: Document, savedNow: boolean, expectedApprovedId: string | null) => {
     const k = target.kind;
     const out = await write({ action: 'approve', kind: k }, {
-      write: () => api.setDocumentStatus(target.id, 'approved'),
+      write: () => api.setDocumentStatus(target.id, 'approved', expectedApprovedId),
       written: () => `${names[k].title} v${target.version} was approved`,
     });
+    if (out.status === 'failed' && out.error.includes('approval changed')) {
+      await refresh().catch(() => undefined);
+      return setFailure({ kind: k, title: `${savedNow ? `Saved as v${target.version}, but not` : `${names[k].title} was not`} approved: it changed elsewhere meanwhile.`,
+        detail: 'The impact you confirmed is out of date. Approve again to see the new impact.', retry: () => void approveLatest.current(), retryLabel: 'Approve again' });
+    }
     if (out.status === 'failed') {
       return setFailure({ kind: k, title: savedNow ? `Saved as v${target.version}, but not approved.` : `${names[k].title} was not approved.`,
-        detail: `${out.error}.`, retry: () => void approveVersion(target, savedNow), retryLabel: savedNow ? `Approve v${target.version}` : 'Try again' });
+        detail: `${out.error}.`, retry: () => void approveVersion(target, savedNow, expectedApprovedId), retryLabel: savedNow ? `Approve v${target.version}` : 'Try again' });
     }
     const next = downstreamOf[k];
     const price = next && out.status === 'written' && out.data?.estimates.documents[next];
@@ -499,9 +503,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
         <aside className="rail-sticky w-[var(--rail-context)] p-6 flex flex-col gap-6" aria-label="Continuity">{continuity}</aside>
       </div>
       <SideSheet open={continuityOpen} title="Continuity" onClose={() => setContinuityOpen(false)}><div className="flex flex-col gap-6">{continuity}</div></SideSheet>
-      <SideSheet open={Boolean(impactPreview)} title="Confirm approval impact" onClose={() => { if (!busy) cancelImpact(); }} busy={busy !== null} initialFocus={confirmButton}>
-        {impactPreview && <div className="flex flex-col gap-5"><p className="text-14 text-fg-2">This approval will make {impactCount(impactPreview.impact)} stale{impactPreview.impact.episodeHasPath ? '; the current episode stays playable' : ''}.</p><div className="flex gap-2 justify-end"><Button variant="text" onClick={cancelImpact}>Cancel</Button><Button ref={confirmButton} variant="primary" busy={busy?.action === 'approve'} disabled={busy !== null} onClick={() => void confirmImpact()}>Confirm approval</Button></div></div>}
-      </SideSheet>
+      <ImpactSheet impact={impactPreview?.impact ?? null} subject="This approval" writing={busy !== null} onCancel={cancelImpact} onConfirm={() => void confirmImpact()} />
     </div>
   );
 }
