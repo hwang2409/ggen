@@ -52,22 +52,22 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await page.getByLabel('Logline').fill(logline);
   await expect(page.getByRole('radio', { name: 'Anime' })).toBeChecked();
   await page.getByRole('textbox', { name: /anime style reference/i }).fill('Cowboy Bebop');
-  await page.getByRole('radio', { name: /mock/i }).check();
+  await page.getByRole('radio', { name: /free local preview/i }).check();
   await page.getByRole('button', { name: 'Start a new episode' }).click();
 
   await expect(page).toHaveURL(/\/projects\/[^/]+\/story$/);
   const projectAtStory = page.url().match(/\/projects\/([^/]+)/)?.[1];
   const project = await page.request.get(new URL(`/api/projects/${projectAtStory}`, page.url()).toString());
   expect(await project.json()).toMatchObject({ styleSeed: { mode: 'anime', reference: 'Cowboy Bebop' } });
-  await expect(page.getByRole('heading', { name: /series bible/i })).toBeVisible();
-  await page.getByRole('button', { name: /write bible/i }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Series guide', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /write series guide/i }).click();
   await waitForIdle(page);
   const styleSection = page.getByRole('region', { name: 'Visual style' });
   await expect(styleSection.getByText('Cowboy Bebop')).toBeVisible();
   await expect(styleSection.getByRole('textbox', { name: 'Linework' })).toHaveValue(/contours with/);
   // the mock story is built from the logline's own words, and says it is sample text
   await expect(page.getByRole('textbox', { name: 'Location 1 name' })).toHaveValue('the subway platform');
-  await expect(page.getByText(/mock writer · sample text/)).toBeVisible();
+  await expect(page.getByText(/free local preview · sample text/)).toBeVisible();
   await approveDocument(page, /approve & write episode script/i);
   await approveDocument(page, /approve & write shot list/i);
   await approveDocument(page, /approve shot list/i);

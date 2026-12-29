@@ -26,7 +26,7 @@ const popoverOf = (meter: HTMLElement) => document.getElementById(meter.getAttri
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 // the paused fixtures end on paid run 6's captions overrun; the time is local, so only its shape is fixed
-const pausedWords = /^.*Paid generation is paused\. The captions call \(gemini-3\.8-flash\) at \d\d:\d\d was charged \$0\.0310 against a \$0\.0274 reservation, \$0\.0036 over\. No new paid call starts until you resume\. Mock actions and assembly still work\.Resume paid generation…$/;
+const pausedWords = /^.*Paid generation is paused\. The captions call \(gemini-3\.8-flash\) at \d\d:\d\d was charged \$0\.0310 against a \$0\.0274 reservation, \$0\.0036 over\. No new paid call starts until you resume\. Free local preview actions and assembly still work\.Resume paid generation…$/;
 
 describe('spend meter', () => {
   it('counts settled plus reserved and stays neutral below 80% of the planned cap', async () => {
@@ -46,7 +46,7 @@ describe('spend meter', () => {
     const meter = await meterAt('stop'); // $21.50 settled + $0.50 reserved
     expect(meter).toHaveAttribute('data-level', 'stop');
     expect(meter).toHaveAccessibleName(/planned cap reached, paid actions are off/);
-    expect(popoverOf(meter)).toHaveTextContent('Paid actions are off; free work and assembly still work.');
+    expect(popoverOf(meter)).toHaveTextContent('Paid actions are off; free local preview actions and assembly still work.');
   });
 
   it('names the server safety pause under the cap and keeps the true cap, remaining, and hard stop', async () => {

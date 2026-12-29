@@ -117,7 +117,7 @@ function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: 
       )}
       {spend.unattributedUsdMicros > 0 && <p className="text-12 text-fg-3">{usd(spend.unattributedUsdMicros)} of this is not tied to any project.</p>}
       {spend.paidDisabled ? <PausedNotice spend={spend} onSpend={onSpend} /> : <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
-        {level === 'stop' ? `Planned cap reached. Paid actions are off; free work and assembly still work.`
+        {level === 'stop' ? `Planned cap reached. Paid actions are off; free local preview actions and assembly still work.`
           : level === 'warn' ? `Near the planned cap. Paid actions turn off at ${plannedLabel}.`
           : `New paid work stops at the planned cap. The ${usd(spend.hardCapUsdMicros - planned, { whole: true })} above it, up to the hard cap, only covers calls that cost more than their estimate.`}
       </p>}
@@ -181,7 +181,7 @@ function PausedNotice({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
           charged <span className="num">{exact(by.actualUsdMicros)}</span> against a <span className="num">{exact(by.estimatedUsdMicros)}</span> reservation,{' '}
           <span className="num">{exact(by.actualUsdMicros - by.estimatedUsdMicros)}</span> over.</>
           : 'Paid generation is paused: a provider charged more than its reserved estimate.'}
-        {' '}No new paid call starts until you resume. Mock actions and assembly still work.
+        {' '}No new paid call starts until you resume. Free local preview actions and assembly still work.
       </p>
       {confirming ? (
         <div role="group" aria-label="Resume paid generation?" className="flex flex-col gap-3 pt-3 border-t border-line">
