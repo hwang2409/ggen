@@ -23,28 +23,32 @@ const title = (job: Job) => {
  */
 /** `locked`: a batch approval runs, and the write owner refuses every other write until it ends. */
 export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; views: ShotView[]; now: number; locked: boolean; onCancelQueued: () => void }) {
-  const ordinal = (shotId: string) => pad2(views.find((v) => v.shot.id === shotId)?.shot.ordinal ?? 0);
+  const shot = (shotId: string) => views.find((v) => v.shot.id === shotId);
   const inFlight = job.items.filter((i) => i.status === 'generating' || i.status === 'downloading');
   const queued = job.items.filter((i) => i.status === 'queued');
   const done = job.items.filter((i) => i.status === 'complete').length;
+  // once the first item starts the job is working, even in the gap between two items; `queued` is only the wait before that
+  const started = inFlight.length > 0 || done > 0;
+  const next = queued.map((i) => shot(i.shotId)).find(Boolean);
   const phase = job.type === 'assemble'
     ? `now: cutting approved clips${job.subtitleMode === 'none' ? ' without subtitles' : ' and burning subtitles'}`
     : inFlight.length > 0
-      ? `now: ${inFlight.map((i) => `${views.some((v) => v.shot.id === i.shotId) ? `shot ${ordinal(i.shotId)}` : 'item'} ${i.status}`).join(', ')}`
+      ? `now: ${inFlight.map((i) => { const v = shot(i.shotId); return `${v ? `shot ${pad2(v.shot.ordinal)} ` : ''}${i.status}`; }).join(', ')}`
+      : started ? (next ? `next: shot ${pad2(next.shot.ordinal)}` : 'finishing')
       : 'waiting for the worker';
   const total = Math.max(1, job.progressTotal);
   const fill = (done / total) * 100;
-  const tone = inFlight.length > 0 ? (inFlight.every((i) => i.status === 'downloading') ? 'downloading' : 'generating') : 'queued';
+  const tone = inFlight.length > 0 && inFlight.every((i) => i.status === 'downloading') ? 'downloading' : started ? 'generating' : 'queued';
   return (
     <section className="banner job" aria-label="Running job">
       <div className="flex items-center gap-x-6 gap-y-3 w-full max-[699px]:flex-wrap">
-        <span className="w-[92px] flex-none"><StatusMarker tone={tone}>{job.type === 'assemble' ? 'assembling' : tone}</StatusMarker></span>
+        <span className="w-[92px] flex-none"><StatusMarker tone={tone}>{job.type === 'assemble' ? 'assembling' : started ? 'working' : 'queued'}</StatusMarker></span>
         <div className="flex-1 min-w-0 flex flex-col gap-0.5 max-[699px]:basis-[calc(100%-116px)]" aria-live="polite">
           <span className="what">{title(job)}</span>
           <span className="text-12 text-fg-3">{phase} · survives refresh and restart</span>
         </div>
         <dl className="job-stats num">
-          <div><dt>items</dt><dd>{done} of {job.progressTotal}</dd></div>
+          <div><dt>done</dt><dd>{done} of {job.progressTotal}</dd></div>
           <div><dt>elapsed</dt><dd>{clock(now - Date.parse(job.createdAt))}</dd></div>
           <div><dt>reserved</dt><dd>{usd(job.reservedUsdMicros)}</dd></div>
         </dl>

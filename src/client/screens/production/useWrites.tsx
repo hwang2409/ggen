@@ -36,6 +36,8 @@ export function useWrites(reload: () => Promise<unknown>) {
   const running = useRef(new Set<string>());
   const lifetime = useLifetime();
   const [pending, setPending] = useState<string[]>([]);
+  // the key of the newest write started: a batch's report belongs on screen only until the next write begins
+  const [latest, setLatest] = useState<string | null>(null);
   const [failure, setFailure] = useState<WriteFailure | null>(null);
   const [unrefreshed, setUnrefreshed] = useState<{ title: string; detail: string } | null>(null);
   const [reloading, setReloading] = useState(false);
@@ -44,6 +46,7 @@ export function useWrites(reload: () => Promise<unknown>) {
     if (refused(running.current, key)) return { status: 'busy' };
     running.current.add(key);
     setPending((keys) => [...keys, key]);
+    setLatest(key);
     setFailure(null);
     try {
       let result: T;
@@ -90,7 +93,7 @@ export function useWrites(reload: () => Promise<unknown>) {
     </div>
   );
 
-  return { run, busy: pending.length > 0, isPending: (key: string) => pending.includes(key), failure, setFailure, refreshAlert };
+  return { run, busy: pending.length > 0, isPending: (key: string) => pending.includes(key), latest, failure, setFailure, refreshAlert };
 }
 
 /**

@@ -7,12 +7,12 @@ import { Link, stagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
-import { ArrowRightIcon, CrossIcon, LockIcon } from '../../ui/icons';
+import { ArrowRightIcon, CheckIcon, CrossIcon, LockIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
-import { batchPlans, castChips, castReferences, estimateLabel, modelLabel, nextStep, pad2, paidLock, referenceLock, seconds, shotViews, type BatchPlan, type ShotView } from './model';
+import { batchPlans, castChips, castReferences, estimateLabel, modelLabel, newest, nextStep, pad2, paidLock, referenceLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView } from './model';
 import { ShotCard } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
 import { approveEach, approveLabel, BATCH, useFastReview, useWrites, type Approval } from './useWrites';
@@ -66,9 +66,9 @@ export function BoardScreen({ project, api, spend, onSpend }: Props) {
 
 /** Every board write goes through the one owner; keys make a double click a no-op. */
 function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, reload: () => Promise<Production>) {
-  const { run, busy, isPending, failure, setFailure, refreshAlert } = writes;
+  const { run, busy, isPending, latest, failure, setFailure, refreshAlert } = writes;
   return {
-    busy, batching: isPending(BATCH), failure, refreshAlert,
+    busy, batching: isPending(BATCH), latest, failure, refreshAlert,
     // estimate first, as the generate route expects; one request per shot or one `missing` batch.
     // A failure after some requests started is reported with what did start; nothing is retried behind the user's back.
     generate: async (requests: ShotGenerateRequest[]) => {
@@ -216,6 +216,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const captionReady = hasReadableCaption(views.map((view) => view.shot.content));
   const captioning = running.find((job) => job.type === 'captions');
   const ready = readyApprovals(views, provider, api);
+  const episode = newest(data.assets, 'episode');
+  const note = sharedNote(views.map((v) => v.shot));
 
   // one filled primary per view: the inspector's when open, else the board's next step
   const { primary, approve, assembleWait } = nextStep({
@@ -223,7 +225,12 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     toDraw: missingKeyframes.shots.length, toAnimate: missingClips.shots.length, paidLocked: Boolean(paidLock(data.spend, provider, null)),
     generating: { keyframe: shotJobs.some((j) => j.type === 'keyframe'), clip: shotJobs.some((j) => j.type === 'clip') },
     ready: { keyframe: ready.keyframe.length, clip: ready.clip.length }, uncut: missing, captionReady,
+    episode: episode && { version: episode.version, current: episode.staleAt === null },
   });
+  // once an edit exists, assembling again replaces it: the action says so, and says why it waits
+  const assembleVerb = episode ? 'Rebuild' : 'Assemble';
+  const assembleTitle = missing > 0 ? `Assembly needs an approved clip for every shot: ${assembleWait}.`
+    : assembleWait && episode ? `Nothing changed since edit v${episode.version} was cut. Approving a new keyframe or clip, or editing a shot, opens the rebuild again.` : undefined;
   // a batch still generating is not offered for approval, not even the part already done
   const offeredReady = { keyframe: approve.includes('keyframe') ? ready.keyframe : [], clip: approve.includes('clip') ? ready.clip : [] };
 
@@ -262,21 +269,20 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             </>
           )}
           <ApproveActions ready={ready} offered={approve} primary={primary === 'approve'} disabled={busy} onApprove={(noun) => void review.approve(noun, ready[noun])} />
+          {primary === 'watch' && <Link href={stagePath(project.id, 'review')} className="btn primary no-underline">Watch episode<ArrowRightIcon /></Link>}
           {missing === 0 && !captionReady ? (
             <>
-              <CaptionAction provider={provider} spend={data.spend} busy={busy || Boolean(batch) || Boolean(captioning)} api={api} onStart={start} />
-              <Button variant="secondary" disabled={busy || Boolean(batch) || Boolean(captioning)} busy={Boolean(assembling)} onClick={() => assemble('none')}>
-                {assembling ? 'Assembling' : 'Assemble without subtitles · $0'}
+              <CaptionAction variant={primary === 'captions' ? 'primary' : 'secondary'} provider={provider} spend={data.spend} busy={busy || Boolean(batch) || Boolean(captioning)} api={api} onStart={start} />
+              <Button variant="secondary" estimate={assembleWait ?? '$0'} disabled={busy || Boolean(batch) || Boolean(captioning) || Boolean(assembleWait)} title={assembleTitle} busy={Boolean(assembling)} onClick={() => assemble('none')}>
+                {assembling ? 'Assembling' : `${assembleVerb} without subtitles`}
               </Button>
             </>
           ) : (
-            <>
-              {/* while clips are missing, the count takes the price's place: it is why the button waits */}
-              <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate={assembleWait ?? '$0'} disabled={busy || Boolean(batch) || Boolean(assembleWait)}
-                title={assembleWait ? `Assembly needs an approved clip for every shot: ${assembleWait}.` : undefined} busy={Boolean(assembling)} onClick={() => assemble('required')}>
-                {assembling ? 'Assembling' : 'Assemble'}
-              </Button>
-            </>
+            // while clips are missing, the count takes the price's place: it is why the button waits
+            <Button variant={primary === 'assemble' ? 'primary' : 'secondary'} estimate={assembleWait ?? '$0'} disabled={busy || Boolean(batch) || Boolean(assembleWait)}
+              title={assembleTitle} busy={Boolean(assembling)} onClick={() => assemble('required')}>
+              {assembling ? 'Assembling' : assembleVerb}
+            </Button>
           )}
         </BoardHeader>
 
@@ -292,7 +298,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <Link href={stagePath(project.id, 'cast')} className={`btn ${primary === 'cast' ? 'primary' : 'secondary'} no-underline`}>Open cast & look<ArrowRightIcon /></Link>
             </div>
           )}
-          {review.banner(offeredReady, busy)}
+          {writes.latest === BATCH && review.banner(offeredReady, busy)}
           {failure?.key === 'assemble' && failure.status === 409 && noClip.length > 0 ? (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
@@ -307,6 +313,15 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <CrossIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5"><span className="what">That did not start.</span><span className="text-13 text-fg-2">{failure.message}</span></div>
               <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
+            </div>
+          )}
+          {episode && episode.staleAt === null && missing === 0 && (
+            <div className="banner" role="status">
+              <CheckIcon className="i size-[18px] text-fg-3" />
+              <p className="flex-1 text-13 text-fg-2">
+                <span className="what num">Episode ready: edit v{episode.version}{episode.durationSeconds !== null && `, ${seconds(episode.durationSeconds)}`}.</span>{' '}
+                It is cut from every approved clip, and nothing has changed since.
+              </p>
             </div>
           )}
           {running.map((job) => <JobRow key={job.id} job={job} views={views} now={now} locked={writes.batching} onCancelQueued={() => void writes.cancelQueued(job.id)} />)}
@@ -341,16 +356,17 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
                 <span className="what num">{stopped}</span>
                 <span className="text-13 text-fg-2">Assembly spends nothing, so the stop does not block it. {data.spend.paidDisabled
                   ? 'The pause stays on, even after a restart, until you resume it in the ledger.'
-                  : `The last ${usd(data.spend.hardCapUsdMicros - data.spend.plannedCapUsdMicros, { whole: true })} before the ${usd(data.spend.hardCapUsdMicros, { whole: true })} hard stop is not used for retries.`}</span>
+                  : `The ${usd(data.spend.hardCapUsdMicros - data.spend.plannedCapUsdMicros, { whole: true })} above the planned cap, up to the ${usd(data.spend.hardCapUsdMicros, { whole: true })} hard cap, only covers calls that cost more than their estimate.`}</span>
               </div>
               <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
             </div>
           )}
 
+          {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">Every shot:</span> {note}</p>}
           <ol className="shot-grid" aria-label="Shots in timeline order">
             {views.map((view) => (
               <li key={view.shot.id}>
-                <ShotCard view={view} total={views.length} cast={castChips(data.bible!)} provider={provider} spend={data.spend} now={now} selected={view.shot.id === selected} onOpen={() => onSelect(view.shot.id)} />
+                <ShotCard view={view} total={views.length} cast={castChips(data.bible!)} provider={provider} spend={data.spend} now={now} selected={view.shot.id === selected} sharedNote={note} onOpen={() => onSelect(view.shot.id)} />
               </li>
             ))}
           </ol>
@@ -367,8 +383,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   );
 }
 
-function CaptionAction({ provider, spend, busy, api, onStart }: {
-  provider: ProviderMode; spend: SpendSummary; busy: boolean; api: ProductionApi; onStart: (requests: ShotGenerateRequest[]) => void;
+function CaptionAction({ variant, provider, spend, busy, api, onStart }: {
+  variant: 'primary' | 'secondary'; provider: ProviderMode; spend: SpendSummary; busy: boolean; api: ProductionApi; onStart: (requests: ShotGenerateRequest[]) => void;
 }) {
   const request = { kind: 'captions', target: { scope: 'project' } } as const;
   const [estimate, setEstimate] = useState<EstimateResponse | null>(null);
@@ -392,7 +408,7 @@ function CaptionAction({ provider, spend, busy, api, onStart }: {
   const lock = estimate?.blockedReason ?? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null);
   return (
     <>
-      <Button ref={trigger} variant={open ? 'secondary' : 'primary'} estimate={estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined} popoverTarget={id} aria-expanded={open}>
+      <Button ref={trigger} variant={open ? 'secondary' : variant} estimate={estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined} popoverTarget={id} aria-expanded={open}>
         {lock && <LockIcon />}Write captions
       </Button>
       <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`} onToggle={onToggle}>
@@ -420,7 +436,7 @@ type BulkProps = {
   onBlocked?: (reason: string | null) => void;
 };
 
-/** A bulk action never starts on one click: its popover lists the spend module's estimate (calls, per-call prices, the most it can reserve). */
+/** A paid bulk action never starts on one click: its popover lists the spend module's estimate (calls, per-call prices, the most it can reserve). Free work starts at once. */
 function BulkAction({ plan, provider, spend, variant, busy, api, requests, onStart, onBlocked }: BulkProps) {
   const n = plan.shots.length;
   const key = JSON.stringify(requests);
@@ -455,6 +471,14 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
     if (next) cancel.current?.focus();
     else if (document.activeElement === document.body || event.currentTarget.contains(document.activeElement)) trigger.current?.focus();
   };
+  // free work has nothing to confirm: one click starts it
+  if (provider === 'mock') {
+    return (
+      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(0, provider)} disabled={busy || Boolean(lock)} title={lock ?? undefined} onClick={() => onStart(requests)}>
+        {lock && <LockIcon />}{label}
+      </Button>
+    );
+  }
   return (
     <>
       <Button ref={trigger} variant={lock || open ? 'secondary' : variant} estimate={estimateLabel(maxReservation, provider, n > 1)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined}
@@ -463,7 +487,7 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
       </Button>
       <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`} style={{ positionAnchor: `--${id}` } as CSSProperties} onToggle={onToggle}>
         <h2 id={`${id}-h`} className="text-14 font-semibold">{label}</h2>
-        <p className="text-12 text-fg-3">{n} {n === 1 ? 'call' : 'calls'} · {provider === 'mock' ? 'free local preview · $0' : model}</p>
+        <p className="text-12 text-fg-3">{n} {n === 1 ? 'call' : 'calls'} · {model}</p>
         <table className="ptable">
           <thead><tr><th>Shot</th><th>Length</th><th className="r">Max</th></tr></thead>
           <tbody>{plan.shots.map((shot, index) => (
@@ -472,14 +496,13 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
         </table>
         {lock && <p className="lock-reason" role="alert"><LockIcon className="i size-3.5" />{lock}</p>}
         <p className="text-12 text-fg-3">
-          {provider === 'mock' ? 'The free local preview makes frames and clips on this machine. It costs nothing and makes no network calls.'
-            : `Each call reserves its price before it is sent; whatever a call does not use is released. ${modelLabel(plan.type === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image')} runs one call at a time.`}
+          {`Each call reserves its price before it is sent; whatever a call does not use is released. ${modelLabel(plan.type === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image')} runs one call at a time.`}
         </p>
         <div className="flex justify-end gap-2">
           <Button ref={cancel} variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
-          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" estimate={provider === 'mock' ? estimateLabel(0, provider) : undefined}
+          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide"
             onClick={() => onStart(requests)} disabled={busy || maxReservation === null || Boolean(lock)}>
-            {provider === 'mock' ? `Start ${n} ${noun}` : maxReservation === null ? 'Reserve and start' : `Reserve up to ${usd(maxReservation)} and start`}
+            {maxReservation === null ? 'Reserve and start' : `Reserve up to ${usd(maxReservation)} and start`}
           </Button>
         </div>
       </div>

@@ -82,7 +82,7 @@ for (const title of [
 test('spend meter popover', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('button', { name: /^Spend / }).click();
-  await expect(page.getByRole('dialog', { name: 'Spend tonight' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Spend, all projects' })).toBeVisible();
   await expect(page).toHaveScreenshot('spend-popover.png');
 });
 

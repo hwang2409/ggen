@@ -39,14 +39,14 @@ describe('spend meter', () => {
     const meter = await meterAt('warn'); // $17.10 settled + $0.50 reserved
     expect(meter).toHaveAttribute('data-level', 'warn');
     expect(meter).toHaveTextContent('$17.60 / $22 planned');
-    expect(meter).toHaveAccessibleName(/near the planned stop/);
+    expect(meter).toHaveAccessibleName(/near the planned cap/);
   });
 
   it('turns red at exactly $22 and says paid actions are off', async () => {
     const meter = await meterAt('stop'); // $21.50 settled + $0.50 reserved
     expect(meter).toHaveAttribute('data-level', 'stop');
-    expect(meter).toHaveAccessibleName(/planned stop reached, paid actions are off/);
-    expect(popoverOf(meter)).toHaveTextContent('Paid actions are off; mock actions and assembly still work.');
+    expect(meter).toHaveAccessibleName(/planned cap reached, paid actions are off/);
+    expect(popoverOf(meter)).toHaveTextContent('Paid actions are off; free work and assembly still work.');
   });
 
   it('names the server safety pause under the cap and keeps the true cap, remaining, and hard stop', async () => {
@@ -58,10 +58,10 @@ describe('spend meter', () => {
     const value = (term: string) => within(popover).getByText(new RegExp(`^${term}`)).closest('div')!.querySelector('dd');
     expect(value('Settled')).toHaveTextContent('$5.38');
     expect(value('Reserved')).toHaveTextContent('$0.00');
-    expect(value('Remaining to planned \\$22')).toHaveTextContent('$16.62');
-    expect(value('Hard stop')).toHaveTextContent('$25.00');
+    expect(value('Left before the planned cap')).toHaveTextContent('$16.62');
+    expect(value('Hard cap')).toHaveTextContent('$25.00');
     expect(popover).toHaveTextContent(pausedWords);
-    expect(popover).not.toHaveTextContent(/planned stop reached/i);
+    expect(popover).not.toHaveTextContent(/planned cap reached/i);
   });
 
   it('keeps the configured $22 and $25 caps after an overcharge takes spend past both, and shows nothing left', async () => {
@@ -71,8 +71,8 @@ describe('spend meter', () => {
     const popover = popoverOf(meter);
     const value = (term: string) => within(popover).getByText(new RegExp(`^${term}`)).closest('div')!.querySelector('dd');
     expect(value('Settled')).toHaveTextContent('$25.40');
-    expect(value('Remaining to planned \\$22')).toHaveTextContent('$0.00');
-    expect(value('Hard stop')).toHaveTextContent('$25.00');
+    expect(value('Left before the planned cap')).toHaveTextContent('$0.00');
+    expect(value('Hard cap')).toHaveTextContent('$25.00');
     expect(popover).toHaveTextContent(pausedWords);
   });
 
@@ -139,13 +139,17 @@ describe('spend meter', () => {
     const meter = await meterAt();
     const popover = popoverOf(meter);
     expect(popover).toHaveRole('dialog');
-    expect(popover).toHaveTextContent('Spend tonight');
+    expect(popover).toHaveTextContent('Spend, all projects');
     const value = (term: string, prefix = false) => within(popover).getByText(prefix ? new RegExp(`^${term}`) : term).closest('div')!.querySelector('dd');
     expect(value('Settled')).toHaveTextContent('$3.42');
     expect(value('Reserved', true)).toHaveTextContent('$0.50');
     expect(popover).toHaveTextContent('Reserved (1 open reservation)');
-    expect(value('Remaining to planned $22')).toHaveTextContent('$18.08');
-    expect(value('Hard stop')).toHaveTextContent('$25.00');
+    expect(value('Left before the planned cap')).toHaveTextContent('$18.08');
+    expect(value('Planned cap')).toHaveTextContent('$22');
+    expect(value('Hard cap')).toHaveTextContent('$25.00');
+    // plain words for a stranger: which cap stops new work, and what the gap to the hard cap is for
+    expect(popover).toHaveTextContent('New paid work stops at the planned cap. The $3 above it, up to the hard cap, only covers calls that cost more than their estimate.');
+    expect(popover).not.toHaveTextContent(/tonight|retries/i);
     const rows = within(within(popover).getByRole('table', { hidden: true })).getAllByRole('row', { hidden: true }).slice(1);
     expect(rows.map((row) => row.textContent)).toEqual([
       'gpt-oss-20b4$0.04',
@@ -155,7 +159,7 @@ describe('spend meter', () => {
     ]);
   });
 
-  it('says in one quiet line how much of tonight is not tied to any project, only when there is some', async () => {
+  it('says in one quiet line how much of the total is not tied to any project, only when there is some', async () => {
     const quiet = /not tied to any project/;
     expect(popoverOf(await meterAt())).not.toHaveTextContent(quiet);
     cleanup();
@@ -207,14 +211,14 @@ describe('spend meter', () => {
   });
 
   describe('inside a project', () => {
-    // the popover keeps tonight's view, and switches to the open project's two reads; every amount is the server's
+    // the popover opens on the view across projects, and switches to the open project's two reads; every amount is the server's
     const projectPopover = async (edit?: (api: FakeApi) => void) => {
       const api = installFakeApi();
       edit?.(api);
       window.history.replaceState(null, '', `/projects/${ninetyDaysId}/story`);
       render(<App />);
       const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));
-      expect(popover).toHaveTextContent('Spend tonight');
+      expect(popover).toHaveTextContent('Spend, all projects');
       fireEvent.click(within(popover).getByRole('radio', { name: 'This project', hidden: true }));
       await within(popover).findByRole('heading', { name: 'Spend on this project', hidden: true });
       return { api, popover };
@@ -233,8 +237,8 @@ describe('spend meter', () => {
       // the running job's item is not in the maximum; its count and open reservation are shown on their own
       expect(popover).toHaveTextContent('In flight1 item, $0.50 reserved');
       expect(popover).toHaveTextContent('1 clip is already queued or generating, so it is not in the maximum.');
-      fireEvent.click(within(popover).getByRole('radio', { name: 'Tonight', hidden: true }));
-      expect(popover).toHaveTextContent('Spend tonight');
+      fireEvent.click(within(popover).getByRole('radio', { name: 'All projects', hidden: true }));
+      expect(popover).toHaveTextContent('Spend, all projects');
     });
 
     it.each([
