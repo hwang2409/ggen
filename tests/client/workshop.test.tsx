@@ -82,17 +82,29 @@ describe('story workshop', () => {
   });
 
   it('compares an old version and restores it as a new version without deleting history', async () => {
-    await renderAt('/projects/ninety-days/story');
+    const api = await renderAt('/projects/ninety-days/story');
     await doc();
     const episodeVersions = versions('Episode');
     fireEvent.click(within(episodeVersions).getByRole('button', { name: /v1 · approved/ }));
-    expect(await screen.findByText('Version v1')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Compare with latest' }));
-    expect(screen.getByRole('table', { name: 'Changes from this version to latest' })).toBeInTheDocument();
+    const panel = await screen.findByRole('region', { name: 'Version v1' }, slow);
+    expect(panel).toHaveTextContent(/approved · from series guide v3 · \d\d:\d\d/);
+    const before = api.requests.length;
+    fireEvent.click(within(panel).getByRole('button', { name: 'Compare with latest' }));
+    const changes = within(panel).getByRole('list', { name: 'Changes from v1 to v2' });
+    expect(within(changes).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Beats']);
+    expect(changes).toHaveTextContent('Girls like her never do, darling');
+    expect(within(panel).getByText(/^\d+ unchanged fields$/)).toBeInTheDocument();
+    expect(api.writes(before)).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
     expect(await toolbarState('v3 · draft')).toBeInTheDocument();
     expect(within(versions('Episode')).getByRole('button', { name: /v1 · approved/ })).toHaveFocus();
     expect(within(versions('Episode')).getByRole('button', { name: /v3 · draft/ })).toBeInTheDocument();
+    expect(api.documents.filter((d) => d.kind === 'script').map((d) => d.version)).toEqual([1, 2, 3]);
+
+    // v3 is a copy of v1, so comparing them says so plainly
+    fireEvent.click(within(versions('Episode')).getByRole('button', { name: /v1 · approved/ }));
+    fireEvent.click(within(await screen.findByRole('region', { name: 'Version v1' }, slow)).getByRole('button', { name: 'Compare with latest' }));
+    expect(screen.getByText('No changes: v1 and v3 have the same content.')).toBeInTheDocument();
   });
 
   it('refuses to approve with an invalid field and focuses it with a fix', async () => {

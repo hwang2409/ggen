@@ -104,7 +104,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const latestDoc = latest(data.documents, kind);
   const doc = docsOf(kind).find((d) => d.version === viewing[kind]) ?? latestDoc;
   const viewingOld = Boolean(doc && latestDoc && doc.version !== latestDoc.version);
-  const comparison = compareVersion === doc?.version && doc && latestDoc ? versionDiff(kind, doc.content, latestDoc.content) : [];
+  const comparing = viewingOld && compareVersion === doc?.version;
+  const comparison = comparing && doc && latestDoc ? versionDiff(kind, doc.content, latestDoc.content) : { changed: [], unchanged: [] };
   const upKind = upstreamOf[kind];
   const upstream = upKind ? latest(data.documents, upKind) : undefined;
   const upstreamReady = !upKind || upstream?.status === 'approved';
@@ -313,7 +314,11 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     if (!d) return <StatusMarker tone="draft">not written</StatusMarker>;
     return <StatusMarker tone={d.status}>{d.status === 'approved' ? `v${d.version} approved` : `v${d.version} ${d.status}`}</StatusMarker>;
   };
-  const source = project.providerMode === 'mock' ? 'local preview' : 'model';
+  const versionMeta = (d: Document) => {
+    const up = upstreamOf[d.kind];
+    const from = up ? data.documents.find((u) => u.id === d.sourceDocumentId) : undefined;
+    return `${d.status} · ${up ? `from ${names[up].noun} v${from?.version ?? '?'}` : 'from your logline'} · ${time(d.updatedAt)}`;
+  };
 
   const continuity = <Continuity bible={bible?.content} />;
 
@@ -351,7 +356,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               <button key={d.id} type="button" className="rail-sub !px-0 !text-12" aria-current={d.version === doc?.version}
                 ref={d.version === doc?.version && d.version !== latestDoc?.version ? (element) => { if (element) restoreFocus.current = element; } : undefined}
                 onClick={() => { setCompareVersion(null); setViewing((v) => ({ ...v, [kind]: d === latestDoc ? undefined : d.version })); }}>
-                <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {d.status}</span><span className="num">{time(d.updatedAt)} · {source}</span>
+                <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {d.status}</span><span className="num">{time(d.updatedAt)}</span>
               </button>
             ))}
           </div>
@@ -384,19 +389,34 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           </div>
         </div>
 
-        {doc && viewingOld && (
-          <section className="w-[720px] max-w-full border border-line bg-ink-1 p-4" aria-label={`Version comparison v${doc.version} with v${latestDoc!.version}`}>
+        {doc && viewingOld && latestDoc && (
+          <section className="w-[720px] max-w-full border border-line bg-ink-1 p-4 flex flex-col gap-4" aria-label={`Version v${doc.version}`}>
             <div className="flex items-center gap-3 flex-wrap">
-              <div className="mr-auto"><h2 className="text-13 font-medium">Version v{doc.version}</h2><p className="text-12 text-fg-3">{doc.status} · {source} · {time(doc.updatedAt)}</p></div>
-              <Button size="sm" variant={compareVersion === doc.version ? 'primary' : 'text'} onClick={() => setCompareVersion(compareVersion === doc.version ? null : doc.version)}>Compare with latest</Button>
+              <div className="mr-auto min-w-0"><h2 className="text-13 font-medium">Viewing v{doc.version}</h2><p className="text-12 text-fg-3">{versionMeta(doc)}</p></div>
+              <Button size="sm" aria-pressed={comparing} onClick={() => setCompareVersion(comparing ? null : doc.version)}>{comparing ? 'Hide comparison' : 'Compare with latest'}</Button>
             </div>
-            {compareVersion === doc.version && (
-              comparison.length ? <div className="mt-4 overflow-x-auto"><div className="grid grid-cols-2 gap-px bg-line min-w-[560px]" role="table" aria-label="Changes from this version to latest">
-                <div className="bg-ink-2 px-3 py-2 text-12 text-fg-3 font-medium">v{doc.version} · before</div><div className="bg-ink-2 px-3 py-2 text-12 text-fg-3 font-medium">v{latestDoc!.version} · latest</div>
-                {comparison.map((row) => <div key={row.label} className="contents"><div className="bg-ink-1 px-3 py-3 text-12"><strong className="block text-fg-2 mb-1">{row.label}</strong><span className="whitespace-pre-wrap break-words text-fg-3">{row.before}</span></div><div className="bg-ink-1 px-3 py-3 text-12"><strong className="block text-fg-2 mb-1">{row.label}</strong><span className="whitespace-pre-wrap break-words text-fg-3">{row.after}</span></div></div>)}
-              </div></div> : <p className="mt-4 text-12 text-fg-3">No changes. The versions have the same content.</p>
-            )}
-            {compareVersion === doc.version && comparison.length > 0 && <details className="mt-3 text-12 text-fg-3"><summary className="cursor-pointer">Unchanged fields ({Object.keys(doc.content).length - comparison.length})</summary><p className="mt-2">Unchanged fields are hidden to keep this comparison focused.</p></details>}
+            {comparing && (comparison.changed.length === 0
+              ? <p className="text-13 text-fg-2">No changes: v{doc.version} and v{latestDoc.version} have the same content.</p>
+              : <>
+                <ul className="flex flex-col gap-3" aria-label={`Changes from v${doc.version} to v${latestDoc.version}`}>
+                  {comparison.changed.map((row) => (
+                    <li key={row.label} className="flex flex-col gap-1.5">
+                      <h3 className="text-12 font-medium text-fg-2">{row.label}</h3>
+                      <div className="grid grid-cols-2 max-[639px]:grid-cols-1 gap-px bg-line border border-line">
+                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{doc.version} · {doc.status} · {time(doc.updatedAt)}</p><p className="text-13 text-fg-3 whitespace-pre-wrap break-words">{row.before}</p></div>
+                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{latestDoc.version} latest · {latestDoc.status} · {time(latestDoc.updatedAt)}</p><p className="text-13 text-fg whitespace-pre-wrap break-words">{row.after}</p></div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                {comparison.unchanged.length > 0 && (
+                  <details className="text-12 text-fg-3">
+                    <summary className="cursor-pointer min-h-11 flex items-center">{comparison.unchanged.length} unchanged {comparison.unchanged.length === 1 ? 'field' : 'fields'}</summary>
+                    <dl className="flex flex-col gap-2 pt-1">{comparison.unchanged.map((row) => <div key={row.label}><dt className="text-fg-2">{row.label}</dt><dd className="whitespace-pre-wrap break-words">{row.after}</dd></div>)}</dl>
+                  </details>
+                )}
+              </>)}
+            <p className="text-12 text-fg-3">Restore as v{latestDoc.version + 1} copies v{doc.version} into a new version. Every version stays.</p>
           </section>
         )}
 
