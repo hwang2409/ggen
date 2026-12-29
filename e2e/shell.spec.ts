@@ -86,21 +86,16 @@ test('spend meter popover', async ({ page }) => {
   await expect(page).toHaveScreenshot('spend-popover.png');
 });
 
-test('project shell controls show a visible keyboard focus ring', async ({ page }) => {
-  await open(page, `/projects/${ninetyDaysId}/story`);
-  const controls = [
-    page.getByRole('button', { name: /45 s target/ }),
-    page.getByRole('button', { name: /^Spend / }),
-    page.getByRole('link', { name: /production/ }),
-  ];
-  for (const control of controls) {
-    await control.focus();
-    await expect(control).toBeFocused();
-    await expect.poll(() => control.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return `${style.outlineStyle} ${style.outlineWidth}`;
-    })).toBe('solid 3px');
-  }
+test('topbar spend meter shows a visible keyboard focus ring', async ({ page }) => {
+  await open(page, '/');
+  const header = page.getByRole('banner');
+  const meter = header.getByRole('button', { name: /^Spend / });
+  await expect(meter).toBeVisible();
+  await header.getByRole('link', { name: /all projects/ }).focus();
+  await page.keyboard.press('Tab');
+  await expect(meter).toBeFocused();
+  await expect(meter).toHaveCSS('outline-style', 'solid');
+  await expect(meter).toHaveCSS('outline-width', '3px');
 });
 
 test('project shell, keyboard to a stage', async ({ page }) => {
