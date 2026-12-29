@@ -9,10 +9,14 @@ const subtitleId = '00000000-0000-4000-8000-000000000003';
 const bibleId = '00000000-0000-4000-8000-000000000004';
 const at = '2026-01-01T00:00:00.000Z';
 const fixture = fileURLToPath(new URL('./fixtures/sample/mock-episode.mp4', import.meta.url));
-const captions = [
-  'You said you were dead.', 'That nickname was ours.', 'The date is yesterday.', 'Who else is here?',
-  'The kitchen is empty.', 'Meet me where it started.', 'The back door is locked.', 'Someone is outside.', 'Do not open the door.',
+// scripts/sample-fixture.ts renders the fixture from these: a 3 s hook, shots of at most 5 s, 45 s in all
+export const sampleShotSeconds = [3, 5, 5, 5, 5, 5, 4, 4, 4, 5];
+export const sampleCaptions = [
+  'You said you were dead.', 'That nickname was ours.', 'The date is yesterday.', 'Who else is here?', 'The kitchen is empty.',
+  'Meet me where it started.', 'The back door is locked.', 'Someone is outside.', 'It is his number.', 'Do not open the door.',
 ];
+const shotStarts = sampleShotSeconds.map((_, index) => sampleShotSeconds.slice(0, index).reduce((sum, s) => sum + s, 0));
+const srtTime = (second: number) => `00:00:${String(second).padStart(2, '0')},000`;
 const shotActions = [
   'Maya listens to the voicemail in the dark.',
   'The message repeats her private nickname.',
@@ -22,12 +26,13 @@ const shotActions = [
   'The voicemail reveals a location only they knew.',
   'Maya follows the sound to the locked back door.',
   'The deadbolt clicks from the other side.',
+  'Her phone lights up with his number again.',
   'The handle starts to turn as the message says run.',
 ];
 const shotContent = (ordinal: number) => JSON.stringify({
-  ordinal, durationSeconds: 5, castSlugs: ['maya'], locationSlug: 'kitchen', framing: 'medium close-up',
-  action: shotActions[ordinal - 1], subtitle: captions[ordinal - 1],
-  continuityNotes: ordinal === 1 ? 'hook: the impossible voicemail begins' : ordinal === 9 ? 'final cliffhanger: the locked door opens' : 'fixture',
+  ordinal, durationSeconds: sampleShotSeconds[ordinal - 1], castSlugs: ['maya'], locationSlug: 'kitchen', framing: 'medium close-up',
+  action: shotActions[ordinal - 1], subtitle: sampleCaptions[ordinal - 1],
+  continuityNotes: ordinal === 1 ? 'hook: the impossible voicemail begins' : ordinal === sampleShotSeconds.length ? 'final cliffhanger: the locked door opens' : 'fixture',
   imagePrompt: 'mock', motionPrompt: 'mock',
 });
 
@@ -42,7 +47,7 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
   try {
     fs.mkdirSync(path.join(staging, 'episode'), { recursive: true });
     fs.copyFileSync(fixture, path.join(staging, 'episode', 'v1.mp4'));
-    fs.writeFileSync(path.join(staging, 'subtitle-v1.srt'), captions.map((text, index) => `${index + 1}\n00:00:${String(index * 5).padStart(2, '0')},000 --> 00:00:${String((index + 1) * 5).padStart(2, '0')},000\n${text}\n`).join('\n'));
+    fs.writeFileSync(path.join(staging, 'subtitle-v1.srt'), sampleCaptions.map((text, index) => `${index + 1}\n${srtTime(shotStarts[index])} --> ${srtTime(shotStarts[index] + sampleShotSeconds[index])}\n${text}\n`).join('\n'));
 
     db.transaction(() => {
       if ((db.prepare('SELECT count(*) AS count FROM projects WHERE is_sample = 0').get() as { count: number }).count > 0) return;
@@ -62,15 +67,15 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
         }), at, at);
       db.prepare(`INSERT INTO characters (id,project_id,slug,name,description_json,approved_asset_id,created_at,updated_at) VALUES (?, ?, 'maya', 'Maya', '{}', NULL, ?, ?)`)
         .run('00000000-0000-4000-8000-000000000010', projectId, at, at);
-      for (let ordinal = 1; ordinal <= 9; ordinal++) {
+      for (let ordinal = 1; ordinal <= sampleShotSeconds.length; ordinal++) {
         const shotId = `00000000-0000-4000-8000-${String(ordinal + 10).padStart(12, '0')}`;
         const clipId = `00000000-0000-4000-8000-${String(ordinal + 30).padStart(12, '0')}`;
-        db.prepare(`INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,approved_keyframe_asset_id,approved_clip_asset_id,created_at,updated_at) VALUES (?, ?, ?, 5, ?, NULL, ?, ?, ?)`)
-          .run(shotId, projectId, ordinal, shotContent(ordinal), clipId, at, at);
-        db.prepare(`INSERT INTO assets (id,project_id,shot_id,kind,version,provider,model,local_path,mime_type,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, 'clip', 1, 'sample', 'mock fixture', ?, 'video/mp4', 5, 0, '{}', ?)`)
-          .run(clipId, projectId, shotId, path.relative(assetsRoot, video), at);
+        db.prepare(`INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,approved_keyframe_asset_id,approved_clip_asset_id,created_at,updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`)
+          .run(shotId, projectId, ordinal, sampleShotSeconds[ordinal - 1], shotContent(ordinal), clipId, at, at);
+        db.prepare(`INSERT INTO assets (id,project_id,shot_id,kind,version,provider,model,local_path,mime_type,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, 'clip', 1, 'mock', 'mock fixture', ?, 'video/mp4', ?, 0, '{}', ?)`)
+          .run(clipId, projectId, shotId, path.relative(assetsRoot, video), sampleShotSeconds[ordinal - 1], at);
       }
-      db.prepare(`INSERT INTO assets (id,project_id,kind,version,provider,model,local_path,mime_type,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, 'episode', 1, 'sample', 'mock fixture', ?, 'video/mp4', 45, 0, ?, ?)`)
+      db.prepare(`INSERT INTO assets (id,project_id,kind,version,provider,model,local_path,mime_type,width,height,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, 'episode', 1, 'sample', 'mock fixture', ?, 'video/mp4', 360, 640, 45, 0, ?, ?)`)
         .run(episodeId, projectId, path.relative(assetsRoot, video), JSON.stringify({ subtitleMode: 'required', sample: true, audio: false, burnedInCaptions: true }), at);
       db.prepare(`INSERT INTO assets (id,project_id,kind,version,provider,model,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, 'subtitle', 1, 'sample', 'mock fixture', ?, 'application/x-subrip', 0, ?, ?)`)
         .run(subtitleId, projectId, path.relative(assetsRoot, subtitles), JSON.stringify({ sample: true }), at);
