@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TARGET_SECONDS_MIN, TARGET_SECONDS_MAX, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX } from '../shot-limits.js';
 
 const text = (max = 2_000) => z.string().trim().min(1).max(max);
 const optionalText = (max = 2_000) => text(max).optional();
@@ -30,7 +31,7 @@ export const Project = z.object({
   genre: optionalText(200),
   tropes: z.array(text(200)).max(50).default([]),
   providerMode: ProviderMode,
-  targetSeconds: z.number().int().min(12).max(60),
+  targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX),
   status: text(100),
   createdAt: timestamp,
   updatedAt: timestamp,
@@ -42,7 +43,7 @@ export const NewProject = z.object({
   logline: text(),
   genre: optionalText(200),
   tropes: z.array(text(200)).max(50).optional(),
-  targetSeconds: z.number().int().min(12).max(60).default(45),
+  targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX).default(45),
   providerMode: ProviderMode.default('mock'),
 }).strict();
 export type NewProjectInput = z.infer<typeof NewProject>;
@@ -51,7 +52,7 @@ export const UpdateProject = z.object({
   title: optionalText(200),
   logline: optionalText(),
   providerMode: ProviderMode.optional(),
-  targetSeconds: z.number().int().min(12).max(60).optional(),
+  targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX).optional(),
   status: optionalText(100),
   genre: optionalText(200),
   tropes: z.array(text(200)).max(50).optional(),
@@ -85,7 +86,7 @@ export type BibleInput = z.infer<typeof Bible>;
 
 export const Script = z.object({
   title: text(200),
-  targetSeconds: z.number().int().min(12).max(60),
+  targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX),
   hook: Tagged,
   beats: z.array(z.object({
     visual: text(),
@@ -99,7 +100,7 @@ export type ScriptInput = z.infer<typeof Script>;
 export const ShotList = z.object({
   shots: z.array(z.object({
     ordinal: z.number().int().positive(),
-    durationSeconds: z.number().int().min(2).max(5),
+    durationSeconds: z.number().int().min(SHOT_SECONDS_MIN).max(SHOT_SECONDS_MAX),
     castSlugs: z.array(text(100)).max(30),
     locationSlug: text(100),
     framing: text(500),
@@ -109,7 +110,7 @@ export const ShotList = z.object({
     continuityNotes: text(),
     imagePrompt: text(),
     motionPrompt: text(),
-  }).strict()).min(6).max(12),
+  }).strict()).min(SHOT_COUNT_FLOOR).max(SHOT_COUNT_MAX),
 }).strict();
 export type ShotListInput = z.infer<typeof ShotList>;
 
