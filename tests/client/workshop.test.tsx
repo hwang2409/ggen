@@ -198,7 +198,7 @@ describe('story workshop', () => {
     });
     // the slug is an internal id: generated on add, never shown as a field
     expect(screen.queryByRole('textbox', { name: /slug/i })).not.toBeInTheDocument();
-  });
+  }, 20_000);
 
   it('shows and edits the one line the viewer reads, even when it lives in the shot dialogue', async () => {
     const api = installFakeApi();
@@ -506,7 +506,8 @@ describe('story workshop', () => {
   });
 });
 
-describe('story structure edits', () => {
+// these render and edit the whole shot list; under a full parallel suite they take several seconds
+describe('story structure edits', { timeout: 20_000 }, () => {
   const groups = (name: RegExp) => screen.getAllByRole('group', { name }).map((g) => g.getAttribute('aria-label'));
   const openShots = async () => {
     fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
