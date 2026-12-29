@@ -1,51 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { Document, DocumentKind, AssetKind, StalenessImpact } from '../../shared/schema';
+import type { ZodType } from 'zod';
+import { BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
+import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
 
 const now = () => new Date().toISOString();
 
-type DocumentRow = {
-  id: string;
-  project_id: string;
-  kind: DocumentKind;
-  version: number;
-  status: Document['status'];
-  content_json: string;
-  source_document_id: string | null;
-  created_at: string;
-  updated_at: string;
-};
+function normalizeElement<T>(schema: ZodType<T>, raw: unknown): string {
+  const parsed = schema.safeParse(raw);
+  return JSON.stringify(parsed.success ? parsed.data : raw);
+}
 
-type CharacterRow = {
-  id: string;
-  slug: string;
-  description_json: string;
-  approved_asset_id: string | null;
-  stale_at: string | null;
-};
+function normalizeStoredJson<T>(schema: ZodType<T>, json: string): string {
+  try {
+    return normalizeElement(schema, JSON.parse(json));
+  } catch {
+    return json;
+  }
+}
 
-type ShotRow = {
-  id: string;
-  ordinal: number;
-  duration_seconds: number;
-  content_json: string;
-  approved_keyframe_asset_id: string | null;
-  approved_clip_asset_id: string | null;
-  stale_at: string | null;
-};
-
-function mapDocument(row: DocumentRow): Document {
-  return {
-    id: row.id,
-    projectId: row.project_id,
-    kind: row.kind,
-    version: row.version,
-    status: row.status,
-    content: JSON.parse(row.content_json),
-    sourceDocumentId: row.source_document_id,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  } as Document;
+/** reference subjects of a stored shot row; legacy rows may lack propSlugs. */
+function storedReferenceSlugs(contentJson: string): string[] {
+  const content = JSON.parse(contentJson) as { castSlugs?: unknown; propSlugs?: unknown };
+  return referenceSlugs({
+    castSlugs: Array.isArray(content.castSlugs) ? content.castSlugs as string[] : [],
+    propSlugs: Array.isArray(content.propSlugs) ? content.propSlugs as string[] : [],
+  });
 }
 
 function staleAssets(
@@ -57,48 +37,41 @@ function staleAssets(
   db.prepare(`UPDATE assets SET stale_at = ? WHERE stale_at IS NULL AND ${where}`).run(timestamp, ...values);
 }
 
-function staleShotOutputs(db: Database.Database, timestamp: string, shotId: string): void {
-  staleAssets(db, timestamp, "shot_id = ? AND kind IN ('keyframe', 'clip')", [shotId]);
-}
-
 function staleEpisode(db: Database.Database, timestamp: string, projectId: string): void {
   staleAssets(db, timestamp, "project_id = ? AND kind = 'episode'", [projectId]);
 }
 
 function materializeBible(db: Database.Database, document: Extract<Document, { kind: 'bible' }>, timestamp: string): void {
-  const current = db.prepare(`SELECT id, slug, description_json, approved_asset_id, stale_at
-    FROM characters WHERE project_id = ?`)
-    .all(document.projectId) as CharacterRow[];
-  const bySlug = new Map(current.map((row) => [row.slug, row]));
-  const seen = new Set<string>();
+  const current = db.prepare('SELECT id, slug FROM characters WHERE project_id = ?')
+    .all(document.projectId) as Array<{ id: string; slug: string }>;
+  const bySlug = new Map(current.map((row) => [row.slug, row.id]));
 
-  for (const character of document.content.characters) {
-    seen.add(character.slug);
-    const existing = bySlug.get(character.slug);
-    const content = JSON.stringify(character);
-    if (!existing) {
+  const subjects: Array<{ kind: CharacterKind; slug: string; name: string; content: string }> = [
+    ...document.content.characters.map((character) => ({
+      kind: 'character' as const,
+      slug: character.slug,
+      name: character.name,
+      content: JSON.stringify(character),
+    })),
+    ...(document.content.props ?? []).map((prop) => ({
+      kind: 'prop' as const,
+      slug: prop.slug,
+      name: prop.name,
+      content: JSON.stringify(prop),
+    })),
+  ];
+
+  for (const subject of subjects) {
+    const id = bySlug.get(subject.slug);
+    if (id) {
+      db.prepare('UPDATE characters SET name = ?, kind = ?, description_json = ?, updated_at = ? WHERE id = ?')
+        .run(subject.name, subject.kind, subject.content, timestamp, id);
+    } else {
       db.prepare(`INSERT INTO characters
-        (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)`)
-        .run(randomUUID(), document.projectId, character.slug, character.name, content, timestamp, timestamp);
-      continue;
+        (id, project_id, slug, name, kind, description_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), document.projectId, subject.slug, subject.name, subject.kind, subject.content, timestamp, timestamp);
     }
-
-    const changed = existing.description_json !== content;
-    db.prepare(`UPDATE characters
-      SET name = ?, description_json = ?, stale_at = ?, updated_at = ?
-      WHERE id = ?`)
-      .run(character.name, content, changed ? timestamp : existing.stale_at, timestamp, existing.id);
-    if (changed) {
-      staleAssets(db, timestamp, "character_id = ? AND kind = 'character_ref'", [existing.id]);
-    }
-  }
-
-  for (const character of current) {
-    if (seen.has(character.slug)) continue;
-    db.prepare('UPDATE characters SET stale_at = ?, updated_at = ? WHERE id = ?')
-      .run(timestamp, timestamp, character.id);
-    staleAssets(db, timestamp, "character_id = ? AND kind = 'character_ref'", [character.id]);
   }
 }
 
@@ -107,39 +80,22 @@ function materializeShotList(
   document: Extract<Document, { kind: 'shot_list' }>,
   timestamp: string,
 ): void {
-  const current = db.prepare(`SELECT id, ordinal, duration_seconds, content_json,
-      approved_keyframe_asset_id, approved_clip_asset_id, stale_at
-    FROM shots WHERE project_id = ?`)
-    .all(document.projectId) as ShotRow[];
-  const byOrdinal = new Map(current.map((row) => [row.ordinal, row]));
-  const seen = new Set<number>();
+  const current = db.prepare('SELECT id, ordinal FROM shots WHERE project_id = ?')
+    .all(document.projectId) as Array<{ id: string; ordinal: number }>;
+  const byOrdinal = new Map(current.map((row) => [row.ordinal, row.id]));
 
   for (const shot of document.content.shots) {
-    seen.add(shot.ordinal);
-    const existing = byOrdinal.get(shot.ordinal);
+    const id = byOrdinal.get(shot.ordinal);
     const content = JSON.stringify(shot);
-    if (!existing) {
+    if (id) {
+      db.prepare('UPDATE shots SET duration_seconds = ?, content_json = ?, updated_at = ? WHERE id = ?')
+        .run(shot.durationSeconds, content, timestamp, id);
+    } else {
       db.prepare(`INSERT INTO shots
-        (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id,
-         approved_clip_asset_id, stale_at, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`)
+        (id, project_id, ordinal, duration_seconds, content_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
         .run(randomUUID(), document.projectId, shot.ordinal, shot.durationSeconds, content, timestamp, timestamp);
-      continue;
     }
-
-    const changed = existing.duration_seconds !== shot.durationSeconds || existing.content_json !== content;
-    db.prepare(`UPDATE shots
-      SET duration_seconds = ?, content_json = ?, stale_at = ?, updated_at = ?
-      WHERE id = ?`)
-      .run(shot.durationSeconds, content, changed ? timestamp : existing.stale_at, timestamp, existing.id);
-    if (changed) staleShotOutputs(db, timestamp, existing.id);
-  }
-
-  for (const shot of current) {
-    if (seen.has(shot.ordinal)) continue;
-    db.prepare('UPDATE shots SET stale_at = ?, updated_at = ? WHERE id = ?')
-      .run(timestamp, timestamp, shot.id);
-    staleShotOutputs(db, timestamp, shot.id);
   }
 }
 
@@ -154,9 +110,16 @@ function staleDocumentDependents(
   if (characterIds.length) db.prepare(`UPDATE characters SET stale_at = ?, updated_at = ? WHERE stale_at IS NULL AND id IN (${characterIds.map(() => '?').join(',')})`).run(timestamp, timestamp, ...characterIds);
   const shotIds = impact.stale.shots.ids;
   if (shotIds.length) db.prepare(`UPDATE shots SET stale_at = ?, updated_at = ? WHERE stale_at IS NULL AND id IN (${shotIds.map(() => '?').join(',')})`).run(timestamp, timestamp, ...shotIds);
-  for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) {
-    const ids = impact.stale.assets[kind].ids;
-    if (ids.length) db.prepare(`UPDATE assets SET stale_at = ? WHERE stale_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`).run(timestamp, ...ids);
+  staleImpactAssets(db, timestamp, impact.stale.assets);
+}
+
+function staleImpactAssets(
+  db: Database.Database,
+  timestamp: string,
+  assets: StalenessImpact['stale']['assets'],
+): void {
+  for (const { ids } of Object.values(assets)) {
+    if (ids.length) staleAssets(db, timestamp, `id IN (${ids.map(() => '?').join(',')})`, ids);
   }
 }
 
@@ -167,7 +130,7 @@ const emptyImpact = (): StalenessImpact => ({
     documents: bucket([]), characters: bucket([]), shots: bucket([]),
     assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as AssetKind[]).map((kind) => [kind, bucket([])])) as Record<AssetKind, ImpactBucket>,
   },
-  episodePlayable: true,
+  episodeHasPath: false,
 });
 
 function addAssets(db: Database.Database, impact: StalenessImpact, where: string, values: unknown[]): void {
@@ -176,9 +139,8 @@ function addAssets(db: Database.Database, impact: StalenessImpact, where: string
   for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) impact.stale.assets[kind].count = impact.stale.assets[kind].ids.length;
 }
 function finishImpact(db: Database.Database, projectId: string, impact: StalenessImpact): StalenessImpact {
-  const episode = db.prepare("SELECT id, local_path FROM assets WHERE project_id = ? AND kind = 'episode' ORDER BY created_at DESC LIMIT 1").get(projectId) as { id: string; local_path: string } | undefined;
-  // staleness schedules replacement; the retained episode file remains playable until that job finishes.
-  impact.episodePlayable = Boolean(episode?.id && episode.local_path);
+  const episode = db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind = 'episode' ORDER BY created_at DESC LIMIT 1").get(projectId) as { local_path: string } | undefined;
+  impact.episodeHasPath = Boolean(episode?.local_path);
   return impact;
 }
 function addDocumentKinds(db: Database.Database, impact: StalenessImpact, projectId: string, kinds: DocumentKind[]): void {
@@ -196,20 +158,16 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     addAssets(db, impact, 'project_id = ? AND kind IN (\'keyframe\', \'clip\', \'episode\')', [document.projectId]);
     const shots = db.prepare("SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal").all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...shots.map((row) => row.id));
-    impact.stale.shots.count = impact.stale.shots.ids.length;
-    const current = db.prepare('SELECT id, slug, description_json, stale_at FROM characters WHERE project_id = ? ORDER BY slug').all(document.projectId) as Array<{ id: string; slug: string; description_json: string; stale_at: string | null }>;
-    const bySlug = new Map(current.map((row) => [row.slug, row]));
-    const seen = new Set<string>();
-    for (const character of document.content.characters) {
-      seen.add(character.slug);
-      const row = bySlug.get(character.slug);
-      if (row && row.stale_at === null && row.description_json !== JSON.stringify(character)) {
-        impact.stale.characters.ids.push(row.id);
-        addAssets(db, impact, "character_id = ? AND kind = 'character_ref'", [row.id]);
-      }
-    }
-    for (const row of current) if (row.stale_at === null && !seen.has(row.slug)) {
-      impact.stale.characters.ids.push(row.id);
+    const current = db.prepare('SELECT id, slug, kind, description_json, stale_at FROM characters WHERE project_id = ? ORDER BY slug').all(document.projectId) as Array<{ id: string; slug: string; kind: CharacterKind; description_json: string; stale_at: string | null }>;
+    const bySlug = new Map<string, { kind: CharacterKind; normalized: string }>([
+      ...document.content.characters.map((character) => [character.slug, { kind: 'character' as const, normalized: normalizeElement(BibleCharacter, character) }] as const),
+      ...(document.content.props ?? []).map((prop) => [prop.slug, { kind: 'prop' as const, normalized: normalizeElement(BibleProp, prop) }] as const),
+    ]);
+    for (const row of current) {
+      const next = bySlug.get(row.slug);
+      const schema = row.kind === 'prop' ? BibleProp : BibleCharacter;
+      if (next && next.kind === row.kind && normalizeStoredJson(schema, row.description_json) === next.normalized) continue;
+      if (row.stale_at === null) impact.stale.characters.ids.push(row.id);
       addAssets(db, impact, "character_id = ? AND kind = 'character_ref'", [row.id]);
     }
   } else if (document.kind === 'script') {
@@ -218,22 +176,17 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     const rows = db.prepare("SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal").all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...rows.map((row) => row.id));
   } else {
-    addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
     const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json, stale_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<{ id: string; ordinal: number; duration_seconds: number; content_json: string; stale_at: string | null }>;
-    const byOrdinal = new Map(current.map((row) => [row.ordinal, row]));
-    const seen = new Set<number>();
-    for (const shot of document.content.shots) {
-      seen.add(shot.ordinal);
-      const row = byOrdinal.get(shot.ordinal);
-      if (row && row.stale_at === null && (row.duration_seconds !== shot.durationSeconds || row.content_json !== JSON.stringify(shot))) {
-        impact.stale.shots.ids.push(row.id);
-        addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
-      }
-    }
-    for (const row of current) if (row.stale_at === null && !seen.has(row.ordinal)) {
-      impact.stale.shots.ids.push(row.id);
+    const byOrdinal = new Map(document.content.shots.map((shot) => [shot.ordinal, shot]));
+    let changed = byOrdinal.size !== current.length;
+    for (const row of current) {
+      const shot = byOrdinal.get(row.ordinal);
+      if (shot && row.duration_seconds === shot.durationSeconds && normalizeStoredJson(ShotListShot, row.content_json) === normalizeElement(ShotListShot, shot)) continue;
+      changed = true;
+      if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
       addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
     }
+    if (changed) addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
   }
   impact.stale.shots.count = impact.stale.shots.ids.length;
   impact.stale.characters.count = impact.stale.characters.ids.length;
@@ -246,11 +199,12 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
   if (!character || !asset) return undefined;
   const impact = emptyImpact();
   if (character.approved_asset_id === assetId) return finishImpact(db, character.project_id, impact);
-  const shots = db.prepare('SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL AND EXISTS (SELECT 1 FROM json_each(shots.content_json, \'$.castSlugs\') WHERE json_each.value = ?) ORDER BY ordinal').all(character.project_id, character.slug) as Array<{ id: string }>;
+  const shots = (db.prepare('SELECT id, content_json FROM shots WHERE project_id = ? ORDER BY ordinal')
+    .all(character.project_id) as Array<{ id: string; content_json: string }>)
+    .filter((shot) => storedReferenceSlugs(shot.content_json).includes(character.slug));
   // character approval keeps shot rows current; only their derived outputs transition.
   for (const shot of shots) addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [shot.id]);
   addAssets(db, impact, "project_id = ? AND kind = 'episode'", [character.project_id]);
-  impact.stale.shots.count = impact.stale.shots.ids.length;
   return finishImpact(db, character.project_id, impact);
 }
 
@@ -265,15 +219,14 @@ export function setDocumentStatus(
     const timestamp = now();
 
     if (status === 'approved') {
-      const candidate = mapDocument({ ...row, status: 'approved' });
-      const impact = planDocumentStaleness(db, candidate);
+      const document = mapDocument({ ...row, status: 'approved', updated_at: timestamp });
+      const impact = planDocumentStaleness(db, document);
       db.prepare(`UPDATE documents
         SET status = 'draft', updated_at = ?
         WHERE project_id = ? AND kind = ? AND status = 'approved' AND id != ?`)
         .run(timestamp, row.project_id, row.kind, id);
       db.prepare("UPDATE documents SET status = 'approved', updated_at = ? WHERE id = ?")
         .run(timestamp, id);
-      const document = mapDocument({ ...row, status: 'approved', updated_at: timestamp });
       if (document.kind === 'bible') materializeBible(db, document, timestamp);
       if (document.kind === 'shot_list') materializeShotList(db, document, timestamp);
       staleDocumentDependents(db, timestamp, impact);
@@ -314,13 +267,12 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
       && isAssetSourceCurrent(db, metadata.sourceAssetId);
   }
 
-  const content = JSON.parse(shot.content_json) as { castSlugs?: unknown };
-  const castSlugs = Array.isArray(content.castSlugs) ? content.castSlugs : [];
+  const slugs = storedReferenceSlugs(shot.content_json);
   const referenceAssetIds = metadata.referenceAssetIds;
   if (!Array.isArray(referenceAssetIds)) return false;
   const approvedBySlug = new Map((db.prepare(`SELECT slug, approved_asset_id FROM characters WHERE project_id = ?`)
     .all(asset.project_id) as Array<{ slug: string; approved_asset_id: string | null }>).map((row) => [row.slug, row.approved_asset_id]));
-  const current = castSlugs.map((slug) => typeof slug === 'string' ? approvedBySlug.get(slug) : undefined);
+  const current = slugs.map((slug) => approvedBySlug.get(slug));
   return current.every((id): id is string => typeof id === 'string' && isAssetSourceCurrent(db, id))
     && current.length === referenceAssetIds.length
     && current.every((id, index) => id === referenceAssetIds[index]);
@@ -365,12 +317,7 @@ export function approveCharacterAsset(
       WHERE id = ?`)
       .run(assetId, timestamp, character.id);
     db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(assetId);
-    if (character.approved_asset_id === assetId) return 'updated';
-
-    for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) {
-      const ids = impact.stale.assets[kind].ids;
-      if (ids.length) db.prepare(`UPDATE assets SET stale_at = ? WHERE stale_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`).run(timestamp, ...ids);
-    }
+    staleImpactAssets(db, timestamp, impact.stale.assets);
     return 'updated';
   })();
 }

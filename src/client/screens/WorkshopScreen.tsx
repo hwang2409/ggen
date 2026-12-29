@@ -437,6 +437,16 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           </div>
         )}
 
+        {doc?.storyWarnings?.length ? (
+          <div className="banner w-[720px] max-w-full" role="status">
+            <AlertIcon className="i size-[18px] text-amber" />
+            <div className="flex-1 text-13 text-fg-2">
+              <p className="text-amber font-medium">Story warning: review before approving.</p>
+              <ul>{doc.storyWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+            </div>
+          </div>
+        ) : null}
+
         {checkpoint && <FirstSeconds lines={checkpoint} onJump={jump} />}
 
         {kind === 'shot_list' && focusShot && doc && (
@@ -490,7 +500,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
       </div>
       <SideSheet open={continuityOpen} title="Continuity" onClose={() => setContinuityOpen(false)}><div className="flex flex-col gap-6">{continuity}</div></SideSheet>
       <SideSheet open={Boolean(impactPreview)} title="Confirm approval impact" onClose={() => { if (!busy) cancelImpact(); }} busy={busy !== null} initialFocus={confirmButton}>
-        {impactPreview && <div className="flex flex-col gap-5"><p className="text-14 text-fg-2">This approval will make {impactCount(impactPreview.impact)} stale; the current episode {impactPreview.impact.episodePlayable ? 'stays playable' : 'may need rebuilding'}.</p><div className="flex gap-2 justify-end"><Button variant="text" onClick={cancelImpact}>Cancel</Button><Button ref={confirmButton} variant="primary" busy={busy?.action === 'approve'} disabled={busy !== null} onClick={() => void confirmImpact()}>Confirm approval</Button></div></div>}
+        {impactPreview && <div className="flex flex-col gap-5"><p className="text-14 text-fg-2">This approval will make {impactCount(impactPreview.impact)} stale{impactPreview.impact.episodeHasPath ? '; the current episode stays playable' : ''}.</p><div className="flex gap-2 justify-end"><Button variant="text" onClick={cancelImpact}>Cancel</Button><Button ref={confirmButton} variant="primary" busy={busy?.action === 'approve'} disabled={busy !== null} onClick={() => void confirmImpact()}>Confirm approval</Button></div></div>}
       </SideSheet>
     </div>
   );

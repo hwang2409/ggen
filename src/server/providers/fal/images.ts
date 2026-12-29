@@ -1,9 +1,12 @@
-import type { BibleInput, ShotListInput } from '../../../shared/schema/index.js';
+import { referenceSlugs, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
 import { downloadFalImage, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 
+// One 720 × 1280 output (~0.92 MP) is in the 1K tier for both generation and editing.
+// https://fal.ai/models/blackforestlabs/flux-3/klein/text-to-image/llms.txt#pricing
+// https://fal.ai/models/blackforestlabs/flux-3/klein/edit-image/llms.txt#pricing
 export const FAL_IMAGE_PRICES = {
   characterReference: 9_000,
   keyframe: 9_000,
@@ -21,12 +24,30 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
   return `Canonical character reference for ${character.name}, ${character.role}. One person only. ${character.description}. Stable facial geometry and visible identity. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette ${list(visualRules.palette)}, lens and lighting guidance ${list(visualRules.lensLighting)}. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`;
 }
 
-export function keyframePrompt(shot: ShotListInput['shots'][number], visualRules: BibleInput['visualRules'], referenceCount = shot.castSlugs.length): string {
+export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
+  return `Canonical product reference of ${prop.name}. ${prop.description}. One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette ${list(visualRules.palette)}, lens and lighting guidance ${list(visualRules.lensLighting)}. No hands, no person, no added text, no logo, no collage, no duplicate object.`;
+}
+
+export function keyframePrompt(
+  shot: ShotListInput['shots'][number],
+  visualRules: BibleInput['visualRules'],
+  referenceCount = referenceSlugs(shot).length,
+  props: readonly BibleProp[] = [],
+): string {
+  const propSlugs = shot.propSlugs ?? [];
+  const propsBySlug = new Map(props.map((prop) => [prop.slug, prop]));
   const refs = Array.from({ length: referenceCount }, (_, index) => {
-    const slug = shot.castSlugs[index];
-    return slug
-      ? `- the ${ordinal(index + 1)} image is the canonical identity and wardrobe reference for ${slug}; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.`
-      : `- the ${ordinal(index + 1)} image is an additional approved visual reference; use it only for continuity and composition.`;
+    const castSlug = shot.castSlugs[index];
+    if (castSlug) {
+      return `- the ${ordinal(index + 1)} image is the canonical identity and wardrobe reference for ${castSlug}; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.`;
+    }
+    const propSlug = propSlugs[index - shot.castSlugs.length];
+    if (propSlug) {
+      const prop = propsBySlug.get(propSlug);
+      const label = prop ? `${prop.name} (${prop.description})` : propSlug;
+      return `- the ${ordinal(index + 1)} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. if the shot direction describes this object differently, this reference wins.`;
+    }
+    return `- the ${ordinal(index + 1)} image is an additional approved visual reference; use it only for continuity and composition.`;
   }).join('\n');
   return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n${refs}\n\nTarget frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`;
 }
@@ -50,14 +71,16 @@ export class FalImageProvider implements GenerationProvider {
     if (request.kind !== 'characterReference' && request.kind !== 'keyframe') throw new Error(`fal image provider does not support ${request.kind}`);
     const fal = getFalClient();
     const endpoint = request.kind === 'characterReference' ? CHARACTER_MODEL : KEYFRAME_MODEL;
-    const prompt = request.kind === 'characterReference' ? characterPrompt(request.input.character, request.input.visualRules) : keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length);
+    const prompt = request.kind === 'characterReference'
+      ? ('prop' in request.input ? propPrompt(request.input.prop, request.input.visualRules) : characterPrompt(request.input.character, request.input.visualRules))
+      : keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
     const input: Record<string, unknown> = {
       prompt, image_size: SIZE, num_images: 1, output_format: 'png', enable_prompt_expansion: false,
       enable_safety_checker: true, sync_mode: false,
     };
     if (request.input.seed !== undefined) input.seed = request.input.seed;
     if (request.kind === 'keyframe') {
-      if (request.input.referenceAssets.length < request.input.shot.castSlugs.length) throw new Error('keyframe requires at least one reference per cast member');
+      if (request.input.referenceAssets.length < referenceSlugs(request.input.shot).length) throw new Error('keyframe requires at least one reference per cast member and prop');
       if (request.input.referenceAssets.length < 1 || request.input.referenceAssets.length > 10) throw new Error('keyframe requires 1 to 10 reference assets');
       request.input.referenceAssets.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
       input.image_urls = await Promise.all(request.input.referenceAssets.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));

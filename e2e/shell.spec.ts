@@ -86,6 +86,18 @@ test('spend meter popover', async ({ page }) => {
   await expect(page).toHaveScreenshot('spend-popover.png');
 });
 
+test('topbar spend meter shows a visible keyboard focus ring', async ({ page }) => {
+  await open(page, '/');
+  const header = page.getByRole('banner');
+  const meter = header.getByRole('button', { name: /^Spend / });
+  await expect(meter).toBeVisible();
+  await header.getByRole('link', { name: /all projects/ }).focus();
+  await page.keyboard.press('Tab');
+  await expect(meter).toBeFocused();
+  await expect(meter).toHaveCSS('outline-style', 'solid');
+  await expect(meter).toHaveCSS('outline-width', '3px');
+});
+
 test('project shell, keyboard to a stage', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('link', { name: /Ninety Days a Wife/ }).click();
@@ -119,7 +131,7 @@ test.describe('tablet 900 px', () => {
     const widths = (labels: Locator) => labels.evaluateAll((els) => els.map((el) => [el.textContent, el.getBoundingClientRect().width] as const));
     for (const [word, width] of await widths(page.locator('nav[aria-label="Stages"] .label'))) expect(width, `stage "${word}" is not shown`).toBeGreaterThan(20);
     const rail = await widths(page.locator('nav[aria-label="Story outline"] .rail-item > span:first-child'));
-    expect(rail.map(([word]) => word)).toEqual(['Bible', 'Episode', 'Shots']);
+    expect(rail.map(([word]) => word)).toEqual(['Guide', 'Episode', 'Shots']);
     for (const [word, width] of rail) expect(width, `rail "${word}" is cut`).toBeGreaterThan(30);
     await page.getByRole('button', { name: 'Continuity' }).click();
     await expect(page.getByRole('dialog', { name: 'Continuity' })).toBeVisible();
@@ -129,22 +141,38 @@ test.describe('tablet 900 px', () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth), `${path} scrolls sideways`).toBeLessThanOrEqual(900);
     }
   });
-  test('project crumb shows the title and gives the full title on hover and focus', async ({ page }) => {
+  test('project crumb shows the title; hover, keyboard focus, and a click give the whole title on screen', async ({ page }) => {
     const server = await open(page, '/');
     const logline = 'A dismissed hotel maid discovers the billionaire guest she was fired for insulting is her secret husband.';
     const title = 'The Maid Who Was Fired for Insulting the Billionaire Guest Turns Out to Be His Secret Wife, and Now He Needs Her Back Before the Board Meets';
     const created = await server.handle('POST', '/api/projects', { logline, providerMode: 'mock', targetSeconds: 45 }).json() as { id: string };
     expect(server.handle('PATCH', `/api/projects/${created.id}`, { title }).status).toBe(200);
     await page.goto(`/projects/${created.id}/story`);
-    const crumb = page.locator('.crumb');
-    await expect(crumb).toHaveAttribute('title', title);
-    await expect(crumb).toHaveAccessibleDescription(title);
+    await expect(page.locator('.crumb')).toHaveAttribute('title', title);
+    // a real control, named with the whole title, that discloses it under the bar while focused
+    const crumb = page.getByRole('button', { name: `${title} 45 s target`, exact: true });
     await page.keyboard.press('Tab'); // brand
     await page.keyboard.press('Tab');
     await expect(crumb).toBeFocused();
-    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify(title));
+    await expect(crumb).toHaveAttribute('aria-expanded', 'true');
+    const full = page.locator('.crumb-full');
+    await expect(full).toHaveText(title);
+    await expect(full).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(crumb).toHaveAttribute('aria-expanded', 'false');
+    await expect(full).toBeHidden();
+    await page.keyboard.press('Enter');
+    await expect(full).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Tab');
+    await expect(full).toBeHidden();
     // the crumb takes the room the bar has instead of a fixed 220 px
     expect((await crumb.boundingBox())!.width).toBeGreaterThan(240);
+    // desktop cuts the same title to one line and discloses it the same way
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.keyboard.press('Shift+Tab');
+    await expect(crumb).toBeFocused();
+    await expect(full).toHaveText(title);
+    await expect(full).toBeInViewport({ ratio: 1 });
   });
 });
 
@@ -178,6 +206,23 @@ test.describe('phone 390 px', () => {
 
     await page.getByRole('button', { name: 'Generate v4' }).first().click();
     await expect(page.getByText(/One reference generates at a time/).first()).toBeVisible();
+  });
+
+  test('story fits the phone: one document picker, one column, and the actions on screen', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/story`);
+    await expect(page.getByRole('article', { name: 'Episode script v2' })).toBeVisible();
+    const overflow = await page.evaluate(() => ({ width: document.documentElement.scrollWidth - document.documentElement.clientWidth, offenders: [...document.querySelectorAll('*')].map((el) => ({ tag: el.tagName, className: (el as HTMLElement).className, text: el.textContent?.slice(0, 80), parent: el.parentElement?.className, right: el.getBoundingClientRect().right })).filter(({ right }) => right > 390.5).slice(0, 8) }));
+    expect(overflow.width, `the story page scrolls sideways: ${JSON.stringify(overflow.offenders)}`).toBe(0);
+    await expect(page.getByRole('navigation', { name: 'Story outline' })).toBeHidden();
+    const picker = page.getByRole('combobox', { name: 'Document' });
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    for (const control of [page.getByRole('button', { name: /^Save v/ }), page.getByRole('button', { name: /^Regenerate/ })]) {
+      const box = await control.boundingBox();
+      expect(box, `${await control.textContent()} is not visible`).not.toBeNull();
+      expect(box!.x + box!.width, `${await control.textContent()} ends right of the screen`).toBeLessThanOrEqual(390);
+    }
+    await picker.selectOption({ label: 'Series guide' });
+    await expect(page.getByRole('heading', { name: 'Series guide' })).toBeVisible();
   });
 
   test('start fits the phone: no sideways scroll, a stacked form, and every row action on screen', async ({ page }) => {
@@ -245,8 +290,8 @@ test.describe('phone 390 px', () => {
     await page.locator('input[value="fal"]').click({ force: true });
     const paid = page.getByRole('group', { name: 'Confirm paid provider' });
     expect((await box(paid.locator('p'))).width, 'the paid confirm text is squeezed into a column').toBeGreaterThan(240);
-    await onScreen(paid.getByRole('button', { name: 'Keep mock' }), 'keep mock');
-    await onScreen(paid.getByRole('button', { name: 'Use fal · paid' }), 'use fal');
+    await onScreen(paid.getByRole('button', { name: 'Keep free local preview' }), 'keep free local preview');
+    await onScreen(paid.getByRole('button', { name: 'Use paid AI (fal.ai)' }), 'use paid AI');
     expect(await overflow(), 'the paid confirm scrolls sideways').toBe(0);
   });
 });

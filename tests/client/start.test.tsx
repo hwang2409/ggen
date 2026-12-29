@@ -196,7 +196,7 @@ describe('start screen', () => {
     renderAt('/', installFakeApi({ seed: false }));
     expect(await screen.findByRole('heading', { name: 'No projects yet' })).toBeInTheDocument();
     // first-run copy explains its one production term
-    expect(screen.getByText(/^A project holds one episode/)).toHaveTextContent(/its Series guide.*production bible.*script/);
+    expect(screen.getByText(/^A project holds one episode/)).toHaveTextContent(/its series guide \(characters, places and look; also called a production bible\), script/);
     fireEvent.click(screen.getByRole('button', { name: 'Use this logline' }));
     expect((screen.getByLabelText(/Logline/) as HTMLTextAreaElement).value).toContain('90-day marriage contract');
   });
@@ -242,7 +242,8 @@ describe('start screen', () => {
 
     await waitFor(() => expect(window.location.pathname).toMatch(/^\/projects\/[^/]+\/story$/));
     expect(await screen.findByRole('link', { name: /story/, current: 'page' })).toBeInTheDocument();
-    expect(screen.getByText('mock')).toBeInTheDocument();
+    // the mode badge names the mode in plain words, not the internal 'mock'
+    expect(document.querySelector('.topbar .mode')).toHaveTextContent(/^free local preview$/);
     expect(api.projects).toEqual([expect.objectContaining({ providerMode: 'mock', targetSeconds: 45, tropes: ['revenge'] })]);
   });
   it('sets the paid provider apart and switches to it only after one explicit confirm', async () => {

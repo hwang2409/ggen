@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TARGET_SECONDS_MIN, TARGET_SECONDS_MAX } from '../shot-limits.js';
 import { Id, Project } from './index';
 
 const text = (max = 2_000) => z.string().trim().min(1).max(max);
@@ -9,7 +10,7 @@ export const ConceptDraft = z.object({
   hookSentence: text().optional(),
   castCount: z.number().int().min(1).max(30).optional(),
   locationCount: z.number().int().min(1).max(50).optional(),
-  targetSeconds: z.number().int().min(12).max(60).default(45),
+  targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX).default(45),
 }).strict();
 export type ConceptDraft = z.input<typeof ConceptDraft>;
 
@@ -20,7 +21,7 @@ export const Concept = z.object({
   hookSentence: text().nullable(),
   castCount: z.number().int().min(1).max(30).nullable(),
   locationCount: z.number().int().min(1).max(50).nullable(),
-  targetSeconds: z.number().int().min(12).max(60),
+  targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX),
   status: z.enum(['active', 'archived', 'promoted']),
   promotedProjectId: Id.nullable(),
   createdAt: z.string().datetime(),
@@ -39,7 +40,7 @@ export const UpdateConceptRequest = z.object({
   hookSentence: text().nullable().optional(),
   castCount: z.number().int().min(1).max(30).nullable().optional(),
   locationCount: z.number().int().min(1).max(50).nullable().optional(),
-  targetSeconds: z.number().int().min(12).max(60).optional(),
+  targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX).optional(),
   status: z.enum(['active', 'archived']).optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, 'at least one field is required');
 export type UpdateConceptRequest = z.input<typeof UpdateConceptRequest>;

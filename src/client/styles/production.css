@@ -104,9 +104,24 @@
 .review-left { grid-area: side; padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 20px; }
 .review-downloads { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 -8px; }
 .review-handoff { display: flex; flex-direction: column; gap: 8px; }
+.review-left .btn:not(.text) { height: var(--target); }
 .review-facts { margin: 0; display: flex; flex-direction: column; }
 .review-facts div { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 20px; }
 .review-facts dt { color: var(--fg-2); } .review-facts dd { margin: 0; color: var(--fg); }
+/* delivery checks: a warning is a ruled row with its reason and shot links; passes and the audio note share one wrapped line */
+.checks { margin-top: 24px; }
+.checks h2 { margin: 0 0 4px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.checks ul { list-style: none; margin: 0; padding: 8px 0 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; line-height: 20px; }
+.checks li { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); }
+.checks .mark { display: flex; color: var(--fg-3); }
+.checks li[data-state="pass"] .mark { color: var(--lime); }
+.checks li[data-state="note"] .value { color: var(--fg-3); }
+.checks li[data-state="warn"] { flex: 1 0 100%; display: grid; grid-template-columns: 16px auto minmax(0, 1fr); align-items: start; column-gap: 8px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.checks li[data-state="warn"] .mark { height: 20px; align-items: center; color: var(--amber); }
+.checks li[data-state="warn"] .value { text-align: right; color: var(--fg); overflow-wrap: anywhere; }
+.checks .why { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+.checks .why p { flex: 1 0 100%; margin: 0; }
+.checks .why .btn { margin-left: -8px; margin-right: 8px; }
 .review-center { grid-area: player; padding: 24px 0; display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .player { position: relative; height: clamp(480px, calc(100dvh - var(--topbar-h) - 220px - 48px), 1280px); aspect-ratio: 9 / 16; border-radius: var(--r-2); overflow: hidden; background: var(--ink-2); }
 .player video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; cursor: pointer; }
@@ -196,6 +211,7 @@
   .strip-head .times { display: none; } /* the count fits one line beside the link; the ruler already shows the times */
   .review-head { padding: 24px 16px 0; }
   .review-left { padding: 24px 16px 0; }
+  .review-left .btn:not(.text) { height: var(--target); } /* the full-width handoff and rebuild actions: a 44 px thumb target you can see */
   .review-right { padding: 24px 16px 32px; }
 }
 }

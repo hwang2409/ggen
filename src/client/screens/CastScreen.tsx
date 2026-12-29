@@ -211,7 +211,7 @@ export function CastScreen({ project, api }: Props) {
       </main>
       <SideSheet open={Boolean(impactPreview)} title="Confirm approval impact" onClose={() => { if (Object.keys(pending).length === 0) cancelImpact(); }} busy={Object.keys(pending).length > 0} initialFocus={confirmButton}>
         {impactPreview && <div className="flex flex-col gap-5">
-          <p className="text-14 text-fg-2">{impactPreview.character.name}’s reference change will make {impactCount(impactPreview.impact)} stale; the current episode {impactPreview.impact.episodePlayable ? 'stays playable' : 'may need rebuilding'}.</p>
+          <p className="text-14 text-fg-2">{impactPreview.character.name}’s reference change will make {impactCount(impactPreview.impact)} stale{impactPreview.impact.episodeHasPath ? '; the current episode stays playable' : ''}.</p>
           <div className="flex gap-2 justify-end"><Button variant="text" onClick={cancelImpact}>Cancel</Button><Button ref={confirmButton} variant="primary" busy={pending[impactPreview.character.id] === -1} disabled={pending[impactPreview.character.id] !== undefined} onClick={() => void confirmImpact()}>Confirm approval</Button></div>
         </div>}
       </SideSheet>

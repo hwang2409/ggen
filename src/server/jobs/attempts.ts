@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { CostEstimate, GenerationResult, SubmittedGeneration } from '../providers/types.js';
+import { GenerationOutputError, type CostEstimate, type GenerationResult, type LlmUsage, type OutputErrorKind, type SubmittedGeneration } from '../providers/types.js';
 import { activeReservationsForJob, markSubmitted as markSpendSubmitted, release, reserveBatch, settle, settleManually } from '../spend/index.js';
 
 export type AttemptState = 'reserved' | 'submitting' | 'submitted' | 'collected' | 'settled' | 'released' | 'ambiguous' | 'failed';
@@ -344,6 +344,8 @@ export type GenerationOutputFailure = {
   providerRequestId: string;
   model: string;
   message: string;
+  usage?: LlmUsage;
+  outputErrorKind: OutputErrorKind;
   repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean };
 };
 
@@ -367,9 +369,11 @@ export function commitOutputFailureSettlement(
       code: 'generation_output_error',
       name: 'GenerationOutputError',
       message: failure.message,
+      outputErrorKind: failure.outputErrorKind,
       actualUsdMicros: failure.actualUsdMicros,
       providerRequestId: failure.providerRequestId,
       model: failure.model,
+      ...(failure.usage ? { usage: failure.usage } : {}),
       ...(failure.repair ? { repair: failure.repair } : {}),
     };
     const updated = transition(db, attempt.id, 'submitted', 'settled', { error });
@@ -500,9 +504,10 @@ export function needsReconcileError(itemKey: string): { code: string; message: s
   };
 }
 
-function normalizeError(error: unknown): { name: string; message: string } {
+function normalizeError(error: unknown) {
   return {
     name: error instanceof Error ? error.name : 'Error',
     message: error instanceof Error ? error.message : String(error),
+    ...(error instanceof GenerationOutputError ? { outputErrorKind: error.outputErrorKind } : {}),
   };
 }

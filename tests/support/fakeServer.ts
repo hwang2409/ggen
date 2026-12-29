@@ -247,7 +247,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         ? { stage: 'review' as const, stageLabel: '10/10 clips', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: false }
         : production === 'episode'
           ? { stage: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
-          : { stage: 'cast' as const, stageLabel: 'series bible approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
+          : { stage: 'cast' as const, stageLabel: 'series guide approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
     return { projectId, ...fixture };
   };
 
@@ -431,14 +431,14 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       }
       return json(200, shot);
     }
-    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets)(?:\?(.*))?$/.exec(path))) {
+    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets|impact)(?:\?(.*))?$/.exec(path))) {
       const [, projectId, what, query] = m;
       const params = new URLSearchParams(query ?? '');
       const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
-      if (what === 'documents' && method === 'GET' && (params.has('impactDocumentId') || params.has('impactCharacterId'))) {
-        const target = api.documents.find((doc) => doc.id === params.get('impactDocumentId'));
-        const candidate = params.has('impactDocumentContent') && target ? JSON.parse(params.get('impactDocumentContent')!) : target?.content;
+      if (what === 'impact' && method === 'GET') {
+        const target = api.documents.find((doc) => doc.id === params.get('documentId'));
+        const candidate = params.has('content') && target ? JSON.parse(params.get('content')!) : target?.content;
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
         const assets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
         const byKind = (assetKind: Asset['kind'], rows = assets.filter((asset) => asset.kind === assetKind)) => ({ count: rows.length, ids: rows.map((asset) => asset.id) });
@@ -456,7 +456,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
           documents: { count: target?.kind === 'bible' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && (doc.kind === 'script' || doc.kind === 'shot_list')).length : target?.kind === 'script' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && doc.kind === 'shot_list').length : target?.kind === 'shot_list' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && doc.kind === 'script').length : 0, ids: [] },
           characters: { count: characters.length, ids: characters.map((character) => character.id) }, shots: { count: staleShots.length, ids: staleShots.map((shot) => shot.id) },
           assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe', outputAssets.filter((asset) => asset.kind === 'keyframe')), clip: byKind('clip', outputAssets.filter((asset) => asset.kind === 'clip')), episode: byKind('episode'), subtitle: byKind('subtitle') },
-        }, episodePlayable: assets.some((asset) => asset.kind === 'episode') });
+        }, episodeHasPath: assets.some((asset) => asset.kind === 'episode') });
       }
       if (what === 'documents' && method === 'POST') {
         const input = CreateDocument.safeParse(body);
@@ -485,7 +485,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         if (document.kind === 'bible') {
           for (const c of document.content.characters) {
             const row = api.characters.find((x) => x.projectId === document.projectId && x.slug === c.slug);
-            if (!row) api.characters.push({ id: id(), projectId: document.projectId, slug: c.slug, name: c.name, description: c, approvedAssetId: null, staleAt: null, createdAt: at, updatedAt: at });
+            if (!row) api.characters.push({ id: id(), projectId: document.projectId, slug: c.slug, name: c.name, kind: 'character', description: c, approvedAssetId: null, staleAt: null, createdAt: at, updatedAt: at });
             else if (JSON.stringify(row.description) !== JSON.stringify(c)) Object.assign(row, { name: c.name, description: c, staleAt: at, updatedAt: at });
           }
         }

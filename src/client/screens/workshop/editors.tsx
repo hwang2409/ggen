@@ -246,7 +246,7 @@ export function ShotListDoc(props: ShotListProps) {
 /** The first-3-seconds checkpoint above the episode and shot list: each line jumps to the field it comes from. Advisory only. */
 export function FirstSeconds({ lines, onJump }: { lines: CheckLine[]; onJump: (jump: Jump) => void }) {
   return (
-    <section aria-label="First 3 seconds" className="w-[720px] max-w-full border border-line rounded-[var(--r-2)] bg-ink-1 px-2 pt-3 pb-1">
+    <section aria-label="First 3 seconds" className="first-seconds w-[720px] max-w-full border border-line rounded-[var(--r-2)] bg-ink-1 px-2 pt-3 pb-1">
       <h2 className="sec-h px-2">First 3 seconds<span className="font-normal">advisory, never blocks approval</span></h2>
       <ul className="grid grid-cols-2 gap-x-2 mt-1">
         {lines.map((line) => {

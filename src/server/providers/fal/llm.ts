@@ -2,22 +2,76 @@ import { CaptionOutput, captionCoverageIssues, hasReadableCaption, readableCapti
 import type { CaptionLine } from '../../../shared/captions.js';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
+import { HOOK_SECONDS_MAX, maxShotListSeconds, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX } from '../../../shared/shot-limits.js';
 import { GenerationOutputError } from '../types.js';
-import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, SubmittedGeneration } from '../types.js';
+import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, LlmUsage, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
-import { buildPrompt, ENDPOINT, WRITING_MODEL } from './prompts.js';
+import { buildPrompt, initialWritingCap } from './prompts.js';
+import { scriptStoryWarnings, shotStoryWarnings } from './story-warnings.js';
 
-// Every model input token contains at least one UTF-8 byte, so byte length is a conservative token upper bound.
-const modeledMaximum = (systemPrompt: string, prompt: string, maxTokens: number) => Math.ceil(
-  (Buffer.byteLength(systemPrompt) + Buffer.byteLength(prompt)) * WRITING_MODEL.inputUsdPerMillion
-  + maxTokens * WRITING_MODEL.outputUsdPerMillion,
-);
+const ENDPOINT = 'openrouter/router';
+const WRITING_MODEL = 'google/gemini-3.8-flash';
+// fal bills per input/completion token: https://fal.ai/models/openrouter/router/llms.txt
+// Live fal usage.cost: 594 input / 2270 completion = $0.017916;
+// 594 input / 28 completion = $0.001101. These are fal rates, not the upstream list price.
+const INPUT_USD_PER_MILLION = 1.50;
+const COMPLETION_USD_PER_MILLION = 7.50;
+// Both probes billed 594 prompt tokens for 2,634 app-sent UTF-8 bytes. Subtracting
+// the byte bound leaves no positive residual: max(594 - 2_634, 0) + 512 = 512.
+// This is headroom for fal/OpenRouter framing, not a measured provider guarantee.
+const ROUTER_FRAMING_TOKENS = 512;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
 
 type DocumentLlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
 type LlmRequest = DocumentLlmRequest | Extract<GenerationRequest, { kind: 'captions' }>;
-type FalResult = { requestId?: string; data?: { output?: string; partial?: boolean; error?: string | null; usage?: { cost?: number | null } } };
+
+function routerInput(request: LlmRequest) {
+  const { prompt, systemPrompt, temperature, maxTokens } = buildPrompt(request.kind, request.input);
+  return {
+    model: WRITING_MODEL, prompt, system_prompt: systemPrompt, temperature,
+    // max_tokens includes billed reasoning; no separate reasoning budget or web search.
+    // https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#reasoning-tokens-and-max_tokens
+    max_tokens: maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true,
+  };
+}
+
+function modeledMaximum(input: ReturnType<typeof routerInput>): number {
+  // Each text token covers at least one UTF-8 byte. All app-sent model text, including
+  // JSON examples and format instructions, is in these two fields.
+  const sentBytes = Buffer.byteLength(input.prompt, 'utf8') + Buffer.byteLength(input.system_prompt, 'utf8');
+  return Math.ceil((sentBytes + ROUTER_FRAMING_TOKENS) * INPUT_USD_PER_MILLION + input.max_tokens * COMPLETION_USD_PER_MILLION);
+}
+
+type FalUsage = {
+  cost?: number | null;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  reasoning_tokens?: number;
+  completion_tokens_details?: { reasoning_tokens?: number };
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+};
+type FalResult = { requestId?: string; data?: {
+  output?: string; partial?: boolean; error?: string | null; usage?: FalUsage;
+  finish_reason?: string | null; stop_reason?: string | null;
+} };
+
+function hitOutputLimit(data: NonNullable<FalResult['data']>, usage: LlmUsage, cap: number): boolean {
+  const reasons = [data.finish_reason, data.stop_reason].flatMap((reason) => typeof reason === 'string' ? [reason.toLowerCase()] : []);
+  if (reasons.some((reason) => ['length', 'max_tokens', 'max_output_tokens'].includes(reason))) return true;
+  const tokens = usage.completionTokens ?? 0;
+  if (tokens >= cap) return true;
+  // The paid script repair stopped mid-string at 2,196 of 2,200 tokens with no announced reason.
+  // Only infer a cutoff within that small margin when JSON parsing also ends inside the document.
+  if (reasons.length || tokens < cap - 4 || typeof data.output !== 'string') return false;
+  try {
+    JSON.parse(stripFence(data.output));
+    return false;
+  } catch (error) {
+    return error instanceof SyntaxError && /unexpected end of json input|unterminated string/i.test(error.message);
+  }
+}
 type FalStatus = { status: string; logs?: Array<{ message?: string }> };
 
 export class FalEnvelopeError extends Error {
@@ -28,13 +82,13 @@ export class FalUsageCostError extends Error {
   constructor() { super('fal returned an absent, null, negative, or non-finite usage.cost'); this.name = 'FalUsageCostError'; }
 }
 
-type SchemaErrorContext = { actualUsdMicros: number; providerRequestId: string; model: string };
+type SchemaErrorContext = { actualUsdMicros: number; providerRequestId: string; model: string; usage: LlmUsage };
 
 type RepairDetails = { invalidOutput: string; issues: string[]; repairAllowed: boolean };
 
 export class LlmSchemaError extends GenerationOutputError {
   constructor(repair: RepairDetails, context: SchemaErrorContext) {
-    super(context.actualUsdMicros, context.providerRequestId, context.model, repair);
+    super(context.actualUsdMicros, context.providerRequestId, context.model, repair, context.usage);
     this.message = `fal returned invalid ${repair.repairAllowed ? 'repairable ' : ''}JSON: ${repair.issues.join('; ')}`;
     this.name = 'LlmSchemaError';
   }
@@ -58,14 +112,14 @@ function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string
 }
 
 function normalizeDurations(durations: number[], targetSeconds: number): number[] | undefined {
-  if (targetSeconds < durations.length * 2 || targetSeconds > durations.length * 5) return undefined;
+  if (targetSeconds < durations.length * SHOT_SECONDS_MIN || targetSeconds > maxShotListSeconds(durations.length)) return undefined;
   const originalTotal = durations.reduce((sum, duration) => sum + duration, 0);
   type Candidate = { values: number[]; changed: number; distortion: number };
   let totals = new Map<number, Candidate>([[0, { values: [], changed: 0, distortion: 0 }]]);
   for (const original of durations) {
     const next = new Map<number, Candidate>();
     for (const [total, candidate] of totals) {
-      for (let duration = 2; duration <= 5; duration += 1) {
+      for (let duration = SHOT_SECONDS_MIN; duration <= (candidate.values.length === 0 ? HOOK_SECONDS_MAX : SHOT_SECONDS_MAX); duration += 1) {
         const value = {
           values: [...candidate.values, duration],
           changed: candidate.changed + Number(duration !== original),
@@ -84,13 +138,16 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   let shots = parsed.shots;
   const issues: string[] = [];
   const knownCharacters = new Set(request.input.bible.characters.map((character) => character.slug));
+  const knownProps = new Set((request.input.bible.props ?? []).map((prop) => prop.slug));
   const knownLocations = new Set(request.input.bible.locations.map((location) => location.slug));
   if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
+  if (shots.some((shot) => shot.propSlugs.some((slug) => !knownProps.has(slug)))) issues.push('/shots/propSlugs: unknown prop slug');
   if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
   if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
+  if (shots[0].durationSeconds > HOOK_SECONDS_MAX) issues.push(`/shots/0/durationSeconds: hook shot must be ${HOOK_SECONDS_MAX} seconds or less`);
   const shotCount = requiredShotCount(request.input.targetSeconds);
-  if (shots.length < shotCount.min) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots can total at most ${shots.length * 5} s`);
-  else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * 2} s`);
+  if (shots.length < shotCount.min) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots can total at most ${maxShotListSeconds(shots.length)} s`);
+  else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * SHOT_SECONDS_MIN} s`);
   else if (shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== request.input.targetSeconds) {
     const durations = issues.length ? undefined : normalizeDurations(shots.map((shot) => shot.durationSeconds), request.input.targetSeconds);
     if (durations) shots = shots.map((shot, index) => ({ ...shot, durationSeconds: durations[index] }));
@@ -101,13 +158,21 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   return { shots };
 }
 
-function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: DocumentLlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
-  const parsed = parseJsonDocument(kind, output, repairAllowed, context);
-  if (kind === 'shotList') return validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request as Extract<GenerationRequest, { kind: 'shotList' }>, context);
-  if (kind === 'script' && (parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) {
-    throw new LlmSchemaError({ invalidOutput: output, issues: ['/targetSeconds: must equal requested targetSeconds'], repairAllowed }, context);
+function parseDocument(request: DocumentLlmRequest, output: string, context: SchemaErrorContext) {
+  const repairAllowed = !request.input.repair;
+  const parsed = parseJsonDocument(request.kind, output, repairAllowed, context);
+  if (request.kind === 'shotList') {
+    const content = validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request, context);
+    return { kind: request.kind, content, storyWarnings: shotStoryWarnings(content, request.input.bible, request.input.script) };
   }
-  return parsed;
+  if (request.kind === 'script') {
+    const content = parsed as ScriptInput;
+    if (content.targetSeconds !== request.input.targetSeconds) {
+      throw new LlmSchemaError({ invalidOutput: output, issues: ['/targetSeconds: must equal requested targetSeconds'], repairAllowed }, context);
+    }
+    return { kind: request.kind, content, storyWarnings: scriptStoryWarnings(content, request.input.bible) };
+  }
+  return { kind: request.kind, content: parsed as BibleInput };
 }
 
 const schemaKeys = new Set(['$schema', 'type', 'properties', 'required', 'additionalProperties']);
@@ -152,10 +217,23 @@ function parseCaptions(output: string, request: Extract<GenerationRequest, { kin
   return parsed.data.captions;
 }
 
-function actualCost(data: FalResult['data']): number {
-  const cost = data?.usage?.cost;
-  if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) throw new FalUsageCostError();
-  return Math.ceil(cost * 1_000_000);
+function readUsage(raw: FalUsage | undefined): LlmUsage {
+  const cost = raw?.cost;
+  if (typeof cost !== 'number' || !Number.isSafeInteger(Math.ceil(cost * 1_000_000)) || cost < 0) throw new FalUsageCostError();
+  const usage: LlmUsage = { costUsd: cost };
+  const counts = {
+    promptTokens: raw?.prompt_tokens,
+    completionTokens: raw?.completion_tokens,
+    totalTokens: raw?.total_tokens,
+    reasoningTokens: raw?.completion_tokens_details?.reasoning_tokens ?? raw?.reasoning_tokens,
+    cachedPromptTokens: raw?.prompt_tokens_details?.cached_tokens,
+    cacheWriteTokens: raw?.prompt_tokens_details?.cache_write_tokens,
+  };
+  for (const key of Object.keys(counts) as Array<keyof typeof counts>) {
+    const count = counts[key];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) usage[key] = count;
+  }
+  return usage;
 }
 
 export class FalLlmProvider implements GenerationProvider {
@@ -164,21 +242,20 @@ export class FalLlmProvider implements GenerationProvider {
   estimate(request: GenerationRequest) {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') {
       if (request.kind === 'shotList') requiredShotCount(request.input.targetSeconds);
-      const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
       const repair = 'repair' in request.input && Boolean(request.input.repair);
-      return { usdMicros: modeledMaximum(config.systemPrompt, config.prompt, config.maxTokens), model: WRITING_MODEL.id, operation: request.kind, repair };
+      return { usdMicros: modeledMaximum(routerInput(request)), model: WRITING_MODEL, operation: request.kind, repair };
     }
     throw new Error(`fal llm adapter does not support ${request.kind}`);
   }
 
   async submit(request: LlmRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId?.trim()) throw new Error('fal generation requires an active reservation');
-    const config = buildPrompt(request.kind, request.input as Parameters<typeof buildPrompt>[1]);
+    const input = routerInput(request);
     const client = getFalClient();
-    const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: { model: WRITING_MODEL.id, prompt: config.prompt, system_prompt: config.systemPrompt, temperature: config.temperature, max_tokens: config.maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true } as never })) as unknown as { request_id: string };
+    const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: input as never })) as unknown as { request_id: string };
     const requestId = response.request_id;
     if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
-    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
+    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request, maxCompletionTokens: input.max_tokens };
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
@@ -193,16 +270,24 @@ export class FalLlmProvider implements GenerationProvider {
     if (status.state !== 'completed') throw new Error(status.error ?? 'fal generation is not complete');
     const result = await falCall('result', () => getFalClient().queue.result(ENDPOINT, { requestId: submitted.requestId })) as unknown as FalResult;
     const data = result.data;
-    if (!data || data.partial === true) throw new FalEnvelopeError('fal returned a partial or missing result');
+    if (!data) throw new FalEnvelopeError('fal returned a partial or missing result');
     if (data.error != null) throw new FalEnvelopeError(`fal returned an error: ${data.error}`);
-    if (typeof data.output !== 'string') throw new FalEnvelopeError('fal returned no complete output');
-    const actualUsdMicros = actualCost(data);
+    // A partial result without usage cannot be charged or classified by token count.
+    if (data.partial === true && !data.usage) throw new FalEnvelopeError('fal returned a partial or missing result');
+    const usage = readUsage(data.usage);
+    const actualUsdMicros = Math.ceil(usage.costUsd * 1_000_000);
     const request = submitted.request as LlmRequest;
-    const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: WRITING_MODEL.id };
-    if (request.kind === 'captions') {
-      return { kind: 'captions', captions: parseCaptions(data.output, request, context), actualUsdMicros, model: WRITING_MODEL.id, providerRequestId: context.providerRequestId };
+    const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: WRITING_MODEL, usage };
+    // Older persisted requests used the initial stage cap even for repair.
+    const cap = submitted.maxCompletionTokens ?? initialWritingCap(request.kind);
+    if (hitOutputLimit(data, usage, cap)) {
+      throw new GenerationOutputError(actualUsdMicros, context.providerRequestId, WRITING_MODEL, undefined, usage, 'truncated');
     }
-    const content = parseDocument(request.kind, data.output, !request.input.repair, request, context);
-    return { kind: request.kind, content: content as never, actualUsdMicros, model: WRITING_MODEL.id, providerRequestId: context.providerRequestId } as GenerationResult;
+    if (data.partial === true) throw new FalEnvelopeError('fal returned a partial or missing result');
+    if (typeof data.output !== 'string') throw new FalEnvelopeError('fal returned no complete output');
+    if (request.kind === 'captions') {
+      return { kind: 'captions', captions: parseCaptions(data.output, request, context), actualUsdMicros, model: WRITING_MODEL, providerRequestId: context.providerRequestId, usage };
+    }
+    return { ...parseDocument(request, data.output, context), ...context };
   }
 }

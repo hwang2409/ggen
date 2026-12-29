@@ -1,5 +1,5 @@
 import type { CaptionLine } from '../../shared/captions.js';
-import type { BibleInput, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
+import type { BibleCharacter, BibleInput, BibleProp, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
 
 export class ProviderTerminalError extends Error {
   constructor(
@@ -11,17 +11,35 @@ export class ProviderTerminalError extends Error {
   }
 }
 
+export type LlmUsage = {
+  costUsd: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  reasoningTokens?: number;
+  cachedPromptTokens?: number;
+  cacheWriteTokens?: number;
+};
+
+export type OutputErrorKind = 'malformed' | 'truncated';
+
 export class GenerationOutputError extends Error {
   constructor(
     public readonly actualUsdMicros: number,
     public readonly providerRequestId: string,
     public readonly model: string,
     public readonly repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean },
+    public readonly usage?: LlmUsage,
+    public readonly outputErrorKind: OutputErrorKind = 'malformed',
   ) {
-    super('generation output was invalid');
+    super(outputErrorKind === 'truncated' ? 'generation output was cut off at the token limit' : 'generation output was invalid');
     this.name = 'GenerationOutputError';
   }
 }
+
+export type CharacterReferenceInput =
+  | { character: BibleCharacter; visualRules: BibleInput['visualRules']; seed?: number }
+  | { prop: BibleProp; visualRules: BibleInput['visualRules']; seed?: number };
 
 export type GenerationRequest =
   | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } }
@@ -44,7 +62,7 @@ export type GenerationRequest =
     }
   | {
       kind: 'characterReference';
-      input: { character: BibleInput['characters'][number]; visualRules: BibleInput['visualRules']; seed?: number };
+      input: CharacterReferenceInput;
     }
   | {
       kind: 'keyframe';
@@ -52,6 +70,7 @@ export type GenerationRequest =
         shot: ShotListInput['shots'][number];
         referenceAssets: Array<{ assetId: string; localPath: string }>;
         visualRules: BibleInput['visualRules'];
+        props?: BibleProp[];
         seed?: number;
       };
     }
@@ -75,6 +94,7 @@ export type SubmittedGeneration = {
   kind: GenerationKind;
   reservationId: string;
   request: GenerationRequest;
+  maxCompletionTokens?: number;
 };
 
 export type GenerationStatus = {
@@ -91,12 +111,13 @@ export type ResultMeta = {
   providerRequestId: string;
   seed?: number;
   sourceUrl?: string;
+  usage?: LlmUsage;
 };
 
-type DocumentResult =
+type DocumentResult = { storyWarnings?: string[] } & (
   | ({ kind: 'bible'; content: BibleInput } & ResultMeta)
   | ({ kind: 'script'; content: ScriptInput } & ResultMeta)
-  | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta);
+  | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta));
 
 export type MediaFile = {
   path: string;

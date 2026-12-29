@@ -48,11 +48,11 @@ export const updateProject = (projectId: string, input: UpdateProjectRequest) =>
 export const createProject = (input: CreateProjectRequest) => call('/projects', CreateProjectResponse, { method: 'POST', body: input });
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
 export const documentImpact = (projectId: string, documentId: string, candidate?: unknown) => {
-  const query = new URLSearchParams({ impactDocumentId: id(documentId) });
-  if (candidate !== undefined) query.set('impactDocumentContent', JSON.stringify(candidate));
-  return call(`/projects/${id(projectId)}/documents?${query}`, StalenessImpactResponse);
+  const query = new URLSearchParams({ documentId: id(documentId) });
+  if (candidate !== undefined) query.set('content', JSON.stringify(candidate));
+  return call(`/projects/${id(projectId)}/impact?${query}`, StalenessImpactResponse);
 };
-export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) => call(`/projects/${id(projectId)}/documents?impactCharacterId=${id(characterId)}&impactAssetId=${id(assetId)}`, StalenessImpactResponse);
+export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) => call(`/projects/${id(projectId)}/impact?characterId=${id(characterId)}&assetId=${id(assetId)}`, StalenessImpactResponse);
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
 export const setDocumentStatus = (documentId: string, status: DocumentStatus) => call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status } });
 /**

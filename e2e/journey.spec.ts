@@ -37,8 +37,7 @@ test('opens the read-only sample and plays its silent captioned cut', async ({ p
   await expect(video).toBeVisible();
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThan(0);
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).duration)).toBe(45);
-  await expect(page.getByText('no audio')).toBeVisible();
-  await expect(page.getByText('Subtitles are burned in.')).toBeVisible();
+  await expect(page.getByText('intentionally silent episode · subtitles burned in', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: /production/i })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /rebuild|generate|assemble/i })).toHaveCount(0);
 });
@@ -48,16 +47,16 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await blockExternalNetwork(page);
   await page.goto('/');
   await page.getByLabel('Logline').fill(logline);
-  await page.getByRole('radio', { name: /mock/i }).check();
+  await page.getByRole('radio', { name: /free local preview/i }).check();
   await page.getByRole('button', { name: 'Start a new episode' }).click();
 
   await expect(page).toHaveURL(/\/projects\/[^/]+\/story$/);
-  await expect(page.getByRole('heading', { name: /series bible/i })).toBeVisible();
-  await page.getByRole('button', { name: /write bible/i }).click();
+  await expect(page.getByRole('heading', { name: 'Series guide', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /write series guide/i }).click();
   await waitForIdle(page);
   // the mock story is built from the logline's own words, and says it is sample text
   await expect(page.getByRole('textbox', { name: 'Location 1 name' })).toHaveValue('the subway platform');
-  await expect(page.getByText(/mock writer · sample text/)).toBeVisible();
+  await expect(page.getByText(/free local preview · sample text/)).toBeVisible();
   await approveDocument(page, /approve & write episode script/i);
   await approveDocument(page, /approve & write shot list/i);
   await approveDocument(page, /approve shot list/i);

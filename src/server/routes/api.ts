@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  AssetQuery, CreateDocument, DocumentKind, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  AssetQuery, CreateDocument, DocumentKind, GenerateRequest, Id, NewProject, StalenessImpactResponse, UpdateDocumentStatus, UpdateProject,
 } from '../../shared/schema';
 import {
   createAssetRepository, createCharacterRepository, createDocumentRepository,
@@ -14,6 +14,12 @@ import type { GenerationRuntime } from '../generation/stages.js';
 import { approveCharacterAsset, approveShotAsset, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
+
+const ImpactQuery = z.union([
+  // content: the unsaved candidate (JSON), so the preview counts exactly what approval will write
+  z.object({ documentId: Id, content: z.string().optional() }).strict(),
+  z.object({ characterId: Id, assetId: Id }).strict(),
+]);
 
 type HttpError = Error & { status?:number; issues?:unknown };
 const parse = <T>(value:unknown, schema:ZodType<T>):T => {
@@ -49,32 +55,25 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   });
   router.get('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
-    const impactDocumentId = typeof request.query.impactDocumentId === 'string' ? request.query.impactDocumentId : undefined;
-    const impactCharacterId = typeof request.query.impactCharacterId === 'string' ? request.query.impactCharacterId : undefined;
-    const impactAssetId = typeof request.query.impactAssetId === 'string' ? request.query.impactAssetId : undefined;
-    if (impactDocumentId) {
-      const document = documents.get(impactDocumentId);
-      if (!document || document.projectId !== request.params.id) return notFound(response);
-      const candidateRaw = typeof request.query.impactDocumentContent === 'string' ? request.query.impactDocumentContent : undefined;
-      let candidate = document;
-      if (candidateRaw !== undefined) {
-        let content: unknown;
-        try { content = JSON.parse(candidateRaw); } catch { return response.status(400).json({ error: 'invalid impactDocumentContent' }); }
-        const parsed = CreateDocument.safeParse({ kind: document.kind, content });
-        if (!parsed.success) return response.status(400).json({ error: 'validation failed', issues: parsed.error.issues });
-        candidate = { ...document, content: parsed.data.content } as typeof document;
-      }
-      return response.json(planDocumentStaleness(db, candidate));
-    }
-    if (impactCharacterId || impactAssetId) {
-      if (!impactCharacterId || !impactAssetId) return response.status(400).json({ error: 'impactCharacterId and impactAssetId are required' });
-      const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(impactCharacterId) as { project_id: string } | undefined;
-      if (!character || character.project_id !== request.params.id) return notFound(response);
-      const impact = planCharacterReferenceStaleness(db, impactCharacterId, impactAssetId);
-      return impact ? response.json(impact) : notFound(response);
-    }
     const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
     return response.json(documents.list(request.params.id,kind));
+  });
+  router.get('/projects/:id/impact',(request,response) => {
+    const query = parse(request.query, ImpactQuery);
+    if (!projects.exists(request.params.id)) return notFound(response);
+    if ('documentId' in query) {
+      const document = documents.get(query.documentId);
+      if (!document || document.projectId !== request.params.id) return notFound(response);
+      if (query.content === undefined) return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
+      let content: unknown;
+      try { content = JSON.parse(query.content); } catch { return response.status(400).json({ error: 'invalid content' }); }
+      const candidate = parse({ kind: document.kind, content }, CreateDocument);
+      return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, { ...document, content: candidate.content } as typeof document)));
+    }
+    const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;
+    if (!character || character.project_id !== request.params.id) return notFound(response);
+    const impact = planCharacterReferenceStaleness(db, query.characterId, query.assetId);
+    return impact ? response.json(StalenessImpactResponse.parse(impact)) : notFound(response);
   });
   router.post('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);

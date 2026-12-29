@@ -88,7 +88,7 @@ function ProjectList(props: ListProps) {
           <Frame width={45} />
           <div className="flex-1 min-w-0">
             <h3 className="serif text-20">{sample.title}</h3>
-            <p className="text-13 text-fg-3">A finished, read-only 45 s free local preview. No generation or spend.</p>
+            <p className="text-13 text-fg-3">A finished, read-only 45 s episode made in free local preview. No generation or spend.</p>
           </div>
           <Button size="sm" className="max-[699px]:col-start-2 max-[699px]:justify-self-start" onClick={() => void props.onOpenSample(sample)}>Open sample episode</Button>
         </div>
@@ -120,7 +120,7 @@ function UserProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExam
   if (load.projects.length === 0) {
     return (
       <EmptyState title="No projects yet">
-        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its Series guide (also called a production bible), script, shot list, frames and clips. Start with a logline — free local preview costs nothing.</p>
+        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its series guide (characters, places and look; also called a production bible), script, shot list, frames and clips. Start with a logline — free local preview costs nothing.</p>
         <div className="flex flex-col gap-2 p-4 bg-ink-1 border border-line rounded-sm max-w-[480px]">
           <span className="text-12 text-fg-3">Example logline</span>
           <span className="serif text-[17px]/6">“{exampleLogline}”</span>
@@ -250,6 +250,7 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
             </div>
           </div>
         </Link>
+        {/* phone: 69px = 16px row padding + 45px frame + 16px gap - 8px button padding, to align the action labels with the row text. */}
         <div className="flex flex-col justify-center gap-4 flex-none max-[699px]:flex-row max-[699px]:justify-start max-[699px]:gap-2 max-[699px]:pt-1 max-[699px]:pl-[69px] max-[699px]:pb-2">
           <Button ref={renameRef} variant="text" size="sm" aria-label={`Rename ${name}`} onClick={() => { setMode('rename'); setError(undefined); }}>Rename</Button>
           {archived

@@ -43,6 +43,14 @@ describe('concept routes', () => {
     expect(listed.body).toHaveLength(2);
   });
 
+  it('estimates 13 shots for a 60-second episode', async () => {
+    const { response, body } = await request('POST', '/api/concepts', {
+      concepts: [{ logline: 'A lie goes viral.', targetSeconds: 60, castCount: 2 }],
+    });
+    expect(response.status).toBe(201);
+    expect(records(body)[0]).toMatchObject({ estimateBasis: { targetSeconds: 60, castCount: 2, maxShots: 13 } });
+  });
+
   it('rejects a sixth active concept and restores atomically at the limit', async () => {
     const first = await request('POST', '/api/concepts', { concepts: Array.from({ length: 5 }, (_, index) => ({ logline: `concept ${index}` })) });
     expect(first.response.status).toBe(201);

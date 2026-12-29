@@ -174,7 +174,9 @@ async function runAttempt(
     const error = attempt.error as Partial<GenerationOutputError> & { code?: string } | null;
     if (error?.code === 'generation_output_error' && typeof error.actualUsdMicros === 'number'
       && typeof error.providerRequestId === 'string' && typeof error.model === 'string') {
-      throw new GenerationOutputError(error.actualUsdMicros, error.providerRequestId, error.model, error.repair);
+      const restored = new GenerationOutputError(error.actualUsdMicros, error.providerRequestId, error.model, error.repair, error.usage, error.outputErrorKind);
+      if (typeof error.message === 'string') restored.message = error.message;
+      throw restored;
     }
   }
   if (attempt.state === 'submitting') {

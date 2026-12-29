@@ -52,7 +52,15 @@ export type WorkshopApi = {
 const ended = new Set<Job['status']>(['complete', 'failed', 'cancelled']);
 const stateOf = (job: Job): JobState => (job.status === 'queued' ? 'queued' : 'generating');
 const errorOf = (job: Job) => {
-  const error = job.error as { message?: unknown } | string | null;
+  const error = job.error as { name?: unknown; code?: unknown; message?: unknown; outputErrorKind?: unknown } | string | null;
+  if (job.status === 'failed' && generationJobKind(job) !== 'character_ref' && error && typeof error === 'object') {
+    if (error.outputErrorKind === 'truncated') return 'The writing service cut off the document at its length limit';
+    if (error.outputErrorKind === 'malformed' || error.name === 'LlmSchemaError') return 'The writing service returned a document the app could not read';
+    if (job.provider === 'fal' && !error.code && (job.items.some((item) => item.state === 'failed')
+      || error.name === 'FalEnvelopeError' || error.name === 'FalUsageCostError' || error.name === 'FalKeyMissingError')) {
+      return 'The writing service could not complete the request';
+    }
+  }
   const message = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : undefined;
   return message ?? (job.status === 'cancelled' ? 'The job was cancelled' : 'The job failed');
 };

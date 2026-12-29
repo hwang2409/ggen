@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
 import { shotId, type ProductionVariant, type SpendVariant } from '../tests/support/ninetyDaysProduction';
+import { deliveryFailures, deliveryReady } from '../tests/support/deliveryFixtures';
 import { mockApi } from './api';
 
 const board = `/projects/${ninetyDaysId}/board`;
@@ -92,7 +93,7 @@ const checkHandoff = async (page: Page, { below }: { below: boolean }) => {
   const srt = delivery.getByRole('link', { name: 'Subtitles .srt' });
   const [mp4Box, srtBox, box] = [(await delivery.getByRole('link', { name: 'MP4' }).boundingBox())!, (await srt.boundingBox())!, (await handoff.boundingBox())!];
   expect(box.y, 'the package follows the single downloads').toBeGreaterThanOrEqual(Math.max(mp4Box.y + mp4Box.height, srtBox.y + srtBox.height));
-  expect(box.height).toBeGreaterThanOrEqual(40); // plus the .btn 44 px hit area
+  expect(box.height).toBeGreaterThanOrEqual(44);
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   if (below) {
@@ -289,19 +290,25 @@ test.describe('phone 390 px', () => {
     await play.click({ trial: true });
     await expect(page.getByRole('button', { name: /^Spend / })).toBeInViewport({ ratio: 1 });
 
-    // the bar keeps naming the project, cut to two lines; a tap (a click here) shows the whole title
-    const crumb = page.locator('.crumb');
+    // the bar keeps naming the project, cut to two lines; keyboard focus or a tap shows the whole title on screen
+    const crumb = page.getByRole('button', { name: 'Ninety Days a Wife', exact: true });
+    const full = page.locator('.crumb-full');
     await expect(crumb).toBeInViewport({ ratio: 1 });
-    await expect(crumb).toContainText('Ninety Days a Wife');
     await expect(crumb.locator('.t')).toBeVisible();
     expect((await crumb.boundingBox())!.width).toBeGreaterThanOrEqual(72);
-    await crumb.click();
+    await page.getByRole('link', { name: 'microdrama studio, all projects' }).focus();
+    await page.keyboard.press('Tab');
     await expect(crumb).toBeFocused();
-    expect(await crumb.evaluate((el) => getComputedStyle(el, '::before').content)).toBe(JSON.stringify('Ninety Days a Wife'));
-    const tip = await crumb.evaluate((el) => { const r = getComputedStyle(el, '::before'); return { left: parseFloat(r.left), right: parseFloat(r.right) }; });
-    expect(tip.left).toBeGreaterThanOrEqual(0);
-    expect(tip.right).toBeGreaterThanOrEqual(0);
+    await expect(crumb).toHaveAttribute('aria-expanded', 'true');
+    await expect(full).toHaveText('Ninety Days a Wife');
+    await expect(full).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(full).toBeHidden();
     await page.locator('body').click({ position: { x: 5, y: 300 } });
+    await crumb.click();
+    await expect(full).toBeInViewport({ ratio: 1 });
+    await page.locator('body').click({ position: { x: 5, y: 300 } });
+    await expect(full).toBeHidden();
 
     // shots past the right edge get a visible way to them: page buttons beside the track, off at the end they reached
     const later = page.getByRole('button', { name: 'Later shots' });
@@ -374,6 +381,37 @@ test.describe('phone 390 px', () => {
     await expect(page.getByRole('table')).toContainText('Total');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
+
+  test('the full-width handoff and rebuild actions are 44 px thumb targets you can see', async ({ page }) => {
+    await open(page, review, 'episode');
+    for (const action of [page.getByRole('link', { name: 'Download handoff package' }), page.getByRole('button', { name: /^Rebuild edit/ })]) {
+      const box = (await action.boundingBox())!;
+      expect(box.height, 'drawn height, not only the hit area').toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(16);
+      expect(box.x + box.width).toBeLessThanOrEqual(390 - 16);
+    }
+  });
+});
+
+test('mobile spend keeps the planned denominator visible', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, review, 'episode');
+  const spend = page.getByRole('button', { name: /Spend .* of \$22 planned/ });
+  await expect(spend).toBeVisible();
+  const cap = spend.locator('.cap');
+  await expect(cap).toBeVisible();
+  await expect(cap).toHaveText('/ $22', { useInnerText: true });
+  await page.setViewportSize({ width: 900, height: 1100 });
+  await expect(cap).toHaveText('/ $22 planned', { useInnerText: true });
+});
+
+test('desktop review actions are 44 px targets', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, review, 'episode');
+  const delivery = page.getByRole('region', { name: 'Episode' });
+  for (const action of [delivery.getByRole('link', { name: 'Download handoff package' }), delivery.getByRole('button', { name: /^Rebuild edit/ })]) {
+    await expect.poll(async () => (await action.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  }
 });
 
 // a 45 s cut labels every 5 s interval at each width without crowding; where the track scrolls, its right edge fades
@@ -406,5 +444,55 @@ for (const width of [390, 900, 1440]) {
     await expect(end).toBeInViewport({ ratio: 1 });
     await expect(ruler.filter({ hasText: '0:40' })).toBeInViewport({ ratio: 1 });
     expect(await overflow(page)).toBe(0);
+  });
+}
+
+// the delivery checklist at each width: the ready sample passes everything; each failed check warns in its row, says why,
+// opens the shot it names, and leaves the export in place, without widening the page
+for (const [width, height] of [[1440, 900], [900, 1100], [390, 844]] as const) {
+  test.describe(`delivery checks ${width} px`, () => {
+    test.use({ viewport: { width, height } });
+    const openChecks = async (page: Page, mutate?: (api: Parameters<typeof deliveryReady>[0]) => void) => {
+      const server = await mockApi(page, { production: 'episode' });
+      deliveryReady(server);
+      mutate?.(server);
+      await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+      await page.goto(review);
+      await page.evaluate(() => document.fonts.ready);
+      return page.getByRole('list', { name: 'Delivery checks' });
+    };
+    const fits = async (page: Page, locator: ReturnType<Page['locator']>) => {
+      const box = (await locator.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+    };
+
+    test('the ready sample passes every check', async ({ page }) => {
+      const list = await openChecks(page);
+      await expect(list.locator('li[data-state="pass"]')).toHaveCount(10);
+      await expect(list.locator('li[data-state="warn"]')).toHaveCount(0);
+      await expect(page.getByText('All 10 pass')).toBeVisible();
+      await fits(page, list);
+      expect(await overflow(page)).toBe(0);
+    });
+
+    for (const [name, mutate, label, why, ordinal] of deliveryFailures) {
+      test(`warns on ${name}`, async ({ page }) => {
+        const list = await openChecks(page, mutate);
+        const row = list.locator('li', { has: page.locator('.name', { hasText: new RegExp(`^${label}$`) }) });
+        await expect(row).toHaveAttribute('data-state', 'warn');
+        await expect(row).toContainText(why);
+        await fits(page, row);
+        if (ordinal !== null) {
+          const open = row.getByRole('link', { name: `Open shot ${String(ordinal).padStart(2, '0')}` });
+          await expect(open).toHaveAttribute('href', `${board}?shot=${shotId(ordinal)}`);
+          await open.scrollIntoViewIfNeeded();
+          await fits(page, open);
+          expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(32); // plus the .btn.sm 44 px hit area
+        }
+        await expect(page.getByRole('region', { name: 'Episode' }).getByRole('link', { name: 'MP4' })).toBeVisible();
+        expect(await overflow(page)).toBe(0);
+      });
+    }
   });
 }

@@ -50,8 +50,8 @@ function insertShot(db: ReturnType<typeof openDatabase>, projectId: string, appr
 describe('shared progress derivation', () => {
   it.each([
     [{}, 'story', 'no draft yet'],
-    [{ documents: 1 }, 'story', 'series bible draft'],
-    [{ bibleApproved: true }, 'cast', 'series bible approved'],
+    [{ documents: 1 }, 'story', 'series guide draft'],
+    [{ bibleApproved: true }, 'cast', 'series guide approved'],
     [{ scriptApproved: true, bibleApproved: true }, 'cast', 'script approved'],
     [{ shotListApproved: true, scriptApproved: true, bibleApproved: true }, 'board', 'shot list approved'],
     [{ shotListApproved: true, scriptApproved: true, bibleApproved: true, characters: 1, charactersApproved: 1 }, 'board', 'shot list approved'],
@@ -292,7 +292,7 @@ describe('project summaries', () => {
 
   it('derives stage and label from one aggregate row', () => {
     expect(deriveProjectStage({ episode_ready: 0, shots: 0, clips_approved: 0, keyframes_approved: 0, documents: 1, bible_approved: 1, script_approved: 0, shot_list_approved: 0, characters: 0, characters_approved: 0 }))
-      .toEqual({ stage: 'cast', stageLabel: 'series bible approved' });
+      .toEqual({ stage: 'cast', stageLabel: 'series guide approved' });
     expect(deriveProjectStage({ episode_ready: 1, shots: 2, clips_approved: 2, keyframes_approved: 2, documents: 3, bible_approved: 1, script_approved: 1, shot_list_approved: 1, characters: 1, characters_approved: 1 }))
       .toEqual({ stage: 'review', stageLabel: 'episode assembled' });
   });
@@ -304,8 +304,8 @@ describe('project summaries', () => {
       for (const [kind, status] of documents) insertDocument(app.db, project.id, kind, status);
       return app.summaries.list().find((s) => s.projectId === project.id)!;
     };
-    expect(label(['bible', 'draft'])).toMatchObject({ stage: 'story', stageLabel: 'series bible draft' });
-    expect(label(['bible', 'approved'], ['script', 'draft'])).toMatchObject({ stage: 'cast', stageLabel: 'series bible approved' });
+    expect(label(['bible', 'draft'])).toMatchObject({ stage: 'story', stageLabel: 'series guide draft' });
+    expect(label(['bible', 'approved'], ['script', 'draft'])).toMatchObject({ stage: 'cast', stageLabel: 'series guide approved' });
     expect(label(['bible', 'approved'], ['script', 'approved'], ['shot_list', 'draft'])).toMatchObject({ stage: 'cast', stageLabel: 'script approved' });
     expect(label(['bible', 'approved'], ['script', 'approved'], ['shot_list', 'approved'])).toMatchObject({ stageLabel: 'shot list approved' });
     app.db.close();
