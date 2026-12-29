@@ -86,6 +86,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
         description: story.who && story.discovery ? `${lead}, a ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
       { slug: 'rival', name: rival, role: story.relation ? `${lead}'s ${story.relation}` : 'the person holding the truth', description: story.relation ? `${rival} is ${lead}'s ${story.relation}, and knows what the lead has been avoiding.` : `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
+    props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
     relationships: [story.relation ? `${lead} and ${rival} are ${story.relation}s, bound by the secret in the premise.` : `${lead} and ${rival} share a promise neither will name.`],
     locations: [
       { slug: 'primary', name: place, description: `A compact, cinematic ${place.replace(/^the\s+/i, '')} after midnight.` },
@@ -129,7 +130,7 @@ function arc(bible: MockBible) {
   const cliffhanger = `The door opens on ${lead}'s own face.`;
   // story order; `rank` says which beats a short episode keeps first (1 = always), so every length keeps a full arc
   const ranked: [number, Beat][] = [
-    [6, { visual: `${lead} hides the shock and scans ${place} for anyone watching.`, caption: 'Breathe. Act normal.' }],
+    [6, { visual: `${lead} hides the shock behind the amber scarf and scans ${place} for anyone watching.`, caption: 'Breathe. Act normal.' }],
     [3, story.stake ? { visual: `The clock jumps forward: ${lead} ${story.stake}.`, caption: 'Time is running out.' }
       : { visual: 'The lights flicker and the exits close one by one.', caption: 'There is no way out.' }],
     [2, { visual: `${rival}${relation} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: You look like you have seen a ghost.` }],
@@ -180,6 +181,7 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
     const scene = scenes[index];
     // slugs come from the bible it is given: a fal-written or edited bible names its own people and places
     return { ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
+      propSlugs: /amber scarf/i.test(scene.visual) ? bible.props.filter((prop) => prop.slug === 'amber-scarf').map((prop) => prop.slug) : [],
       locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
       action: scene.visual, dialogue: scene.dialogue, subtitle: scene.caption,
       continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
