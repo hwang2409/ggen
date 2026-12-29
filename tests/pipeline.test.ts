@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { styleFromSeed } from '../src/shared/style';
-import { sampleBible } from '../src/shared/schema/fixtures';
+import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
+import type { BibleInput } from '../src/shared/schema';
+import { withNamedCast } from '../src/server/pipeline/shot-list';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
@@ -814,5 +816,20 @@ describe('shot cast', () => {
     expect(named.flat(), 'named characters missing from the cast').toEqual([]);
     const shot4 = context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal = 4').get(context.project.id) as { content_json: string };
     expect(JSON.parse(shot4.content_json).castSlugs).toEqual(['lead', 'rival']);
+  });
+
+  it.each([
+    ['a title is not a name', 'Dr. Lin', 'Dr. Patel steps in.', []],
+    ['a form of address is not a name', 'Grandma Rose', 'Grandma knits.', []],
+    ['the full name with a title still matches', 'Dr. Lin', 'Dr. Lin steps in.', ['lin']],
+    ['a first word two characters share does not match', 'Celeste Vance', 'Celeste Moreau waits.', ['moreau']],
+    ['a unique first word matches', 'Mara Vance', 'Mara waits.', ['lin']],
+  ])('matches a named character only by a full name or a unique, non-title first word: %s', (_case, name, action, expected) => {
+    const characters = [
+      { slug: 'lin', name },
+      { slug: 'moreau', name: name.startsWith('Celeste') ? 'Celeste Moreau' : 'Okafor Brown' },
+    ] as unknown as BibleInput['characters'];
+    const shot = { ...sampleShotList.shots[0], action, dialogue: undefined, subtitle: undefined, castSlugs: [], propSlugs: [] };
+    expect(withNamedCast({ shots: [shot] }, { characters }).shots[0].castSlugs).toEqual(expected);
   });
 });
