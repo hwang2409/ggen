@@ -4,13 +4,14 @@ import { getSpendSummary, getProjectSpend, activeReservationsForJob, OpenReserva
 import { createProjectRepository } from '../db/repositories/projects.js';
 import { activePipelineItems, planPipelineAction, type PipelineAction } from '../pipeline/orchestrator.js';
 import type { GenerationRuntime } from '../generation/stages.js';
+import { listed } from '../db/repositories/listed.js';
 
 type FinishStage = { stage: 'references' | 'keyframes' | 'clips'; action: Exclude<PipelineAction, 'assembly'>; missingItemIds: (db: Database.Database, projectId: string) => string[] };
 
 const finishStages: FinishStage[] = [
-  { stage: 'references', action: 'character-references', missingItemIds: (db, projectId) => (db.prepare("SELECT c.id FROM characters c WHERE c.project_id = ? AND c.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.character_id = c.id AND a.kind = 'character_ref' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
-  { stage: 'keyframes', action: 'keyframes', missingItemIds: (db, projectId) => (db.prepare("SELECT s.id FROM shots s WHERE s.project_id = ? AND s.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'keyframe' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
-  { stage: 'clips', action: 'clips', missingItemIds: (db, projectId) => (db.prepare("SELECT s.id FROM shots s WHERE s.project_id = ? AND s.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'clip' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) }, 
+  { stage: 'references', action: 'character-references', missingItemIds: (db, projectId) => (db.prepare(`SELECT c.id FROM characters c WHERE c.project_id = ? AND ${listed('c')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.character_id = c.id AND a.kind = 'character_ref' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
+  { stage: 'keyframes', action: 'keyframes', missingItemIds: (db, projectId) => (db.prepare(`SELECT s.id FROM shots s WHERE s.project_id = ? AND ${listed('s')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'keyframe' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
+  { stage: 'clips', action: 'clips', missingItemIds: (db, projectId) => (db.prepare(`SELECT s.id FROM shots s WHERE s.project_id = ? AND ${listed('s')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'clip' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) }, 
 ];
 
 function estimateFinishStage(
