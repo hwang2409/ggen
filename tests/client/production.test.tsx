@@ -834,7 +834,9 @@ describe('delivery checks', () => {
   it('passes every check on the ready sample and states the silent audio track', async () => {
     const list = await openChecks();
     for (const label of labels.filter((l) => l !== 'Audio')) expect(row(list, label), label).toHaveTextContent(/^Pass/);
-    expect(row(list, 'Format')).toHaveTextContent('720×1280 · MP4');
+    const format = row(list, 'Format');
+    expect(format).toHaveTextContent(/^Pass: Format 720×1280 · MP4$/);
+    expect(within(format).getByText('720×1280 · MP4', { selector: '.value' })).toBeVisible();
     expect(row(list, 'Duration')).toHaveTextContent('43.0 s');
     expect(row(list, 'Audio')).toHaveTextContent(/^Note.*silent track/);
     expect(screen.getByText('All 9 pass')).toBeInTheDocument();
@@ -852,8 +854,8 @@ describe('delivery checks', () => {
   });
 
   it.each([
-    ['null subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = null; }, /^Note.*Subtitlesunknown/],
-    ['malformed subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = { subtitleMode: 'maybe' }; }, /^Note.*Subtitlesunknown/],
+    ['null subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = null; }, /^Note: Subtitles unknown$/],
+    ['malformed subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = { subtitleMode: 'maybe' }; }, /^Note: Subtitles unknown$/],
   ] as const)('derives the public subtitle state for %s', async (_, mutate, expected) => {
     const list = await openChecks(mutate);
     expect(row(list, 'Subtitles')).toHaveTextContent(expected);

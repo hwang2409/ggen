@@ -4,7 +4,7 @@ import type { CreateDocumentInput, Document, DocumentKind, DocumentStatus } from
 
 export type DocumentRow = {
   id: string; project_id: string; kind: DocumentKind; version: number; status: DocumentStatus;
-  content_json: string; source_document_id: string | null; created_at: string; updated_at: string;
+  content_json: string; story_warnings_json: string | null; source_document_id: string | null; created_at: string; updated_at: string;
 };
 
 export const mapDocument = (row: DocumentRow): Document => ({
@@ -14,6 +14,7 @@ export const mapDocument = (row: DocumentRow): Document => ({
   version: row.version,
   status: row.status,
   content: JSON.parse(row.content_json) as never,
+  ...(row.story_warnings_json ? { storyWarnings: JSON.parse(row.story_warnings_json) } : {}),
   sourceDocumentId: row.source_document_id,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -24,15 +25,15 @@ export function createDocumentRepository(db: Database.Database) {
     const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as DocumentRow | undefined;
     return row && mapDocument(row);
   };
-  const create = db.transaction((projectId: string, input: CreateDocumentInput): Document => {
+  const create = db.transaction((projectId: string, input: CreateDocumentInput, storyWarnings?: string[]): Document => {
     const { version } = db.prepare(`SELECT coalesce(max(version), 0) + 1 AS version
       FROM documents WHERE project_id = ? AND kind = ?`).get(projectId, input.kind) as { version: number };
     const id = randomUUID();
     const timestamp = new Date().toISOString();
     db.prepare(`INSERT INTO documents
-      (id, project_id, kind, version, status, content_json, source_document_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`)
-      .run(id, projectId, input.kind, version, JSON.stringify(input.content), input.sourceDocumentId ?? null, timestamp, timestamp);
+      (id, project_id, kind, version, status, content_json, story_warnings_json, source_document_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`)
+      .run(id, projectId, input.kind, version, JSON.stringify(input.content), storyWarnings?.length ? JSON.stringify(storyWarnings) : null, input.sourceDocumentId ?? null, timestamp, timestamp);
     return get(id)!;
   });
   return {
