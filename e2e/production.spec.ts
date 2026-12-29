@@ -290,6 +290,17 @@ test.describe('phone 390 px', () => {
     expect(box.x + box.width).toBeLessThanOrEqual(390);
   });
 
+  test('a queued job row wraps on the phone and keeps Cancel queued on screen', async ({ page }) => {
+    await open(page, board);
+    await page.getByRole('button', { name: /Generate 3 missing clips/ }).click();
+    await page.getByRole('button', { name: 'Reserve up to $1.30 and start' }).click();
+    const cancel = page.getByRole('region', { name: 'Running job' }).first().getByRole('button', { name: 'Cancel queued' });
+    await expect(cancel).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    const box = (await cancel.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  });
+
   test('episode review fits the phone', async ({ page }) => {
     await open(page, review, 'episode');
     await expect(page.getByRole('region', { name: 'Player' }).locator('video')).toBeVisible();
