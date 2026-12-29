@@ -29,8 +29,6 @@ export function ReviewScreen({ project, api, onSpend }: Props) {
   const writes = useWrites(reload);
   // the route returns the running assembly when one exists; the owner's key stops a double click before it
   const rebuild = (subtitleMode: SubtitleMode) => {
-    setHandoffFailed(false);
-    setHandoff(null);
     void writes.run('assemble', () => api.assemble(subtitleMode), () => 'Rebuild started');
   };
   const rebuilding = writes.isPending('assemble');
@@ -124,11 +122,6 @@ export function rulerTicks(total: number, pxPerSecond: number): number[] {
 type Check = { label: string; ok: boolean | null; value: string; why?: string; shots: ShotView[] };
 type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: ShotView[]; cut: ShotView[]; spend: SpendSummary; handoff: HandoffStatusResponse | null; handoffFailed: boolean; playback: boolean | null };
 
-/**
- * What a microdrama delivery needs, read only from stored facts: a 9:16 MP4 as long as the shot list, a hook shot that
- * opens at 0:00 and lands within 3 s, a last shot that carries a line, subtitles inside the caption limit, current assets,
- * and spend inside the plan. Checklist warnings do not block the individual downloads.
- */
 type SubtitlePolicy = { state: 'unknown' | 'warning' | 'pass'; value: string; reason?: string; shots: ShotView[] };
 type DeliveryState = ReturnType<typeof deliveryState>;
 
@@ -193,6 +186,11 @@ function spendChecks(state: DeliveryState, spend: SpendSummary): Check[] {
   ];
 }
 
+/**
+ * What a microdrama delivery needs, read only from stored facts: a 9:16 MP4 as long as the shot list, a hook shot that
+ * opens at 0:00 and lands within 3 s, a last shot that carries a line, subtitles inside the caption limit, current assets,
+ * and spend inside the plan. Checklist warnings do not block the individual downloads.
+ */
 export function deliveryChecks(input: CheckInput): Check[] {
   const state = deliveryState(input);
   const { episode, views, cut, handoff, handoffFailed, playback } = input;

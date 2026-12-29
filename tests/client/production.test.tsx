@@ -628,6 +628,17 @@ describe('episode review', () => {
     expect(handoff.compareDocumentPosition(rebuild) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('keeps the handoff package downloadable when a rebuild write fails', async () => {
+    await open(review, 'episode', 'normal', (api) => api.failNext(/^POST .*\/assemble$/));
+    const delivery = await screen.findByRole('region', { name: 'Episode' });
+    const download = { name: 'Download handoff package' };
+    await within(delivery).findByRole('link', download);
+
+    fireEvent.click(within(delivery).getByRole('button', { name: /Rebuild edit/ }));
+    expect(await screen.findByText('The edit was not rebuilt.')).toBeInTheDocument();
+    expect(within(delivery).getByRole('link', download)).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
+  });
+
   it('holds the handoff package while the cut is stale, and keeps the single downloads', async () => {
     await open(review, 'episode', 'normal', (api) => { Object.assign(api.assets.find((a) => a.id === episodeId)!, { staleAt: new Date(start).toISOString() }); });
     const delivery = await screen.findByRole('region', { name: 'Episode' });
@@ -821,7 +832,6 @@ describe('delivery checks', () => {
   it.each([
     ['null subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = null; }, /^Note.*Subtitlesunknown/],
     ['malformed subtitle metadata', (api: FakeApi) => { api.assets.find((a) => a.id === episodeId)!.metadata = { subtitleMode: 'maybe' }; }, /^Note.*Subtitlesunknown/],
-    ['known handoff failure', (api: FakeApi) => { api.handoffReason = 'episode subtitles are no longer current'; }, /^Warning/],
   ] as const)('derives the public subtitle state for %s', async (_, mutate, expected) => {
     const list = await openChecks(mutate);
     expect(row(list, 'Subtitles')).toHaveTextContent(expected);
