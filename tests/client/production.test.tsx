@@ -786,7 +786,9 @@ describe('episode review', () => {
     expect(screen.getByRole('region', { name: 'Player' }).querySelector('.silent')).toHaveTextContent(/^intentionally silent episode · subtitles burned in$/);
     expect(screen.queryByText(/no audio/i)).not.toBeInTheDocument();
     // subtitles are burned into the MP4; the sidecar .srt downloads with it
-    expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
+    expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('href', expect.stringMatching(/^\/api\/assets\/[^/]+\?download=1$/));
+    // a bare download attribute: the server's Content-Disposition names the file
+    expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', '');
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
     expect((video as HTMLVideoElement).currentTime).toBe(4); // shot 02 starts after the 4 s hook
   });
@@ -816,7 +818,7 @@ describe('episode review', () => {
     parts.slice(1).forEach((part, i) => expect(parts[i].compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
     // both downloads sit together with the delivery facts
     const delivery = screen.getByRole('region', { name: 'Episode' });
-    expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('download', 'episode-1-v1.mp4');
+    expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('href', `/api/assets/${episodeId}?download=1`);
     expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toBeInTheDocument();
   });
 
@@ -852,8 +854,8 @@ describe('episode review', () => {
     await waitFor(() => expect(held).toHaveAccessibleDescription('Not ready: episode source is no longer current. Rebuild the edit, then download.'));
     expect(within(delivery).queryByRole('link', { name: 'Download handoff package' })).not.toBeInTheDocument();
     expect(held).toBeDisabled();
-    expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('href', `/api/assets/${episodeId}`);
-    expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
+    expect(within(delivery).getByRole('link', { name: 'MP4' })).toHaveAttribute('href', `/api/assets/${episodeId}?download=1`);
+    expect(within(delivery).getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('href', expect.stringMatching(/^\/api\/assets\/[^/]+\?download=1$/));
   });
 
   it('holds the handoff package with the server’s reason when a source is stale behind a current episode, until a rebuild', async () => {
@@ -1049,7 +1051,7 @@ describe('delivery checks', () => {
 
   it('keeps the sidecar download and player label when subtitle metadata is missing', async () => {
     await open(review, 'episode', 'normal', (api) => { api.assets.find((a) => a.id === episodeId)!.metadata = null; });
-    expect(await screen.findByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', 'episode-1-v1.srt');
+    expect(await screen.findByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('href', expect.stringMatching(/^\/api\/assets\/[^/]+\?download=1$/));
     expect(screen.getByRole('region', { name: 'Player' }).querySelector('.silent')).toHaveTextContent('subtitles burned in');
   });
 

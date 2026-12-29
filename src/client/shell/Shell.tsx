@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from '../../shared';
 import type { SpendSummary } from '../data/fixtures';
 import { Link, stagePath, stages, type StageKey } from '../route';
@@ -76,8 +76,22 @@ export function Shell({ spend, onSpend, mediaError, project, children }: Props) 
  *  on keyboard focus or a tap, and its name carries the whole title for a screen reader. */
 function Crumb({ title, targetSeconds }: { title: string; targetSeconds: number }) {
   const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  // the full title floats over the page heading and its actions: a tap elsewhere or a scroll puts it away
+  // (a tap on plain page text does not blur the button in every browser)
+  useLayoutEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => !root.current?.contains(event.target as Node) && setOpen(false);
+    const close = () => setOpen(false);
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('scroll', close, { passive: true });
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('scroll', close);
+    };
+  }, [open]);
   return (
-    <div className="crumb" title={title}>
+    <div className="crumb" title={title} ref={root}>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} onBlur={() => setOpen(false)}
         onFocus={(event) => event.currentTarget.matches(':focus-visible') && setOpen(true)}
         onKeyDown={(event) => event.key === 'Escape' && setOpen(false)}>

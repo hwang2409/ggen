@@ -198,7 +198,8 @@
 /* phone: the player, sized to the screen, then the strip, the title, delivery, and provenance in one column */
 @media (max-width: 699px) {
   .review { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "player" "strip" "head" "side" "prov"; }
-  .review-center { padding: 16px; --player-w: min(100%, calc((100dvh - var(--topbar-h) - 88px) * 9 / 16)); }
+  /* 136 px: the controls and the top of the strip, through its ruler, stay on the first screen under the two-row bar */
+  .review-center { padding: 16px; --player-w: min(100%, calc((100dvh - var(--topbar-h) - 136px) * 9 / 16)); }
   .player-controls { gap: 8px; }
   /* two short right-aligned lines instead of one that pushes the time off the row */
   .player-controls .silent > span { text-align: right; }

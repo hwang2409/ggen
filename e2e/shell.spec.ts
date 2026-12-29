@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
+import { shotId } from '../tests/support/ninetyDaysProduction';
 import type { Options } from '../tests/support/fakeServer';
 import { mockApi } from './api';
 
@@ -114,6 +115,12 @@ test('project shell, keyboard to a stage', async ({ page }) => {
   await expect(page.getByRole('link', { name: /story/ })).toHaveAttribute('aria-current', 'page');
 });
 
+test('the "production" path opens the board under its own path', async ({ page }) => {
+  await open(page, `/projects/${ninetyDaysId}/production?shot=${shotId(7)}`, { production: 'board' });
+  await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/board\\?shot=${shotId(7)}$`));
+  await expect(page.getByRole('heading', { name: 'Shot 07' })).toBeVisible();
+});
+
 test.describe('tablet 900 px', () => {
   test.use({ viewport: { width: 900, height: 1100 } });
   test('start with projects', async ({ page }) => {
@@ -181,6 +188,41 @@ test.describe('phone 390 px', () => {
   const maid = 'The Maid Who Was Fired for Insulting the Billionaire Guest Turns Out to Be His Secret Wife, and Now He Needs Her Back Before the Board Meets';
   const magician = 'A street magician must expose her twin before midnight or lose the last memory of their mother.';
   const hashtag = 'A street magician must expose #herTwinBeforeMidnightOrLoseTheLastMemoryOfTheirMother tonight.';
+
+  test('from the board, every stage is one 44 px tap away, the current one marked', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/board`, { production: 'episode' });
+    await expect(page.getByRole('heading', { name: 'Production' })).toBeVisible();
+    const nav = page.getByRole('navigation', { name: 'Stages' });
+    const tabs = nav.getByRole('link');
+    await expect(tabs).toHaveText([/story/, /cast/, /production/, /review/]);
+    for (const tab of await tabs.all()) {
+      await expect(tab, `${await tab.textContent()} is hidden on a phone`).toBeInViewport({ ratio: 1 });
+      const box = (await tab.boundingBox())!;
+      expect(Math.min(box.width, box.height), `${await tab.textContent()} is under 44 px`).toBeGreaterThanOrEqual(44);
+    }
+    await expect(nav.locator('[aria-current="page"]')).toHaveText(/production/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), 'the bar scrolls sideways').toBeLessThanOrEqual(390);
+    await tabs.filter({ hasText: 'review' }).click();
+    await expect(page).toHaveURL(new RegExp(`/projects/${ninetyDaysId}/review$`));
+    await expect(nav.locator('[aria-current="page"]')).toHaveText(/review/);
+  });
+
+  test('the bar gives the project title room to read, and its full title gets out of the way', async ({ page }) => {
+    await open(page, `/projects/${ninetyDaysId}/board`, { production: 'episode' });
+    const crumb = page.locator('.crumb > button');
+    // two lines of about 130 px: room for about 35 characters, not "A b…"
+    expect((await page.locator('.crumb .t').boundingBox())!.width, 'the title is cut to a few letters').toBeGreaterThanOrEqual(120);
+    const full = page.locator('.crumb-full');
+    await crumb.click();
+    await expect(full).toBeVisible();
+    await page.mouse.wheel(0, 300);
+    await expect(full, 'the full title stays over the page after a scroll').toBeHidden();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await crumb.click();
+    await expect(full).toBeVisible();
+    await page.mouse.click(8, 500); // the board's empty left margin
+    await expect(full, 'the full title stays over the heading after a tap elsewhere').toBeHidden();
+  });
 
   test('cast fits the phone: cards stack, actions stay reachable, and the look strip wraps', async ({ page }) => {
     await open(page, `/projects/${ninetyDaysId}/cast`);

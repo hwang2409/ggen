@@ -18,6 +18,9 @@ import { MockProvider } from './providers/mock/index';
 import { FalProvider } from './providers/fal/index';
 import { registerPipelineHandler } from './pipeline/orchestrator';
 import { createProjectRepository } from './db/repositories/projects';
+import { createDocumentRepository } from './db/repositories/documents';
+import { titleSlug } from './export/handoff';
+import { projectTitle, scriptTitleOf } from '../shared/progress';
 import { getMediaTools, resolveMediaTools, type MediaTools } from './media/tools.js';
 import { importSample } from './sample.js';
 
@@ -42,7 +45,7 @@ export function checkFalConfiguration(mode = process.env.GENERATION_PROVIDER ?? 
 
 type ByteRange = { start:number; end:number };
 export function downloadFilename(title:string|undefined, version:number, mime:string):string {
-  const slug = (title ?? 'project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  const slug = titleSlug(title) || 'project';
   const extension = mime === 'video/mp4' ? 'mp4' : 'srt';
   return `${slug}-v${version}.${extension}`;
 }
@@ -77,6 +80,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
   importSample(db, assetsRoot);
   const generation = options.generation ?? createGenerationRuntime(assets);
   const projects = createProjectRepository(db);
+  const documents = createDocumentRepository(db);
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/health', (_request, response) => response.json({
     ok: true,
@@ -103,7 +107,8 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
       }
       if (request.query.download === '1') {
         const project = projects.get(asset.projectId);
-        response.set('Content-Disposition', `attachment; filename="${downloadFilename(project?.title, asset.version, asset.mime)}"`);
+        const title = project && projectTitle(project, scriptTitleOf(documents.list(project.id, 'script')));
+        response.set('Content-Disposition', `attachment; filename="${downloadFilename(title, asset.version, asset.mime)}"`);
       }
       response.set('Content-Type', asset.mime).set('Accept-Ranges','bytes');
       if (range) {

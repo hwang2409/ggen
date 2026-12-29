@@ -420,8 +420,8 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
           <div><dt>Clips</dt><dd>{clipSources}</dd></div>
         </dl>
         <div className="review-downloads">
-          <a className="btn text" href={assetUrl(episode)} download={`episode-1-v${episode.version}.mp4`}><DownloadIcon />MP4</a>
-          {subtitleMode === 'required' && subtitles && <a className="btn text" href={assetUrl(subtitles)} download={`episode-1-v${subtitles.version}.srt`}><DownloadIcon />Subtitles .srt</a>}
+          <a className="btn text" href={`${assetUrl(episode)}?download=1`} download><DownloadIcon />MP4</a>
+          {subtitleMode === 'required' && subtitles && <a className="btn text" href={`${assetUrl(subtitles)}?download=1`} download><DownloadIcon />Subtitles .srt</a>}
         </div>
         {/* a plain link: the browser streams the ZIP to disk; it is offered only when the server says it would build it now */}
         {readOnly ? <div className="review-handoff items-start">
