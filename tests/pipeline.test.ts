@@ -10,6 +10,7 @@ import { createAssetRepository, createDocumentRepository, createProjectRepositor
 import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, releaseReservedAttempts, runGeneration } from '../src/server/jobs';
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
+import { styleReferenceIssues } from '../src/server/pipeline/style-reference';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { MockProvider } from '../src/server/providers/mock';
 import type { CostEstimate, GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
@@ -105,6 +106,17 @@ describe('style references', () => {
     expect(style).toMatchObject({ mode: 'anime', status: 'resolved', brief: { linework: expect.any(String) } });
     expect(JSON.stringify({ ...content, visualRules: { ...content.visualRules, style } })).not.toMatch(/cowboy|bebop/i);
     expect(style.brief).not.toEqual((await draft('Samurai Champloo')).visualRules.style?.brief);
+  });
+  it('allows ordinary title words but identifies franchise terms', () => {
+    const style = { ...styleFromSeed({ mode: 'anime', reference: 'One Piece' }), avoidTerms: ['Spike Spiegel'] };
+    const character = { ...sampleBible.characters[0], description: 'A detective with one silver earring.' };
+    const bible = { ...sampleBible, characters: [character], visualRules: { ...sampleBible.visualRules, style } };
+
+    expect(styleReferenceIssues(style, bible)).toEqual([]);
+    expect(styleReferenceIssues(style, { ...bible, characters: [{ ...character, name: 'Spike Spiegel' }] }))
+      .toEqual(['/characters/0/name: remove "Spike Spiegel"']);
+    expect(styleReferenceIssues(style, { ...bible, characters: [{ ...character, wardrobe: 'A ONE-PIECE jacket.' }] }))
+      .toEqual(['/characters/0/wardrobe: remove "One Piece"']);
   });
   it('stores the built-in brief and notice flag for an unknown title', async () => {
     const content = await draft('unknown anime');

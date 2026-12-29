@@ -81,7 +81,7 @@ describe('anime writing and media prompts', () => {
     expect(escaped.prompt.match(/<\/style_reference>/g)).toHaveLength(1);
   });
 
-  it('repairs a forbidden character name once and rejects an edited wardrobe with a title token', async () => {
+  it('repairs a forbidden character name once and rejects an edited wardrobe with the full title', async () => {
     const db = openDatabase(':memory:');
     databases.push(db);
     migrate(db);
@@ -110,7 +110,7 @@ describe('anime writing and media prompts', () => {
     servers.push(server);
     await new Promise<void>((resolve) => server.once('listening', resolve));
     const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/${project.id}/documents`;
-    const edited = { ...document.content, characters: [{ ...bible.characters[0], wardrobe: 'A BEBOP jacket' }] };
+    const edited = { ...document.content, characters: [{ ...bible.characters[0], wardrobe: 'A COWBOY BEBOP jacket' }] };
     const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'bible', sourceDocumentId: document.id, content: edited }) });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('/characters/0/wardrobe') });

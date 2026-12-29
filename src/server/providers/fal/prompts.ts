@@ -77,22 +77,26 @@ const originalStyleRules = 'Describe transferable drawing and camera traits only
 const styleFormat = 'Return status (resolved or unrecognized), brief (required when resolved: linework, shading, characterDesign, framing; each at most 300 characters), and avoidTerms (at most 30 short strings, up to 60 characters each: franchise character and place names, emblem/logo names, and signature costume terms; put them ONLY in avoidTerms). Do not return the title, a mode, or a palette in the style.';
 const withoutStyle = ({ visualRules: { aspect, palette, lensLighting }, ...bible }: BibleInput): BibleInput => ({ ...bible, visualRules: { aspect, palette, lensLighting } });
 type PromptInput = BiblePromptInput | { bible: BibleInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } | { bible: BibleInput; script: ScriptInput; targetSeconds: number; anime?: boolean; repair?: { invalidOutput: string; issues: string[] } } | { script: ScriptInput; shots: Array<{ id: string; ordinal: number; durationSeconds: number; content: ShotListInput['shots'][number] }> };
+function bibleStylePrompt(input: BiblePromptInput) {
+  const config = PROMPT_CONFIG.bible;
+  const reference = input.resolveStyle ? input.style?.reference : undefined;
+  if (!reference) return;
+  // Escape angle brackets so even a label containing the closing tag cannot escape its block.
+  const label = JSON.stringify(reference).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+  const systemPrompt = `${input.repair ? repairSystem : input.styleOnly ? 'Return one JSON object only.' : systems.bible} ${originalStyleRules}`;
+  const original = input.styleOnly
+    ? `Resolve the anime style only. ${styleFormat}`
+    : `${users.bible(input)}\nIn visualRules.style, ${styleFormat}`;
+  const prompt = `${original}\n\n<style_reference>${label}</style_reference>${input.repair ? `\nCorrect the previous attempt. Validation issues: ${JSON.stringify(input.repair.issues).slice(0, 10_000)}` : ''}`;
+  return { systemPrompt, prompt, temperature: input.repair ? 0 : config.temperature, maxTokens: (input.styleOnly ? 2000 : config.maxTokens) * (input.repair ? 2 : 1) };
+}
+
 export function buildPrompt(kind: 'bible' | 'script' | 'shotList' | 'captions', input: unknown): { systemPrompt: string; prompt: string; temperature: number; maxTokens: number } {
   const config = PROMPT_CONFIG[kind];
   const value = input as PromptInput;
   if (kind === 'bible') {
-    const bible = value as BiblePromptInput;
-    const reference = bible.resolveStyle ? bible.style?.reference : undefined;
-    if (reference) {
-      // Escape angle brackets so even a label containing the closing tag cannot escape its block.
-      const label = JSON.stringify(reference).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
-      const systemPrompt = `${bible.repair ? repairSystem : bible.styleOnly ? 'Return one JSON object only.' : systems.bible} ${originalStyleRules}`;
-      const original = bible.styleOnly
-        ? `Resolve the anime style only. ${styleFormat}`
-        : `${users.bible(bible)}\nIn visualRules.style, ${styleFormat}`;
-      const prompt = `${original}\n\n<style_reference>${label}</style_reference>${bible.repair ? `\nCorrect the previous attempt. Validation issues: ${JSON.stringify(bible.repair.issues).slice(0, 10_000)}` : ''}`;
-      return { systemPrompt, prompt, temperature: bible.repair ? 0 : config.temperature, maxTokens: (bible.styleOnly ? 1200 : config.maxTokens) * (bible.repair ? 2 : 1) };
-    }
+    const stylePrompt = bibleStylePrompt(value as BiblePromptInput);
+    if (stylePrompt) return stylePrompt;
   }
   const animeShots = kind === 'shotList' && (value as { bible: BibleInput }).bible.visualRules.style?.mode === 'anime';
   const promptValue = kind === 'shotList' ? { ...value, anime: animeShots, bible: withoutStyle((value as { bible: BibleInput }).bible) } as PromptInput : value;

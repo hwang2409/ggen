@@ -490,6 +490,8 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], visualRul
   };
 }
 
+class MediaStyleConflict extends Error {}
+
 function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
   // Recheck against current provenance: a style-only approval can keep an older shot list.
   const issues = styleReferenceIssues(bible.visualRules.style, bible);
@@ -497,7 +499,7 @@ function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDe
     const shot = shotRows.find((row) => row.id === id);
     if (shot) issues.push(...styleReferenceIssues(bible.visualRules.style, { shots: [JSON.parse(shot.content_json)] }));
   }
-  if (issues.length) throw new Error(issues.join('; '));
+  if (issues.length) throw new MediaStyleConflict(issues.join('; '));
   if (action === 'character-references') return characterReferenceWork(id, bible, characterRows);
   if (action === 'keyframes') return keyframeWork(id, deps, bible, characterRows, shotRows);
   if (action === 'clips') return clipWork(id, deps, shotRows, bible.visualRules);
@@ -542,7 +544,8 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
       return JSON.stringify(subject(current.request.input)) === JSON.stringify(subject(planned.input));
     }
     return false;
-  } catch {
+  } catch (error) {
+    if (error instanceof MediaStyleConflict) throw error;
     return false;
   }
 }
@@ -554,9 +557,9 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
     const work = mediaItem(input.action, id);
     if (context.completedItemIds().has(work.itemKey)) continue;
     const attempt = latestAttempt(context.db, job.id, work.itemKey);
-    if ((!attempt || attempt.state === 'reserved' || attempt.state === 'released')
-      && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
     try {
+      if ((!attempt || attempt.state === 'reserved' || attempt.state === 'released')
+        && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
       const request = input.requests[index];
       if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') throw new Error('media plan contains a non-media request');
       const result = await runGeneration(context.db, job.id, provider, request, { itemKey: work.itemKey, plannedEstimate: input.estimates[index] });

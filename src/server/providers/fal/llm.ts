@@ -3,6 +3,7 @@ import { CaptionOutput, captionCoverageIssues, hasReadableCaption, readableCapti
 import type { CaptionLine } from '../../../shared/captions.js';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
+import type { BibleStyle } from '../../../shared/style.js';
 import { HOOK_SECONDS_MAX, maxShotListSeconds, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX } from '../../../shared/shot-limits.js';
 import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, LlmUsage, SubmittedGeneration } from '../types.js';
@@ -159,25 +160,33 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   return { shots };
 }
 
+function parseStyleResolution(style: BibleStyle, snapshot: BibleInput | undefined, output: string, repairAllowed: boolean, context: SchemaErrorContext) {
+  let value: unknown;
+  try { value = JSON.parse(stripFence(output)); } catch { /* report invalid JSON below */ }
+  if (value === undefined) throw new LlmSchemaError({ invalidOutput: output, issues: ['output is not valid JSON'], repairAllowed }, context);
+  let bible: BibleInput;
+  let resolution: unknown = value;
+  if (snapshot) bible = snapshot;
+  else {
+    // The resolution has its own strict schema; it does not own the stored title or mode.
+    const candidate = value as { visualRules?: { style?: unknown } } | null;
+    resolution = candidate?.visualRules?.style;
+    const story = candidate?.visualRules ? { ...candidate, visualRules: { ...candidate.visualRules, style: undefined } } : candidate;
+    bible = parseJsonDocument('bible', JSON.stringify(story), repairAllowed, context) as BibleInput;
+  }
+  const { content, issues } = applyStyleResolution(bible, style, resolution);
+  if (!content || issues.length) {
+    // A style-only repair cannot edit the approved story snapshot.
+    const fixedFieldConflict = snapshot && issues.some((issue) => !/^\/visualRules\/style[/:]/.test(issue));
+    throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed: repairAllowed && !fixedFieldConflict }, context);
+  }
+  return content;
+}
+
 function parseDocument(request: DocumentLlmRequest, output: string, context: SchemaErrorContext) {
   const repairAllowed = !request.input.repair;
   if (request.kind === 'bible' && request.input.resolveStyle && request.input.style) {
-    let value: unknown;
-    try { value = JSON.parse(stripFence(output)); } catch { /* report invalid JSON below */ }
-    if (value === undefined) throw new LlmSchemaError({ invalidOutput: output, issues: ['output is not valid JSON'], repairAllowed }, context);
-    const snapshot = request.input.styleOnly;
-    let bible: BibleInput;
-    let resolution: unknown = value;
-    if (snapshot) bible = snapshot;
-    else {
-      // The resolution has its own strict schema; it does not own the stored title or mode.
-      const candidate = value as { visualRules?: { style?: unknown } } | null;
-      resolution = candidate?.visualRules?.style;
-      const story = candidate?.visualRules ? { ...candidate, visualRules: { ...candidate.visualRules, style: undefined } } : candidate;
-      bible = parseJsonDocument('bible', JSON.stringify(story), repairAllowed, context) as BibleInput;
-    }
-    const { content, issues } = applyStyleResolution(bible, request.input.style, resolution);
-    if (!content || issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
+    const content = parseStyleResolution(request.input.style, request.input.styleOnly, output, repairAllowed, context);
     return { kind: request.kind, content };
   }
   const parsed = parseJsonDocument(request.kind, output, repairAllowed, context);

@@ -5,20 +5,20 @@ import { styleFromSeed, type BibleStyle } from '../../shared/style.js';
 const word = /[\p{L}\p{N}\p{M}]+/gu;
 const words = (text: string) => text.normalize('NFKC').toLowerCase().match(word) ?? [];
 const joinWords = (text: string) => ` ${words(text).join(' ')} `;
-const titleStopWords = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'to', 'for', 'with', 'no', 'wa', 'wo', 'ga', 'ni']);
 const url = /(?:[a-z][a-z\d+.-]*:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|ai|tv|jp|co|edu)\b)/iu;
 
 /** Compare whole words (or consecutive words for a phrase), not substrings. */
 export function styleReferenceIssues(style: BibleStyle | undefined, content: BibleInput | ShotListInput): string[] {
   if (!style?.reference) return [];
-  const title = words(style.reference);
-  const titleTerms = [joinWords(style.reference), ...title.filter((token) => !titleStopWords.has(token)).map(joinWords)];
-  const avoidTerms = (style.avoidTerms ?? []).filter((value) => words(value).length).map(joinWords);
+  const terms = [style.reference, ...(style.avoidTerms ?? [])]
+    .map((term) => ({ term, phrase: joinWords(term) }))
+    .filter(({ phrase }) => phrase !== '  ');
   const issues: string[] = [];
   const check = (path: string, value: string) => {
     const haystack = joinWords(value);
-    if (url.test(value) || [...titleTerms, ...avoidTerms].some((term) => term !== '  ' && haystack.includes(term))) {
-      issues.push(`${path}: use original visual details without links or franchise terms`);
+    if (url.test(value)) issues.push(`${path}: use original visual details without links`);
+    for (const { term, phrase } of terms) {
+      if (haystack.includes(phrase)) issues.push(`${path}: remove ${JSON.stringify(term)}`);
     }
   };
   if ('shots' in content) {
