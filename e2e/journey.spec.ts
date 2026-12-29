@@ -151,7 +151,9 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await page.getByRole('button', { name: /^assemble/i }).click();
   await waitForIdle(page);
 
-  await page.getByRole('link', { name: /episode review|review/i }).click();
+  // the finished edit is the board's next step; cutting it again waits until something changes
+  await expect(page.getByRole('button', { name: /^rebuild/i })).toBeDisabled({ timeout: 60_000 });
+  await page.getByRole('link', { name: 'Watch episode' }).click();
   const video = page.locator('video');
   await expect(video).toBeVisible({ timeout: 60_000 });
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Subway Violinist');

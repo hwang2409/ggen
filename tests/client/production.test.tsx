@@ -94,6 +94,32 @@ describe('production board', () => {
     expect(within(card('03')).getByText(note)).toHaveAttribute('title', note);
   });
 
+  it('says a note every shot shares once above the cards, and keeps a shot\'s own note on its card', async () => {
+    const shared = 'Keep the amber scarf and rose pin visible.';
+    const own = 'Rain on the window matches shot 02.';
+    await open(board, 'board', 'normal', (api) => {
+      for (const shot of api.shots) Object.assign(shot.content as object, { continuityNotes: shot.id === shotId(3) ? own : shared });
+    });
+    await screen.findByRole('button', { name: /^Shot 03,/ });
+    expect(screen.getAllByText(shared)).toHaveLength(1);
+    expect(screen.getByText(shared).closest('p')).toHaveTextContent(`Every shot: ${shared}`);
+    expect(within(card('01')).queryByText(shared)).not.toBeInTheDocument();
+    expect(card('01')).not.toHaveAccessibleDescription(shared);
+    expect(card('03')).toHaveAccessibleDescription(own);
+  });
+
+  it('heads every card with its action, and quotes its subtitle beneath', async () => {
+    await open(board, 'board', 'normal', (api) => {
+      Object.assign(api.shots.find((s) => s.id === shotId(1))!.content as object, { action: 'Mara freezes at the altar.', subtitle: 'You married him?!' });
+      Object.assign(api.shots.find((s) => s.id === shotId(4))!.content as object, { action: 'Vale steps from the blue light.', subtitle: undefined });
+    });
+    await screen.findByRole('button', { name: /^Shot 04,/ });
+    expect(card('01').querySelector('.sub')).toHaveTextContent('Mara freezes at the altar.');
+    expect(within(card('01')).getByText('“You married him?!”')).toBeInTheDocument();
+    expect(card('04').querySelector('.sub')).toHaveTextContent('Vale steps from the blue light.');
+    expect(card('04')).not.toHaveTextContent('“');
+  });
+
   it('shows each card\'s shot number once', async () => {
     await open(board);
     await screen.findByRole('button', { name: /^Shot 03,/ });
@@ -110,7 +136,8 @@ describe('production board', () => {
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(3);
     const job = screen.getAllByRole('region', { name: 'Running job' })[0];
     expect(job).toHaveTextContent('Generate 1 clip');
-    expect(within(job).getByText('items').nextSibling).toHaveTextContent('0 of 1');
+    expect(within(job).getByText('done').nextSibling).toHaveTextContent('0 of 1');
+    expect(job).toHaveTextContent(/^queued/);
     expect(job.textContent).not.toMatch(/%/);
     expect(job.querySelector('.job-track i')).toHaveStyle({ width: '0%' });
     expect(card('08')).toHaveAccessibleName(/queued 1 of 1/);
@@ -120,6 +147,46 @@ describe('production board', () => {
 
     api.startJobs();
     await waitFor(() => expect(card('06')).toHaveAccessibleName(/clip · 0:00/), poll);
+  });
+
+  // the server's batch job (src/server/pipeline/orchestrator.ts): `pipeline` type, planned shots in `input.itemIds`, and an attempt
+  // keyed `shot:<id>:keyframe` only once that shot starts
+  const pipelineBatch = (api: FakeApi, attempts: Array<[number, 'submitted' | 'settled']>) => {
+    const at = new Date(start - 30_000).toISOString();
+    const ordinals = [1, 2, 3, 4, 5];
+    api.jobs.push({
+      id: '00000000-0000-4000-8000-000000000991', projectId: ninetyDaysId, type: 'pipeline', provider: 'mock', status: attempts.length ? 'running' : 'queued', phase: 'generating',
+      progressCurrent: attempts.filter(([, state]) => state === 'settled').length, progressTotal: ordinals.length, reservedUsdMicros: 0,
+      input: { action: 'keyframes', intent: 'default', itemIds: ordinals.map(shotId), requests: [], estimates: [] }, result: null, error: null, attempt: 1,
+      heartbeatAt: at, cancelRequestedAt: null, nextAttemptAt: null, createdAt: at, updatedAt: at,
+      items: attempts.map(([n, state]) => ({ itemKey: `shot:${shotId(n)}:keyframe`, state, providerRequestId: null, error: null })),
+    });
+  };
+
+  it('says a batch is working between two shots, names the next shot, and shows each waiting card its place', async () => {
+    await open(board, 'board', 'normal', (api) => pipelineBatch(api, [[1, 'settled'], [2, 'settled']]));
+    const job = await screen.findByRole('region', { name: 'Running job' });
+    expect(job).toHaveTextContent(/^working/);
+    expect(job).toHaveTextContent('next: shot 03 · survives refresh and restart');
+    expect(within(job).getByText('done').nextSibling).toHaveTextContent('2 of 5');
+    expect(job).not.toHaveTextContent(/waiting|item/);
+    // each card in the batch says where it stands, not an action it cannot take now
+    expect(card('04')).toHaveAccessibleName(/queued 4 of 5, \$0/);
+    expect(card('04')).not.toHaveAccessibleName(/open to/);
+  });
+
+  it('names the shot in flight, and says queued only before the first shot starts', async () => {
+    await open(board, 'board', 'normal', (api) => pipelineBatch(api, [[1, 'settled'], [2, 'submitted']]));
+    const job = await screen.findByRole('region', { name: 'Running job' });
+    expect(job).toHaveTextContent('now: shot 02 generating');
+    expect(job).not.toHaveTextContent(/item/);
+    expect(card('02')).toHaveAccessibleName(/keyframe · 0:30/);
+    cleanup();
+    await open(board, 'board', 'normal', (api) => pipelineBatch(api, []));
+    const queued = await screen.findByRole('region', { name: 'Running job' });
+    expect(queued).toHaveTextContent(/^queued/);
+    expect(queued).toHaveTextContent('waiting for the worker');
+    expect(card('01')).toHaveAccessibleName(/queued 1 of 5/);
   });
 
   it('finds a running keyframe job again after a reload, keeps polling, and shows the keyframe when it lands', async () => {
@@ -203,7 +270,7 @@ describe('production board', () => {
     });
     const bulk = await screen.findByRole('button', { name: /Generate 2 missing keyframes/ });
     expect(bulk).toHaveClass('primary');
-    expect(card('06')).toHaveAccessibleName(/no keyframe, open to draw/);
+    expect(card('06')).toHaveAccessibleName(/not started, open to draw/);
     const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
     expect(confirm).toHaveTextContent('2 calls · flux-3 klein · 1K');
     await startFrom(confirm, 'Reserve up to $0.02 and start');
@@ -220,15 +287,16 @@ describe('production board', () => {
       Object.assign(server.shots.find((s) => s.id === shotId(7))!, { approvedKeyframeAssetId: null, approvedClipAssetId: null });
       allAnimatable(server);
     });
-    const bulk = await screen.findByRole('button', { name: /Generate 2 missing keyframes/ });
-    const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
-    expect(confirm).toHaveTextContent('2 calls · free local preview · $0');
-    await startFrom(confirm, /^Start 2 keyframes/);
+    // free work has nothing to confirm: one click starts it, with no $0.00 table to read
+    const bulk = await screen.findByRole('button', { name: /Generate 2 missing keyframes\s*\$0 · free/ });
+    expect(bulk).not.toHaveAttribute('popovertarget');
+    fireEvent.click(bulk);
     await screen.findByRole('region', { name: 'Running job' });
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
     expect(api.jobs.at(-1)!.items.map((i) => i.itemKey)).toEqual([shotId(6), shotId(7)]);
     api.finishJobs();
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument(), poll);
-    for (const n of ['06', '07']) expect(card(n)).not.toHaveAccessibleName(/no keyframe/);
+    for (const n of ['06', '07']) expect(card(n)).not.toHaveAccessibleName(/not started/);
   });
 
   it('says keyframes wait on an approved cast reference, locks the batch, and points at cast', async () => {
@@ -243,9 +311,7 @@ describe('production board', () => {
     expect(screen.getByRole('link', { name: /Open cast & look/ })).toHaveClass('primary');
     const bulk = screen.getByRole('button', { name: /Generate 1 missing keyframe/ });
     expect(bulk).toBeDisabled();
-    // the confirm names the reason too, for a click that lands before the estimate answered
-    const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
-    expect(within(confirm).getByRole('alert', { hidden: true })).toHaveTextContent('an approved character reference is required for Sora');
+    expect(bulk).toHaveAccessibleDescription('an approved character reference is required for Sora');
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
   });
 
@@ -282,7 +348,7 @@ describe('production board', () => {
 
   it('turns paid work off at the planned $22 and keeps approvals and assembly open, since they spend nothing', async () => {
     await open(`${board}?shot=${shotId(9)}`, 'board', 'stop');
-    expect(await screen.findByRole('button', { name: /^Spend \$22.00 of \$22 planned, planned stop reached/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /^Spend \$22.00 of \$22 planned, planned cap reached/ })).toBeInTheDocument();
     expect(within(await screen.findByRole('complementary')).getByRole('button', { name: /Approve keyframe v1/ })).toBeEnabled();
     expect(screen.getByRole('button', { name: /Redo 1 stale keyframe/ })).toBeDisabled();
     // assembly waits only on clips, never on spend
@@ -488,6 +554,29 @@ describe('production board', () => {
     expect(api.jobs.find((job) => job.type === 'assemble')?.input).toEqual({ subtitleMode: 'required' });
     api.finishJobs();
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Running job' })).not.toBeInTheDocument(), poll);
+    // the finished edit is the next step: watch it; cutting the same clips again waits until something changes
+    const watch = await screen.findByRole('link', { name: 'Watch episode' });
+    expect(watch).toHaveAttribute('href', review);
+    expect(watch).toHaveClass('primary');
+    expect(screen.getByText(/^Episode ready: edit v1/).closest('.banner')).toHaveTextContent('It is cut from every approved clip, and nothing has changed since.');
+    const rebuild = screen.getByRole('button', { name: /^Rebuild/ });
+    expect(rebuild).toHaveAccessibleName(/^Rebuild\s*up to date$/);
+    expect(rebuild).toBeDisabled();
+    expect(rebuild).not.toHaveClass('primary');
+    expect(rebuild).toHaveAccessibleDescription(/^Nothing changed since edit v1 was cut\./);
+    expect(screen.queryByRole('button', { name: /^Assemble/ })).not.toBeInTheDocument();
+    fireEvent.click(rebuild);
+    expect(writes(api, /^POST .*assemble$/)).toHaveLength(1);
+  });
+
+  it('offers a primary rebuild once a change stales the edit, and no watch step for an out-of-date cut', async () => {
+    await open(board, 'episode', 'normal', (api) => { api.assets.find((a) => a.id === episodeId)!.staleAt = new Date(start).toISOString(); });
+    const rebuild = await screen.findByRole('button', { name: /^Rebuild/ });
+    expect(rebuild).toHaveAccessibleName(/^Rebuild\s*\$0$/);
+    expect(rebuild).toBeEnabled();
+    expect(rebuild).toHaveClass('primary');
+    expect(screen.queryByRole('link', { name: 'Watch episode' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Episode ready/)).not.toBeInTheDocument();
   });
 
   it('shows prompts and subtitle read-only, with the shot list as the one place to edit them', async () => {
