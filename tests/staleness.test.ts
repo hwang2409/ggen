@@ -1,10 +1,12 @@
+import { createDocumentRepository } from '../src/server/db/repositories';
+import type { BibleInput } from '../src/shared/schema';
 import fs from 'node:fs';
 import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createApp } from '../src/server';
+import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
 import type { Asset, Character, Document, Shot, StalenessImpact } from '../src/shared/schema';
@@ -22,7 +24,9 @@ async function setup() {
   cleanup.push(directory);
   const db = openDatabase(path.join(directory, 'db.sqlite'));
   const assetsRoot = path.join(directory, 'assets');
-  const server = await serve(createApp({ db, assetsRoot }));
+  const generation = createGenerationRuntime(createAssetStorage(db, assetsRoot));
+  const worker = createDefaultWorker(db, generation);
+  const server = await serve(createApp({ db, assetsRoot, generation }));
   const base = `${server.url}/api`;
   const request = (route: string, init?: RequestInit) => fetch(`${base}${route}`, {
     ...init,
@@ -32,7 +36,7 @@ async function setup() {
     await server.close();
     db.close();
   };
-  return { db, assetsRoot, request, close };
+  return { db, assetsRoot, request, close, worker };
 }
 
 const bible = {
@@ -73,7 +77,9 @@ async function createFixture(content = bible) {
     method: 'POST',
     body: JSON.stringify({ logline: 'A detective learns the suspect is family.' }),
   });
-  const firstBible = await postDocument(project.id, 'bible', content);
+  const firstBible = (content as BibleInput).visualRules.style?.reference
+    ? createDocumentRepository(app.db).create(project.id, { kind: 'bible', content })
+    : await postDocument(project.id, 'bible', content);
   await approveDocument(firstBible.id);
   const characters = await json<Character[]>(`/projects/${project.id}/characters`);
   expect(characters.map(({ slug }) => slug)).toEqual(['ava', 'ben', ...content.props.map(({ slug }) => slug)]);
@@ -428,8 +434,38 @@ function expectImpact(fixture: Fixture, before: ReturnType<typeof staleIds>, pre
 }
 
 describe('staleness impact planning', () => {
+  it('applies exactly the style-only redraft preview without touching approved story documents', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, json } = fixture;
+      const { jobId } = await json<{ jobId: string }>(`/projects/${project.id}/style-draft`, {
+        method: 'POST', body: JSON.stringify({ mode: 'anime', reference: 'Cowboy Bebop' }),
+      });
+      expect(await fixture.worker.runOnce()).toBe(true);
+      expect(await json(`/jobs/${jobId}`)).toMatchObject({ status: 'complete', reservedUsdMicros: 0 });
+      const candidate = createDocumentRepository(fixture.db).list(project.id, 'bible').at(-1)!;
+      if (candidate.kind !== 'bible' || fixture.firstBible.kind !== 'bible') throw new Error('expected bibles');
+      const { style, ...rules } = candidate.content.visualRules;
+      expect(style).toMatchObject({ reference: 'Cowboy Bebop', status: 'resolved' });
+      expect({ ...candidate.content, visualRules: rules }).toEqual(fixture.firstBible.content);
+      const before = staleIds(fixture);
+      const preview = await json<StalenessImpact>(`/projects/${project.id}/impact?documentId=${candidate.id}`);
+      expect(preview.stale.documents.ids).toEqual([]);
+      expect(preview.stale.assets.character_ref.count).toBe(fixture.characterRefs.size);
+      expect(preview.stale.assets.keyframe.count).toBe(fixture.keyframes.size);
+      expect(preview.stale.assets.clip.count).toBe(fixture.clips.size);
+      expect(preview.stale.assets.episode.ids).toEqual([fixture.episode.id]);
+      expect(staleIds(fixture)).toEqual(before);
+      await fixture.approveDocument(candidate.id);
+      expectImpact(fixture, before, preview);
+      const documents = createDocumentRepository(fixture.db);
+      expect(documents.get(fixture.script.id)).toMatchObject({ status: 'approved', content: fixture.script.content });
+      expect(documents.get(fixture.firstShotList.id)).toMatchObject({ status: 'approved', content: fixture.firstShotList.content });
+    } finally { await fixture.close(); }
+  });
+
   it.each(['brief', 'title', 'exact no-op', 'narrative and brief'] as const)('matches bible approval for a %s edit', async (edit) => {
-    const style = styleFromSeed({ mode: 'anime', reference: 'Original title' });
+    const style = styleFromSeed({ mode: 'anime', reference: 'Cowboy Bebop' });
     const approved = {
       ...bible,
       props: [{ slug: 'watch', name: 'Watch', description: 'Brass case with a blue dial' }],
@@ -439,7 +475,7 @@ describe('staleness impact planning', () => {
     try {
       const styleChanged = edit === 'brief' || edit === 'narrative and brief';
       const narrativeChanged = edit === 'narrative and brief';
-      const candidate = await fixture.postDocument(fixture.project.id, 'bible', {
+      const content = {
         ...approved,
         characters: narrativeChanged ? [{ ...approved.characters[0], wardrobe: 'green coat' }, approved.characters[1]] : approved.characters,
         visualRules: { ...approved.visualRules, style: {
@@ -447,7 +483,10 @@ describe('staleness impact planning', () => {
           ...(styleChanged ? { brief: { ...style.brief!, shading: 'Hard-edged shadow blocks.' } } : {}),
           ...(edit === 'title' ? { reference: 'Current title' } : {}),
         } },
-      });
+      };
+      const candidate = edit === 'title'
+        ? createDocumentRepository(fixture.db).create(fixture.project.id, { kind: 'bible', content })
+        : await fixture.postDocument(fixture.project.id, 'bible', content);
       const before = staleIds(fixture);
       const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact?documentId=${candidate.id}`);
       expect(staleIds(fixture)).toEqual(before);
