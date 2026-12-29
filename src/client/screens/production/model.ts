@@ -4,6 +4,7 @@ import { paidStop, usd } from '../../ui/SpendMeter';
 
 export { batchPlans, shotViews } from '../../../shared/progress';
 export type { BatchPlan, ShotView } from '../../../shared/progress';
+import type { ShotView } from '../../../shared/progress';
 
 /** Why a paid action is off, or null when it may run. Mock work never locks; there is no bypass. `null`: not priced yet. */
 export function paidLock(spend: SpendSummary, provider: ProviderMode, estimateUsd: number | null): string | null {
@@ -114,4 +115,20 @@ export function nextStep(s: StepInput): { primary: Step | null; approve: Noun[];
     : s.captionReady ? 'assemble' : 'captions';
   const assembleWait = s.uncut === 0 ? null : `${s.uncut} ${s.uncut === 1 ? 'clip' : 'clips'} to go`;
   return { primary, approve, assembleWait };
+}
+
+/**
+ * Why `shot` may not start a keyframe now: a keyframe still queued or running (its own or another shot's) draws from a cast or prop reference this shot
+ * uses too. Only keyframes read references (a clip reads its own keyframe), so clips, approvals, and shots without a shared
+ * reference stay open. From current data only, so a refresh keeps the lock while the job runs; the server still dedups.
+ */
+export function referenceLock(views: ShotView[], shot: ShotView['shot']): string | null {
+  const mine = new Set(referenceSlugs(shot.content));
+  const busy = views.filter((v) => v.active?.job.type === 'keyframe' && referenceSlugs(v.shot.content).some((slug) => mine.has(slug)));
+  if (busy.length === 0) return null;
+  const names = busy.map((v) => pad2(v.shot.ordinal));
+  const who = names.length === 1 ? `shot ${names[0]} is`
+    : names.length <= 3 ? `shots ${names.slice(0, -1).join(', ')} and ${names.at(-1)} are`
+    : `the ${names.length} keyframes in progress are`;
+  return `One reference generates at a time. Generate opens again when ${who} done.`;
 }

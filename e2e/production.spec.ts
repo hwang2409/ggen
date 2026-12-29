@@ -47,6 +47,24 @@ test('board with the inspector', async ({ page }) => {
   await expect(page).toHaveScreenshot('board-inspector.png');
 });
 
+test('a double-clicked New keyframe starts once and holds every shot that shares its reference', async ({ page }) => {
+  const starts: string[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/generate')) starts.push(r.url()); });
+  await open(page, `${board}?shot=${shotId(1)}`);
+  const sheet = page.getByRole('complementary');
+  const newKeyframe = sheet.getByRole('button', { name: /^New keyframe/ });
+  await expect(newKeyframe).toBeEnabled();
+  await newKeyframe.dblclick();
+  const held = 'One reference generates at a time. Generate opens again when shot 01 is done.';
+  await expect(sheet.getByText(held)).toBeVisible();
+  // shot 02 shares Mara: its New keyframe holds with the reason in view
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('heading', { name: 'Shot 02' })).toBeVisible();
+  await expect(sheet.getByText(held)).toBeVisible();
+  await expect(sheet.getByRole('button', { name: /^New keyframe/ })).toBeDisabled();
+  expect(starts).toHaveLength(1);
+});
+
 test('inspector plays the shot clip, paused on its poster', async ({ page }) => {
   await open(page, `${board}?shot=${shotId(2)}`);
   const player = page.getByRole('complementary').getByLabel('Shot 02 clip v2');

@@ -156,6 +156,43 @@ describe('production board', () => {
     expect(await within(await screen.findByRole('complementary')).findByText(/v1 approved/)).toBeInTheDocument();
   });
 
+  it('holds New keyframe on every shot sharing a reference while one draws, across a reload, and keeps other work open', async () => {
+    // shot 03 (Mara, like 01 and 02) has a clip v2 waiting for review; shot 04 is Celeste only
+    const api = await open(`${board}?shot=${shotId(1)}`, 'board', 'normal', (server) => {
+      const v1 = server.assets.find((a) => a.shotId === shotId(3) && a.kind === 'clip')!;
+      server.assets.push({ ...v1, id: '00000000-0000-4000-8000-000000009996', version: 2, createdAt: '2026-12-28T08:50:00.000Z' });
+    });
+    const held = 'One reference generates at a time. Generate opens again when shot 01 is done.';
+    const newKeyframe = await within(await screen.findByRole('complementary')).findByRole('button', { name: /^New keyframe/ });
+    await waitFor(() => expect(newKeyframe).toBeEnabled());
+    // a synchronous triple activation is one write
+    fireEvent.click(newKeyframe); fireEvent.click(newKeyframe); fireEvent.click(newKeyframe);
+    await waitFor(() => expect(within(inspector()).getByText(held)).toBeInTheDocument());
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
+
+    fireEvent.keyDown(document.body, { key: 'ArrowRight' });
+    expect(await within(inspector()).findByRole('heading', { name: 'Shot 02' })).toBeInTheDocument();
+    expect(within(inspector()).getByText(held)).toBeInTheDocument();
+    expect(within(inspector()).getByRole('button', { name: /^New keyframe/ })).toBeDisabled();
+
+    await reload(`${board}?shot=${shotId(3)}`);
+    expect(await within(await screen.findByRole('complementary')).findByText(held)).toBeInTheDocument();
+    expect(within(inspector()).getByRole('button', { name: /^New keyframe/ })).toBeDisabled();
+    fireEvent.click(within(inspector()).getByRole('button', { name: /Approve clip v2/ }));
+    await waitFor(() => expect(writes(api, /^PATCH /)).toEqual([`PATCH /api/shots/${shotId(3)}/approved-clip`]));
+
+    fireEvent.click(card('04'));
+    const open04 = await within(inspector()).findByRole('button', { name: /^New keyframe/ });
+    await waitFor(() => expect(open04, 'Celeste shares no reference with shot 01').toBeEnabled());
+    expect(within(inspector()).queryByText(held)).not.toBeInTheDocument();
+
+    fireEvent.click(card('03'));
+    api.finishJobs();
+    await waitFor(() => expect(within(inspector()).queryByText(held)).not.toBeInTheDocument(), poll);
+    await waitFor(() => expect(within(inspector()).getByRole('button', { name: /^New keyframe/ })).toBeEnabled());
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
+  });
+
   it('draws every missing keyframe in one confirmed batch: call count and max reservation first, then one missing-scope request', async () => {
     // 06 and 07 were never drawn; 09's draft is approved, so the server's `missing` keyframes are exactly 06 and 07
     const api = await open(board, 'board', 'normal', (server) => {
