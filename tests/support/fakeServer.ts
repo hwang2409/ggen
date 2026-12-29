@@ -459,6 +459,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
         const docIds: string[] = []; const characterIds: string[] = []; const shotIds: string[] = []; const assetIds = new Set<string>();
+        const retiredShots: string[] = []; const retiredCharacters: string[] = [];
         const outputsOf = (shotId: string) => projectAssets.filter((asset) => asset.shotId === shotId && (asset.kind === 'keyframe' || asset.kind === 'clip')).forEach((asset) => assetIds.add(asset.id));
         const episodes = () => projectAssets.filter((asset) => asset.kind === 'episode').forEach((asset) => assetIds.add(asset.id));
         const target = api.documents.find((doc) => doc.id === params.get('documentId'));
@@ -474,6 +475,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
               return !item || item.durationSeconds !== shot.durationSeconds || JSON.stringify(item) !== JSON.stringify(shot.content);
             });
             for (const shot of changed) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
+            retiredShots.push(...shots.filter((shot) => !next.some((entry) => entry.ordinal === shot.ordinal)).map((shot) => shot.id));
             if (changed.length || next.length !== shots.length) episodes();
           } else {
             for (const shot of shots) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
@@ -482,6 +484,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
           if (target.kind === 'bible') {
             for (const character of api.characters.filter((c) => c.projectId === projectId)) {
               const next = (candidate as { characters: { slug: string }[] }).characters.find((item) => item.slug === character.slug);
+              if (!next && character.kind === 'character') retiredCharacters.push(character.id);
               if (next && JSON.stringify(next) === JSON.stringify(character.description)) continue;
               if (character.staleAt === null) characterIds.push(character.id);
               projectAssets.filter((asset) => asset.characterId === character.id && asset.kind === 'character_ref').forEach((asset) => assetIds.add(asset.id));
@@ -500,7 +503,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         return json(200, { stale: {
           documents: bucket(docIds), characters: bucket(characterIds), shots: bucket(shotIds),
           assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
-        }, episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
+        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
       }
       if (what === 'documents' && method === 'POST') {
         const input = CreateDocument.safeParse(body);
