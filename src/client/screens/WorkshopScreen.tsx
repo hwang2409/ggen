@@ -377,6 +377,16 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           </div>
         )}
 
+        {doc?.storyWarnings?.length ? (
+          <div className="banner w-[720px] max-w-full" role="status">
+            <AlertIcon className="i size-[18px] text-amber" />
+            <div className="flex-1 text-13 text-fg-2">
+              <p className="text-amber font-medium">Story warning: review before approving.</p>
+              <ul>{doc.storyWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+            </div>
+          </div>
+        ) : null}
+
         {checkpoint && <FirstSeconds lines={checkpoint} onJump={jump} />}
 
         {kind === 'shot_list' && focusShot && doc && (

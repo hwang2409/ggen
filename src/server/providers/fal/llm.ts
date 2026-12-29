@@ -7,7 +7,8 @@ import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, LlmUsage, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
-import { buildPrompt } from './prompts.js';
+import { buildPrompt, initialWritingCap } from './prompts.js';
+import { scriptStoryWarnings, shotStoryWarnings } from './story-warnings.js';
 
 const ENDPOINT = 'openrouter/router';
 const WRITING_MODEL = 'google/gemini-3.8-flash';
@@ -51,7 +52,26 @@ type FalUsage = {
   completion_tokens_details?: { reasoning_tokens?: number };
   prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
 };
-type FalResult = { requestId?: string; data?: { output?: string; partial?: boolean; error?: string | null; usage?: FalUsage } };
+type FalResult = { requestId?: string; data?: {
+  output?: string; partial?: boolean; error?: string | null; usage?: FalUsage;
+  finish_reason?: string | null; stop_reason?: string | null;
+} };
+
+function hitOutputLimit(data: NonNullable<FalResult['data']>, usage: LlmUsage, cap: number): boolean {
+  const reasons = [data.finish_reason, data.stop_reason].flatMap((reason) => typeof reason === 'string' ? [reason.toLowerCase()] : []);
+  if (reasons.some((reason) => ['length', 'max_tokens', 'max_output_tokens'].includes(reason))) return true;
+  const tokens = usage.completionTokens ?? 0;
+  if (tokens >= cap) return true;
+  // The paid script repair stopped mid-string at 2,196 of 2,200 tokens with no announced reason.
+  // Only infer a cutoff within that small margin when JSON parsing also ends inside the document.
+  if (reasons.length || tokens < cap - 4 || typeof data.output !== 'string') return false;
+  try {
+    JSON.parse(stripFence(data.output));
+    return false;
+  } catch (error) {
+    return error instanceof SyntaxError && /unexpected end of json input|unterminated string/i.test(error.message);
+  }
+}
 type FalStatus = { status: string; logs?: Array<{ message?: string }> };
 
 export class FalEnvelopeError extends Error {
@@ -114,40 +134,6 @@ function normalizeDurations(durations: number[], targetSeconds: number): number[
   return totals.get(targetSeconds)?.values;
 }
 
-const scriptWords = (text: string): string[] => [...(text.toLowerCase().normalize('NFKC').match(/[\p{L}\p{N}]+/gu) ?? [])];
-const scriptStopWords = new Set(['a', 'an', 'and', 'are', 'at', 'before', 'by', 'for', 'from', 'her', 'his', 'in', 'into', 'is', 'of', 'on', 'or', 'the', 'to', 'with']);
-const wordStem = (word: string): string => {
-  if (!/^[a-z0-9]+$/u.test(word)) return word;
-  if (word.length > 5 && word.endsWith('ies')) return `${word.slice(0, -3)}y`;
-  for (const suffix of ['ing', 'ed', 'es', 's']) if (word.length > suffix.length + 2 && word.endsWith(suffix)) return word.slice(0, -suffix.length);
-  return word;
-};
-const isAsciiWord = (word: string) => /^[a-z0-9]+$/u.test(word);
-const wordTerms = (word: string): string[] => {
-  if (isAsciiWord(word)) return [wordStem(word)];
-  return word.length < 2 ? [] : Array.from({ length: word.length - 1 }, (_, index) => word.slice(index, index + 2));
-};
-const groundingTerms = (text: string): string[] => scriptWords(text).flatMap(wordTerms);
-const groundedIn = (text: string, sourceTerms: readonly string[]): boolean => {
-  const target = new Set(groundingTerms(text));
-  return sourceTerms.some((term) => target.has(term));
-};
-const characterTerms = (character: BibleInput['characters'][number]) => groundingTerms(`${character.name} ${character.slug}`);
-const storyTerms = (text: string, names?: ReadonlySet<string>): string[] => scriptWords(text)
-  .filter((word) => !isAsciiWord(word) || (word.length > 2 && !scriptStopWords.has(word)))
-  .flatMap(wordTerms).filter((term) => !names?.has(term));
-
-function storyContractIssues(firstText: string, lastText: string, script: ScriptInput, names: ReadonlySet<string>, lastCaption?: string) {
-  const hookTerms = storyTerms(script.hook.text, names);
-  const cliffhangerTerms = storyTerms(script.cliffhanger.text, names);
-  return {
-    hookMissing: !firstText || (hookTerms.length > 0 && !groundedIn(firstText, hookTerms)),
-    cliffhangerMissing: !lastText || (cliffhangerTerms.length > 0 && (
-      !groundedIn(lastText, cliffhangerTerms) || (lastCaption !== undefined && !groundedIn(lastCaption, cliffhangerTerms))
-    )),
-  };
-}
-
 function validateAndNormalizeShotList(parsed: ShotListInput, output: string, repairAllowed: boolean, request: Extract<GenerationRequest, { kind: 'shotList' }>, context: SchemaErrorContext): ShotListInput {
   let shots = parsed.shots;
   const issues: string[] = [];
@@ -156,20 +142,7 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   if (shots.some((shot) => shot.castSlugs.some((slug) => !knownCharacters.has(slug)))) issues.push('/shots/castSlugs: unknown character slug');
   if (shots.some((shot) => !knownLocations.has(shot.locationSlug))) issues.push('/shots/locationSlug: unknown location slug');
   if (shots.some((shot, index) => shot.ordinal !== index + 1)) issues.push('/shots/ordinal: must be contiguous');
-  const names = new Set(request.input.bible.characters.flatMap(characterTerms));
-  const firstShot = shots[0];
-  const hookText = [firstShot?.action, firstShot?.dialogue, firstShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
-  const finalShot = shots.at(-1);
-  const finalCaption = [finalShot?.dialogue, finalShot?.subtitle].filter((value): value is string => Boolean(value)).join(' ');
-  const story = storyContractIssues(hookText, finalShot?.action ?? '', request.input.script, names, finalCaption);
-  if (firstShot && firstShot.durationSeconds > HOOK_SECONDS_MAX) issues.push(`/shots/0/durationSeconds: hook shot must be ${HOOK_SECONDS_MAX} seconds or less`);
-  if (story.hookMissing) issues.push('/shots/0: must stage the approved script hook in action or dialogue/subtitle');
-  const interior = shots.slice(1, -1);
-  const repeatedAction = new Set(interior.map((shot) => shot.action.trim().toLowerCase())).size !== interior.length;
-  const interiorDialogue = interior.map((shot) => (shot.dialogue ?? shot.subtitle)?.trim().toLowerCase()).filter((value): value is string => Boolean(value));
-  const repeatedDialogue = new Set(interiorDialogue).size !== interiorDialogue.length;
-  if (repeatedAction || repeatedDialogue) issues.push('/shots: interior shots must not repeat the same action or dialogue');
-  if (story.cliffhangerMissing) issues.push('/shots/last: must stage and caption the approved script cliffhanger');
+  if (shots[0].durationSeconds > HOOK_SECONDS_MAX) issues.push(`/shots/0/durationSeconds: hook shot must be ${HOOK_SECONDS_MAX} seconds or less`);
   const shotCount = requiredShotCount(request.input.targetSeconds);
   if (shots.length < shotCount.min) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots can total at most ${maxShotListSeconds(shots.length)} s`);
   else if (shots.length > shotCount.max) issues.push(`/shots: produce ${shotCount.text} shots; ${shots.length} shots need at least ${shots.length * SHOT_SECONDS_MIN} s`);
@@ -183,42 +156,21 @@ function validateAndNormalizeShotList(parsed: ShotListInput, output: string, rep
   return { shots };
 }
 
-const scriptText = (script: ScriptInput) => [script.hook.text, ...script.beats.flatMap((beat) => [beat.visual, beat.dialogue, beat.caption].filter((value): value is string => Boolean(value))), script.cliffhanger.text].join(' ');
-function validateScript(script: ScriptInput, request: Extract<GenerationRequest, { kind: 'script' }>, output: string, repairAllowed: boolean, context: SchemaErrorContext): ScriptInput {
-  const issues: string[] = [];
-  const allText = scriptText(script);
-  const characters = request.input.bible.characters.map(characterTerms);
-  const names = new Set(characters.flat());
-  const premiseCharacters = characters.filter((terms) => groundedIn(request.input.bible.premise, terms));
-  const hasPremiseCharacter = (premiseCharacters.length ? premiseCharacters : characters).some((terms) => groundedIn(allText, terms));
-  const premiseConcept = storyTerms(request.input.bible.premise, names);
-  const conflictMarkers = ['betray', 'conflict', 'confront', 'danger', 'escape', 'lie', 'lose', 'proof', 'secret', 'threat'];
-  const hasCentralConflict = groundedIn(allText, premiseConcept)
-    || groundedIn(allText, conflictMarkers.flatMap(wordTerms));
-  if (!hasPremiseCharacter || !hasCentralConflict) issues.push('/beats: must include the premise character and central conflict');
-
-  const beatText = (beat: ScriptInput['beats'][number]) => [beat.visual, beat.dialogue, beat.caption].filter(Boolean).join(' ');
-  const story = storyContractIssues(beatText(script.beats[0]), beatText(script.beats[script.beats.length - 1]), script, names);
-  if (story.hookMissing) issues.push(`/beats/0: must stage the hook in shot 1 within ${HOOK_SECONDS_MAX} seconds`);
-
-  const interior = script.beats.slice(1, -1).map((beat) => storyTerms(beat.visual).join(' ')).filter(Boolean);
-  if (new Set(interior).size !== interior.length) issues.push('/beats: interior beats must escalate instead of repeating');
-
-  if (story.cliffhangerMissing) issues.push(`/beats/${script.beats.length - 1}: final shot must stage the unresolved cliffhanger`);
-  if (issues.length) throw new LlmSchemaError({ invalidOutput: output, issues, repairAllowed }, context);
-  return script;
-}
-
-function parseDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, request: DocumentLlmRequest, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
-  const parsed = parseJsonDocument(kind, output, repairAllowed, context);
-  if (kind === 'shotList') return validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request as Extract<GenerationRequest, { kind: 'shotList' }>, context);
-  if (kind === 'script') {
-    if ((parsed as ScriptInput).targetSeconds !== request.input.targetSeconds) {
+function parseDocument(request: DocumentLlmRequest, output: string, context: SchemaErrorContext) {
+  const repairAllowed = !request.input.repair;
+  const parsed = parseJsonDocument(request.kind, output, repairAllowed, context);
+  if (request.kind === 'shotList') {
+    const content = validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request, context);
+    return { kind: request.kind, content, storyWarnings: shotStoryWarnings(content, request.input.bible, request.input.script) };
+  }
+  if (request.kind === 'script') {
+    const content = parsed as ScriptInput;
+    if (content.targetSeconds !== request.input.targetSeconds) {
       throw new LlmSchemaError({ invalidOutput: output, issues: ['/targetSeconds: must equal requested targetSeconds'], repairAllowed }, context);
     }
-    return validateScript(parsed as ScriptInput, request as Extract<GenerationRequest, { kind: 'script' }>, output, repairAllowed, context);
+    return { kind: request.kind, content, storyWarnings: scriptStoryWarnings(content, request.input.bible) };
   }
-  return parsed;
+  return { kind: request.kind, content: parsed as BibleInput };
 }
 
 const schemaKeys = new Set(['$schema', 'type', 'properties', 'required', 'additionalProperties']);
@@ -301,7 +253,7 @@ export class FalLlmProvider implements GenerationProvider {
     const response = await falCall('submit', () => client.queue.submit(ENDPOINT, { input: input as never })) as unknown as { request_id: string };
     const requestId = response.request_id;
     if (typeof requestId !== 'string' || !requestId.trim()) throw new FalEnvelopeError('fal did not return a request id');
-    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
+    return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request, maxCompletionTokens: input.max_tokens };
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
@@ -316,17 +268,24 @@ export class FalLlmProvider implements GenerationProvider {
     if (status.state !== 'completed') throw new Error(status.error ?? 'fal generation is not complete');
     const result = await falCall('result', () => getFalClient().queue.result(ENDPOINT, { requestId: submitted.requestId })) as unknown as FalResult;
     const data = result.data;
-    if (!data || data.partial === true) throw new FalEnvelopeError('fal returned a partial or missing result');
+    if (!data) throw new FalEnvelopeError('fal returned a partial or missing result');
     if (data.error != null) throw new FalEnvelopeError(`fal returned an error: ${data.error}`);
-    if (typeof data.output !== 'string') throw new FalEnvelopeError('fal returned no complete output');
+    // A partial result without usage cannot be charged or classified by token count.
+    if (data.partial === true && !data.usage) throw new FalEnvelopeError('fal returned a partial or missing result');
     const usage = readUsage(data.usage);
     const actualUsdMicros = Math.ceil(usage.costUsd * 1_000_000);
     const request = submitted.request as LlmRequest;
     const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: WRITING_MODEL, usage };
+    // Older persisted requests used the initial stage cap even for repair.
+    const cap = submitted.maxCompletionTokens ?? initialWritingCap(request.kind);
+    if (hitOutputLimit(data, usage, cap)) {
+      throw new GenerationOutputError(actualUsdMicros, context.providerRequestId, WRITING_MODEL, undefined, usage, 'truncated');
+    }
+    if (data.partial === true) throw new FalEnvelopeError('fal returned a partial or missing result');
+    if (typeof data.output !== 'string') throw new FalEnvelopeError('fal returned no complete output');
     if (request.kind === 'captions') {
       return { kind: 'captions', captions: parseCaptions(data.output, request, context), actualUsdMicros, model: WRITING_MODEL, providerRequestId: context.providerRequestId, usage };
     }
-    const content = parseDocument(request.kind, data.output, !request.input.repair, request, context);
-    return { kind: request.kind, content: content as never, actualUsdMicros, model: WRITING_MODEL, providerRequestId: context.providerRequestId, usage } as GenerationResult;
+    return { ...parseDocument(request, data.output, context), ...context };
   }
 }
