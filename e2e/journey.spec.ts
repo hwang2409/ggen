@@ -65,9 +65,9 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   const styleSection = page.getByRole('region', { name: 'Visual style' });
   await expect(styleSection.getByText('Cowboy Bebop')).toBeVisible();
   await expect(styleSection.getByRole('textbox', { name: 'Linework' })).toHaveValue(/contours with/);
-  // the mock story is built from the logline's own words, and says it is sample text
+  // the mock story is built from the logline's own words, and says it is a placeholder, priced from the server's AI writing estimate
   await expect(page.getByRole('textbox', { name: 'Location 1 name' })).toHaveValue('the subway platform');
-  await expect(page.getByText(/free local preview · sample text/)).toBeVisible();
+  await expect(page.getByText(/^Placeholder story, written without AI, for trying the workflow\. Use AI writing \(about \$0\.\d\d per episode\) for a real script\.$/)).toBeVisible();
   await approveDocument(page, /approve & write episode script/i);
   await approveDocument(page, /approve & write shot list/i);
   await approveDocument(page, /approve shot list/i);
