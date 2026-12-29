@@ -13,7 +13,7 @@ export const ninetyDaysProject: Project = {
   title: 'Ninety Days a Wife',
   logline: 'A broke pastry chef signs a 90-day marriage contract with the heir whose family ruined her father — and on the wedding night she finds her father’s ledger in his safe.',
   tropes: ['contract marriage', 'revenge', 'heir'],
-  providerMode: 'fal',
+  providerMode: 'fal', styleSeed: { mode: 'photoreal' },
   targetSeconds: 45,
   status: 'active',
   createdAt: '2026-12-27T21:00:00.000Z',
