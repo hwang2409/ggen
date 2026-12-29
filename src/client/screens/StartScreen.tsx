@@ -231,7 +231,7 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
     <div>
       {/* phone: the actions move under the row, so the title keeps the width */}
       <div className="flex gap-2 max-[699px]:flex-col max-[699px]:gap-0">
-        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex gap-4 p-4 max-[699px]:pb-3 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
+        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex items-start gap-4 p-4 max-[699px]:pb-3 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
           {frame}
           <div className="flex flex-col gap-1 flex-1 min-w-0">
             <div className="flex justify-between gap-3 items-baseline">
@@ -285,7 +285,7 @@ function RenameForm({ project, title: shownTitle, frame, busy, error, onCancel, 
     onSave(title.trim());
   };
   return (
-    <form noValidate onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel(); }} className="flex gap-4 p-4">
+    <form noValidate onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel(); }} className="flex items-start gap-4 p-4">
       {frame}
       <div className="flex flex-col gap-3 flex-1 min-w-0">
         <Field label="Project title" error={empty ? 'Give the project a title.' : error && `${error}. The old title is kept.`}>
