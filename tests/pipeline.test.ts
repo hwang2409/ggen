@@ -17,6 +17,8 @@ import type { CostEstimate, GenerationProvider, GenerationRequest, SubmittedGene
 import { LlmSchemaError } from '../src/server/providers/fal/llm';
 import { createApp } from '../src/server';
 
+vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
+
 const roots: string[] = [];
 const databases: Array<ReturnType<typeof openDatabase>> = [];
 afterEach(async () => {
@@ -132,9 +134,12 @@ describe('microdrama pipeline', () => {
     expect(createDocumentRepository(context.db).list(context.project.id, 'bible')[0]).toMatchObject({
       content: { visualRules: { style: { mode: 'anime', brief: expect.objectContaining({ shading: expect.any(String) }) } } },
     });
-    await approveGeneratedAssets(context, 'character-references');
-    await approveGeneratedAssets(context, 'keyframes');
-    await approveGeneratedAssets(context, 'clips');
+    for (const action of ['character-references', 'keyframes', 'clips'] as const) {
+      const { job } = await approveGeneratedAssets(context, action);
+      const requests = (job.input as { requests: GenerationRequest[] }).requests;
+      expect(requests.length).toBeGreaterThan(0);
+      for (const request of requests) expect(request.input).toMatchObject({ mediaProfile: 'anime' });
+    }
     const assembly = enqueuePipelineAction(context, 'assembly');
     expect(assembly.type).toBe('assemble');
     await run(context.worker, context.db, assembly.id);

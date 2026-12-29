@@ -11,7 +11,7 @@ import {
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, getJob, latestAttempt, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
-import { GenerationOutputError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult } from '../providers/types.js';
+import { GenerationOutputError, MediaProfileSchema, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult } from '../providers/types.js';
 import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
@@ -24,7 +24,13 @@ export const PipelineActionSchema = z.enum([
 ]);
 export type PipelineAction = z.infer<typeof PipelineActionSchema>;
 
-const GenerationRequestValue = z.custom<GenerationRequest>((value) => Boolean(value && typeof value === 'object' && 'kind' in value));
+// Active-work estimates also read legacy kind-only request records.
+const PersistedMediaProfile = z.object({ input: z.object({ mediaProfile: MediaProfileSchema.optional() }).optional() });
+const GenerationRequestValue = z.custom<GenerationRequest>((value) => {
+  if (!value || typeof value !== 'object' || !('kind' in value)) return false;
+  if (value.kind !== 'characterReference' && value.kind !== 'keyframe' && value.kind !== 'clip') return true;
+  return PersistedMediaProfile.safeParse(value).success;
+});
 const CostEstimateValue = z.custom<CostEstimate>((value) => Boolean(value && typeof value === 'object' && 'usdMicros' in value));
 const PipelineInput = z.object({
   action: PipelineActionSchema.exclude(['assembly']),
@@ -274,6 +280,7 @@ async function publishMedia(
         itemKey,
         providerRequestId: result.providerRequestId,
         referenceAssetIds,
+        ...(result.media ? { media: result.media } : {}),
         ...(request.input.visualRules ? { styleFingerprint: styleFingerprint(request.input.visualRules) } : {}),
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
       },
@@ -500,10 +507,12 @@ function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDe
     if (shot) issues.push(...styleReferenceIssues(bible.visualRules.style, { shots: [JSON.parse(shot.content_json)] }));
   }
   if (issues.length) throw new MediaStyleConflict(issues.join('; '));
-  if (action === 'character-references') return characterReferenceWork(id, bible, characterRows);
-  if (action === 'keyframes') return keyframeWork(id, deps, bible, characterRows, shotRows);
-  if (action === 'clips') return clipWork(id, deps, shotRows, bible.visualRules);
-  throw new Error(`action ${action} does not generate media`);
+  const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
+    : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows)
+    : action === 'clips' ? clipWork(id, deps, shotRows, bible.visualRules) : undefined;
+  if (!work) throw new Error(`action ${action} does not generate media`);
+  work.request.input.mediaProfile = effectiveStyle(bible.visualRules).mode;
+  return work;
 }
 
 function mediaItem(action: PipelineInput['action'], id: string) {

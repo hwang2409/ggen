@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -16,17 +16,22 @@ const fal = vi.hoisted(() => ({
   },
 }));
 vi.mock('@fal-ai/client', () => ({ fal }));
+vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 
 import { createAssetStorage } from '../src/server/assets/storage';
 import { createApp } from '../src/server/index';
+import { latestAttempt } from '../src/server/jobs/attempts';
+import { runGeneration } from '../src/server/jobs/generation';
 import { createJob } from '../src/server/jobs/store';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker';
 import { migrate, openDatabase } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
 import { downloadFalVideo, removeDownloadedFile } from '../src/server/providers/fal/media';
-import { FalClipProvider, WAN_ENDPOINT } from '../src/server/providers/fal/video';
+import { FalClipProvider } from '../src/server/providers/fal/video';
 
+const WAN_ENDPOINT = 'fal-ai/wan/v2.7/image-to-video';
+const TURBO_ENDPOINT = 'fal-ai/wan/v2.2-a14b/image-to-video/turbo';
 const shot = { ordinal: 1, durationSeconds: 2, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'watchful pose', motionPrompt: 'Maya slowly raises one eyebrow', propSlugs: [] };
 let directory = '';
 let mediaRoot = '';
@@ -56,7 +61,7 @@ async function setup() {
   await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=720x1280', '-frames:v', '1', png]);
   const asset = await storage.put(await fsp.readFile(png), { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
   const request = { kind: 'clip' as const, input: { shot, keyframe: { assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }, durationSeconds: 2 } };
-  return { storage, request };
+  return { db, project, storage, request };
 }
 
 beforeEach(async () => {
@@ -108,6 +113,7 @@ describe('fal clip provider', () => {
     const provider = new FalClipProvider(storage);
     const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
     const persisted = JSON.parse(JSON.stringify(submitted));
+    delete persisted.media; // Pre-profile submissions only stored the request and request id.
     const status = await provider.poll(persisted);
     const result = await provider.collect(persisted, status);
     expect(result).toMatchObject({ kind: 'clip', actualUsdMicros: 200_000, model: WAN_ENDPOINT, providerRequestId: 'req_clip_01', seed: 77, sourceUrl: 'https://output.invalid/clip.mp4' });
@@ -118,6 +124,82 @@ describe('fal clip provider', () => {
     expect(fal.queue.status).toHaveBeenCalledWith(WAN_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
     expect(fal.queue.result).toHaveBeenCalledWith(WAN_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
     expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([2, 3, 4, 5])('recovers a frozen Turbo shot and delivers exactly %i seconds, silent', async (durationSeconds) => {
+    const { db, project, storage, request: photorealRequest } = await setup();
+    const request = { ...photorealRequest, input: { ...photorealRequest.input, mediaProfile: 'anime' as const, durationSeconds } };
+    const provider = new FalClipProvider(storage);
+    const estimate = provider.estimate(request);
+    expect(estimate).toMatchObject({ usdMicros: 100_000, model: TURBO_ENDPOINT });
+    const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const clip = path.join(directory, 'turbo.mp4');
+    await ffmpeg(['-f', 'lavfi', '-i', 'color=c=blue:s=720x1280:r=32', '-f', 'lavfi', '-i', 'anullsrc', '-t', '5', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', clip]);
+    const bytes = await fsp.readFile(clip);
+    fal.queue.result.mockResolvedValueOnce({ data: { video: { url: 'https://v3.fal.media/turbo.mp4' }, seed: 77 } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
+    await expect(runGeneration(db, job.id, provider, request, { onDurableTransitionForTest(state) {
+      if (state === 'submitted') throw new Error('restart after durable submit');
+    } })).rejects.toThrow('restart after durable submit');
+    expect(fal.queue.submit).toHaveBeenCalledWith(TURBO_ENDPOINT, { input: {
+      resolution: '720p', aspect_ratio: '9:16', enable_prompt_expansion: false, enable_safety_checker: true,
+      image_url: 'https://upload.invalid/keyframe.png', prompt: expect.any(String),
+    } });
+    // The current selection is photoreal, but recovery must use the persisted submission.
+    const result = await runGeneration(db, job.id, new FalClipProvider(storage), photorealRequest);
+    if (result.kind !== 'clip') throw new Error('expected clip');
+    try {
+      expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+      expect(fal.queue.status).toHaveBeenCalledWith(TURBO_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
+      expect(fal.queue.result).toHaveBeenCalledWith(TURBO_ENDPOINT, { requestId: 'req_clip_01' });
+      const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', result.file.path], { encoding: 'utf8' }));
+      expect(probe.streams).toEqual([expect.objectContaining({
+        codec_type: 'video', width: 720, height: 1280, avg_frame_rate: '24/1', nb_frames: String(durationSeconds * 24), duration: `${durationSeconds}.000000`,
+      })]);
+      expect(result.media).toMatchObject({ endpoint: TURBO_ENDPOINT, deliveredDurationSeconds: durationSeconds, billing: { unit: 'video', units: 1, usdMicros: 100_000 } });
+      expect(estimate.usdMicros).toBeGreaterThanOrEqual(result.actualUsdMicros);
+      expect(db.prepare('SELECT state, model, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', model: TURBO_ENDPOINT, actual_usd_micros: 100_000 });
+    } finally {
+      await removeDownloadedFile(result.file.path);
+    }
+  }, 15_000);
+
+  it('recovers the same Turbo request after its media download fails', async () => {
+    const { db, project, storage, request: base } = await setup();
+    const request = { ...base, input: { ...base.input, mediaProfile: 'anime' as const } };
+    const provider = new FalClipProvider(storage);
+    const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const data = { video: { url: 'https://v3.fal.media/turbo.mp4' }, seed: 77 };
+    fal.queue.result.mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data });
+    const bytes = await videoFixture(2);
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error('connection reset'))
+      .mockResolvedValueOnce(new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('connection reset');
+    expect(latestAttempt(db, job.id, 'default')?.state).toBe('submitted');
+    expect(db.prepare("SELECT COUNT(*) AS count FROM spend_entries WHERE state = 'settled'").get()).toEqual({ count: 0 });
+    const result = await runGeneration(db, job.id, provider, request);
+    if (result.kind !== 'clip') throw new Error('expected clip');
+    try {
+      expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+      expect(fal.queue.result.mock.calls).toEqual(Array.from({ length: 2 }, () => [TURBO_ENDPOINT, { requestId: 'req_clip_01' }]));
+      expect(db.prepare("SELECT actual_usd_micros FROM spend_entries WHERE state = 'settled'").all()).toEqual([{ actual_usd_micros: 100_000 }]);
+    } finally {
+      await removeDownloadedFile(result.file.path);
+    }
+  });
+
+  it('rejects a short Turbo source but settles its consumed clip price', async () => {
+    const { db, project, storage, request: base } = await setup();
+    const request = { ...base, input: { ...base.input, mediaProfile: 'anime' as const, durationSeconds: 5 } };
+    const provider = new FalClipProvider(storage);
+    const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    fal.queue.result.mockResolvedValueOnce({ data: { video: { url: 'https://v3.fal.media/short.mp4' }, seed: 77 } });
+    const bytes = await videoFixture(2);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
+    await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('Turbo source is shorter than the shot');
+    expect(db.prepare('SELECT state, estimated_usd_micros, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', estimated_usd_micros: 100_000, actual_usd_micros: 100_000 });
   });
 
   it('settles a terminal video result failure at the reserve through the job and spend api', async () => {
