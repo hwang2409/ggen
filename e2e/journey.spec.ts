@@ -38,6 +38,9 @@ test('opens the read-only sample and plays its silent captioned cut', async ({ p
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThan(0);
   await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).duration)).toBe(45);
   await expect(page.getByText('intentionally silent episode · subtitles burned in', { exact: true })).toBeVisible();
+  // the showcase passes the product's own delivery checks: the hook lands within 3 s, and the handoff is only a note
+  await expect(page.getByRole('list', { name: 'Delivery checks' }).locator('li[data-state="warn"]')).toHaveCount(0);
+  await expect(page.getByRole('list', { name: 'Delivery checks' }).getByText('shot 01 · 0:00 to 3.0 s')).toBeVisible();
   await expect(page.getByRole('link', { name: /production/i })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /rebuild|generate|assemble/i })).toHaveCount(0);
 });
