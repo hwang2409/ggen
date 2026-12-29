@@ -150,40 +150,86 @@ describe('microdrama pipeline', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   }, 30_000);
 
-  it('regenerates every shot of a new shot list after a script change and assembles only current shots', async () => {
+  type Change = (context: ReturnType<typeof setup>) => { retiredOrdinal?: number; staleSlugs: string[] };
+  const changes: Array<{ name: string; change: Change }> = [{
+    name: 'a script change and a shorter shot list regenerate every listed shot and assemble only current shots',
+    change: (context) => {
+      const documents = createDocumentRepository(context.db);
+      const script = documents.list(context.project.id, 'script').at(-1)!;
+      if (script.kind !== 'script') throw new Error('expected script');
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'script', content: { ...script.content, title: 'script v2' } }).id, 'approved');
+      const shotList = documents.list(context.project.id, 'shot_list').at(-1)!;
+      if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', content: { ...shotList.content, shots: shotList.content.shots.slice(0, -1) } }).id, 'approved');
+      return { retiredOrdinal: shotList.content.shots.at(-1)!.ordinal, staleSlugs: [] };
+    },
+  }, {
+    name: 'a bible change regenerates the stale character and prop references, then every keyframe follows them',
+    change: (context) => {
+      const documents = createDocumentRepository(context.db);
+      const bible = documents.list(context.project.id, 'bible').at(-1)!;
+      if (bible.kind !== 'bible') throw new Error('expected bible');
+      const [lead, ...cast] = bible.content.characters;
+      const [prop, ...props] = bible.content.props ?? [];
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'bible', content: {
+        ...bible.content,
+        characters: [{ ...lead, wardrobe: 'a rain-dark trench coat' }, ...cast],
+        props: [{ ...prop, description: 'a frayed amber scarf' }, ...props],
+      } }).id, 'approved');
+      // the bible change stales the script and shot list; the writer re-approves them unchanged
+      approveLatestDocument(context.db, context.project.id, 'script');
+      approveLatestDocument(context.db, context.project.id, 'shot_list');
+      return { staleSlugs: [lead.slug, prop.slug] };
+    },
+  }];
+
+  it.each(changes)('$name', async ({ change }) => {
     const context = setup();
     await prepareThroughShots(context);
     for (const action of ['character-references', 'keyframes', 'clips'] as const) await approveGeneratedAssets(context, action);
-    const documents = createDocumentRepository(context.db);
-    const script = documents.list(context.project.id, 'script').at(-1)!;
-    if (script.kind !== 'script') throw new Error('expected script');
-    setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'script', content: { ...script.content, title: 'script v2' } }).id, 'approved');
-    const shotList = documents.list(context.project.id, 'shot_list').at(-1)!;
-    if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
-    const kept = shotList.content.shots.slice(0, -1);
-    const retiredOrdinal = shotList.content.shots.at(-1)!.ordinal;
-    setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', content: { ...shotList.content, shots: kept } }).id, 'approved');
-    const currentOrdinals = kept.map(({ ordinal }) => ordinal);
+    const { retiredOrdinal, staleSlugs } = change(context);
+    const shotRows = () => context.db.prepare('SELECT id, ordinal, content_json, approved_clip_asset_id FROM shots WHERE project_id = ? ORDER BY ordinal').all(context.project.id) as Array<{ id: string; ordinal: number; content_json: string; approved_clip_asset_id: string }>;
+    const currentOrdinals = shotRows().map(({ ordinal }) => ordinal).filter((ordinal) => ordinal !== retiredOrdinal);
+    const characterIds = (db: typeof context.db, slugs: string[]) => (db.prepare(`SELECT id FROM characters WHERE project_id = ? AND slug IN (${slugs.map(() => '?').join(',')}) ORDER BY id`)
+      .all(context.project.id, ...slugs) as Array<{ id: string }>).map(({ id }) => id);
 
     // a restart reads the same state from the database
     const reopened = openDatabase(path.join(context.root, 'db.sqlite'));
     databases.push(reopened);
     expect(missingApprovedClipOrdinals(reopened, context.project.id), 'every current shot needs a new clip').toEqual(currentOrdinals);
-    expect(planPipelineAction(context.db, context.pipeline, context.project.id, 'keyframes')!.resolvedItemIds, 'stale current shots are regenerable').toHaveLength(kept.length);
+    expect([...planPipelineAction(reopened, context.pipeline, context.project.id, 'character-references')!.resolvedItemIds].sort(), 'stale references are regenerable')
+      .toEqual(characterIds(reopened, staleSlugs));
     const refused = enqueuePipelineAction(context, 'assembly');
     expect(await context.worker.runOnce()).toBe(true);
     expect(JSON.stringify(getJob(context.db, refused.id)!.error), 'assembly names every current shot without a current clip')
       .toContain(`missing approved clips for shots: ${currentOrdinals.join(', ')}`);
 
-    await approveGeneratedAssets(context, 'keyframes');
+    if (staleSlugs.length) {
+      const before = new Set(createAssetRepository(context.db).list(context.project.id, 'character_ref').map(({ id }) => id));
+      const first = enqueuePipelineAction(context, 'character-references');
+      expect(enqueuePipelineAction(context, 'character-references').id, 'a duplicate request joins the running job').toBe(first.id);
+      await run(context.worker, context.db, first.id);
+      const fresh = createAssetRepository(context.db).list(context.project.id, 'character_ref').filter(({ id }) => !before.has(id));
+      expect(fresh.map(({ characterId }) => characterId).sort(), 'one new reference per stale entity').toEqual(characterIds(context.db, staleSlugs));
+      for (const asset of fresh) expect(approveCharacterAsset(context.db, asset.characterId!, asset.id)).toBe('updated');
+      expect(context.db.prepare('SELECT count(*) AS count FROM characters WHERE project_id = ? AND stale_at IS NOT NULL').get(context.project.id), 'approval clears staleness').toEqual({ count: 0 });
+    }
+    expect(planPipelineAction(context.db, context.pipeline, context.project.id, 'keyframes')!.resolvedItemIds, 'stale current shots are regenerable').toHaveLength(currentOrdinals.length);
+    const { assets: keyframes } = await approveGeneratedAssets(context, 'keyframes');
+    const approvedRefs = new Map((context.db.prepare('SELECT slug, approved_asset_id FROM characters WHERE project_id = ?').all(context.project.id) as Array<{ slug: string; approved_asset_id: string }>).map((row) => [row.slug, row.approved_asset_id]));
+    for (const shot of shotRows().filter(({ ordinal }) => ordinal !== retiredOrdinal)) {
+      const content = JSON.parse(shot.content_json) as { castSlugs: string[]; propSlugs?: string[] };
+      const keyframe = keyframes.find(({ shotId, staleAt }) => shotId === shot.id && staleAt === null)!;
+      expect((keyframe.metadata as { referenceAssetIds: string[] }).referenceAssetIds, `shot ${shot.ordinal} keyframe uses the approved references`)
+        .toEqual(expect.arrayContaining([...content.castSlugs, ...(content.propSlugs ?? [])].map((slug) => approvedRefs.get(slug))));
+    }
     await approveGeneratedAssets(context, 'clips');
     expect(missingApprovedClipOrdinals(context.db, context.project.id)).toEqual([]);
     const assembly = enqueuePipelineAction(context, 'assembly');
     await run(context.worker, context.db, assembly.id);
     const episode = createAssetRepository(context.db).list(context.project.id, 'episode').at(-1)!;
-    const shotRows = context.db.prepare('SELECT id, ordinal, approved_clip_asset_id FROM shots WHERE project_id = ? ORDER BY ordinal').all(context.project.id) as Array<{ id: string; ordinal: number; approved_clip_asset_id: string }>;
     expect((episode.metadata as { sourceClipAssetIds: string[] }).sourceClipAssetIds, 'the episode holds every current shot and no retired shot')
-      .toEqual(shotRows.filter(({ ordinal }) => ordinal !== retiredOrdinal).map(({ approved_clip_asset_id }) => approved_clip_asset_id));
+      .toEqual(shotRows().filter(({ ordinal }) => ordinal !== retiredOrdinal).map(({ approved_clip_asset_id }) => approved_clip_asset_id));
   }, 60_000);
 
   it('publishes a stale keyframe when the shot list changes that shot during the provider await', async () => {

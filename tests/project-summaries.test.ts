@@ -115,7 +115,7 @@ describe('project summaries', () => {
     expect(statements).toEqual([
       'SELECT id FROM projects ORDER BY created_at DESC',
       'SELECT * FROM documents',
-      'SELECT * FROM characters',
+      'SELECT * FROM characters WHERE retired_at IS NULL',
       'SELECT * FROM shots WHERE retired_at IS NULL',
       'SELECT * FROM assets',
     ]);

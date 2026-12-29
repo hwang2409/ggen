@@ -51,14 +51,14 @@ describe('database migrations', () => {
       'id','job_id','item_key','attempt','reservation_id','state','provider','provider_request_id','result_json','error_json','created_at','updated_at','submitted_json',
     ]);
     migrate(db);
-    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(12);
+    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(13);
     expect(db.pragma('journal_mode',{simple:true})).toBe('wal');
     expect(db.pragma('foreign_keys',{simple:true})).toBe(1);
     expect(db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, default_provider FROM settings WHERE id=1').get()).toEqual({planned_cap_usd_micros:22_000_000,hard_cap_usd_micros:25_000_000,default_provider:'mock'});
     db.close();
   });
 
-  it('retires stored shots whose ordinal left the approved shot list and keeps listed stale shots current', () => {
+  it('retires stored shots and characters that left their approved document and keeps listed stale rows current', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-retire-migration-'));
     cleanup.push(directory);
     const preRetirement = path.join(directory, 'pre-retirement-migrations');
@@ -81,8 +81,18 @@ describe('database migrations', () => {
         db.prepare('INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
           .run(crypto.randomUUID(), projectId, shot.ordinal, shot.durationSeconds, JSON.stringify(shot), timestamp, timestamp, timestamp);
       }
+      const legacyBible = { ...sampleBible, characters: sampleBible.characters.slice(0, 1), props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'scarf' }] };
+      db.prepare("INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at) VALUES (?, ?, 'bible', 1, ?, ?, ?, ?)")
+        .run(crypto.randomUUID(), projectId, index === 0 ? 'approved' : 'stale', JSON.stringify(legacyBible), timestamp, timestamp);
+      for (const [slug, kind] of [[sampleBible.characters[0].slug, 'character'], ['amber-scarf', 'prop'], ['removed', 'character']]) {
+        db.prepare('INSERT INTO characters (id, project_id, slug, name, kind, description_json, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(crypto.randomUUID(), projectId, slug, slug, kind, '{}', timestamp, timestamp, timestamp);
+      }
     }
     migrate(db);
+    const slugs = (projectId: string) => createCharacterRepository(db).list(projectId).map(({ slug }) => slug);
+    expect(slugs(projectIds[0])).toEqual([sampleBible.characters[0].slug, 'amber-scarf']);
+    expect(slugs(projectIds[1])).toEqual([sampleBible.characters[0].slug, 'amber-scarf', 'removed']);
     const ordinals = (projectId: string) => createShotRepository(db).list(projectId).map(({ ordinal }) => ordinal);
     expect(ordinals(projectIds[0])).toEqual(sampleShotList.shots.slice(0, 2).map(({ ordinal }) => ordinal));
     expect(ordinals(projectIds[1])).toEqual(sampleShotList.shots.slice(0, 3).map(({ ordinal }) => ordinal));
