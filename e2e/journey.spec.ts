@@ -51,7 +51,7 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   await page.getByRole('button', { name: 'Start a new episode' }).click();
 
   await expect(page).toHaveURL(/\/projects\/[^/]+\/story$/);
-  await expect(page.getByRole('heading', { name: /series guide/i })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Series guide', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /write series guide/i }).click();
   await waitForIdle(page);
   // the mock story is built from the logline's own words, and says it is sample text
