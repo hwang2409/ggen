@@ -13,7 +13,7 @@ const title = (job: Job) => {
   const n = job.progressTotal;
   if (job.type === 'assemble') return <>Assembling episode<span className="text-fg-3"> · ffmpeg · $0</span></>;
   const what = job.type === 'captions' ? 'Writing captions' : `${job.type === 'keyframe' ? 'Draw' : 'Generate'} ${n} ${nouns[job.type][n === 1 ? 0 : 1]}`;
-  const detail = job.provider === 'mock' ? 'mock · $0' : job.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : job.type === 'keyframe' || job.type === 'character_ref' ? 'flux-3 klein · 1K' : modelLabel(job.model);
+  const detail = job.provider === 'mock' ? 'free local preview · $0' : job.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : job.type === 'keyframe' || job.type === 'character_ref' ? 'flux-3 klein · 1K' : modelLabel(job.model);
   return <>{what}<span className="text-fg-3"> · {detail}</span></>;
 };
 
@@ -37,9 +37,9 @@ export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; 
   const tone = inFlight.length > 0 ? (inFlight.every((i) => i.status === 'downloading') ? 'downloading' : 'generating') : 'queued';
   return (
     <section className="banner job" aria-label="Running job">
-      <div className="flex items-center gap-6 w-full">
+      <div className="flex items-center gap-x-6 gap-y-3 w-full max-[699px]:flex-wrap">
         <span className="w-[92px] flex-none"><StatusMarker tone={tone}>{job.type === 'assemble' ? 'assembling' : tone}</StatusMarker></span>
-        <div className="flex-1 min-w-0 flex flex-col gap-0.5" aria-live="polite">
+        <div className="flex-1 min-w-0 flex flex-col gap-0.5 max-[699px]:basis-[calc(100%-116px)]" aria-live="polite">
           <span className="what">{title(job)}</span>
           <span className="text-12 text-fg-3">{phase} · survives refresh and restart</span>
         </div>

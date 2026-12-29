@@ -25,6 +25,8 @@ type Props = {
   bible: BibleInput;
   /** The shot's cast and props beside their approved references, from `castReferences`. */
   references: CastReference[];
+  /** Why a new keyframe waits on a shared reference (`referenceLock`); clips and approvals stay open. */
+  referenceLock: string | null;
   busy: boolean;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
   storyHref: string;
@@ -36,7 +38,7 @@ type Props = {
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
 /** Shot inspector: the one place to read a shot's state, pick its versions, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, bible, references, busy, storyHref, onClose, actions }: Props) {
+export function Inspector({ view, index, total, provider, spend, bible, references, referenceLock, busy, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
   // a layout effect, so focus is on the heading in the same commit the inspector shows
@@ -139,14 +141,15 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 
       <div className="inspector-f">
         {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
+        {referenceLock && <p className="lock-reason"><LockIcon className="i size-3.5" />{referenceLock}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {error || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
           ) : (
             <Button variant="text" estimate={estimateLabel(keyframeEstimate?.maxReservationUsdMicros ?? null, provider)} onClick={() => actions.generate('keyframe')}
-              disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate))}>New keyframe</Button>
+              disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(referenceLock)}>New keyframe</Button>
           )}
-          <PrimaryAction view={view} provider={provider} estimate={next} lock={lock} busy={busy} actions={actions} />
+          <PrimaryAction view={view} provider={provider} estimate={next} lock={lock ?? (animatable ? null : referenceLock)} busy={busy} actions={actions} />
         </div>
       </div>
     </aside>
@@ -182,7 +185,7 @@ function CastReferenceRow({ name, reference, issue }: CastReference) {
         : <span className="ref-img empty" aria-hidden="true" />}
       <span className="flex flex-col min-w-0">
         <span className="text-13 text-fg ellip" title={name}>{name}</span>
-        {reference && <span className="text-12 text-fg-3 num">v{reference.version} · {reference.provider === 'mock' ? 'mock' : 'paid'}</span>}
+        {reference && <span className="text-12 text-fg-3 num">v{reference.version} · {reference.provider === 'mock' ? 'free' : 'paid'}</span>}
         {issue && <StatusMarker tone={reference ? 'stale' : 'draft'}>{issue}</StatusMarker>}
       </span>
     </li>

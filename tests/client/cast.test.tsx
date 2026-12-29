@@ -182,12 +182,12 @@ describe('cast & look', () => {
       expect(watch.getByText('used in shots 1, 3')).toBeInTheDocument();
       fireEvent.click(watch.getByRole('button', { name: /^Generate v1/ }));
       await watch.findByRole('button', { name: 'Approve v1' }, slow);
-      const batch = screen.getByRole('button', { name: 'Approve 2 mock references' });
+      const batch = screen.getByRole('button', { name: 'Approve 2 references' });
       expect(batch).toHaveClass('primary');
       expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).not.toHaveClass('primary');
       const before = api.requests.length;
       fireEvent.click(batch);
-      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 2 mock references. Every earlier version is kept.');
+      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 2 references. Every earlier version is kept.');
       expect(watch.getByText('approved v1')).toBeInTheDocument();
       expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument();
       expect(within(card('Mara Quell')).getByText('approved v3')).toBeInTheDocument();
@@ -195,7 +195,7 @@ describe('cast & look', () => {
         `PATCH /api/characters/${api.characters.find((c) => c.name === 'Julian Vance')!.id}/approved-asset`,
         `PATCH /api/characters/${row.id}/approved-asset`,
       ]);
-      expect(screen.queryByRole('button', { name: /mock reference/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Approve [0-9]+ reference/ })).not.toBeInTheDocument();
     });
 
     it('stops at the first refusal, says how many were approved and why, and retries only the rest', async () => {
@@ -207,14 +207,14 @@ describe('cast & look', () => {
       api.failNext(new RegExp(`PATCH .*${celeste.id}/approved-asset`));
       await renderAt('/projects/ninety-days/cast', api);
       await screen.findByRole('heading', { name: 'Cast references' }, slow);
-      fireEvent.click(screen.getByRole('button', { name: 'Approve 2 mock references' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Approve 2 references' }));
       const alert = await screen.findByRole('alert', {}, slow);
-      expect(alert).toHaveTextContent('Approved 1 of 2 mock references.');
+      expect(alert).toHaveTextContent('Approved 1 of 2 references.');
       expect(alert).toHaveTextContent('Celeste Vance was not approved:');
       expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument();
       const before = api.requests.length;
       fireEvent.click(within(alert).getByRole('button', { name: 'Approve 1 remaining' }));
-      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 1 mock reference.');
+      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 1 reference.');
       expect(api.writes(before)).toEqual([`PATCH /api/characters/${celeste.id}/approved-asset`]);
       expect(within(card('Celeste Vance')).getByText('approved v1')).toBeInTheDocument();
     });
