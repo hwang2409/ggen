@@ -1,8 +1,9 @@
 import { useId } from 'react';
-import type { ProviderMode } from '../../../shared';
+import { referenceSlugs, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { LockIcon } from '../../ui/icons';
+import { Chip } from '../../ui/Tag';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
 
@@ -30,13 +31,14 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
   );
 }
 
-/** Cast chips in wardrobe color; light wardrobes get ink text. */
-export function CastChips({ slugs, cast }: { slugs: string[]; cast: CastChip[] }) {
+/** Cast chips in wardrobe color, with neutral chips for props. */
+export function CastChips({ slugs, cast, wrap }: { slugs: string[]; cast: CastChip[]; wrap?: boolean }) {
   return (
-    <span className="flex gap-1 flex-none">
+    <span className={wrap ? "flex gap-1 flex-wrap justify-end" : "flex gap-1 flex-none"}>
       {slugs.map((slug) => {
         const member = cast.find((c) => c.slug === slug);
         if (!member) return null;
+        if (!member.color) return <Chip key={slug} label={member.initials} title={member.name} />;
         const light = parseInt(member.color.slice(1, 3), 16) > 0x99;
         return <span key={slug} className="chip" style={{ background: member.color, color: light ? 'var(--ink)' : 'var(--paper)' }} title={member.name}>{member.initials}</span>;
       })}
@@ -59,7 +61,7 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, on
         <span className="head">
           {/* the frame's overlay already shows the shot number and length */}
           <span>{shot.content.framing}</span>
-          <span className="ml-auto"><CastChips slugs={shot.content.castSlugs} cast={cast} /></span>
+          <span className="ml-auto"><CastChips slugs={referenceSlugs(shot.content)} cast={cast} wrap={Boolean(shot.content.propSlugs?.length)} /></span>
         </span>
         <span className="sub">{shot.content.subtitle ?? shot.content.action}</span>
         {/* two lines on the card; the full note is the card's description and the hover title */}
