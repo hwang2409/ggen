@@ -50,18 +50,20 @@ function insertShot(db: ReturnType<typeof openDatabase>, projectId: string, appr
 
 describe('shared progress derivation', () => {
   it.each([
-    [{}, 'story', 'no draft yet'],
-    [{ documents: 1 }, 'story', 'series guide draft'],
-    [{ bibleApproved: true }, 'cast', 'series guide approved'],
-    [{ scriptApproved: true, bibleApproved: true }, 'cast', 'script approved'],
-    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true }, 'board', 'shot list approved'],
-    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true, characters: 1, charactersApproved: 1 }, 'board', 'shot list approved'],
-    [{ shots: 2, keyframesApproved: 1 }, 'board', '1/2 keyframes'],
-    [{ shots: 2, clipsApproved: 1 }, 'board', '1/2 clips'],
-    [{ shots: 2, clipsApproved: 2 }, 'review', '2/2 clips'],
-    [{ episodeReady: true }, 'review', 'episode assembled'],
-  ])('derives %s as %s (%s)', (overrides, stage, stageLabel) => {
-    expect(stageFromCounts({ episodeReady: false, shots: 0, clipsApproved: 0, keyframesApproved: 0, bibleApproved: false, scriptApproved: false, shotListApproved: false, characters: 0, charactersApproved: 0, documents: 0, ...overrides })).toEqual({ stage, stageLabel });
+    [{}, 'story', 'no draft yet', 'story'],
+    [{ documents: 1 }, 'story', 'series guide draft', 'story'],
+    // the story is not done until its shot list is approved; the cast tab opens already
+    [{ bibleApproved: true }, 'story', 'series guide approved', 'cast'],
+    [{ scriptApproved: true, bibleApproved: true }, 'story', 'script approved', 'cast'],
+    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true, characters: 2 }, 'cast', 'shot list approved', 'cast'],
+    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true }, 'board', 'shot list approved', 'board'],
+    [{ shotListApproved: true, scriptApproved: true, bibleApproved: true, characters: 1, charactersApproved: 1 }, 'board', 'shot list approved', 'board'],
+    [{ shots: 2, keyframesApproved: 1 }, 'board', '1/2 keyframes', 'board'],
+    [{ shots: 2, clipsApproved: 1 }, 'board', '1/2 clips', 'board'],
+    [{ shots: 2, clipsApproved: 2 }, 'review', '2/2 clips', 'review'],
+    [{ episodeReady: true }, 'review', 'episode assembled', 'review'],
+  ])('derives %s as %s (%s)', (overrides, stage, stageLabel, reached) => {
+    expect(stageFromCounts({ episodeReady: false, shots: 0, clipsApproved: 0, keyframesApproved: 0, bibleApproved: false, scriptApproved: false, shotListApproved: false, characters: 0, charactersApproved: 0, documents: 0, ...overrides })).toEqual({ stage, stageLabel, reached });
   });
 });
 
@@ -209,7 +211,7 @@ describe('project summaries', () => {
     const project = app.projects.create({ logline: 'draft after approval', providerMode: 'mock', targetSeconds: 45 });
     insertDocument(app.db, project.id, 'bible', 'approved', 1);
     insertDocument(app.db, project.id, 'bible', 'draft', 2);
-    expect(app.summaries.list()[0]).toMatchObject({ stage: 'cast', needsReview: 1 });
+    expect(app.summaries.list()[0]).toMatchObject({ stage: 'story', reached: 'cast', needsReview: 1 });
     app.db.close();
   });
 
@@ -264,7 +266,7 @@ describe('project summaries', () => {
     ['clip', 'upstream_stale', 'review', 0, 1],
     // StartScreen.tsx:100 includes archived projects in the summary list.
     ['bible', 'archived', 'cast', 0, 0],
-  ] as const)('matches client gates for %s/%s', (kind, state, stage, needsReview, stale) => {
+  ] as const)('matches client gates for %s/%s', (kind, state, reached, needsReview, stale) => {
     const app = setup();
     const project = app.projects.create({ logline: `${kind}-${state}`, providerMode: 'mock', targetSeconds: 45 });
     if (state === 'archived') app.db.prepare("UPDATE projects SET status = 'archived' WHERE id = ?").run(project.id);
@@ -316,7 +318,8 @@ describe('project summaries', () => {
     const shots = createShotRepository(app.db).list(project.id);
     const assets = createAssetRepository(app.db).list(project.id);
     const summary = app.summaries.list()[0];
-    expect(summary).toMatchObject({ stage, needsReview, stale });
+    // the gates are the open stage tabs: `reached`
+    expect(summary).toMatchObject({ reached, needsReview, stale });
 
     const workshopData = { characters, references: assets } as WorkshopData;
     const production = { shots, assets, jobs: [] } as unknown as Production;
@@ -346,9 +349,9 @@ describe('project summaries', () => {
 
   it('derives stage and label from one aggregate row', () => {
     expect(deriveProjectStage({ episode_ready: 0, shots: 0, clips_approved: 0, keyframes_approved: 0, documents: 1, bible_approved: 1, script_approved: 0, shot_list_approved: 0, characters: 0, characters_approved: 0 }))
-      .toEqual({ stage: 'cast', stageLabel: 'series guide approved' });
+      .toEqual({ stage: 'story', stageLabel: 'series guide approved', reached: 'cast' });
     expect(deriveProjectStage({ episode_ready: 1, shots: 2, clips_approved: 2, keyframes_approved: 2, documents: 3, bible_approved: 1, script_approved: 1, shot_list_approved: 1, characters: 1, characters_approved: 1 }))
-      .toEqual({ stage: 'review', stageLabel: 'episode assembled' });
+      .toEqual({ stage: 'review', stageLabel: 'episode assembled', reached: 'review' });
   });
 
   it('labels story progress by the furthest approved document', () => {
@@ -359,8 +362,9 @@ describe('project summaries', () => {
       return app.summaries.list().find((s) => s.projectId === project.id)!;
     };
     expect(label(['bible', 'draft'])).toMatchObject({ stage: 'story', stageLabel: 'series guide draft' });
-    expect(label(['bible', 'approved'], ['script', 'draft'])).toMatchObject({ stage: 'cast', stageLabel: 'series guide approved' });
-    expect(label(['bible', 'approved'], ['script', 'approved'], ['shot_list', 'draft'])).toMatchObject({ stage: 'cast', stageLabel: 'script approved' });
+    // a draft script and no shot list: still in story (the ux pass saw "2 cast" here), with the cast tab open
+    expect(label(['bible', 'approved'], ['script', 'draft'])).toMatchObject({ stage: 'story', reached: 'cast', stageLabel: 'series guide approved' });
+    expect(label(['bible', 'approved'], ['script', 'approved'], ['shot_list', 'draft'])).toMatchObject({ stage: 'story', reached: 'cast', stageLabel: 'script approved' });
     expect(label(['bible', 'approved'], ['script', 'approved'], ['shot_list', 'approved'])).toMatchObject({ stageLabel: 'shot list approved' });
     app.db.close();
   });

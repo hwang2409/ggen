@@ -796,3 +796,23 @@ describe('microdrama pipeline', () => {
     expect(metadata.referenceAssetIds).toEqual(expect.any(Array));
   }, 20_000);
 });
+
+describe('shot cast', () => {
+  it('puts every character a generated shot names in its action or line into that shot\'s cast', async () => {
+    const context = setup();
+    // the logline the ux pass used: the mock writer names Vale in shot 4 but leaves him out of its cast
+    context.db.prepare('UPDATE projects SET logline = ?, target_seconds = 45 WHERE id = ?')
+      .run('A lighthouse keeper\'s parrot is the only witness to a murder, and it repeats the killer\'s last words in the keeper\'s own voice.', context.project.id);
+    await prepareThroughShots(context);
+    const documents = createDocumentRepository(context.db);
+    const bible = documents.list(context.project.id, 'bible').at(-1)!;
+    const list = documents.list(context.project.id, 'shot_list').at(-1)!;
+    if (bible.kind !== 'bible' || list.kind !== 'shot_list') throw new Error('expected a bible and a shot list');
+    const named = list.content.shots.map((shot) => bible.content.characters
+      .filter(({ name }) => new RegExp(`\\b${name.split(' ')[0]}\\b`).test(`${shot.action} ${shot.dialogue ?? ''} ${shot.subtitle ?? ''}`))
+      .filter(({ slug }) => !shot.castSlugs.includes(slug)).map(({ name }) => `${shot.ordinal}: ${name}`));
+    expect(named.flat(), 'named characters missing from the cast').toEqual([]);
+    const shot4 = context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal = 4').get(context.project.id) as { content_json: string };
+    expect(JSON.parse(shot4.content_json).castSlugs).toEqual(['lead', 'rival']);
+  });
+});

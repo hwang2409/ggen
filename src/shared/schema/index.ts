@@ -36,7 +36,10 @@ const BibleStyle = StyleSeed.extend({
 /** One project's progress for the start list: GET /api/projects/summaries answers one per project, archived included. */
 export const ProjectSummary = z.object({
   projectId: Id,
+  /** Where the work is now: the start list opens the project here. */
   stage: z.enum(['story', 'cast', 'board', 'review']),
+  /** The furthest stage that is open: the stage tabs up to it are links. */
+  reached: z.enum(['story', 'cast', 'board', 'review']),
   stageLabel: text(80),
   needsReview: z.number().int().min(0),
   stale: z.number().int().min(0),

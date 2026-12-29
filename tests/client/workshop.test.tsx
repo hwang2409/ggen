@@ -989,7 +989,7 @@ describe('first 3 seconds checkpoint', () => {
     let reached: 'cast' | 'board' = 'cast';
     const handle = api.handle;
     api.handle = ((method: string, path: string, body: unknown) => path === '/api/projects/summaries'
-      ? Promise.resolve(handle(method, path, body)).then(async (r) => Response.json((await r.json() as object[]).map((s) => ({ ...s, stage: reached }))))
+      ? Promise.resolve(handle(method, path, body)).then(async (r) => Response.json((await r.json() as object[]).map((s) => ({ ...s, reached }))))
       : handle(method, path, body)) as typeof api.handle;
     await renderAt('/projects/ninety-days/story', api);
     await doc();

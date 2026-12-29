@@ -25,7 +25,7 @@ export type SummaryRow = {
 
 type StageRow = Pick<SummaryRow, 'episode_ready' | 'shots' | 'clips_approved' | 'keyframes_approved' | 'documents' | 'bible_approved' | 'script_approved' | 'shot_list_approved' | 'characters' | 'characters_approved'>;
 
-export function deriveProjectStage(row: StageRow): { stage: ProjectSummary['stage']; stageLabel: string } {
+export function deriveProjectStage(row: StageRow): Pick<ProjectSummary, 'stage' | 'stageLabel' | 'reached'> {
   return stageFromCounts({
     episodeReady: Boolean(row.episode_ready), shots: row.shots, clipsApproved: row.clips_approved,
     keyframesApproved: row.keyframes_approved, bibleApproved: row.bible_approved === 1,

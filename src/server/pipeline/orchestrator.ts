@@ -15,7 +15,7 @@ import { GenerationOutputError, MediaProfileSchema, type CostEstimate, type Gene
 import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
-import { requiredShotCount } from './shot-list.js';
+import { requiredShotCount, withNamedCast } from './shot-list.js';
 import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
 import { effectiveStyle, styleFingerprint, styleFromSeed } from '../../shared/style.js';
 import { listed } from '../db/repositories/listed.js';
@@ -425,6 +425,7 @@ async function runDocument(
   return context.db.transaction(() => {
     const content = documentResult.kind === 'bible' && request.kind === 'bible' && !request.input.resolveStyle
       ? Bible.parse({ ...documentResult.content, visualRules: { ...documentResult.content.visualRules, style: request.input.style } })
+      : documentResult.kind === 'shotList' && request.kind === 'shotList' ? withNamedCast(documentResult.content, request.input.bible)
       : documentResult.content;
     const document = documents.create(job.projectId, { kind, content, sourceDocumentId } as never, documentResult.storyWarnings);
     const saved = { documentId: document.id };

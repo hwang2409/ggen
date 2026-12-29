@@ -106,7 +106,7 @@ function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: 
         <div className="kv"><dt>Hard cap</dt><dd>{usd(spend.hardCapUsdMicros)}</dd></div>
       </dl>
       <hr className="rule" />
-      {spend.callsByModel.length === 0 ? <p className="text-12 text-fg-3">No paid calls yet. Mock work costs $0.</p> : (
+      {spend.callsByModel.length === 0 ? <p className="text-12 text-fg-3">No paid calls yet. Free previews cost $0.</p> : (
         <table className="ptable">
           <caption className="sr-only">Calls by model</caption>
           <thead><tr><th>Model</th><th className="r">Calls</th><th className="r">Spent</th></tr></thead>

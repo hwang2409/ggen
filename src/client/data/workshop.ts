@@ -5,7 +5,7 @@ import {
   approveCharacterAsset, characterReferenceImpact, createDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
   setDocumentStatus, writingEstimate, type Job,
 } from './api';
-import { generationJobKind } from './production';
+import { generationJobKind, jobView } from './production';
 
 export { approvedOf, castCards, latest } from '../../shared/progress';
 
@@ -25,8 +25,8 @@ export type WorkshopData = {
   references: Asset[];
   /** The board's shot rows, so a `?shot=<id>` link from the board opens that shot in the shot list. */
   shots: Shot[];
-  /** `writing`: what a paid AI writing pass would reserve, shown on a free project's placeholder story; null in paid mode or when it did not load. */
-  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse>; writing: number | null };
+  /** `missingReferences`: one job for every character without a current reference. `writing`: what a paid AI writing pass would reserve, shown on a free project's placeholder story; null in paid mode or when it did not load. */
+  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse>; missingReferences: EstimateResponse; writing: number | null };
   jobs: RunningJob[];
 };
 
@@ -79,7 +79,9 @@ const documentIdOf = (job: Job): string | null => {
 const asRunning = (job: Job): RunningJob | null => {
   const kind = generationJobKind(job);
   if (ended.has(job.status) || !kind || !screenKinds.has(kind)) return null;
-  return { id: job.id, state: stateOf(job), kind: kind as ScreenKind, itemKeys: job.items.map((i) => i.itemKey), startedAt: Date.parse(job.createdAt), documentId: documentIdOf(job) };
+  // the board's job view reads `character:<id>:reference` keys and the planned ids not started yet
+  const itemKeys = jobView(job)?.items.map((i) => i.shotId) ?? [];
+  return { id: job.id, state: stateOf(job), kind: kind as ScreenKind, itemKeys, startedAt: Date.parse(job.createdAt), documentId: documentIdOf(job) };
 };
 
 const sleep = () => new Promise((resolve) => setTimeout(resolve, 1000));
@@ -91,9 +93,10 @@ export function createWorkshopApi(): WorkshopApi {
         listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'), listJobs(project.id), listShots(project.id),
       ]);
       const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
-      const [documentPrices, referencePrices, writing] = await Promise.all([
+      const [documentPrices, referencePrices, missingReferences, writing] = await Promise.all([
         Promise.all(kinds.map((kind) => estimateGeneration(project.id, { kind, target: { scope: 'project' } }))),
         Promise.all(characters.map((c) => estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
+        estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'missing' } }),
         // only a price in a label: the story still loads without it
         project.providerMode === 'mock' ? writingEstimate(project.id).then((e) => e.maxReservationUsdMicros, () => null) : null,
       ]);
@@ -102,6 +105,7 @@ export function createWorkshopApi(): WorkshopApi {
         estimates: {
           documents: Object.fromEntries(kinds.map((k, i) => [k, documentPrices[i]])) as Record<DocumentKind, EstimateResponse>,
           references: Object.fromEntries(characters.map((c, i) => [c.id, referencePrices[i]])),
+          missingReferences,
           writing,
         },
         jobs: jobs.map(asRunning).filter((j): j is RunningJob => j !== null),
