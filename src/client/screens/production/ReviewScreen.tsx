@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { hasReadableCaption, readableCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
+import { hasReadableCaption, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath } from '../../route';
@@ -69,7 +69,7 @@ export function ReviewScreen({ project, api, spend, onSpend }: Props) {
       <main className="review-empty">
         <EmptyState title={assembling ? 'Assembling the episode' : 'No episode yet'}>
           <p className="text-fg-2 max-w-[520px] -mt-4 num">
-            {assembling ? `ffmpeg is cutting the approved clips${assembling.subtitleMode === 'none' ? ' without subtitles' : ' and burning in subtitles'}. This takes a few seconds and costs $0.`
+            {assembling ? `The approved clips are being cut together on this computer${assembling.subtitleMode === 'none' ? ' without subtitles' : ' and burning in subtitles'}. This takes a few seconds and costs $0.`
               : `Assembly cuts the approved clips into one 9:16 MP4 with subtitles. ${withClip} of ${views.length} shots have a clip.`}
           </p>
           {assembling ? <StatusMarker tone="generating">assembling</StatusMarker>
@@ -146,7 +146,7 @@ function subtitlePolicy({ subtitleMode, subtitleUnknown, subtitleFailure, long, 
 function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, handoffFailed }: CheckInput) {
   const [hook, last] = [views[0], views.at(-1)];
   const n = (v: ShotView) => pad2(v.shot.ordinal);
-  const line = (v: ShotView | undefined) => readableCaption(v?.shot.content);
+  const line = (v: ShotView | undefined) => onScreenCaption(v?.shot.content);
   const fix = (reasons: (string | false)[]) => reasons.filter(Boolean).join(' ');
   const planned = views.reduce((sum, v) => sum + v.shot.durationSeconds, 0);
   const lines = views.filter((v) => line(v));
@@ -344,7 +344,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
   const extras = [
     { label: `${keyframes.length} keyframes`, model: models(keyframes.map((a) => a.model)), usdMicros: keyframes.reduce((s, a) => s + a.costUsdMicros, 0) },
     { label: `${references.length} references`, model: models(references.map((a) => a.model)), usdMicros: references.reduce((s, a) => s + a.costUsdMicros, 0) },
-    { label: 'bible, script, shots', model: models(writing.map((e) => e.model)), usdMicros: writing.reduce((s, e) => s + e.usdMicros, 0) },
+    { label: 'series guide, script, shots', model: models(writing.map((e) => e.model)), usdMicros: writing.reduce((s, e) => s + e.usdMicros, 0) },
   ];
   const clipCost = (v: ShotView) => v.clips.reduce((sum, a) => sum + a.costUsdMicros, 0);
   const episodeCost = views.reduce((sum, v) => sum + clipCost(v), 0) + extras.reduce((sum, e) => sum + e.usdMicros, 0);
@@ -449,7 +449,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
               <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild without subtitles · $0'}</Button>
             </>
           )}
-          <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips with ffmpeg. It never calls a paid model.</p>
+          <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips on this computer. It never calls a paid model.</p>
         </>}
       </section>
 

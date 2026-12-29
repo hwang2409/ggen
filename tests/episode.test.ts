@@ -73,7 +73,7 @@ describe('assembleEpisode validation', () => {
         db.prepare(`INSERT INTO shots
           (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`).run(
-          shotIds[index], project.id, index + 1, duration, JSON.stringify({ subtitle: `Caption for shot ${index + 1}` }), timestamp, timestamp,
+          shotIds[index], project.id, index + 1, duration, JSON.stringify(index === 1 ? { dialogue: 'Vale: You look pale.' } : { subtitle: `Caption for shot ${index + 1}` }), timestamp, timestamp,
         );
       }
 
@@ -130,6 +130,9 @@ describe('assembleEpisode validation', () => {
       const firstProbe = await probe(firstVideoPath);
       expect(Math.abs(firstProbe.duration - durations.reduce((sum, duration) => sum + duration, 0))).toBeLessThanOrEqual(0.15);
       expect(firstSubtitleBytes.toString()).toContain('Caption for shot 1');
+      // the picture and the .srt carry the line, not the speaker label the shot list keeps
+      expect(firstSubtitleBytes.toString()).toContain('\nYou look pale.\n');
+      expect(firstSubtitleBytes.toString(), 'speaker label burned in').not.toContain('Vale:');
 
       const noCaptionDirectory = join(directory, 'no-captions');
       const noCaption = await assemble(

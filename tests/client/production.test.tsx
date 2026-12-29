@@ -624,7 +624,7 @@ describe('production board', () => {
   it('assembles once every shot has a clip, and the running job shows once', async () => {
     const api = await open(board, 'ready');
     fireEvent.click(await screen.findByRole('button', { name: /^Assemble/ }));
-    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Assembling episode · ffmpeg · $0');
+    expect(await screen.findByRole('region', { name: 'Running job' })).toHaveTextContent('Assembling episode · local cut · $0');
     expect(screen.getAllByRole('region', { name: 'Running job' })).toHaveLength(1);
     expect(writes(api, /^POST .*assemble$/)).toHaveLength(1);
     expect(api.jobs.find((job) => job.type === 'assemble')?.input).toEqual({ subtitleMode: 'required' });
@@ -1038,11 +1038,14 @@ describe('episode review', () => {
   it('shows provenance and cost per shot', async () => {
     await open(review, 'episode');
     const table = await screen.findByRole('table');
-    expect(within(table).getAllByRole('row')[2]).toHaveTextContent('02v2 1 retrylocal push-in$0.00');
+    expect(within(table).getAllByRole('row')[2]).toHaveTextContent('02v2 1 retryfree preview$0.00');
     // the model column names what made the work: these keyframes are free local cards, not a paid model
-    expect(within(table).getByText('12 keyframes').closest('tr')).toHaveTextContent('—12 keyframeslocal card$0.00');
+    expect(within(table).getByText('12 keyframes').closest('tr')).toHaveTextContent('—12 keyframesfree preview$0.00');
     // the clip count says free or paid in words, never a bare provider id
     expect(screen.getByText('Clips').closest('div')).toHaveTextContent(/^Clips10 free local preview$/);
+    // plain words: the series guide, no tool or internal mode names
+    expect(within(table).getByText('series guide, script, shots')).toBeInTheDocument();
+    expect(screen.getByRole('main')).not.toHaveTextContent(/\bbible\b|\bmock\b|ffmpeg/i);
   });
 
   it('names a stored subtitle-free rebuild while it runs', async () => {

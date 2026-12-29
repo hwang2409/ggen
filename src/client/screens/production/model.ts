@@ -63,9 +63,11 @@ export const modelLabel = (model: string | null) => model === null ? '—' : ({
   'blackforestlabs/flux-3/klein/edit-image': 'flux-3 klein',
   'blackforestlabs/flux-3/klein/text-to-image': 'flux-3 klein',
   'google/gemini-3.8-flash': 'gemini 3.8 flash',
-  'mock/ffmpeg-push': 'local push-in',
-  'mock/keyframe': 'local card',
-  ffmpeg: 'ffmpeg',
+  // the free local preview and the local edit: plain words, no tool names
+  mock: 'free preview',
+  'mock/ffmpeg-push': 'free preview',
+  'mock/keyframe': 'free preview',
+  ffmpeg: 'local cut',
 }[model] ?? model);
 
 /** One reference subject of a shot beside the reference the keyframe must match. `issue` names why the compare is not clean. */
