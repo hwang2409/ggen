@@ -698,6 +698,8 @@ describe('episode review', () => {
     expect(screen.queryByText(/no audio/i)).not.toBeInTheDocument();
     // subtitles are burned into the MP4; the sidecar .srt downloads with it
     expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('href', expect.stringMatching(/^\/api\/assets\/[^/]+\?download=1$/));
+    // a bare download attribute: the server's Content-Disposition names the file
+    expect(screen.getByRole('link', { name: 'Subtitles .srt' })).toHaveAttribute('download', '');
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });
     expect((video as HTMLVideoElement).currentTime).toBe(4); // shot 02 starts after the 4 s hook
   });

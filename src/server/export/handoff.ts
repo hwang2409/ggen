@@ -8,6 +8,7 @@ import { createProjectRepository } from '../db/repositories/projects.js';
 import { createDocumentRepository } from '../db/repositories/documents.js';
 import { createAssetRepository } from '../db/repositories/assets.js';
 import type { Asset, HandoffStatusResponse, ScriptInput } from '../../shared/schema/index.js';
+import { projectTitle, scriptTitleOf } from '../../shared/progress.js';
 
 export class HandoffError extends Error {
   constructor(readonly status: 404 | 409 | 503, message: string) { super(message); this.name = 'HandoffError'; }
@@ -84,7 +85,7 @@ export async function createHandoffPackage(db: Database.Database, storage: Stora
     await copyFile(storage.pathForTrustedAsset(cut.episode.id), join(directory, 'episode.mp4')); await copyFile(storage.pathForTrustedAsset(cut.subtitle.id), join(directory, 'subtitles.srt')); await copyFile(storage.pathForTrustedAsset(cut.poster.id), join(directory, `poster.${ext}`)); await writeFile(join(directory, 'metadata.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
     const zipPath = join(directory, 'handoff.zip'); await zipRunner(['-q', '-j', zipPath, join(directory, 'episode.mp4'), join(directory, 'subtitles.srt'), join(directory, `poster.${ext}`), join(directory, 'metadata.json')]);
     validateCutCurrency(storage, cut);
-    const slug = titleSlug(content.title) || titleSlug(project.title) || 'project';
+    const slug = titleSlug(projectTitle(project, scriptTitleOf(createDocumentRepository(db).list(projectId, 'script')))) || 'project';
     return { path: zipPath, filename: `${slug}-episode-1-v${cut.episode.version}-handoff.zip`, size: (await stat(zipPath)).size, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }

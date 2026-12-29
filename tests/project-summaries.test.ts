@@ -184,6 +184,23 @@ describe('project summaries', () => {
     app.db.prepare('UPDATE assets SET metadata_json = ? WHERE id = ?').run(JSON.stringify({ sourceClipAssetIds: [clip] }), episode);
     expect(summary().thumbnailAssetId).toBe(posterKeyframe);
     expect(ProjectSummary.parse(summary())).toEqual(summary());
+
+    // never a stale or retired still: a stale episode or poster falls back to the first current approved keyframe
+    const stale = (id: string, at: string | null) => app.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(at, id);
+    const now = new Date().toISOString();
+    stale(episode, now);
+    expect(summary().thumbnailAssetId, 'stale episode: its poster is not shown').toBe(firstKeyframe);
+    stale(firstKeyframe, now);
+    expect(summary().thumbnailAssetId, 'stale approved keyframe: skipped').toBe(secondKeyframe);
+    stale(episode, null); stale(firstKeyframe, null);
+    stale(posterKeyframe, now);
+    expect(summary().thumbnailAssetId, 'stale poster keyframe: not shown').toBe(firstKeyframe);
+    stale(posterKeyframe, null);
+    expect(summary().thumbnailAssetId).toBe(posterKeyframe);
+    // the poster's shot retired after assembly: its keyframe is not shown, even before the episode is marked stale
+    app.db.prepare('UPDATE shots SET retired_at = ? WHERE id = ?').run(now, second);
+    expect(summary().shots).toBe(1);
+    expect(summary().thumbnailAssetId, 'retired shot: its keyframe is not shown').toBe(firstKeyframe);
     app.db.close();
   });
 
