@@ -23,9 +23,10 @@ type Props<T> = {
   onTouch: (path: string) => void;
   /** Title block label, e.g. "Episode 1 · 44 s target · from bible v3". */
   label: string;
+  disabled?: boolean;
 };
 
-function useEditor<T>({ content, issues, onChange, onTouch }: Props<T>) {
+function useEditor<T>({ content, issues, onChange, onTouch, disabled }: Props<T>) {
   const edit = (change: (draft: T) => void) => {
     const next = structuredClone(content);
     change(next);
@@ -33,7 +34,7 @@ function useEditor<T>({ content, issues, onChange, onTouch }: Props<T>) {
   };
   const field = (path: string, label: string, value: string, set: (draft: T, value: string) => void, more: Partial<Parameters<typeof DocField>[0]> = {}) => (
     <DocField id={fieldId(path)} label={label} value={value} error={issues[path]} onBlur={() => onTouch(path)}
-      onValue={(v) => edit((draft) => set(draft, v))} {...more} />
+      onValue={(v) => edit((draft) => set(draft, v))} disabled={disabled} {...more} />
   );
   return { field };
 }

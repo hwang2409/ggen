@@ -43,7 +43,7 @@ export type WorkshopApi = {
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
   setDocumentStatus(documentId: string, status: DocumentStatus): Promise<void>;
-  documentImpact(projectId: string, documentId: string): Promise<StalenessImpact>;
+  documentImpact(projectId: string, documentId: string, candidate?: ContentOf<DocumentKind>): Promise<StalenessImpact>;
   characterReferenceImpact(projectId: string, characterId: string, assetId: string): Promise<StalenessImpact>;
   /** Points the character at one reference version; older versions stay. `expectedApprovedId`: see `approveCharacterAsset`. */
   approveReference(characterId: string, assetId: string, expectedApprovedId?: string | null): Promise<void>;

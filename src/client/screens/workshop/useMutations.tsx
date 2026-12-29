@@ -28,6 +28,18 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
   const [pending, setPending] = useState<Record<string, P>>({});
   const [unrefreshed, setUnrefreshed] = useState<{ title: string; detail: string } | null>(null);
   const [reloading, setReloading] = useState(false);
+  const [approvalLocked, setApprovalLocked] = useState(false);
+  const approvalLock = useRef(false);
+  const beginApproval = () => {
+    if (approvalLock.current) return false;
+    approvalLock.current = true;
+    setApprovalLocked(true);
+    return true;
+  };
+  const endApproval = () => {
+    approvalLock.current = false;
+    setApprovalLocked(false);
+  };
 
   const reload = async () => {
     setReloading(true);
@@ -79,5 +91,5 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
     </div>
   );
 
-  return { run, pending, refreshAlert };
+  return { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval };
 }

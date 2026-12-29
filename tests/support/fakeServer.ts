@@ -437,13 +437,25 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
       if (what === 'documents' && method === 'GET' && (params.has('impactDocumentId') || params.has('impactCharacterId'))) {
+        const target = api.documents.find((doc) => doc.id === params.get('impactDocumentId'));
+        const candidate = params.has('impactDocumentContent') && target ? JSON.parse(params.get('impactDocumentContent')!) : target?.content;
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
         const assets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
-        const byKind = (assetKind: Asset['kind']) => { const rows = assets.filter((asset) => asset.kind === assetKind); return { count: rows.length, ids: rows.map((asset) => asset.id) }; };
+        const byKind = (assetKind: Asset['kind'], rows = assets.filter((asset) => asset.kind === assetKind)) => ({ count: rows.length, ids: rows.map((asset) => asset.id) });
+        const staleShots = target?.kind === 'shot_list' && candidate ? shots.filter((shot) => {
+          const next = (candidate as { shots: { ordinal: number; durationSeconds: number }[] }).shots.find((item) => item.ordinal === shot.ordinal);
+          return !next || next.durationSeconds !== shot.durationSeconds;
+        }) : shots;
+        const staleShotIds = new Set(staleShots.map((shot) => shot.id));
+        const outputAssets = assets.filter((asset) => asset.kind === 'keyframe' || asset.kind === 'clip' ? staleShotIds.has(asset.shotId ?? '') : true);
+        const characters = target?.kind === 'bible' && candidate ? api.characters.filter((character) => {
+          const next = (candidate as { characters: { slug: string }[] }).characters.find((item) => item.slug === character.slug);
+          return !next || JSON.stringify(next) !== JSON.stringify(character.description);
+        }) : [];
         return json(200, { stale: {
-          documents: { count: params.has('impactDocumentId') ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== params.get('impactDocumentId') && (doc.kind === 'script' || doc.kind === 'shot_list')).length : 0, ids: [] },
-          characters: { count: 0, ids: [] }, shots: { count: shots.length, ids: shots.map((shot) => shot.id) },
-          assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
+          documents: { count: target?.kind === 'bible' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && (doc.kind === 'script' || doc.kind === 'shot_list')).length : target?.kind === 'script' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && doc.kind === 'shot_list').length : target?.kind === 'shot_list' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && doc.kind === 'script').length : 0, ids: [] },
+          characters: { count: characters.length, ids: characters.map((character) => character.id) }, shots: { count: staleShots.length, ids: staleShots.map((shot) => shot.id) },
+          assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe', outputAssets.filter((asset) => asset.kind === 'keyframe')), clip: byKind('clip', outputAssets.filter((asset) => asset.kind === 'clip')), episode: byKind('episode'), subtitle: byKind('subtitle') },
         }, episodePlayable: assets.some((asset) => asset.kind === 'episode') });
       }
       if (what === 'documents' && method === 'POST') {

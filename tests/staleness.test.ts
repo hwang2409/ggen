@@ -423,6 +423,27 @@ describe('staleness impact planning', () => {
     }
   });
 
+  it('plans the exact unsaved document candidate without writing it', async () => {
+    const fixture = await createFixture();
+    try {
+      const bibleCandidate = { ...bible, characters: bible.characters.map((character, index) => index === 0 ? { ...character, role: 'changed only in preview' } : character) };
+      const bibleQuery = new URLSearchParams({ impactDocumentId: fixture.firstBible.id, impactDocumentContent: JSON.stringify(bibleCandidate) });
+      const bibleResponse = await fixture.request(`/projects/${fixture.project.id}/documents?${bibleQuery}`);
+      expect(bibleResponse.status).toBe(200);
+      const bibleImpact = await bibleResponse.json() as { stale: { characters: { count: number; ids: string[] } } };
+      expect(bibleImpact.stale.characters).toEqual({ count: 1, ids: [fixture.characters[0].id] });
+
+      const shotCandidate = { ...shotList, shots: shotList.shots.map((shot, index) => index === 0 ? { ...shot, action: 'changed only in preview' } : shot) };
+      const shotQuery = new URLSearchParams({ impactDocumentId: fixture.firstShotList.id, impactDocumentContent: JSON.stringify(shotCandidate) });
+      const shotResponse = await fixture.request(`/projects/${fixture.project.id}/documents?${shotQuery}`);
+      expect(shotResponse.status).toBe(200);
+      const shotImpact = await shotResponse.json() as { stale: { shots: { count: number; ids: string[] } } };
+      expect(shotImpact.stale.shots).toEqual({ count: 1, ids: [fixture.shots[0].id] });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('plans a character reference candidate through the same read-only route', async () => {
     const fixture = await createFixture();
     try {

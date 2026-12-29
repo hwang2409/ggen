@@ -55,7 +55,16 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if (impactDocumentId) {
       const document = documents.get(impactDocumentId);
       if (!document || document.projectId !== request.params.id) return notFound(response);
-      return response.json(planDocumentStaleness(db, document));
+      const candidateRaw = typeof request.query.impactDocumentContent === 'string' ? request.query.impactDocumentContent : undefined;
+      let candidate = document;
+      if (candidateRaw !== undefined) {
+        let content: unknown;
+        try { content = JSON.parse(candidateRaw); } catch { return response.status(400).json({ error: 'invalid impactDocumentContent' }); }
+        const parsed = CreateDocument.safeParse({ kind: document.kind, content });
+        if (!parsed.success) return response.status(400).json({ error: 'validation failed', issues: parsed.error.issues });
+        candidate = { ...document, content: parsed.data.content } as typeof document;
+      }
+      return response.json(planDocumentStaleness(db, candidate));
     }
     if (impactCharacterId || impactAssetId) {
       if (!impactCharacterId || !impactAssetId) return response.status(400).json({ error: 'impactCharacterId and impactAssetId are required' });

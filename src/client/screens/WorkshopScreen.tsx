@@ -82,11 +82,13 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
-  const [impactPreview, setImpactPreview] = useState<{ document: Document; impact: StalenessImpact } | null>(null);
+  const [impactPreview, setImpactPreview] = useState<{ document: Document; content: ContentOf<DocumentKind>; impact: StalenessImpact } | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  const confirmButton = useRef<HTMLButtonElement | null>(null);
   const [jobState, setJobState] = useState<JobState>('queued');
   const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
   const mutation = useMutations<Busy>(refresh);
+  const { approvalLocked, beginApproval, endApproval } = mutation;
   const busy = mutation.pending.document ?? null;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
 
@@ -225,32 +227,34 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   };
 
   const approve = async () => {
-    if (!doc || !content || !checkValid()) return;
+    if (!doc || !content || !checkValid() || !beginApproval()) return;
+    const candidate = clean(kind, content) as ContentOf<DocumentKind>;
     setPreviewing(true);
     try {
-      const impact = await api.documentImpact(project.id, doc.id);
-      if (impact.stale.documents.count || impact.stale.characters.count || impact.stale.shots.count || Object.values(impact.stale.assets).some((bucket) => bucket.count)) setImpactPreview({ document: doc, impact });
-      else if (!dirty || !content) await approveVersion(doc, false);
+      const impact = await api.documentImpact(project.id, doc.id, candidate);
+      if (impact.stale.documents.count || impact.stale.characters.count || impact.stale.shots.count || Object.values(impact.stale.assets).some((bucket) => bucket.count)) setImpactPreview({ document: doc, content: candidate, impact });
+      else if (!dirty) { await approveVersion(doc, false); endApproval(); }
       else {
-        const saved = await saveAs(kind, doc, content, 'approve');
-        if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
-        else if (saved.status === 'written') await approveVersion(saved.result, true);
+        const saved = await saveAs(kind, doc, candidate, 'approve');
+        if (saved.status === 'failed') { setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' }); endApproval(); }
+        else if (saved.status === 'written') { await approveVersion(saved.result, true); endApproval(); }
       }
     } catch (error) {
       setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read.'}`, retry: () => void approve(), retryLabel: 'Try again' });
+      endApproval();
     } finally { setPreviewing(false); }
   };
 
+  const cancelImpact = () => { setImpactPreview(null); endApproval(); };
   const confirmImpact = async () => {
     if (!impactPreview) return;
-    const target = impactPreview.document;
-    setImpactPreview(null);
-    if (!dirty || !content) return approveVersion(target, false);
-
-    const saved = await saveAs(kind, target, content, 'approve');
-    if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
-    // the edits are stored now: approve that version, and a later failure retries only the approval
-    if (saved.status === 'written') await approveVersion(saved.result, true);
+    const { document: target, content: candidate } = impactPreview;
+    try {
+      if (same(candidate, target.content)) { await approveVersion(target, false); return; }
+      const saved = await saveAs(kind, target, candidate, 'approve');
+      if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
+      if (saved.status === 'written') await approveVersion(saved.result, true);
+    } finally { setImpactPreview(null); endApproval(); }
   };
 
   const approveVersion = async (target: Document, savedNow: boolean) => {
@@ -286,7 +290,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
 
   const primary = () => {
     if (!doc || !latestDoc) return null;
-    if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy)} onClick={() => void save()}>Restore as v{latestDoc.version + 1}</Button>;
+    if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy) || approvalLocked} onClick={() => void save()}>Restore as v{latestDoc.version + 1}</Button>;
     if (doc.status === 'approved' && !dirty) {
       if (next) return <Button variant="primary" onClick={() => select(next)}>Open {names[next].noun}<ArrowRightIcon /></Button>;
       return <Link href={stagePath(project.id, 'cast')} className="btn primary no-underline">Cast references<ArrowRightIcon /></Link>;
@@ -294,7 +298,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     const nextPrice = next ? data.estimates.documents[next] : undefined;
     const writes = nextMissing && nextPrice?.provider === 'mock';
     const label = doc.status === 'stale' && !dirty ? `Keep v${doc.version} and approve` : writes ? `Approve & write ${names[next!].noun}` : `Approve ${names[kind].noun}`;
-    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy) || previewing || Boolean(impactPreview)} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
+    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy) || approvalLocked || previewing || Boolean(impactPreview)} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
   };
 
   useEffect(() => {
@@ -368,8 +372,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {primary()}
             {doc && !viewingOld && (
               <>
-                <Button onClick={() => void save()} disabled={!dirty || Boolean(busy)} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
-                <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+                <Button onClick={() => void save()} disabled={!dirty || Boolean(busy) || approvalLocked} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
+                <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
                   title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>
               </>
             )}
@@ -420,7 +424,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               <span className="what">{failureHere.title}</span>
               <span className="text-12 text-fg-3">{failureHere.detail} {doc ? `v${doc.version}${dirty ? ' and your edits are' : ' is'} unchanged.` : ''}</span>
             </div>
-            <Button size="sm" disabled={Boolean(busy) || (Boolean(failureHere.estimate) && Boolean(lock))} onClick={failureHere.retry} estimate={failureHere.estimate}>{failureHere.retryLabel}</Button>
+            <Button size="sm" disabled={Boolean(busy) || approvalLocked || (Boolean(failureHere.estimate) && Boolean(lock))} onClick={failureHere.retry} estimate={failureHere.estimate}>{failureHere.retryLabel}</Button>
           </div>
         )}
 
@@ -428,7 +432,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           <div className="banner w-[720px] max-w-full" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
             <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {names[upKind!].title} v{upstream.version} was {upstream.status === 'approved' ? 'approved' : 'edited'} after this version was written. v{doc.version} stays as it is; nothing regenerates on its own.{!upstreamReady && ` Approve ${names[upKind!].noun} v${upstream.version} to rewrite from it.`}</p>
-            <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+            <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
               title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite from v{upstream.version}</Button>
           </div>
         )}
@@ -450,14 +454,14 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
         {doc && content ? (
           <article className="doc" aria-label={`${names[kind].title} v${doc.version}`}>
             {kind === 'bible' && <BibleDoc content={content as ContentOf<'bible'>} saved={doc.content as ContentOf<'bible'>} issues={shown} label={`Series guide · from your logline · ${project.targetSeconds} s target`}
-              onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'script' && <ScriptDoc content={content as ContentOf<'script'>} saved={doc.content as ContentOf<'script'>} issues={shown}
               label={`Episode 1 · ${(content as ContentOf<'script'>).targetSeconds} s target · from series guide v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
-              onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'shot_list' && <ShotListDoc content={content as ContentOf<'shot_list'>} saved={doc.content as ContentOf<'shot_list'>} issues={shown}
               label={`Episode 1 · from episode v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
               cast={bible?.content.characters ?? []} locations={bible?.content.locations ?? []} focus={showAll ? null : focusShot?.ordinal ?? null}
-              onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
+              disabled={approvalLocked} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
           </article>
         ) : busyHere?.action !== 'generate' && (
           <div className="w-[720px] max-w-full">
@@ -466,7 +470,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
                 <>
                   <p className="text-fg-3 max-w-[460px] -mt-4">{kind === 'bible' ? <>The series guide is written from your logline: <span className="serif text-fg-2">“{project.logline}”</span></> : `It is written from ${names[upKind!].noun} v${upstream!.version}, approved. You can edit every line before you approve it.`}</p>
                   <div className="flex flex-col gap-2 items-start">
-                    <Button variant="primary" disabled={Boolean(busy) || Boolean(lock)} onClick={() => void generate(kind)} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Write {names[kind].noun}</Button>
+                    <Button variant="primary" disabled={Boolean(busy) || approvalLocked || Boolean(lock)} onClick={() => void generate(kind)} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Write {names[kind].noun}</Button>
                     {lock && lockReason}
                   </div>
                 </>
@@ -485,8 +489,8 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
         <aside className="rail-sticky w-[var(--rail-context)] p-6 flex flex-col gap-6" aria-label="Continuity">{continuity}</aside>
       </div>
       <SideSheet open={continuityOpen} title="Continuity" onClose={() => setContinuityOpen(false)}><div className="flex flex-col gap-6">{continuity}</div></SideSheet>
-      <SideSheet open={Boolean(impactPreview)} title="Confirm approval impact" onClose={() => setImpactPreview(null)}>
-        {impactPreview && <div className="flex flex-col gap-5" onKeyDown={(event) => { if (event.key === 'Escape') setImpactPreview(null); if (event.key === 'Enter') void confirmImpact(); }}><p className="text-14 text-fg-2">This approval will make {impactCount(impactPreview.impact)} stale; the current episode {impactPreview.impact.episodePlayable ? 'stays playable' : 'may need rebuilding'}.</p><div className="flex gap-2 justify-end"><Button variant="text" onClick={() => setImpactPreview(null)}>Cancel</Button><Button variant="primary" onClick={() => void confirmImpact()}>Confirm approval</Button></div></div>}
+      <SideSheet open={Boolean(impactPreview)} title="Confirm approval impact" onClose={() => { if (!busy) cancelImpact(); }} busy={busy !== null} initialFocus={confirmButton}>
+        {impactPreview && <div className="flex flex-col gap-5"><p className="text-14 text-fg-2">This approval will make {impactCount(impactPreview.impact)} stale; the current episode {impactPreview.impact.episodePlayable ? 'stays playable' : 'may need rebuilding'}.</p><div className="flex gap-2 justify-end"><Button variant="text" onClick={cancelImpact}>Cancel</Button><Button ref={confirmButton} variant="primary" busy={busy?.action === 'approve'} disabled={busy !== null} onClick={() => void confirmImpact()}>Confirm approval</Button></div></div>}
       </SideSheet>
     </div>
   );
