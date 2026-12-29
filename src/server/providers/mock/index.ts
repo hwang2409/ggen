@@ -115,7 +115,7 @@ export function readLogline(logline: string) {
   const people = phrases.filter((p) => PERSON.test(p.head) && p.head !== leadWord && !p.predicate);
   // a read lead's opponent comes after its verb; with no read lead, the second person named ("a cop and a thief")
   const foe = who ? people.find((p) => p.at >= afterVerb) : people[1] ?? people.find((p) => p.at >= afterVerb);
-  const thing = phrases.find((p) => !PERSON.test(p.head) && !VAGUE.test(p.head) && !p.words.split(' ').some((w) => place?.includes(w)) && !who?.includes(p.words));
+  const thing = phrases.find((p) => !PERSON.test(p.head) && !VAGUE.test(p.head) && !(place && (place.includes(p.head) || p.words.split(' ').includes(place.split(' ').at(-1)!))) && !who?.includes(p.words));
   return {
     who,
     discovery: discovery ?? null,
@@ -221,8 +221,8 @@ function arc(bible: MockBible) {
   const foe = opponent(story, L);
   const F = foe ?? R;
   const tag = foe ? `, ${foe},` : '';
-  // with no object in the premise, the secret belongs to someone it names ("the man's secret", "the surgeon's secret")
-  const owner = story.relation ?? story.foe?.replace(/^(?:the|her|his|their) /, '') ?? story.who;
+  // with no object in the premise, the secret belongs to someone it names: the lead ("the surgeon's secret"), else the opponent
+  const owner = story.who ?? story.relation ?? story.foe?.replace(/^(?:the|her|his|their) /, '');
   const T = story.object ?? (owner ? `the ${owner}'s secret` : { thriller: 'the evidence', romance: 'the ring', twist: 'the locket', default: 'the key' }[story.family]);
   const cap = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
   // the first candidate that a viewer can read in the shortest shot
@@ -262,7 +262,7 @@ function arc(bible: MockBible) {
         [10, { visual: `${R} blocks the way out of ${P}.`, dialogue: `${R}: Walk away now.` }],
         [8, { visual: `${L} steps into the light and points at ${T}, where everyone can see.`, dialogue: `${L}: Everyone will hear this.` }],
         [11, { visual: `${R} makes one call, and the doors of ${P} swing shut.`, caption: 'Someone planned this.' }],
-        [1, { visual: `${L} pulls the amber scarf tight and walks toward ${F} with ${T}.`, dialogue: `${L}: Tell them the truth.` }],
+        [1, { visual: `${L} pulls the amber scarf tight, glances at ${T}, and walks toward ${F}.`, dialogue: `${L}: Tell them the truth.` }],
       ],
     }),
     twist: () => ({
