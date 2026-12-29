@@ -163,6 +163,29 @@ describe('cast & look', () => {
     expect(julian.approvedAssetId).toBe(api.assets.find((a) => a.characterId === julian.id && a.version === 2)!.id);
   });
 
+  it('cancelling the impact sheet writes nothing, and a reference changed elsewhere meanwhile is refused with a fresh 409', async () => {
+    const api = installFakeApi({ production: 'board' });
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const before = api.requests.length;
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    let sheet = (await screen.findByText(/’s reference change will make/, {}, slow)).closest('dialog')!;
+    expect(sheet).toHaveTextContent(/^.*Julian Vance’s reference change will make \d+ keyframes and \d+ clips stale\./);
+    fireEvent.click(within(sheet).getByText('Cancel'));
+    await waitFor(() => expect(screen.queryByText(/’s reference change will make/)).not.toBeInTheDocument());
+    expect(api.writes(before)).toEqual([]);
+
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    sheet = (await screen.findByText(/’s reference change will make/, {}, slow)).closest('dialog')!;
+    // another tab approves Julian's v1 while the sheet is open
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    julian.approvedAssetId = api.assets.find((a) => a.characterId === julian.id && a.version === 1)!.id;
+    fireEvent.click(within(sheet).getByText('Confirm approval'));
+    expect(await within(card('Julian Vance')).findByText('v2 was not approved: Julian Vance changed elsewhere meanwhile.', {}, slow)).toBeInTheDocument();
+    expect(within(card('Julian Vance')).getByText(/The impact you confirmed is out of date/)).toBeInTheDocument();
+    expect(julian.approvedAssetId).toBe(api.assets.find((a) => a.characterId === julian.id && a.version === 1)!.id);
+  });
+
   it('approves a reference with no downstream assets without opening the impact sheet', async () => {
     const api = installFakeApi();
     const original = api.handle;

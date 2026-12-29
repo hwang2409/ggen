@@ -510,8 +510,33 @@ describe('staleness impact planning', () => {
       const shotQuery = new URLSearchParams({ documentId: fixture.firstShotList.id, content: JSON.stringify(shotCandidate) });
       const shotResponse = await fixture.request(`/projects/${fixture.project.id}/impact?${shotQuery}`);
       expect(shotResponse.status).toBe(200);
-      const shotImpact = await shotResponse.json() as { stale: { shots: { count: number; ids: string[] } } };
+      const shotImpact = await shotResponse.json() as StalenessImpact;
       expect(shotImpact.stale.shots).toEqual({ count: 1, ids: [fixture.shots[0].id] });
+
+      // saving the candidate and approving it (what the confirm does) stales exactly what the preview listed
+      const beforeStale = staleIds(fixture);
+      const saved = await fixture.postDocument(fixture.project.id, 'shot_list', shotCandidate);
+      await fixture.approveDocument(saved.id);
+      expectImpact(fixture, beforeStale, shotImpact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('refuses a document approval planned against an approved version that changed meanwhile', async () => {
+    const fixture = await createFixture();
+    try {
+      const planned = await fixture.postDocument(fixture.project.id, 'script', { ...sampleScript, title: 'planned script' });
+      const rival = await fixture.postDocument(fixture.project.id, 'script', { ...sampleScript, title: 'approved elsewhere' });
+      await fixture.approveDocument(rival.id);
+      const before = staleIds(fixture);
+      const refused = await fixture.request(`/documents/${planned.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'approved', expectedApprovedId: fixture.script.id }) });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: 'approval changed', currentApprovedId: rival.id });
+      expect(fixture.db.prepare('SELECT status FROM documents WHERE id = ?').get(planned.id)).toEqual({ status: 'draft' });
+      expect(staleIds(fixture)).toEqual(before);
+      const fresh = await fixture.request(`/documents/${planned.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'approved', expectedApprovedId: rival.id }) });
+      expect(fresh.status).toBe(200);
     } finally {
       await fixture.close();
     }

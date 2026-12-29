@@ -30,10 +30,8 @@ const doc = () => screen.findByRole('article', {}, slow);
 /** The running-job banner under the toolbar, found by its marker text. */
 const jobBanner = async (marker: string) => (await screen.findByText(marker, {}, slow)).closest('[role="status"]') as HTMLElement;
 const versions = (rail: string) => within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('heading', { name: `${rail} versions` }).parentElement!;
-const confirmImpact = async () => {
-  const sheet = (await screen.findByText(/This approval will make|reference change will make/)).closest('dialog')!;
-  fireEvent.click(within(sheet).getByText('Confirm approval'));
-};
+/** The impact confirmation, found by its sentence (jsdom keeps a native <dialog> out of the accessibility tree). */
+const impactSheet = async () => (await screen.findByText(/^This approval will make/, {}, slow)).closest('dialog')!;
 
 
 beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('jest', { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) }); });
@@ -109,7 +107,6 @@ describe('story workshop', () => {
 
     fireEvent.change(line, { target: { value: 'She won’t last a week.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
-    await confirmImpact();
     expect(await toolbarState('v3 · approved')).toBeInTheDocument();
   });
 
@@ -394,7 +391,6 @@ describe('story workshop', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
     api.failNext(/\/status$/);
     fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
-    await confirmImpact();
     const alert = await screen.findByRole('alert', {}, slow);
     expect(alert).toHaveTextContent('Saved as v3, but not approved.');
     expect(alert).not.toHaveTextContent(/not saved/);
@@ -402,6 +398,58 @@ describe('story workshop', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Approve v3' }));
     expect(await toolbarState('v3 · approved')).toBeInTheDocument();
     expect(api.documents.filter((d) => d.kind === 'script').map((d) => `v${d.version} ${d.status}`)).toEqual(['v1 draft', 'v2 draft', 'v3 approved']);
+  });
+});
+
+describe('approval impact', () => {
+  const fixLine = () => fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
+
+  it('asks before an approval that stales downstream work; cancel writes nothing, confirm approves once and queues nothing', async () => {
+    const api = await renderAt('/projects/ninety-days/story', installFakeApi({ production: 'board' }));
+    await doc();
+    fixLine();
+    const before = api.requests.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    const sheet = await impactSheet();
+    expect(sheet).toHaveTextContent('This approval will make 1 document, 9 shots, 12 keyframes and 6 clips stale.');
+    expect(sheet).toHaveTextContent('Nothing regenerates on its own');
+    expect(api.requests.slice(before).filter((r) => r.startsWith('GET') && r.includes('/impact?'))).toHaveLength(1);
+    fireEvent.click(within(sheet).getByText('Cancel'));
+    await waitFor(() => expect(screen.queryByText(/^This approval will make/)).not.toBeInTheDocument());
+    expect(api.writes(before)).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Approve episode script' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    fireEvent.click(within(await impactSheet()).getByText('Confirm approval'));
+    expect(await toolbarState('v3 · approved')).toBeInTheDocument();
+    const v3 = api.documents.find((d) => d.kind === 'script' && d.version === 3)!;
+    expect(api.writes(before)).toEqual([`POST /api/projects/${ninetyDaysId}/documents`, `PATCH /api/documents/${v3.id}/status`]);
+  });
+
+  it('previews the unsaved edits it will approve, not the stored version', async () => {
+    const api = await renderAt('/projects/ninety-days/story', installFakeApi({ production: 'board' }));
+    await doc();
+    fixLine();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    await impactSheet();
+    const preview = api.requests.find((r) => r.includes('/impact?'))!;
+    expect(new URLSearchParams(preview.split('?')[1]).get('content')).toContain('She won’t last a week.');
+  });
+
+  it('refuses a confirmed approval that another approval overtook, and says so', async () => {
+    const api = await renderAt('/projects/ninety-days/story', installFakeApi({ production: 'board' }));
+    await doc();
+    fixLine();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
+    const sheet = await impactSheet();
+    // another tab approves script v2 while the sheet is open
+    for (const d of api.documents) if (d.kind === 'script') d.status = d.version === 2 ? 'approved' : 'draft';
+    fireEvent.click(within(sheet).getByText('Confirm approval'));
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('Saved as v3, but not approved: it changed elsewhere meanwhile.');
+    expect(alert).toHaveTextContent('The impact you confirmed is out of date. Approve again to see the new impact.');
+    expect(api.documents.find((d) => d.kind === 'script' && d.version === 3)?.status).toBe('draft');
+    expect(api.documents.find((d) => d.kind === 'script' && d.version === 2)?.status).toBe('approved');
   });
 });
 
@@ -424,7 +472,6 @@ describe('mock project from logline to approved cast', () => {
     fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write shot list', mock) }, slow));
     await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
     fireEvent.click(await screen.findByRole('button', { name: 'Approve shot list' }, slow));
-    await confirmImpact();
     fireEvent.click(await screen.findByRole('link', { name: /Cast references/ }, slow));
 
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
@@ -436,10 +483,8 @@ describe('mock project from logline to approved cast', () => {
     fireEvent.click(screen.getByRole('button', { name: priced('Generate v1', mock) }));
     await waitFor(() => expect(screen.getAllByRole('button', { name: /^Approve v1/ })).toHaveLength(2), slow);
     fireEvent.click(screen.getAllByRole('button', { name: 'Approve v1' })[0]);
-    await confirmImpact();
     await waitFor(() => expect(screen.getByText('1 of 2 approved')).toBeInTheDocument(), slow);
     fireEvent.click(screen.getByRole('button', { name: 'Approve v1' }));
-    await confirmImpact();
     await waitFor(() => expect(screen.getByText('2 of 2 approved')).toBeInTheDocument(), slow);
     expect(screen.getByRole('link', { name: /Production board/ })).toHaveClass('primary');
     expect(api.documents.map((d) => `${d.kind} v${d.version} ${d.status}`)).toEqual(['bible v1 approved', 'script v1 approved', 'shot_list v1 approved']);
@@ -618,7 +663,6 @@ describe('first 3 seconds checkpoint', () => {
     expect(row('Line')).toHaveTextContent('No line or caption. With the sound off, the picture is all.');
     fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
-    await confirmImpact();
     expect(await toolbarState('v3 · approved')).toBeInTheDocument();
     expect(api.documents.find((d) => d.kind === 'script' && d.version === 3)?.status).toBe('approved');
     expect(row('Line')).toHaveTextContent('No line or caption.');
@@ -674,7 +718,6 @@ describe('first 3 seconds checkpoint', () => {
     reached = 'board';
     fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
-    await confirmImpact();
     await waitFor(() => expect(within(stages).getByRole('link', { name: /production/ })).toHaveAttribute('href', `/projects/${ninetyDaysId}/board`), slow);
     expect(within(stages).getByRole('link', { name: /review/ })).toHaveAttribute('aria-disabled', 'true');
   });

@@ -437,26 +437,52 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
       if (what === 'impact' && method === 'GET') {
-        const target = api.documents.find((doc) => doc.id === params.get('documentId'));
-        const candidate = params.has('content') && target ? JSON.parse(params.get('content')!) : target?.content;
+        // the planner's rules (src/server/pipeline/staleness.ts), coarse: shots and descriptions compare as JSON
+        const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
-        const assets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
-        const byKind = (assetKind: Asset['kind'], rows = assets.filter((asset) => asset.kind === assetKind)) => ({ count: rows.length, ids: rows.map((asset) => asset.id) });
-        const staleShots = target?.kind === 'shot_list' && candidate ? shots.filter((shot) => {
-          const next = (candidate as { shots: { ordinal: number; durationSeconds: number }[] }).shots.find((item) => item.ordinal === shot.ordinal);
-          return !next || next.durationSeconds !== shot.durationSeconds;
-        }) : shots;
-        const staleShotIds = new Set(staleShots.map((shot) => shot.id));
-        const outputAssets = assets.filter((asset) => asset.kind === 'keyframe' || asset.kind === 'clip' ? staleShotIds.has(asset.shotId ?? '') : true);
-        const characters = target?.kind === 'bible' && candidate ? api.characters.filter((character) => {
-          const next = (candidate as { characters: { slug: string }[] }).characters.find((item) => item.slug === character.slug);
-          return !next || JSON.stringify(next) !== JSON.stringify(character.description);
-        }) : [];
+        const docIds: string[] = []; const characterIds: string[] = []; const shotIds: string[] = []; const assetIds = new Set<string>();
+        const outputsOf = (shotId: string) => projectAssets.filter((asset) => asset.shotId === shotId && (asset.kind === 'keyframe' || asset.kind === 'clip')).forEach((asset) => assetIds.add(asset.id));
+        const episodes = () => projectAssets.filter((asset) => asset.kind === 'episode').forEach((asset) => assetIds.add(asset.id));
+        const target = api.documents.find((doc) => doc.id === params.get('documentId'));
+        const characterId = params.get('characterId');
+        if (target) {
+          const candidate = (params.has('content') ? JSON.parse(params.get('content')!) : target.content) as Document['content'];
+          const below = target.kind === 'bible' ? ['script', 'shot_list'] : target.kind === 'script' ? ['shot_list'] : [];
+          docIds.push(...api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && below.includes(doc.kind)).map((doc) => doc.id));
+          if (target.kind === 'shot_list') {
+            const next = (candidate as { shots: { ordinal: number; durationSeconds: number }[] }).shots;
+            const changed = shots.filter((shot) => {
+              const item = next.find((entry) => entry.ordinal === shot.ordinal);
+              return !item || item.durationSeconds !== shot.durationSeconds || JSON.stringify(item) !== JSON.stringify(shot.content);
+            });
+            for (const shot of changed) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
+            if (changed.length || next.length !== shots.length) episodes();
+          } else {
+            for (const shot of shots) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
+            episodes();
+          }
+          if (target.kind === 'bible') {
+            for (const character of api.characters.filter((c) => c.projectId === projectId)) {
+              const next = (candidate as { characters: { slug: string }[] }).characters.find((item) => item.slug === character.slug);
+              if (next && JSON.stringify(next) === JSON.stringify(character.description)) continue;
+              if (character.staleAt === null) characterIds.push(character.id);
+              projectAssets.filter((asset) => asset.characterId === character.id && asset.kind === 'character_ref').forEach((asset) => assetIds.add(asset.id));
+            }
+          }
+        } else if (characterId) {
+          const character = api.characters.find((c) => c.id === characterId && c.projectId === projectId);
+          if (!character) return json(404, { error: 'not found' });
+          if (character.approvedAssetId !== params.get('assetId')) {
+            for (const shot of shots) if (((shot.content as { castSlugs?: string[] }).castSlugs ?? []).includes(character.slug)) outputsOf(shot.id);
+            episodes();
+          }
+        } else return json(400, { error: 'validation failed' });
+        const bucket = (ids: string[]) => ({ count: ids.length, ids });
+        const byKind = (kind: Asset['kind']) => bucket(projectAssets.filter((asset) => asset.kind === kind && assetIds.has(asset.id)).map((asset) => asset.id));
         return json(200, { stale: {
-          documents: { count: target?.kind === 'bible' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && (doc.kind === 'script' || doc.kind === 'shot_list')).length : target?.kind === 'script' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && doc.kind === 'shot_list').length : target?.kind === 'shot_list' ? api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && doc.id !== target.id && doc.kind === 'script').length : 0, ids: [] },
-          characters: { count: characters.length, ids: characters.map((character) => character.id) }, shots: { count: staleShots.length, ids: staleShots.map((shot) => shot.id) },
-          assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe', outputAssets.filter((asset) => asset.kind === 'keyframe')), clip: byKind('clip', outputAssets.filter((asset) => asset.kind === 'clip')), episode: byKind('episode'), subtitle: byKind('subtitle') },
-        }, episodeHasPath: assets.some((asset) => asset.kind === 'episode') });
+          documents: bucket(docIds), characters: bucket(characterIds), shots: bucket(shotIds),
+          assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
+        }, episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
       }
       if (what === 'documents' && method === 'POST') {
         const input = CreateDocument.safeParse(body);

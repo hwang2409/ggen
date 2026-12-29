@@ -20,7 +20,7 @@ const versionsOf = (api: FakeApi, kind: string) => api.documents.filter((d) => d
 const toolbar = (text: string) => screen.findByText(text, { selector: 'h1 + span' }, slow);
 const card = (name: string) => screen.getByRole('article', { name });
 const confirmImpact = async () => {
-  const sheet = (await screen.findByText(/This approval will make|’s reference change will make/)).closest('dialog')!;
+  const sheet = (await screen.findByText(/’s reference change will make/)).closest('dialog')!;
   fireEvent.click(within(sheet).getByText('Confirm approval'));
 };
 
@@ -113,10 +113,9 @@ const rows: Row[] = [
   {
     name: 'approve document: save and approval ok, both refreshes fail',
     stage: 'story', fail: [refreshFails, refreshFails],
-    act: async () => {
+    act: () => {
       fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
       fireEvent.click(screen.getByRole('button', { name: 'Approve episode script' }));
-      await confirmImpact();
     },
     alert: /Episode script v3 was approved, but the screen could not refresh\./,
     check: async (api, before) => {
