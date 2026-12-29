@@ -14,7 +14,8 @@ export type Route = { screen: 'start' } | { screen: StageKey; projectId: string 
 export function parseRoute(path: string): Route {
   if (path === '/' || path === '') return { screen: 'start' };
   const match = /^\/projects\/([^/]+)\/([^/]+)\/?$/.exec(path);
-  const stage = stages.find((s) => s.key === match?.[2]);
+  // the board's tab reads "production", so that path opens it too; useRoute then moves the URL to the board's own path
+  const stage = stages.find((s) => s.key === match?.[2] || s.label === match?.[2]);
   if (match && stage) return { screen: stage.key, projectId: decodeURIComponent(match[1]) };
   return { screen: 'not-found', path };
 }
@@ -85,7 +86,13 @@ export function useSearchParam(name: string): string | null {
 }
 
 export function useRoute(): Route {
-  return parseRoute(pathOf(useSyncExternalStore(subscribe, () => shownUrl)));
+  const url = useSyncExternalStore(subscribe, () => shownUrl);
+  const route = parseRoute(pathOf(url));
+  const canonical = route.screen === 'start' || route.screen === 'not-found' ? null : stagePath(route.projectId, route.screen);
+  useLayoutEffect(() => {
+    if (canonical && canonical !== pathOf(url)) replaceUrl(canonical + url.slice(pathOf(url).length));
+  }, [canonical, url]);
+  return route;
 }
 
 /** In-app link: plain navigation for clicks, browser default for new-tab/modifier clicks. */

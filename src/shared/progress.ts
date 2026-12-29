@@ -1,4 +1,4 @@
-import type { Asset, Document, DocumentKind, ProjectSummary } from './schema';
+import type { Asset, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
 import type { WorkshopData } from '../client/data/workshop';
 import type { BoardShot, Job, JobItem, Production } from '../client/data/production';
 
@@ -8,6 +8,42 @@ export const latest = (documents: Document[], kind: DocumentKind) => newest(docu
 /** Newest approved version of one kind: what downstream work is built from, even when a newer draft exists. */
 export const approvedOf = <K extends DocumentKind>(documents: Document[], kind: K) =>
   newest(documents.filter((d) => d.kind === kind && d.status === 'approved')) as Extract<Document, { kind: K }> | undefined;
+
+/** A new project's title: its logline, cut at a word boundary to fit 200 characters. */
+export function loglineTitle(logline: string): string {
+  if (logline.length <= 200) return logline;
+  const prefix = logline.slice(0, 199);
+  const boundary = prefix.lastIndexOf(' ');
+  return `${(boundary > 0 ? prefix.slice(0, boundary) : prefix).trim()}…`;
+}
+
+/** The script's title: the approved version's, else the newest version's. */
+export const scriptTitleOf = (documents: Document[]): string | undefined => {
+  const title = ((approvedOf(documents, 'script') ?? latest(documents, 'script'))?.content as { title?: unknown } | undefined)?.title;
+  return typeof title === 'string' && title.trim() ? title.trim() : undefined;
+};
+
+/** The name a project shows: a title the user gave it, else its script's title, else its logline. */
+export const projectTitle = (project: Pick<Project, 'title' | 'logline'>, scriptTitle: string | undefined) =>
+  project.title === loglineTitle(project.logline) ? scriptTitle ?? project.title : project.title;
+
+/**
+ * The current episode's poster (the keyframe its first clip was made from), else the first approved keyframe in shot order.
+ * Never a stale asset or one of a shot that is no longer listed (`shots` holds listed shots only).
+ */
+export function thumbnailOf(shots: Shot[], assets: Asset[]): string | undefined {
+  const byId = new Map(assets.map((asset) => [asset.id, asset]));
+  const listedShots = new Set(shots.map((shot) => shot.id));
+  const meta = (asset: Asset | undefined) => (asset?.metadata ?? {}) as { sourceClipAssetIds?: unknown; sourceAssetId?: unknown };
+  const keyframe = (id: unknown) => {
+    const asset = typeof id === 'string' ? byId.get(id) : undefined;
+    return asset?.kind === 'keyframe' && asset.staleAt === null && asset.shotId !== null && listedShots.has(asset.shotId) ? asset : undefined;
+  };
+  const episode = assets.filter((asset) => asset.kind === 'episode').sort((a, b) => b.version - a.version)[0];
+  const clips = episode?.staleAt === null ? meta(episode).sourceClipAssetIds : undefined;
+  const poster = keyframe(meta(Array.isArray(clips) ? byId.get(clips[0] as string) : undefined).sourceAssetId);
+  return (poster ?? [...shots].sort((a, b) => a.ordinal - b.ordinal).map((shot) => keyframe(shot.approvedKeyframeAssetId)).find(Boolean))?.id;
+}
 
 /** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */
 export const castCards = (data: WorkshopData, selected: Record<string, string>) => data.characters.map((character) => {

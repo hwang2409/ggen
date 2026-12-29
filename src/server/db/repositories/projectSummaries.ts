@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { Asset, Character, Document, DocumentKind, ProjectSummary, Shot } from '../../../shared/schema';
-import { approvedOf, castCards, latest, shotViews, stageFromCounts } from '../../../shared/progress';
+import { approvedOf, castCards, latest, scriptTitleOf, shotViews, stageFromCounts, thumbnailOf } from '../../../shared/progress';
 import { mapAsset, type AssetRow } from './assets';
 import { mapCharacter, type CharacterRow } from './characters';
 import { mapDocument, type DocumentRow } from './documents';
@@ -76,6 +76,8 @@ function summarizeProject(documents: Document[], characters: Character[], shots:
     keyframesApproved,
     clipsApproved,
     episodeReady,
+    scriptTitle: scriptTitleOf(documents),
+    thumbnailAssetId: thumbnailOf(shots, assets),
   };
 }
 
