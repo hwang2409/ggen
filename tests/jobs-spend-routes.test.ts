@@ -2,13 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp } from '../src/server/index.js';
 import { markSubmitted, reserve, settle } from '../src/server/spend/index.js';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
 import { serve, type Served } from './support/listen.js';
+
+vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 
 const directories: string[] = [];
 const servers: Served[] = [];
@@ -136,6 +138,7 @@ describe('jobs and spend routes', () => {
     const server = await serve(createApp({ db, assetsRoot }));
     servers.push(server);
     const response = await fetch(`${server.url}/api/projects/${project.id}/finish-estimate`);
+    expect(response.status, 'finish estimates must accept stored jobs without a profile').toBe(200);
     const body = await response.json() as { stages: Array<{ stage: string; itemCount: number; inFlightItemCount: number; inFlightReservationUsdMicros: number; maxReservationUsdMicros: number | null; unavailableReason: string | null }> };
     const stage = body.stages.find((entry) => entry.stage === (action === 'clips' ? 'clips' : 'keyframes'))!;
     expect(stage.inFlightItemCount).toBe(active ? (allInFlight ? 2 : 1) : 0);
