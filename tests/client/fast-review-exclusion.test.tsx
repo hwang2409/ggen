@@ -83,7 +83,7 @@ const rows: Row[] = [
       screen.getByRole('button', { name: /^Approve keyframe v2/ }),
       // the sheet's own controls: a pick changed mid-batch would not match what is being approved
       ...screen.getAllByRole('checkbox'),
-      ...['Select all', 'Select none', 'Cancel'].map((name) => within(screen.getByRole('region', { name: 'Review keyframes' })).getByRole('button', { name })),
+      ...['Select none', 'Cancel'].map((name) => within(screen.getByRole('region', { name: 'Review keyframes' })).getByRole('button', { name })),
     ],
     approveElsewhere: (api) => { shot3(api).approvedKeyframeAssetId = keyframeOf(api, shotId(3), 1).id; },
     secondApproved: (api) => shot3(api).approvedKeyframeAssetId,

@@ -141,6 +141,7 @@ body:has(.app:is([data-stage="review"], [data-stage="board"], [data-stage="cast"
 .btn.secondary { border-color: var(--line-strong); }
 .btn.secondary .est, .btn.text .est { color: var(--fg-3); padding-left: 8px; border-left: 1px solid var(--line-strong); }
 .btn.text { color: var(--fg-2); padding: 0 8px; }
+.btn.secondary[aria-pressed="true"] { border-color: var(--fg-2); background: var(--ink-3); } /* a toggle action that is on (the board's open review) */
 @media (hover: hover) and (pointer: fine) {
   .btn.primary:hover:not(:disabled) { background: #fffaf1; }
   .btn.secondary:hover:not(:disabled) { background: var(--ink-3); }

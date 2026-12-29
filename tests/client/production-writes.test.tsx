@@ -239,8 +239,10 @@ describe('production writes', () => {
       fireEvent.click(within(bar).getByRole('button', { name: 'Select none' }));
       expect(picks.some((p) => (p as HTMLInputElement).checked)).toBe(false);
       expect(screen.getByRole('button', { name: /^Approve 0 keyframes/ })).toBeDisabled();
+      // one toggle: the same button selects all again, so keyboard focus never drops
       fireEvent.click(within(bar).getByRole('button', { name: 'Select all' }));
       expect(bar).toHaveTextContent('9 of 9 keyframes selected');
+      expect(within(bar).getByRole('button', { name: 'Select none' })).toBeInTheDocument();
       fireEvent.click(screen.getByRole('checkbox', { name: 'Select shot 04, keyframe v1' }));
       fireEvent.click(screen.getByRole('checkbox', { name: 'Select shot 07, keyframe v2' }));
       expect(screen.getByRole('checkbox', { name: 'Select shot 04, keyframe v1' })).not.toBeChecked();

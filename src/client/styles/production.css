@@ -39,8 +39,9 @@
 .shot-pick:has(:focus-visible) .box { box-shadow: var(--focus); }
 .shot-pick:has(:disabled) { cursor: default; } .shot-pick:has(:disabled) .box { opacity: .5; }
 .shot-grid > li[data-unpicked] .frame > img { opacity: .4; }
-/* the review bar stays in reach while the sheet scrolls under the top bar */
-.review-bar { position: sticky; top: calc(var(--topbar-h) + 8px); z-index: 2; }
+.shot-grid > li:has(.shot-pick) .frame .mk { top: 32px; } /* under the pick, so a long mark (CLIFFHANGER) never runs beneath it */
+/* the review bar sits after the sheet and floats at the viewport's bottom edge while the sheet scrolls; one tight float shadow, no border under it */
+.review-bar { position: sticky; bottom: 16px; z-index: 2; border-color: transparent; box-shadow: var(--shadow-float); }
 .chip { min-width: 20px; height: 20px; padding: 0 3px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-1); font-size: 11px; font-weight: 600; }
 
 /* frame overlays: corner mark, ordinal and duration */

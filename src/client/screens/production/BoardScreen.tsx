@@ -117,10 +117,17 @@ function readyApprovals(views: ShotView[], provider: ProviderMode, api: Producti
 }
 
 type Noun = 'keyframe' | 'clip';
-/** The mock reviews offered now (`nextStep`), keyframes first; with `primary`, the first one offered is the board's next step. */
-function ReviewActions({ ready, offered, primary, disabled, onReview }: { ready: Record<Noun, Approval[]>; offered: Noun[]; primary: boolean; disabled: boolean; onReview: (noun: Noun) => void }) {
+/**
+ * The mock reviews offered now (`nextStep`), keyframes first; with `primary`, the first one offered is the board's next step.
+ * Each stays in place while its review is open (pressed; a second press leaves review), so the header never reflows the sheet.
+ */
+function ReviewActions({ ready, offered, primary, reviewing, disabled, onToggle }: {
+  ready: Record<Noun, Approval[]>; offered: Noun[]; primary: boolean; reviewing: Noun | null; disabled: boolean; onToggle: (noun: Noun) => void;
+}) {
   return offered.map((noun, i) => (
-    <Button key={noun} data-review={noun} variant={primary && i === 0 ? 'primary' : 'secondary'} disabled={disabled} onClick={() => onReview(noun)}>Review {plural(ready[noun].length, noun)}</Button>
+    <Button key={noun} data-review={noun} variant={primary && i === 0 ? 'primary' : 'secondary'} aria-pressed={reviewing === noun} disabled={disabled} onClick={() => onToggle(noun)}>
+      Review {plural(ready[noun].length, noun)}
+    </Button>
   ));
 }
 
@@ -128,7 +135,7 @@ function ReviewActions({ ready, offered, primary, disabled, onReview }: { ready:
 const pickKey = (item: Approval) => `${item.id}:${item.assetId}`;
 
 /**
- * The contact sheet's review mode: how many ready versions are picked, select all or none, and the one confirmation, which names the
+ * The contact sheet's review mode: how many ready versions are picked, one select all/none toggle (the same button, so focus stays), and the one confirmation, which names the
  * count and its $0. `approving`: the batch runs; every control here waits, like every other write on the board.
  */
 function ReviewBar({ noun, total, picked, primary, busy, approving, onPick, onCancel, onApprove }: {
@@ -139,11 +146,10 @@ function ReviewBar({ noun, total, picked, primary, busy, approving, onPick, onCa
     <section className="banner review-bar" aria-label={`Review ${noun}s`}>
       <div className="flex-1 min-w-0 flex flex-col gap-0.5">
         <span className="what num" aria-live="polite">{picked} of {plural(total, noun)} selected</span>
-        <span className="text-13 text-fg-2">Selected versions become current. The rest stay in needs review. Earlier versions are kept.</span>
+        <span className="text-13 text-fg-2 max-[699px]:hidden">Selected versions become current. The rest stay in needs review. Earlier versions are kept.</span>
       </div>
       <div className="flex items-center gap-2 flex-wrap">
-        <Button variant="text" disabled={busy} onClick={() => onPick(true)}>Select all</Button>
-        <Button variant="text" disabled={busy} onClick={() => onPick(false)}>Select none</Button>
+        <Button variant="text" disabled={busy} onClick={() => onPick(picked < total)}>{picked < total ? 'Select all' : 'Select none'}</Button>
         <Button variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>
         <Button variant={primary ? 'primary' : 'secondary'} estimate="$0" busy={approving} disabled={busy || picked === 0} onClick={onApprove}>
           {approving ? 'Approving' : approveLabel(picked, noun)}
@@ -327,7 +333,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               {missingClips.shots.length > 0 && <BulkAction plan={missingClips} provider={provider} spend={data.spend} variant={primary === 'clips' ? 'primary' : 'secondary'} busy={busy} api={api} requests={missingRequests(missingClips, (v) => Boolean(v.clip))} onStart={start} />}
             </>
           )}
-          {!reviewing && <ReviewActions ready={ready} offered={review} primary={primary === 'review'} disabled={busy} onReview={startReview} />}
+          <ReviewActions ready={ready} offered={review} primary={primary === 'review'} reviewing={reviewing?.noun ?? null} disabled={busy}
+            onToggle={(noun) => (reviewing?.noun === noun ? endReview() : startReview(noun))} />
           {primary === 'watch' && <Link href={stagePath(project.id, 'review')} className="btn primary no-underline">Watch episode<ArrowRightIcon /></Link>}
           {missing === 0 && !captionReady ? (
             <>
@@ -422,10 +429,6 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           )}
 
           {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">{views.every((v) => v.shot.content.continuityNotes === note) ? 'Every shot:' : 'Most shots:'}</span> {note}</p>}
-          {reviewing && (
-            <ReviewBar noun={reviewing.noun} total={reviewItems.length} picked={picked.length} primary={!open} busy={busy} approving={writes.batching}
-              onPick={(all) => setSheet({ ...reviewing, picked: new Set(all ? reviewItems.map(pickKey) : []) })} onCancel={endReview} onApprove={() => void approvePicked()} />
-          )}
           <ol className="shot-grid" aria-label="Shots in timeline order">
             {views.map((view) => {
               const item = reviewItems.find((i) => i.id === view.shot.id);
@@ -438,6 +441,11 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               );
             })}
           </ol>
+          {/* after the sheet, so entering review moves no card; it floats at the bottom while the sheet scrolls */}
+          {reviewing && (
+            <ReviewBar noun={reviewing.noun} total={reviewItems.length} picked={picked.length} primary={!open} busy={busy} approving={writes.batching}
+              onPick={(all) => setSheet({ ...reviewing, picked: new Set(all ? reviewItems.map(pickKey) : []) })} onCancel={endReview} onApprove={() => void approvePicked()} />
+          )}
         </div>
       </main>
 
