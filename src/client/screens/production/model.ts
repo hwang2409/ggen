@@ -17,9 +17,9 @@ export function paidLock(spend: SpendSummary, provider: ProviderMode, estimateUs
   return null;
 }
 
-/** Estimate label inside an action: `$0.40`, batches `up to $0.90`, mock `$0 · mock`; nothing until the estimate answers. */
+/** Estimate label inside an action: `$0.40`, batches `up to $0.90`, the free local preview `$0 · free`; nothing until the estimate answers. */
 export function estimateLabel(usdMicros: number | null, provider: ProviderMode, batch = false): string | undefined {
-  if (provider === 'mock') return '$0 · mock';
+  if (provider === 'mock') return '$0 · free';
   return usdMicros === null ? undefined : `${batch ? 'up to ' : ''}${usd(usdMicros)}`;
 }
 
@@ -52,8 +52,8 @@ export const modelLabel = (model: string | null) => model === null ? '—' : ({
   'blackforestlabs/flux-3/klein/edit-image': 'flux-3 klein',
   'blackforestlabs/flux-3/klein/text-to-image': 'flux-3 klein',
   'google/gemini-3.8-flash': 'gemini 3.8 flash',
-  'mock/ffmpeg-push': 'mock push-in',
-  'mock/keyframe': 'mock card',
+  'mock/ffmpeg-push': 'local push-in',
+  'mock/keyframe': 'local card',
   ffmpeg: 'ffmpeg',
 }[model] ?? model);
 

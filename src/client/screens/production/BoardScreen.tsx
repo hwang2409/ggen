@@ -403,8 +403,9 @@ function CaptionAction({ provider, spend, busy, api, onStart }: {
         {estimateError && <p className="lock-reason" role="alert">The estimate did not load: {estimateError}. <Button size="sm" variant="text" onClick={estimateCaptions}>Try again</Button></p>}
         <div className="flex justify-end gap-2">
           <Button ref={cancel} variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
-          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" disabled={busy || !estimate || Boolean(lock)} onClick={() => onStart([request])}>
-            {provider === 'mock' ? 'Start mock captions' : `Reserve up to ${usd(estimate?.maxReservationUsdMicros ?? 0)} and start`}
+          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" estimate={provider === 'mock' ? estimateLabel(0, provider) : undefined}
+            disabled={busy || !estimate || Boolean(lock)} onClick={() => onStart([request])}>
+            {provider === 'mock' ? 'Start captions' : `Reserve up to ${usd(estimate?.maxReservationUsdMicros ?? 0)} and start`}
           </Button>
         </div>
       </div>
@@ -462,7 +463,7 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
       </Button>
       <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`} style={{ positionAnchor: `--${id}` } as CSSProperties} onToggle={onToggle}>
         <h2 id={`${id}-h`} className="text-14 font-semibold">{label}</h2>
-        <p className="text-12 text-fg-3">{n} {n === 1 ? 'call' : 'calls'} · {provider === 'mock' ? 'mock · $0' : model}</p>
+        <p className="text-12 text-fg-3">{n} {n === 1 ? 'call' : 'calls'} · {provider === 'mock' ? 'free local preview · $0' : model}</p>
         <table className="ptable">
           <thead><tr><th>Shot</th><th>Length</th><th className="r">Max</th></tr></thead>
           <tbody>{plan.shots.map((shot, index) => (
@@ -471,13 +472,14 @@ function BulkAction({ plan, provider, spend, variant, busy, api, requests, onSta
         </table>
         {lock && <p className="lock-reason" role="alert"><LockIcon className="i size-3.5" />{lock}</p>}
         <p className="text-12 text-fg-3">
-          {provider === 'mock' ? 'Mock work costs nothing and makes no network calls.'
+          {provider === 'mock' ? 'The free local preview makes frames and clips on this machine. It costs nothing and makes no network calls.'
             : `Each call reserves its price before it is sent; whatever a call does not use is released. ${modelLabel(plan.type === 'clip' ? 'fal-ai/wan/v2.7/image-to-video' : 'blackforestlabs/flux-3/klein/edit-image')} runs one call at a time.`}
         </p>
         <div className="flex justify-end gap-2">
           <Button ref={cancel} variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
-          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" onClick={() => onStart(requests)} disabled={busy || maxReservation === null || Boolean(lock)}>
-            {provider === 'mock' ? `Start ${n} mock ${noun}` : maxReservation === null ? 'Reserve and start' : `Reserve up to ${usd(maxReservation)} and start`}
+          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" estimate={provider === 'mock' ? estimateLabel(0, provider) : undefined}
+            onClick={() => onStart(requests)} disabled={busy || maxReservation === null || Boolean(lock)}>
+            {provider === 'mock' ? `Start ${n} ${noun}` : maxReservation === null ? 'Reserve and start' : `Reserve up to ${usd(maxReservation)} and start`}
           </Button>
         </div>
       </div>

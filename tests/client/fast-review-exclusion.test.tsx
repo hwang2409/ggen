@@ -49,14 +49,14 @@ const rows: Row[] = [
       return api;
     },
     path: `/projects/${ninetyDaysId}/cast`,
-    batch: 'Approve 2 mock references',
+    batch: 'Approve 2 references',
     routes: (api) => [julian(api), celeste(api)].map((c) => `/api/characters/${c.id}/approved-asset`),
     competing: () => within(screen.getByRole('article', { name: 'Celeste Vance' })).getAllByRole('button'),
     approveElsewhere: (api) => { celeste(api).approvedAssetId = '00000000-0000-4000-8000-000000009997'; },
     secondApproved: (api) => celeste(api).approvedAssetId,
     failAt: 2,
     retry: 'Approve 1 remaining',
-    rest: 'Approve 1 mock reference',
+    rest: 'Approve 1 reference',
   },
   {
     screen: 'board',
@@ -72,7 +72,7 @@ const rows: Row[] = [
     },
     // the inspector is open on shot 03 (item 2), so its history rows sit beside the running batch
     path: `/projects/${ninetyDaysId}/board?shot=${shotId(3)}`,
-    batch: 'Approve 9 mock keyframes',
+    batch: 'Approve 9 keyframes',
     routes: () => [2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `/api/shots/${shotId(n)}/approved-keyframe`),
     competing: () => [
       screen.getByRole('button', { name: 'Use keyframe v1' }),
@@ -83,7 +83,7 @@ const rows: Row[] = [
     secondApproved: (api) => shot3(api).approvedKeyframeAssetId,
     failAt: 4,
     retry: 'Approve 6 remaining',
-    rest: 'Approve 8 mock keyframes',
+    rest: 'Approve 8 keyframes',
   },
 ];
 
@@ -141,7 +141,7 @@ describe.each(rows)('mock fast review on $screen', (row) => {
     release();
     const done = await screen.findByRole('status', {}, slow);
     expect(sent, 'the batch never approves over the choice made meanwhile').toEqual(routes.filter((r) => r !== routes[1]));
-    expect(done).toHaveTextContent(`Approved ${routes.length - 1} of ${routes.length} mock`);
+    expect(done).toHaveTextContent(`Approved ${routes.length - 1} of ${routes.length}`);
   });
 
   it('stops at the first failure with "approved k-1 of M", and the retry sends only the rest', async () => {
@@ -171,7 +171,7 @@ describe.each(rows)('mock fast review on $screen', (row) => {
     expect(kept).not.toBeNull();
     expect(row.secondApproved(api), 'the choice made elsewhere is kept').toBe(kept);
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent(`Approved 1 of ${routes.length} mock`);
+    expect(alert).toHaveTextContent(`Approved 1 of ${routes.length}`);
     expect(alert).toHaveTextContent('was not approved: it was changed elsewhere meanwhile.');
     expect(api.writes(), 'the batch stops at the refused item').toEqual(routes.slice(0, 2).map((r) => `PATCH ${r}`));
     const before = api.requests.length;

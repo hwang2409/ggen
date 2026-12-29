@@ -222,8 +222,8 @@ describe('production board', () => {
     });
     const bulk = await screen.findByRole('button', { name: /Generate 2 missing keyframes/ });
     const confirm = document.getElementById(bulk.getAttribute('popovertarget')!)!;
-    expect(confirm).toHaveTextContent('2 calls · mock · $0');
-    await startFrom(confirm, 'Start 2 mock keyframes');
+    expect(confirm).toHaveTextContent('2 calls · free local preview · $0');
+    await startFrom(confirm, /^Start 2 keyframes/);
     await screen.findByRole('region', { name: 'Running job' });
     expect(api.jobs.at(-1)!.items.map((i) => i.itemKey)).toEqual([shotId(6), shotId(7)]);
     api.finishJobs();
@@ -617,7 +617,7 @@ describe('production board', () => {
     });
     const panel = await screen.findByRole('complementary');
     expect(within(panel).queryByText('Keyframe drew from v2'), 'the keyframe used Mara’s v2, not the approved v3').toBeInTheDocument();
-    expect(within(panel).queryByText('v3 · mock'), 'a mock reference keeps its provenance').toBeInTheDocument();
+    expect(within(panel).queryByText('v3 · free'), 'a free local reference keeps its provenance').toBeInTheDocument();
     cleanup();
     await open(`${board}?shot=${shotId(3)}`, 'board', 'normal', (api) => { Object.assign(api.characters.find((c) => c.slug === 'mara')!, { staleAt: '2026-12-28T08:45:00.000Z' }); });
     expect(within(await screen.findByRole('complementary')).queryByText('Reference v3 is stale'), 'a stale reference is named').toBeInTheDocument();
@@ -871,9 +871,11 @@ describe('episode review', () => {
   it('shows provenance and cost per shot', async () => {
     await open(review, 'episode');
     const table = await screen.findByRole('table');
-    expect(within(table).getAllByRole('row')[2]).toHaveTextContent('02v2 1 retrymock push-in$0.00');
-    // the model column names what made the work: these keyframes are mock cards, not a paid model
-    expect(within(table).getByText('12 keyframes').closest('tr')).toHaveTextContent('—12 keyframesmock card$0.00');
+    expect(within(table).getAllByRole('row')[2]).toHaveTextContent('02v2 1 retrylocal push-in$0.00');
+    // the model column names what made the work: these keyframes are free local cards, not a paid model
+    expect(within(table).getByText('12 keyframes').closest('tr')).toHaveTextContent('—12 keyframeslocal card$0.00');
+    // the clip count says free or paid in words, never a bare provider id
+    expect(screen.getByText('Clips').closest('div')).toHaveTextContent(/^Clips10 free local preview$/);
   });
 
   it('names a stored subtitle-free rebuild while it runs', async () => {

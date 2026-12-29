@@ -13,7 +13,7 @@ const title = (job: Job) => {
   const n = job.progressTotal;
   if (job.type === 'assemble') return <>Assembling episode<span className="text-fg-3"> · ffmpeg · $0</span></>;
   const what = job.type === 'captions' ? 'Writing captions' : `${job.type === 'keyframe' ? 'Draw' : 'Generate'} ${n} ${nouns[job.type][n === 1 ? 0 : 1]}`;
-  const detail = job.provider === 'mock' ? 'mock · $0' : job.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : job.type === 'keyframe' || job.type === 'character_ref' ? 'flux-3 klein · 1K' : modelLabel(job.model);
+  const detail = job.provider === 'mock' ? 'free local preview · $0' : job.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : job.type === 'keyframe' || job.type === 'character_ref' ? 'flux-3 klein · 1K' : modelLabel(job.model);
   return <>{what}<span className="text-fg-3"> · {detail}</span></>;
 };
 

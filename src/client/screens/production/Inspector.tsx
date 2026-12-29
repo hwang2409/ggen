@@ -185,7 +185,7 @@ function CastReferenceRow({ name, reference, issue }: CastReference) {
         : <span className="ref-img empty" aria-hidden="true" />}
       <span className="flex flex-col min-w-0">
         <span className="text-13 text-fg ellip" title={name}>{name}</span>
-        {reference && <span className="text-12 text-fg-3 num">v{reference.version} · {reference.provider === 'mock' ? 'mock' : 'paid'}</span>}
+        {reference && <span className="text-12 text-fg-3 num">v{reference.version} · {reference.provider === 'mock' ? 'free' : 'paid'}</span>}
         {issue && <StatusMarker tone={reference ? 'stale' : 'draft'}>{issue}</StatusMarker>}
       </span>
     </li>
