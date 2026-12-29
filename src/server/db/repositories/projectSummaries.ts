@@ -5,6 +5,7 @@ import { mapAsset, type AssetRow } from './assets';
 import { mapCharacter, type CharacterRow } from './characters';
 import { mapDocument, type DocumentRow } from './documents';
 import { mapShot, type ShotRow } from './shots';
+import { listed } from './listed';
 
 export type SummaryRow = {
   project_id: string;
@@ -83,8 +84,8 @@ export function createProjectSummaryRepository(db: Database.Database) {
     list(): ProjectSummary[] {
       const projects = db.prepare('SELECT id FROM projects ORDER BY created_at DESC').all() as Array<{ id: string }>;
       const documents = groupByProject((db.prepare('SELECT * FROM documents').all() as DocumentRow[]).map(mapDocument) as Document[]);
-      const characters = groupByProject((db.prepare('SELECT * FROM characters').all() as CharacterRow[]).map(mapCharacter) as Character[]);
-      const shots = groupByProject((db.prepare('SELECT * FROM shots').all() as ShotRow[]).map(mapShot) as Shot[]);
+      const characters = groupByProject((db.prepare(`SELECT * FROM characters WHERE ${listed()}`).all() as CharacterRow[]).map(mapCharacter) as Character[]);
+      const shots = groupByProject((db.prepare(`SELECT * FROM shots WHERE ${listed()}`).all() as ShotRow[]).map(mapShot) as Shot[]);
       const assets = groupByProject((db.prepare('SELECT * FROM assets').all() as AssetRow[]).map(mapAsset) as Asset[]);
 
       return projects.map(({ id }) => ({
