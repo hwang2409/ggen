@@ -284,7 +284,6 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
   .cast-screen .banner > svg { align-self: flex-start; }
   .cast-screen .banner > p + .btn { grid-column: 2; }
   .cast-card .foot .btn, .cast-screen .banner .btn { margin-left: auto; }
-  .workshop .doc { padding: 24px 16px; }
   /* Move the proof mark below the fields instead of reserving a desktop margin. */
   .shot-row { grid-template-columns: 24px minmax(0, 1fr); }
   .shot-row > .proof { grid-column: 2; padding-left: 0; }

@@ -1,3 +1,5 @@
+import { styleFingerprint } from '../../shared/style';
+import { StyleActions } from './workshop/StyleActions';
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { BibleInput, Document, DocumentKind, EstimateResponse, Project } from '../../shared';
@@ -56,7 +58,7 @@ export function WorkshopScreen({ project, api }: Props) {
   return <Workshop project={project} api={api} data={load.data} refresh={refresh} />;
 }
 
-type Busy = { action: 'generate' | 'save' | 'approve'; kind: DocumentKind; startedAt: number };
+type Busy = { action: 'generate' | 'save' | 'approve' | 'style'; kind: DocumentKind; startedAt: number };
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
 function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData> }) {
@@ -108,7 +110,24 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const estimate = data.estimates.documents[kind];
   // the server's refusal, shown when the upstream hint below does not already explain it
   const lock = upstreamReady ? blockedBy(estimate) : null;
-  const bible = approvedOf(data.documents, 'bible') ?? (latest(data.documents, 'bible') as Extract<Document, { kind: 'bible' }> | undefined);
+  const approvedBible = approvedOf(data.documents, 'bible');
+  const bible = approvedBible ?? (latest(data.documents, 'bible') as Extract<Document, { kind: 'bible' }> | undefined);
+  const styleChanged = Boolean(approvedBible && doc?.kind === 'bible' && content &&
+    styleFingerprint((content as BibleInput).visualRules) !== styleFingerprint(approvedBible.content.visualRules));
+  const impactId = styleChanged && !dirty ? doc?.id : undefined;
+  const [impact, setImpact] = useState<{ id: string; plan?: Awaited<ReturnType<WorkshopApi['documentImpact']>> }>();
+  const [impactRetry, setImpactRetry] = useState(0);
+  const projectId = project.id;
+  useEffect(() => {
+    if (!impactId) return;
+    let current = true;
+    api.documentImpact(projectId, impactId).then(
+      (plan) => { if (current) setImpact({ id: impactId, plan }); },
+      () => { if (current) setImpact({ id: impactId }); },
+    );
+    return () => { current = false; };
+  }, [api, projectId, impactId, impactRetry]);
+  const currentImpact = impact?.id === impactId ? impact : undefined;
   const unsaved = data.documents.filter((d) => drafts[d.id] && !same(drafts[d.id], d.content)).map((d) => `${names[d.kind].noun} v${d.version}`);
   useLeaveGuard(unsaved.length ? `Leave without saving your edits to the ${unsaved.join(' and ')}? They are not stored anywhere yet.` : null);
 
@@ -198,8 +217,20 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     void generate(k, data.estimates.documents[k], job);
   });
 
+  const restyle = async (seed: Project['styleSeed']) => {
+    const out = await write({ action: 'style', kind: 'bible' }, {
+      write: async () => {
+        const result = await api.createStyleDraft(project.id, seed);
+        if ('jobId' in result) await api.waitForJob(result.jobId);
+      },
+      committed: () => resetEdits('bible', doc?.id),
+      written: () => 'A style draft was saved',
+    });
+    if (out.status === 'failed') setFailure({ kind: 'bible', title: 'The style draft was not saved.', detail: out.error, retry: () => void restyle(seed), retryLabel: 'Try again' });
+  };
+
   const saveAs = (k: DocumentKind, from: Document, edited: ContentOf<DocumentKind>, action: Busy['action']) => write({ action, kind: k }, {
-    write: () => api.saveDocument(project.id, { kind: k, content: clean(k, edited), sourceDocumentId: from.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]),
+    write: () => api.saveDocument(project.id, { kind: k, content: clean(k, edited), sourceDocumentId: k === 'bible' ? from.id : from.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]),
     committed: () => resetEdits(k, from.id),
     written: (saved) => `Saved as v${saved.version}`,
   });
@@ -260,7 +291,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     const nextPrice = next ? data.estimates.documents[next] : undefined;
     const writes = nextMissing && nextPrice?.provider === 'mock';
     const label = doc.status === 'stale' && !dirty ? `Keep v${doc.version} and approve` : writes ? `Approve & write ${names[next!].noun}` : `Approve ${names[kind].noun}`;
-    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy)} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
+    return <Button variant="primary" busy={busyHere?.action === 'approve'} disabled={Boolean(busy) || (styleChanged && (dirty || !currentImpact?.plan))} onClick={() => void approve()} estimate={writes ? estimateLabel(nextPrice) : undefined}>{label}</Button>;
   };
 
   const status = (d: Document | undefined) => {
@@ -273,7 +304,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   return (
     <div className="workshop flex flex-1 min-h-0 items-stretch max-[699px]:flex-col">
       <div className="flex-none bg-ink-1 border-r border-line max-[699px]:border-r-0 max-[699px]:border-b">
-      <nav className="rail rail-sticky !border-0 !gap-6 max-[1279px]:!w-32 max-[1279px]:!px-2 max-[699px]:static max-[699px]:!w-full max-[699px]:!gap-2 max-[699px]:h-auto max-[699px]:grid max-[699px]:grid-cols-3 max-[699px]:!p-2" aria-label="Story outline">
+      <nav className="rail rail-sticky !border-0 !gap-6 max-[1279px]:!w-32 max-[1279px]:!px-2 max-[699px]:!static max-[699px]:!h-auto max-[699px]:!w-full max-[699px]:!flex-row max-[699px]:!gap-2 max-[699px]:!py-2 max-[699px]:[&_.rail-item]:min-h-11" aria-label="Story outline">
         {kinds.map((k) => {
           const d = latest(data.documents, k);
           const c = d && (drafts[d.id] ?? d.content);
@@ -305,7 +336,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
       </nav>
       </div>
 
-      <main className="flex-1 min-w-0 px-8 pt-6 pb-12 max-[699px]:px-4 flex flex-col items-center gap-6">
+      <main className="flex-1 min-w-0 px-8 pt-6 pb-12 flex flex-col items-center gap-6 max-[699px]:px-4">
         <div className="w-[720px] max-w-full flex items-center gap-4 flex-wrap">
           <div className="flex flex-col mr-auto min-w-0">
             <h1 className="text-14 font-medium">{names[kind].title}</h1>
@@ -328,6 +359,13 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           {primary()}
         </div>
 
+        {doc && !viewingOld && styleChanged && <div className="w-[720px] max-w-full border border-line rounded-sm px-4 py-3 text-13 text-fg-2" aria-live="polite">
+          <strong>Before you approve</strong>
+          {dirty ? <p>Save your edits to preview what needs regenerating.</p> : currentImpact?.plan ? (() => {
+            const { assets, documents } = currentImpact.plan.stale;
+            return <p>Will mark stale: {assets.character_ref.count} references, {assets.keyframe.count} keyframes, {assets.clip.count} clips, {assets.episode.count} episodes{documents.count ? ` and ${documents.count} story documents` : ''}.</p>;
+          })() : currentImpact ? <p>Impact could not load. <button type="button" className="underline" onClick={() => { setImpact(undefined); setImpactRetry((n) => n + 1); }}>Retry preview</button></p> : <p>Loading impact preview…</p>}
+        </div>}
         {doc && !viewingOld && lock && <div className="w-[720px] max-w-full -mt-3">{lockReason}</div>}
         {doc && !viewingOld && !upstreamReady && doc.status !== 'stale' && <p className="w-[720px] max-w-full -mt-3 text-12 text-fg-3">Regenerate needs an approved {names[upKind!].noun}; {upstream ? `v${upstream.version} is ${upstream.status}` : 'there is none yet'}.</p>}
 
@@ -394,8 +432,10 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
         )}
 
         {doc && content ? (
-          <article className="doc" aria-label={`${names[kind].title} v${doc.version}`}>
+          <article className="doc max-[699px]:!p-5" aria-label={`${names[kind].title} v${doc.version}`}>
             {kind === 'bible' && <BibleDoc content={content as ContentOf<'bible'>} saved={doc.content as ContentOf<'bible'>} issues={shown} label={`Bible · from your logline · ${project.targetSeconds} s target`}
+              styleActions={approvedBible && !viewingOld && <StyleActions seed={approvedBible.content.visualRules.style ?? { mode: 'photoreal' }}
+                disabled={Boolean(busy) || dirty} pending={busy?.action === 'style'} create={(seed) => void restyle(seed)} />}
               onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'script' && <ScriptDoc content={content as ContentOf<'script'>} saved={doc.content as ContentOf<'script'>} issues={shown}
               label={`Episode 1 · ${(content as ContentOf<'script'>).targetSeconds} s target · from bible v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
@@ -439,6 +479,7 @@ function subItems(kind: DocumentKind, content: ContentOf<DocumentKind>) {
   if (kind === 'bible') {
     const b = content as ContentOf<'bible'>;
     return [
+      { key: 'style', label: 'visual style' },
       { key: 'premise', label: 'premise' },
       { key: 'characters', label: 'characters', aside: <span>{b.characters.length}</span> },
       { key: 'locations', label: 'locations', aside: <span>{b.locations.length}</span> },

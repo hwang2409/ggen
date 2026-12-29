@@ -1,7 +1,8 @@
+import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { Bible, referenceSlugs, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type ShotListInput } from '../../shared/schema/index.js';
+import { Bible, referenceSlugs, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type Project, type ShotListInput } from '../../shared/schema/index.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import {
   createAssetRepository,
@@ -196,6 +197,7 @@ export function enqueuePipelinePlan(
     if (active) {
       const coversRequest = action === 'captions'
         ? captionSourcesEqual(active.requests[0], plan.requests[0])
+        : action === 'bible' ? JSON.stringify(active.requests[0]) === JSON.stringify(plan.requests[0])
         : (active.intent === 'default' || intent === 'explicit') && resolved.every((id) => active.itemIds.includes(id));
       if (coversRequest) return getJob(db, active.jobId)!;
       throw new Error(`another ${action} job is running for this project; retry after it finishes`);
@@ -294,6 +296,12 @@ async function publishMedia(
   }
 }
 
+function styleDraftRequest(db: Database.Database, projectId: string, seed: Project['styleSeed']): GenerationRequest {
+  const styleOnly = approvedDocument(db, projectId, 'bible').content;
+  const project = createProjectRepository(db).get(projectId)!;
+  return { kind: 'bible', input: { logline: styleOnly.premise, targetSeconds: project.targetSeconds, style: styleFromSeed(seed), styleOnly, resolveStyle: true } };
+}
+
 function documentRequest(db: Database.Database, projectId: string, action: 'bible' | 'script' | 'shot-list'): GenerationRequest {
   const project = createProjectRepository(db).get(projectId)!;
   if (action === 'bible') {
@@ -301,7 +309,7 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
     // The implicit photoreal snapshot also keeps pre-migration queued bible requests compatible.
     const style = approved ? approved.visualRules.style
       : project.styleSeed.mode === 'anime' ? styleFromSeed(project.styleSeed) : undefined;
-    return { kind: 'bible', input: { logline: project.logline, genre: project.genre, tropes: project.tropes, targetSeconds: project.targetSeconds, ...(style ? { style } : {}) } };
+    return { kind: 'bible', input: { logline: project.logline, genre: project.genre, tropes: project.tropes, targetSeconds: project.targetSeconds, ...(style ? { style } : {}), ...(!approved && style?.reference ? { resolveStyle: true } : {}) } };
   }
   const bible = approvedDocument(db, projectId, 'bible').content;
   const visualRules = { ...bible.visualRules };
@@ -309,7 +317,7 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
   const storyBible = { ...bible, visualRules };
   return action === 'script'
     ? { kind: 'script', input: { bible: storyBible, targetSeconds: project.targetSeconds } }
-    : { kind: 'shotList', input: { bible: storyBible, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
+    : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
 }
 
 function captionRequest(db: Database.Database, projectId: string): Extract<GenerationRequest, { kind: 'captions' }> {
@@ -413,7 +421,7 @@ async function runDocument(
     ? approvedDocument(context.db, job.projectId, 'bible').id
     : action === 'shot-list' ? approvedDocument(context.db, job.projectId, 'script').id : null;
   return context.db.transaction(() => {
-    const content = documentResult.kind === 'bible' && request.kind === 'bible'
+    const content = documentResult.kind === 'bible' && request.kind === 'bible' && !request.input.resolveStyle
       ? Bible.parse({ ...documentResult.content, visualRules: { ...documentResult.content.visualRules, style: request.input.style } })
       : documentResult.content;
     const document = documents.create(job.projectId, { kind, content, sourceDocumentId } as never, documentResult.storyWarnings);
@@ -489,7 +497,16 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], visualRul
   };
 }
 
+class MediaStyleConflict extends Error {}
+
 function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
+  // Recheck against current provenance: a style-only approval can keep an older shot list.
+  const issues = styleReferenceIssues(bible.visualRules.style, bible);
+  if (action !== 'character-references') {
+    const shot = shotRows.find((row) => row.id === id);
+    if (shot) issues.push(...styleReferenceIssues(bible.visualRules.style, { shots: [JSON.parse(shot.content_json)] }));
+  }
+  if (issues.length) throw new MediaStyleConflict(issues.join('; '));
   const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
     : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows)
     : action === 'clips' ? clipWork(id, deps, shotRows, bible.visualRules) : undefined;
@@ -536,7 +553,8 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
       return JSON.stringify(subject(current.request.input)) === JSON.stringify(subject(planned.input));
     }
     return false;
-  } catch {
+  } catch (error) {
+    if (error instanceof MediaStyleConflict) throw error;
     return false;
   }
 }
@@ -548,9 +566,9 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
     const work = mediaItem(input.action, id);
     if (context.completedItemIds().has(work.itemKey)) continue;
     const attempt = latestAttempt(context.db, job.id, work.itemKey);
-    if ((!attempt || attempt.state === 'reserved' || attempt.state === 'released')
-      && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
     try {
+      if ((!attempt || attempt.state === 'reserved' || attempt.state === 'released')
+        && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
       const request = input.requests[index];
       if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') throw new Error('media plan contains a non-media request');
       const result = await runGeneration(context.db, job.id, provider, request, { itemKey: work.itemKey, plannedEstimate: input.estimates[index] });
@@ -577,9 +595,11 @@ export function planPipelineAction(
   projectId: string,
   action: Exclude<PipelineAction, 'assembly'>,
   itemIds?: string[],
+  styleDraft?: Project['styleSeed'],
 ): PipelinePlan | null {
   const project = createProjectRepository(db).get(projectId);
   if (!project) return null;
+  if (styleDraft && (action !== 'bible' || !styleDraft.reference)) throw new Error('style resolution requires a bible action and a title');
   if (action === 'shot-list') {
     const stored = db.prepare('SELECT target_seconds FROM projects WHERE id = ?').get(projectId) as { target_seconds: number };
     requiredShotCount(stored.target_seconds);
@@ -587,7 +607,7 @@ export function planPipelineAction(
   const resolvedItemIds = validateAndResolveItems(db, projectId, action, itemIds) ?? [];
   const provider = pipelineProvider(deps, project.providerMode);
   const requests = action === 'bible' || action === 'script' || action === 'shot-list'
-    ? [documentRequest(db, projectId, action)]
+    ? [styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action)]
     : action === 'captions' ? [captionRequest(db, projectId)]
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
@@ -614,10 +634,15 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
       if (request.kind !== 'captions') throw new Error('captions action requires a captions request');
       await runCaptions(job, context, provider, request, input.estimates[0]);
     } else if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
-      const itemKey = `document:${input.requests[0].kind}:initial`;
-      if (!latestAttempt(context.db, job.id, itemKey)
-        && JSON.stringify(documentRequest(context.db, job.projectId, input.action)) !== JSON.stringify(input.requests[0])) return undefined;
-      await runDocument(job, context, provider, input.action, input.requests[0], input.estimates[0]);
+      const request = input.requests[0];
+      const itemKey = `document:${request.kind}:initial`;
+      if (!latestAttempt(context.db, job.id, itemKey)) {
+        if (request.kind === 'bible' && request.input.styleOnly) {
+          const current = approvedDocument(context.db, job.projectId, 'bible').content;
+          if (JSON.stringify(current) !== JSON.stringify(request.input.styleOnly)) throw new Error('the approved bible changed; start a new style draft');
+        } else if (JSON.stringify(documentRequest(context.db, job.projectId, input.action)) !== JSON.stringify(request)) return undefined;
+      }
+      await runDocument(job, context, provider, input.action, request, input.estimates[0]);
     } else {
       await runMediaBatch(job, context, deps, provider, input);
     }
