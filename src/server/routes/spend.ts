@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type Database from 'better-sqlite3';
-import { getSpendSummary, getProjectSpend, activeReservationsForJob } from '../spend/index.js';
+import { UpdateSpendSettingsRequest } from '../../shared/schema/spend.js';
+import { getSpendSummary, getProjectSpend, activeReservationsForJob, updateSpendSettings } from '../spend/index.js';
 import { createProjectRepository } from '../db/repositories/projects.js';
 import { activePipelineItems, planPipelineAction, type PipelineAction } from '../pipeline/orchestrator.js';
 import type { GenerationRuntime } from '../generation/stages.js';
@@ -46,6 +47,16 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
   const router = Router();
   const projects = createProjectRepository(db);
   router.get('/spend', (_request, response) => response.json(getSpendSummary(db)));
+  router.patch('/spend/settings', (request, response) => {
+    const body = UpdateSpendSettingsRequest.safeParse(request.body);
+    if (!body.success) {
+      const issue = body.error.issues[0];
+      return response.status(400).json({ error: issue?.code === 'custom' ? issue.message : 'Enter both caps as positive whole USD micros.' });
+    }
+    const spend = updateSpendSettings(db, body.data);
+    if (!spend) return response.status(409).json({ error: 'The hard cap cannot be lower than settled plus reserved spend.' });
+    return response.json(spend);
+  });
   router.get('/projects/:id/spend', (request, response) => {
     if (!projects.exists(request.params.id)) return response.status(404).json({ error: 'not found' });
     return response.json(getProjectSpend(db, request.params.id));

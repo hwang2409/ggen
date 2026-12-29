@@ -3,7 +3,7 @@
 import {
   AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
   type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
-  type ShotListInput, type SubtitleMode,
+  type ShotListInput, type SubtitleMode, type UpdateSpendSettingsRequest,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
 import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs } from './api';
@@ -100,6 +100,8 @@ export type ProductionApi = {
 };
 
 export const loadSpend = () => call('/spend', SpendSummaryResponse).then(spendView);
+export const saveSpendSettings = (body: UpdateSpendSettingsRequest) =>
+  call('/spend/settings', SpendSummaryResponse, { method: 'PATCH', body }).then(spendView);
 
 // ---------- server shapes to board shapes ----------
 

@@ -108,6 +108,10 @@ body:has(.app:is([data-stage="review"], [data-stage="board"]), main.start) { min
 .popover:popover-open { display: flex; }
 @starting-style { .popover:popover-open { opacity: 0; transform: scale(0.97); } }
 .popover:not(:popover-open) { opacity: 0; transform: scale(0.97); }
+#spend-ledger { max-width: calc(100vw - 40px); max-height: calc(100dvh - var(--topbar-h) - 12px); overflow-y: auto; }
+#spend-ledger > * { flex-shrink: 0; }
+#spend-ledger .spend-cap-target { height: 44px; }
+#spend-ledger .spend-cap-input { min-height: 44px; font-size: 16px; }
 .kv { display: flex; justify-content: space-between; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; margin: 0; }
 .kv dt { color: var(--fg-2); } .kv dd { color: var(--fg); margin: 0; }
 .rule { height: 1px; background: var(--line); border: 0; margin: 0; }

@@ -2,7 +2,7 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  CreateConceptsRequest, CreateDocument, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  CreateConceptsRequest, CreateDocument, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
@@ -317,6 +317,17 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       return json(200, api.projects[index]);
     }
     if (path === '/api/spend' && method === 'GET') return json(200, api.spend);
+    if (path === '/api/spend/settings' && method === 'PATCH') {
+      const caps = UpdateSpendSettingsRequest.safeParse(body);
+      if (!caps.success) return json(400, { error: 'Invalid caps.' });
+      const used = api.spend.settledUsdMicros + api.spend.reservedUsdMicros;
+      if (caps.data.hardCapUsdMicros < used) return json(409, { error: 'The hard cap cannot be lower than settled plus reserved spend.' });
+      Object.assign(api.spend, caps.data, {
+        availableToPlannedUsdMicros: Math.max(0, caps.data.plannedCapUsdMicros - used),
+        availableToHardUsdMicros: caps.data.hardCapUsdMicros - used,
+      });
+      return json(200, api.spend);
+    }
     if ((m = /^\/api\/projects\/([^/]+)\/(spend|finish-estimate)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
       const reads = api.projectSpend[m[1]] ?? noProjectSpend(m[1]);

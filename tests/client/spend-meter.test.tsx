@@ -93,6 +93,39 @@ describe('spend meter', () => {
     ]);
   });
 
+  it('edits both caps, keeps the draft on error, and updates the header on save', async () => {
+    const api = installFakeApi();
+    render(<App />);
+    const meter = await screen.findByRole('button', { name: /^Spend / });
+    const popover = within(popoverOf(meter));
+    fireEvent.click(popover.getByText('Edit spend caps'));
+    const planned = popover.getByLabelText('Planned cap (USD)');
+    const hard = popover.getByLabelText('Hard cap (USD)');
+    expect(planned).toHaveValue('22');
+    expect(hard).toHaveValue('25');
+    expect(popover.getByText('Current spend: $3.92 (settled + reserved)')).toBeInTheDocument();
+
+    const form = hard.closest('form')!;
+    fireEvent.change(hard, { target: { value: '3' } });
+    fireEvent.submit(form);
+    expect(popover.getByText('The planned cap cannot be higher than the hard cap.')).toHaveAttribute('role', 'alert');
+    expect(api.writes()).toEqual([]);
+
+    fireEvent.change(planned, { target: { value: '2' } });
+    fireEvent.submit(form);
+    expect(await popover.findByText('The hard cap cannot be lower than settled plus reserved spend.')).toHaveAttribute('role', 'alert');
+    expect(hard).toHaveValue('3');
+    expect(meter).toHaveTextContent('$3.92 / $22 planned');
+
+    fireEvent.change(planned, { target: { value: '8.125001' } });
+    fireEvent.change(hard, { target: { value: '10.50' } });
+    fireEvent.submit(form);
+    expect(await popover.findByText('Spend caps saved.')).toHaveAttribute('role', 'status');
+    expect(api.writes()).toEqual(['PATCH /api/spend/settings', 'PATCH /api/spend/settings']);
+    expect(api.spend).toMatchObject({ plannedCapUsdMicros: 8_125_001, hardCapUsdMicros: 10_500_000 });
+    expect(meter).toHaveTextContent('$3.92 / $8.125001 planned');
+  });
+
   it('says in one quiet line how much of tonight is not tied to any project, only when there is some', async () => {
     const quiet = /not tied to any project/;
     expect(popoverOf(await meterAt())).not.toHaveTextContent(quiet);
@@ -258,7 +291,7 @@ describe('spend meter', () => {
       // the popover text at every commit of the meter's props, read before effects run: a frame the user could see
       const frames: string[] = [];
       const Frames = () => { useLayoutEffect(() => { frames.push(document.getElementById(ledgerPopoverId)?.textContent ?? ''); }); return null; };
-      const meterFor = (project: Project) => <><SpendMeter spend={tonight} project={project} /><Frames /></>;
+      const meterFor = (project: Project) => <><SpendMeter spend={tonight} project={project} onSpend={vi.fn()} /><Frames /></>;
       const ninetyDaysMoney = '$3.42';
 
       /** A second project whose own server total is $7.77 settled. */

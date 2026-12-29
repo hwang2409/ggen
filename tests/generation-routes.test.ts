@@ -11,7 +11,7 @@ import type { GenerationRuntime } from '../src/server/generation/stages';
 import { getJob } from '../src/server/jobs/index';
 import { MockProvider } from '../src/server/providers/mock/index';
 import type { GenerationRequest, GenerationStatus, SubmittedGeneration } from '../src/server/providers/types';
-import { getSpendSummary } from '../src/server/spend/index';
+import { getSpendSummary, reserve, settle } from '../src/server/spend/index';
 import { EstimateResponse, GenerateResponse } from '../src/shared/schema/index';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
@@ -197,6 +197,64 @@ describe('generic generation routes',() => {
       if (oldFalKey) process.env.FAL_KEY=oldFalKey;
       expect(unavailable.status).toBe(500);
       expect(await unavailable.json()).toEqual({error:'fal is unavailable: set FAL_AI_KEY in .env'});
+      expect(getSpendSummary(app.db).reservedUsdMicros).toBe(0);
+    } finally { await app.close(); }
+  });
+
+  it.each([
+    { plannedCapUsdMicros: 0, hardCapUsdMicros: 10 },
+    { plannedCapUsdMicros: 1, hardCapUsdMicros: -1 },
+    { plannedCapUsdMicros: 1.5, hardCapUsdMicros: 10 },
+    { plannedCapUsdMicros: '1', hardCapUsdMicros: 10 },
+    { plannedCapUsdMicros: 1, hardCapUsdMicros: Number.MAX_SAFE_INTEGER + 1 },
+    { plannedCapUsdMicros: 1 },
+    { plannedCapUsdMicros: 1, hardCapUsdMicros: 10, paidDisabled: false },
+    { plannedCapUsdMicros: 11, hardCapUsdMicros: 10 },
+  ])('rejects invalid spend settings %j without changing either cap', async (caps) => {
+    const app = await setup();
+    try {
+      const response = await patch(app.request, '/spend/settings', caps);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: caps.plannedCapUsdMicros === 11
+        ? 'The planned cap cannot be higher than the hard cap.' : 'Enter both caps as positive whole USD micros.' });
+      expect(getSpendSummary(app.db)).toMatchObject({ plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000 });
+    } finally { await app.close(); }
+  });
+
+  it('rejects a hard cap below settled plus reserved spend, but accepts equality', async () => {
+    const app = await setup();
+    try {
+      const input = { jobId: 'test', estimateUsdMicros: 10, model: 'test', operation: 'bible' };
+      const now = new Date().toISOString();
+      app.db.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,status,created_at,updated_at) VALUES ('test','title','logline','mock',45,'active',?,?)").run(now, now);
+      app.db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,created_at,updated_at) VALUES ('test','test','batch','mock','queued',?,?)").run(now, now);
+      settle(app.db, reserve(app.db, input).reservationId, 8, 'provider-id');
+      reserve(app.db, input);
+
+      const refused = await patch(app.request, '/spend/settings', { plannedCapUsdMicros: 5, hardCapUsdMicros: 17 });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: 'The hard cap cannot be lower than settled plus reserved spend.' });
+      expect(getSpendSummary(app.db)).toMatchObject({ plannedCapUsdMicros: 22_000_000, hardCapUsdMicros: 25_000_000 });
+
+      const caps = { plannedCapUsdMicros: 5, hardCapUsdMicros: 18 };
+      const accepted = await patch(app.request, '/spend/settings', caps);
+      expect(accepted.status).toBe(200);
+      expect(await accepted.json()).toMatchObject({ ...caps, settledUsdMicros: 8, reservedUsdMicros: 10, availableToHardUsdMicros: 0 });
+      expect(await (await app.request('/spend')).json()).toMatchObject(caps);
+    } finally { await app.close(); }
+  });
+
+  it('flags and refuses a new paid request that exceeds the lowered hard cap', async () => {
+    const app = await setup(new MockProvider(), new PricedMockProvider());
+    try {
+      const project = await (await post(app.request, '/projects', { logline: 'A secret.', providerMode: 'fal' })).json() as { id: string };
+      const body = { kind: 'bible', target: { scope: 'project' } };
+      const estimate = async () => EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, body)).json());
+      expect(await estimate()).toMatchObject({ provider: 'fal', maxReservationUsdMicros: 15, wouldExceedCap: false });
+
+      expect((await patch(app.request, '/spend/settings', { plannedCapUsdMicros: 14, hardCapUsdMicros: 14 })).status).toBe(200);
+      expect(await estimate()).toMatchObject({ wouldExceedCap: true, spend: { availableToHardUsdMicros: 14 } });
+      expect((await post(app.request, `/projects/${project.id}/generate`, body)).status).toBe(409);
       expect(getSpendSummary(app.db).reservedUsdMicros).toBe(0);
     } finally { await app.close(); }
   });
