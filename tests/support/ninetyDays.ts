@@ -33,6 +33,7 @@ export function ninetyDays() {
       { slug: 'julian', name: 'Julian Vance', role: 'heir · 31', description: 'Polite, unreadable, always one move ahead.', wardrobe: 'charcoal suit, no tie; signet ring left hand', identityRules: ['Short dark hair, clean shave', 'Charcoal suit, white shirt, no tie', 'Signet ring, left hand'] },
       { slug: 'celeste', name: 'Celeste Vance', role: 'his mother · 52', description: 'Runs the family; smiles only when she wins.', wardrobe: 'champagne silk, pearl choker, gloves on in public', identityRules: ['Silver-blonde, set waves', 'Champagne silk, pearl choker', 'Gloves on in public'] },
     ],
+    props: [],
     relationships: ['Julian’s family ruined Mara’s father.', 'Celeste chose the contract terms.'],
     locations: [
       { slug: 'kitchen', name: 'Penthouse kitchen', description: 'white marble, cold window key' },
@@ -62,6 +63,7 @@ export function ninetyDays() {
     continuityNotes: locationSlug === 'kitchen' ? 'Flour on Mara’s right cuff.' : 'Signet ring on Julian’s left hand.',
     imagePrompt: `vertical 9:16 frame, 50mm, ${action.toLowerCase()}`,
     motionPrompt: 'slow push-in, minimal movement',
+    propSlugs: [],
   });
   const shots: ShotListInput = {
     shots: [
@@ -80,7 +82,7 @@ export function ninetyDays() {
   const doc = (id: string, kind: DocumentKind, version: number, status: DocumentStatus, content: unknown, sourceDocumentId: string | null, time: string) =>
     ({ id, projectId, kind, version, status, content, sourceDocumentId, createdAt: at(time), updatedAt: at(time) }) as Document;
   const char = (id: string, slug: string, name: string, approvedAssetId: string | null): Character =>
-    ({ id, projectId, slug, name, description: null, approvedAssetId, staleAt: null, createdAt: at('21:00'), updatedAt: at('21:00') });
+    ({ id, projectId, slug, name, kind: 'character', description: null, approvedAssetId, staleAt: null, createdAt: at('21:00'), updatedAt: at('21:00') });
   const ref = (id: string, characterId: string, version: number, time: string): Asset =>
     ({ id, projectId, characterId, shotId: null, kind: 'character_ref', version, provider: 'fal', model: 'flux-3/klein/text-to-image', costUsdMicros: 9_000, createdAt: at(time),
       sourceUrl: null, mime: 'image/png', width: 720, height: 1280, durationSeconds: null, prompt: null, seed: null, metadata: null, staleAt: null });
