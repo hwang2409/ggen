@@ -141,8 +141,9 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 
       <div className="inspector-f">
         {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
-        {waits.keyframe && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.keyframe}</p>}
-        {animatable && waits.clip && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.clip}</p>}
+        {/* a shot inside the running job already says so on its primary ("In queue", "Drawing") */}
+        {!active && waits.keyframe && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.keyframe}</p>}
+        {!active && animatable && waits.clip && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.clip}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {error || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>

@@ -252,7 +252,9 @@ describe('production board', () => {
     await waitFor(() => expect(newKeyframe).toBeEnabled());
     // a synchronous triple activation is one write
     fireEvent.click(newKeyframe); fireEvent.click(newKeyframe); fireEvent.click(newKeyframe);
-    await waitFor(() => expect(within(inspector()).getByText(waits)).toBeInTheDocument());
+    // shot 01's own primary says it is in the job; no lock line repeats it
+    expect(await within(inspector()).findByRole('button', { name: /^(In queue|Drawing)/ })).toBeInTheDocument();
+    expect(within(inspector()).queryByText(waits)).not.toBeInTheDocument();
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
 
     fireEvent.keyDown(document.body, { key: 'ArrowRight' });

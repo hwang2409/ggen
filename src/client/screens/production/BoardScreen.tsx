@@ -186,9 +186,10 @@ function BoardHeader({ summary, children }: { summary: string; children?: ReactN
     <div className="board-h">
       <div className="flex flex-col gap-0.5">
         <h1 className="text-20 font-semibold">Production</h1>
-        <p className="text-13 text-fg-3 num">{summary}</p>
+        <p className="text-13 text-fg-3 num whitespace-nowrap">{summary}</p>
       </div>
-      {children && <div className="flex items-center gap-3 ml-auto max-[699px]:flex-wrap max-[699px]:ml-0">{children}</div>}
+      {/* several batch steps at once wrap under each other, never squeeze the summary */}
+      {children && <div className="flex items-center justify-end flex-wrap gap-3 ml-auto max-[699px]:justify-start max-[699px]:ml-0">{children}</div>}
     </div>
   );
 }
