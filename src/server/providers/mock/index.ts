@@ -128,7 +128,7 @@ function arc(bible: MockBible) {
   const cliffhanger = `The door opens on ${lead}'s own face.`;
   // story order; `rank` says which beats a short episode keeps first (1 = always), so every length keeps a full arc
   const ranked: [number, Beat][] = [
-    [6, { visual: `${lead} hides the shock and scans ${place} for anyone watching.`, caption: 'Keep breathing. Keep smiling.' }],
+    [6, { visual: `${lead} hides the shock and scans ${place} for anyone watching.`, caption: 'Breathe. Act normal.' }],
     [3, story.stake ? { visual: `The clock jumps forward: ${lead} ${story.stake}.`, caption: 'Time is running out.' }
       : { visual: 'The lights flicker and the exits close one by one.', caption: 'There is no way out.' }],
     [2, { visual: `${rival}${relation} steps from the blue light and keeps one hand hidden.`, dialogue: `${rival}: You look like you have seen a ghost.` }],
