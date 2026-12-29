@@ -28,7 +28,7 @@ describe('bootstrap server', () => {
       const review = await (await fetch(`${base}/projects/${sample.id}/assets`)).json() as Array<{ id: string; kind: string; costUsdMicros: number; durationSeconds?: number }>;
       expect(review).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'episode', costUsdMicros: 0, durationSeconds: 45 }), expect.objectContaining({ kind: 'subtitle' })]));
       const shots = await (await fetch(`${base}/projects/${sample.id}/shots`)).json() as Array<{ content: { action: string; continuityNotes: string } }>;
-      expect(new Set(shots.map((shot) => shot.content.action)).size).toBe(9);
+      expect(new Set(shots.map((shot) => shot.content.action)).size).toBe(10);
       expect(shots.at(-1)?.content.continuityNotes).toContain('final cliffhanger');
       const subtitleAsset = review.find((asset) => asset.kind === 'subtitle') as { id: string };
       const subtitle = await (await fetch(`${base}/assets/${subtitleAsset.id}`)).text();
