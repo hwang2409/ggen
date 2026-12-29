@@ -11,12 +11,23 @@ export class ProviderTerminalError extends Error {
   }
 }
 
+export type LlmUsage = {
+  costUsd: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  reasoningTokens?: number;
+  cachedPromptTokens?: number;
+  cacheWriteTokens?: number;
+};
+
 export class GenerationOutputError extends Error {
   constructor(
     public readonly actualUsdMicros: number,
     public readonly providerRequestId: string,
     public readonly model: string,
     public readonly repair?: { invalidOutput: string; issues: string[]; repairAllowed: boolean },
+    public readonly usage?: LlmUsage,
   ) {
     super('generation output was invalid');
     this.name = 'GenerationOutputError';
@@ -91,6 +102,7 @@ export type ResultMeta = {
   providerRequestId: string;
   seed?: number;
   sourceUrl?: string;
+  usage?: LlmUsage;
 };
 
 type DocumentResult =

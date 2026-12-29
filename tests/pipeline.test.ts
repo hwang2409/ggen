@@ -408,7 +408,7 @@ describe('microdrama pipeline', () => {
       async poll() { return { state: 'completed' }; },
       async collect(submitted) {
         throw new LlmSchemaError({ invalidOutput: '{"premise":null}', issues: ['premise is required'], repairAllowed: true }, {
-          actualUsdMicros: 7_000, providerRequestId: submitted.requestId, model: 'repair-test',
+          actualUsdMicros: 7_000, providerRequestId: submitted.requestId, model: 'repair-test', usage: { costUsd: 0.007 },
         });
       },
     };

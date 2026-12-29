@@ -11,7 +11,7 @@ vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, resul
 import { FalLlmProvider, LlmSchemaError } from '../src/server/providers/fal/llm.js';
 import { GenerationOutputError } from '../src/server/providers/types.js';
 import { requiredShotCount } from '../src/server/pipeline/shot-list.js';
-import { buildPrompt, WRITING_MODEL } from '../src/server/providers/fal/prompts.js';
+import { buildPrompt } from '../src/server/providers/fal/prompts.js';
 import { FalKeyMissingError, resetFalClientForTests } from '../src/server/providers/fal/client.js';
 import { createAssetStorage } from '../src/server/assets/storage.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
@@ -23,6 +23,10 @@ import { createApp, createGenerationRuntime } from '../src/server/index.js';
 const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const run5Fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'run5', `${name}.json`), 'utf8').trim();
 const request = { kind: 'bible' as const, input: { logline: 'A secret changes everything.', targetSeconds: 45 } };
+const smokeRequest = { kind: 'bible' as const, input: {
+  logline: 'Alone in a hotel laundry room, a night clerk finds her own missing-person flyer in the dryer; as she pulls it free, a fresh copy prints with tonight’s date. One on-screen character, one room, no music.',
+  tropes: ['supernatural mystery'], targetSeconds: 12,
+} };
 const databases: Database.Database[] = [];
 const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
 const temporaryDirectories: string[] = [];
@@ -66,6 +70,44 @@ describe('fal llm provider', () => {
     expect(collected.kind).toBe('bible');
     expect(collected.actualUsdMicros).toBe(2);
   });
+  it.each([
+    ['smoke', 16_806, 2122],
+    ['live replay', 17_916, 2270],
+    ['overrun', null, 2122],
+  ] as const)('settles %s and persists usage', async (_scenario, charge, completionTokens) => {
+    const overrun = charge === null;
+    const provider = new FalLlmProvider();
+    const reservation = provider.estimate(smokeRequest).usdMicros;
+    expect(reservation).toBeGreaterThanOrEqual(16_806); // Smoke: reserved 12,074 micros.
+    expect(reservation).toBeGreaterThanOrEqual(17_916); // Live probe: 594 input, 2270 completion tokens.
+    expect(reservation).toBeLessThan(50_000);
+
+    const db = openDatabase(':memory:');
+    migrate(db);
+    databases.push(db);
+    db.prepare("INSERT INTO projects (id, title, logline, provider_mode, target_seconds, created_at, updated_at) VALUES ('p1', 'Project', 'Logline', 'fal', 12, 'now', 'now')").run();
+    const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'fal', input: smokeRequest, progressTotal: 1 });
+    const registry = new JobRegistry();
+    registerGenerationHandler(registry, 'generate', provider);
+    // Use invalid output for the overrun to exercise diagnostics on charged schema failures too.
+    const cost = (charge ?? reservation + 1000) / 1_000_000;
+    submit.mockResolvedValue({ request_id: 'smoke' });
+    status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValue({ data: { output: overrun ? '{}' : JSON.stringify(bible), usage: {
+      cost, prompt_tokens: 594, completion_tokens: completionTokens, total_tokens: 594 + completionTokens, unexpected: 'not persisted',
+      ...(overrun ? { completion_tokens_details: { reasoning_tokens: 684 } } : {}),
+    } } });
+    await new JobWorker(db, registry).runOnce();
+
+    expect(db.prepare('SELECT paid_disabled FROM settings').get()).toEqual({ paid_disabled: Number(overrun) });
+    const attempt = db.prepare('SELECT state, result_json, error_json FROM generation_attempts WHERE job_id = ?').get(job.id) as { state: string; result_json: string; error_json: string };
+    expect(attempt.state).toBe('settled');
+    expect(JSON.parse(overrun ? attempt.error_json : attempt.result_json).usage).toEqual({
+      costUsd: cost, promptTokens: 594, completionTokens, totalTokens: 594 + completionTokens,
+      ...(overrun ? { reasoningTokens: 684 } : {}),
+    });
+  });
+
   it.each([
     ['submit', true],
     ['status', false],
@@ -662,39 +704,42 @@ describe('fal llm behavior table', () => {
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));
 
-  it('reserves each exact prompt maximum and keeps four representative initial calls under ten cents', () => {
+  const scriptRequest = { kind: 'script' as const, input: { bible, targetSeconds: 48 } };
+  const shotListRequest = { kind: 'shotList' as const, input: { bible, script, targetSeconds: 48 } };
+  const repair = { invalidOutput: 'x'.repeat(30_000), issues: ['y'.repeat(15_000)] };
+  const initialCases = [
+    ['bible', smokeRequest, 2400, 50_000],
+    ['script', scriptRequest, 2200, 50_000],
+    ['shot list', shotListRequest, 8000, 100_000],
+    ['captions', run5CaptionRequest, 4000, 65_000],
+  ] as const;
+  const repairCases = [
+    ['bible repair', { ...smokeRequest, input: { ...smokeRequest.input, repair } }, 2400, 100_000],
+    ['script repair', { ...scriptRequest, input: { ...scriptRequest.input, repair } }, 2200, 100_000],
+    ['shot list repair', { ...shotListRequest, input: { ...shotListRequest.input, repair } }, 8000, 130_000],
+  ] as const;
+  it.each([...initialCases, ...repairCases])('reserves from the exact %s request sent to fal', async (_stage, value, limit, ceiling) => {
     const provider = new FalLlmProvider();
-    const requests = [
-      request,
-      { kind: 'script' as const, input: { bible, targetSeconds: 48 } },
-      { kind: 'shotList' as const, input: { bible, script, targetSeconds: 48 } },
-      run5CaptionRequest,
-    ];
-    const estimates = requests.map((value) => provider.estimate(value));
-    const exactMaximums = requests.map((value) => {
-      const built = buildPrompt(value.kind, value.input);
-      const conservativeInputTokens = Buffer.byteLength(built.systemPrompt) + Buffer.byteLength(built.prompt);
-      return Math.ceil(conservativeInputTokens * WRITING_MODEL.inputUsdPerMillion + built.maxTokens * WRITING_MODEL.outputUsdPerMillion);
+    submit.mockResolvedValue({ request_id: 'bounded' });
+    const estimate = provider.estimate(value);
+    expect(estimate.usdMicros).toBeLessThan(ceiling);
+    await provider.submit(value, { reservationId: 'r' });
+    expect(submit).toHaveBeenLastCalledWith('openrouter/router', { input: expect.objectContaining({
+      max_tokens: limit, reasoning: true, enable_web_search: false,
+    }) });
+    const { prompt, system_prompt } = submit.mock.lastCall![1].input as { prompt: string; system_prompt: string };
+    const sentBytes = Buffer.byteLength(prompt, 'utf8') + Buffer.byteLength(system_prompt, 'utf8');
+    expect(estimate).toMatchObject({
+      usdMicros: Math.ceil((sentBytes + 512) * 1.5 + limit * 7.5),
+      repair: 'repair' in value.input,
     });
-
-    expect(estimates.map(({ usdMicros }) => usdMicros)).toEqual(exactMaximums);
-    expect(estimates.reduce((sum, estimate) => sum + estimate.usdMicros, 0)).toBeLessThanOrEqual(100_000);
   });
 
-  it('includes bounded repair content in its conservative reservation', () => {
+  it('scales the reservation by UTF-8 bytes, not JavaScript string length', () => {
     const provider = new FalLlmProvider();
-    const repairRequest = {
-      ...request,
-      input: { ...request.input, repair: { invalidOutput: 'x'.repeat(30_000), issues: ['y'.repeat(15_000)] } },
-    };
-    const built = buildPrompt(repairRequest.kind, repairRequest.input);
-    const maximumUsdMicros = Math.ceil(
-      (Buffer.byteLength(built.systemPrompt) + Buffer.byteLength(built.prompt)) * WRITING_MODEL.inputUsdPerMillion
-      + built.maxTokens * WRITING_MODEL.outputUsdPerMillion,
-    );
-
-    expect(provider.estimate(repairRequest)).toMatchObject({ usdMicros: maximumUsdMicros, repair: true });
-    expect(provider.estimate(repairRequest).usdMicros).toBeGreaterThan(provider.estimate(request).usdMicros);
+    const extra = '猫🎬'.repeat(2000); // 14,000 UTF-8 bytes, 6,000 UTF-16 code units.
+    const longRequest = { ...request, input: { ...request.input, logline: request.input.logline + extra } };
+    expect(provider.estimate(longRequest).usdMicros - provider.estimate(request).usdMicros).toBe(21_000);
   });
 
   it('maps FAL_AI_KEY and rejects a missing key', async () => {

@@ -4,6 +4,9 @@ import { falCall, getFalClient } from './client.js';
 import { downloadFalImage, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 
+// One 720 × 1280 output (~0.92 MP) is in the 1K tier for both generation and editing.
+// https://fal.ai/models/blackforestlabs/flux-3/klein/text-to-image/llms.txt#pricing
+// https://fal.ai/models/blackforestlabs/flux-3/klein/edit-image/llms.txt#pricing
 export const FAL_IMAGE_PRICES = {
   characterReference: 9_000,
   keyframe: 9_000,
