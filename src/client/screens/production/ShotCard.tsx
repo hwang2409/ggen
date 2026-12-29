@@ -115,11 +115,14 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   if (keyframe && !view.keyframeApproved) return { left: { tone: 'draft', text: `keyframe v${keyframe.version}` }, right: { text: 'needs review' } };
   if (pendingClip) return { left: { tone: 'draft', text: `clip v${pendingClip.version}` }, right: { text: 'needs review' } };
   if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };
+  if (clip && !view.clipCurrent) return { left: { tone: 'stale', text: `clip v${clip.version} stale` }, right: next('redo') };
   if (clip) {
-    const retries = clips.length - 1;
+    // retries are other clips of the same keyframe; a clip redone after its keyframe changed is not a retry
+    const source = (asset: { metadata: unknown }) => (asset.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
+    const retries = clips.filter((c) => source(c) === source(clip)).length - 1;
     return { left: { tone: 'complete', text: `clip v${clip.version}` }, right: retries > 0 ? { text: `${retries} ${retries === 1 ? 'retry' : 'retries'}` } : null };
   }
   // the empty frame already says "no keyframe"
   if (!keyframe) return { left: { tone: 'draft', text: 'not started' }, right: next('draw') };
-  return { left: { tone: 'approved', text: 'keyframe' }, right: next('animate') };
+  return { left: { tone: 'approved', text: `keyframe v${keyframe.version}` }, right: next('animate') };
 }

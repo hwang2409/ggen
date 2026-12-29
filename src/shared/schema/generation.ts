@@ -6,6 +6,8 @@ const Target = z.discriminatedUnion('scope', [
   z.object({ scope: z.literal('character'), characterId: z.string().min(1) }).strict(),
   z.object({ scope: z.literal('shot'), shotId: z.string().min(1) }).strict(),
   z.object({ scope: z.literal('missing') }).strict(),
+  // one job for an explicit set of shots (a redo of stale ones, the rest after a partial review)
+  z.object({ scope: z.literal('shots'), shotIds: z.array(z.string().min(1)).min(1) }).strict(),
 ]);
 
 export const GenerateRequest = z.object({ kind: Kind, target: Target }).strict().superRefine((value, context) => {
@@ -13,7 +15,7 @@ export const GenerateRequest = z.object({ kind: Kind, target: Target }).strict()
     ? value.target.scope === 'project'
     : value.kind === 'character_ref'
       ? value.target.scope === 'character' || value.target.scope === 'missing'
-      : value.target.scope === 'shot' || value.target.scope === 'missing';
+      : value.target.scope === 'shot' || value.target.scope === 'missing' || value.target.scope === 'shots';
   if (!valid) context.addIssue({ code: 'custom', path: ['target', 'scope'], message: `invalid target for ${value.kind}` });
 });
 export type GenerateRequest = z.infer<typeof GenerateRequest>;
