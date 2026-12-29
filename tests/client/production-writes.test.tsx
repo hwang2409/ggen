@@ -98,6 +98,17 @@ describe('production writes', () => {
     expect(screen.queryByText(/could not refresh/)).not.toBeInTheDocument();
   });
 
+  it('keeps the missing-clip banner for assembly: another write refused with 409 shows its own cause', async () => {
+    const api = fixture('board');
+    board(api, `/projects/${ninetyDaysId}/board?shot=${shotId(7)}`);
+    const use = await screen.findByRole('button', { name: 'Use keyframe v1' });
+    vi.mocked(api.useVersion).mockRejectedValueOnce(new ApiError(409, 'approval changed'));
+    fireEvent.click(use);
+    const alert = await screen.findByText('That did not start.');
+    expect(alert.closest('[role="alert"]')).toHaveTextContent('That did not start.approval changed');
+    expect(screen.queryByText(/Assembly needs a clip/), 'a refused approval is not an assembly refusal').not.toBeInTheDocument();
+  });
+
   it('names the shot without a clip when a rebuild is refused', async () => {
     const api = fixture('episode');
     window.history.replaceState(null, '', `/projects/${ninetyDaysId}/review`);

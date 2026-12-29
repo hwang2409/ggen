@@ -208,8 +208,10 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const retryLock = paidLock(data.spend, provider, null);
   const retryNoun = partialBatch?.type === 'keyframe' ? 'keyframe' : 'clip';
   const stopped = provider === 'fal' ? paidStop(data.spend) : null;
-  // assembly cuts each shot's approved clip, and only while it is current (approving a new keyframe or a source edit stales it)
-  const noClip = views.filter((v) => !v.clip || v.clip.staleAt !== null || v.stale);
+  // assembly cuts each shot of the approved shot list from its approved clip, and only while it is current (approving a new keyframe or
+  // a source edit stales it); a shot row whose ordinal left the list is not cut, so it never waits on a clip
+  const listed = new Set(data.shotList.content.shots.map((s) => s.ordinal));
+  const noClip = views.filter((v) => listed.has(v.shot.ordinal) && (!v.clip || v.clip.staleAt !== null || v.stale));
   const missing = noClip.length;
   const captionReady = hasReadableCaption(views.map((view) => view.shot.content));
   const captioning = running.find((job) => job.type === 'captions');
@@ -291,7 +293,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             </div>
           )}
           {review.banner(offeredReady, busy)}
-          {failure?.status === 409 && noClip.length > 0 ? (
+          {failure?.key === 'assemble' && failure.status === 409 && noClip.length > 0 ? (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5">
@@ -337,7 +339,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <LockIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5">
                 <span className="what num">{stopped}</span>
-                <span className="text-13 text-fg-2">Assembly still works with the clips you have. {data.spend.paidDisabled
+                <span className="text-13 text-fg-2">Assembly spends nothing, so the stop does not block it. {data.spend.paidDisabled
                   ? 'The pause stays on after a restart, so no new paid call starts.'
                   : `The last ${usd(data.spend.hardCapUsdMicros - data.spend.plannedCapUsdMicros, { whole: true })} before the ${usd(data.spend.hardCapUsdMicros, { whole: true })} hard stop is not used for retries.`}</span>
               </div>
