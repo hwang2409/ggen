@@ -72,14 +72,14 @@ describe('handoff export route', () => {
     ['uses a stable default when neither title can form a slug', '午前零時', '?!', 'project'],
   ])('%s', async (_label, scriptTitle, projectTitle, expectedSlug) => {
     const f = await fixture(scriptTitle, projectTitle);
-    const server = appFor(f.db, f.storage).listen(0);
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const server = await serve(appFor(f.db, f.storage));
+    const base = server.url;
     try {
       const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-disposition')).toBe(`attachment; filename="${expectedSlug}-episode-1-v1-handoff.zip"`);
       await response.arrayBuffer();
-    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); f.db.close(); }
+    } finally { await server.close(); f.db.close(); }
   });
 
   it('mounts export through createApp with the configured asset storage', async () => {
