@@ -134,7 +134,7 @@ describe('story workshop', () => {
   it('adds and removes bible props, validates the description, and saves the prop fields', async () => {
     const api = await renderAt('/projects/ninety-days/story');
     await doc();
-    fireEvent.click(screen.getByRole('button', { name: /^Bible/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Add prop' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Prop 1 name' }), { target: { value: 'Watch' } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Prop 1 slug' }), { target: { value: 'watch' } });
