@@ -68,7 +68,10 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [kind, setKind] = useState<DocumentKind>(() => (focusShot ? 'shot_list' : kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list'));
   const [viewing, setViewing] = useState<Partial<Record<DocumentKind, number>>>({});
   const [compareVersion, setCompareVersion] = useState<number | null>(null);
+  // the version the user was viewing (rail button on wide screens, the version picker below 1280 px) gets focus back when they leave it
   const restoreFocus = useRef<HTMLButtonElement | null>(null);
+  const versionPick = useRef<HTMLSelectElement | null>(null);
+  const viewedOld = useRef<DocumentKind | null>(null);
   const [drafts, setDrafts] = useState<Record<string, ContentOf<DocumentKind>>>({});
   const [touched, setTouched] = useState<Set<string>>(new Set());
   const [attempted, setAttempted] = useState(false);
@@ -105,7 +108,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const doc = docsOf(kind).find((d) => d.version === viewing[kind]) ?? latestDoc;
   const viewingOld = Boolean(doc && latestDoc && doc.version !== latestDoc.version);
   const comparing = viewingOld && compareVersion === doc?.version;
-  const comparison = comparing && doc && latestDoc ? versionDiff(kind, doc.content, latestDoc.content) : { changed: [], unchanged: [] };
+  const comparison = comparing && doc && latestDoc ? versionDiff(doc.content, latestDoc.content) : { changed: [], unchanged: [] };
   const upKind = upstreamOf[kind];
   const upstream = upKind ? latest(data.documents, upKind) : undefined;
   const upstreamReady = !upKind || upstream?.status === 'approved';
@@ -307,8 +310,10 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   };
 
   useEffect(() => {
-    if (!viewingOld) restoreFocus.current?.focus();
-  }, [viewingOld]);
+    if (!viewingOld && viewedOld.current === kind) (window.matchMedia?.('(max-width: 1279px)').matches ? versionPick.current : restoreFocus.current)?.focus();
+    viewedOld.current = viewingOld ? kind : null;
+  }, [viewingOld, kind]);
+  const view = (version: number | undefined) => { setCompareVersion(null); setViewing((v) => ({ ...v, [kind]: version === latestDoc?.version ? undefined : version })); };
 
   const status = (d: Document | undefined) => {
     if (!d) return <StatusMarker tone="draft">not written</StatusMarker>;
@@ -355,7 +360,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {docsOf(kind).map((d) => (
               <button key={d.id} type="button" className="rail-sub !px-0 !text-12" aria-current={d.version === doc?.version}
                 ref={d.version === doc?.version && d.version !== latestDoc?.version ? (element) => { if (element) restoreFocus.current = element; } : undefined}
-                onClick={() => { setCompareVersion(null); setViewing((v) => ({ ...v, [kind]: d === latestDoc ? undefined : d.version })); }}>
+                onClick={() => view(d.version)}>
                 <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {d.status}</span><span className="num">{time(d.updatedAt)}</span>
               </button>
             ))}
@@ -376,7 +381,12 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3">free local preview · sample text from your logline's words, not written by a model</span>}
           </div>
           <Button className="min-[1280px]:hidden" size="sm" onClick={() => setContinuityOpen(true)}>Continuity</Button>
-          {doc && viewingOld && <Button variant="text" onClick={() => { setCompareVersion(null); setViewing((v) => ({ ...v, [kind]: undefined })); }}>Back to v{latestDoc!.version}</Button>}
+          {doc && docsOf(kind).length > 1 && (
+            <select ref={versionPick} className="version-pick min-[1280px]:hidden" aria-label={`${names[kind].title} version`} value={doc.version} onChange={(event) => view(Number(event.target.value))}>
+              {docsOf(kind).map((d) => <option key={d.id} value={d.version}>v{d.version} · {d.status}{d === latestDoc ? ' · latest' : ''}</option>)}
+            </select>
+          )}
+          {doc && viewingOld && <Button variant="text" onClick={() => view(undefined)}>Back to v{latestDoc!.version}</Button>}
           <div className="workshop-actions">
             {primary()}
             {doc && !viewingOld && (

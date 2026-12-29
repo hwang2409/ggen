@@ -91,7 +91,7 @@ describe('story workshop', () => {
     const before = api.requests.length;
     fireEvent.click(within(panel).getByRole('button', { name: 'Compare with latest' }));
     const changes = within(panel).getByRole('list', { name: 'Changes from v1 to v2' });
-    expect(within(changes).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Beats']);
+    expect(within(changes).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Beat 03']);
     expect(changes).toHaveTextContent('Girls like her never do, darling');
     expect(within(panel).getByText(/^\d+ unchanged fields$/)).toBeInTheDocument();
     expect(api.writes(before)).toEqual([]);
@@ -105,6 +105,19 @@ describe('story workshop', () => {
     fireEvent.click(within(versions('Episode')).getByRole('button', { name: /v1 · approved/ }));
     fireEvent.click(within(await screen.findByRole('region', { name: 'Version v1' }, slow)).getByRole('button', { name: 'Compare with latest' }));
     expect(screen.getByText('No changes: v1 and v3 have the same content.')).toBeInTheDocument();
+  });
+
+  it('below 1280 px picks old versions from the toolbar and returns focus there after a restore', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 1279px)', addEventListener: () => {}, removeEventListener: () => {} }));
+    await renderAt('/projects/ninety-days/story');
+    await doc();
+    const picker = screen.getByRole('combobox', { name: 'Episode script version' });
+    expect(within(picker).getAllByRole('option').map((o) => o.textContent)).toEqual(['v2 · draft · latest', 'v1 · approved']);
+    fireEvent.change(picker, { target: { value: '1' } });
+    fireEvent.click(within(await screen.findByRole('region', { name: 'Version v1' }, slow)).getByRole('button', { name: 'Compare with latest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
+    expect(await toolbarState('v3 · draft')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Episode script version' })).toHaveFocus();
   });
 
   it('refuses to approve with an invalid field and focuses it with a fix', async () => {
