@@ -268,10 +268,16 @@ export function setDocumentStatus(
   db: Database.Database,
   id: string,
   status: Document['status'],
-): Document | undefined {
+  expectedApprovedId?: string | null,
+): Document | { conflict: true; currentApprovedId: string | null } | undefined {
   return db.transaction(() => {
     const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as DocumentRow | undefined;
     if (!row) return undefined;
+    if (expectedApprovedId !== undefined) {
+      // the impact the user confirmed was planned against this approved version; any other one means it is out of date
+      const current = db.prepare("SELECT id FROM documents WHERE project_id = ? AND kind = ? AND status = 'approved'").get(row.project_id, row.kind) as { id: string } | undefined;
+      if ((current?.id ?? null) !== expectedApprovedId) return { conflict: true as const, currentApprovedId: current?.id ?? null };
+    }
     const timestamp = now();
 
     if (status === 'approved') {

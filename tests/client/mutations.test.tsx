@@ -19,6 +19,11 @@ const renderAt = async (stage: 'story' | 'cast') => {
 const versionsOf = (api: FakeApi, kind: string) => api.documents.filter((d) => d.kind === kind).map((d) => `v${d.version} ${d.status}`);
 const toolbar = (text: string) => screen.findByText(text, { selector: 'h1 + span' }, slow);
 const card = (name: string) => screen.getByRole('article', { name });
+const confirmImpact = async () => {
+  const sheet = (await screen.findByText(/’s reference change will make/)).closest('dialog')!;
+  fireEvent.click(within(sheet).getByText('Confirm approval'));
+};
+
 // the reload after a write reads /characters; nothing else does, so failing it fails only the refresh
 const refreshFails = /^GET .*\/characters$/;
 const premise = 'A pastry chef marries for money.';
@@ -134,7 +139,7 @@ const rows: Row[] = [
   {
     name: 'approve reference: write ok, refresh fails',
     stage: 'cast', fail: [refreshFails],
-    act: () => { fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })); },
+    act: async () => { fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })); await confirmImpact(); },
     alert: /Julian Vance reference v2 was approved, but the screen could not refresh\./,
     check: async (api, before) => {
       await waitFor(() => expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument(), slow);
@@ -148,7 +153,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(
 
 describe('screen writes', () => {
   it.each(rows)('$name', async ({ stage, fail = [], act, alert, check }) => {
-    const api = installFakeApi();
+    const api = installFakeApi(stage === 'cast' ? { production: 'board' } : {});
     await renderAt(stage);
     const before = api.requests.length;
     fail.forEach((f) => api.failNext(f));
