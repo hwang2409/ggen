@@ -77,3 +77,41 @@ export function castReferences(shot: Parameters<typeof referenceSlugs>[0], keyfr
     return { slug, name, reference, issue };
   });
 }
+
+/** The board header's next step: at most one filled primary. */
+export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'approve' | 'captions' | 'assemble';
+type Noun = 'keyframe' | 'clip';
+export type StepInput = {
+  inspecting: boolean;
+  retry: boolean;
+  castBlocked: boolean;
+  /** Shots each bulk generate would start; `paidLocked`: the spend stop holds paid starts. */
+  toDraw: number;
+  toAnimate: number;
+  paidLocked: boolean;
+  /** Per kind: a shot job of that kind is still queued or running. */
+  generating: Record<Noun, boolean>;
+  /** Per kind: mock versions ready for one batch approval. */
+  ready: Record<Noun, number>;
+  /** Shots without a current approved clip: the ones the assemble route refuses (409). */
+  uncut: number;
+  captionReady: boolean;
+};
+
+/**
+ * What the board offers now, from current data only. A batch approval of a kind waits until no job of that kind runs,
+ * so a half-finished batch is never offered as done; assembly waits until every shot has a current approved clip.
+ */
+export function nextStep(s: StepInput): { primary: Step | null; approve: Noun[]; assembleWait: string | null } {
+  const approve = (['keyframe', 'clip'] as const).filter((noun) => s.ready[noun] > 0 && !s.generating[noun]);
+  const idle = !s.generating.keyframe && !s.generating.clip;
+  const primary = s.inspecting ? null
+    : s.retry ? 'retry'
+    : s.castBlocked ? 'cast'
+    : s.toDraw > 0 && !s.paidLocked && idle ? 'keyframes'
+    : s.toAnimate > 0 && !s.paidLocked && idle ? 'clips'
+    : s.uncut > 0 ? (approve.length > 0 ? 'approve' : null)
+    : s.captionReady ? 'assemble' : 'captions';
+  const assembleWait = s.uncut === 0 ? null : `${s.uncut} ${s.uncut === 1 ? 'clip' : 'clips'} to go`;
+  return { primary, approve, assembleWait };
+}
