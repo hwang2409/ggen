@@ -104,7 +104,7 @@ export type Approval = { id: string; label: string; assetId: string; approve: ()
 /** How a batch approval ended. `failed` names the item that stopped it; `remaining` holds the ids not approved, that one first. */
 export type ApprovalReport = { noun: string; approved: number; total: number; failed: { label: string; cause: string } | null; remaining: string[] };
 
-const plural = (n: number, noun: string) => `${n} ${n === 1 ? noun : `${noun}s`}`;
+export const plural = (n: number, noun: string) => `${n} ${n === 1 ? noun : `${noun}s`}`;
 export const approveLabel = (n: number, noun: string) => `Approve ${plural(n, noun)}`;
 
 /**
