@@ -10,7 +10,8 @@ export function referenceNeutralAppearance(reference: Asset | undefined): string
 
 export function predatesNeutralPropRule(reference: Asset | undefined): boolean {
   if (reference?.provider !== 'fal') return false;
-  const { metadata } = reference;
-  const rule = metadata && typeof metadata === 'object' && 'propReferenceRule' in metadata ? metadata.propReferenceRule : undefined;
+  const metadata = reference.metadata as { propReferenceRule?: unknown; neutralAppearanceAuthored?: unknown } | null;
+  const rule = metadata?.propReferenceRule;
+  if (rule === 2 && metadata?.neutralAppearanceAuthored === true) return false;
   return (typeof rule === 'number' ? rule : 0) < NEUTRAL_PROP_REFERENCE_RULE_VERSION;
 }

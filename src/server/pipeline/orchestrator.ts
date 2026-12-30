@@ -640,14 +640,16 @@ function mediaContent(request: MediaRequest): string {
 }
 
 function assertMediaNotRejected(db: Database.Database, projectId: string, itemKey: string, request: MediaRequest): void {
+  const writerKey = neutralAppearanceRequest(request) ? `${itemKey}:neutral` : null;
   const rejected = db.prepare(`
     SELECT json_extract(j.input_json, '$.requests[' || items.key || ']') AS request, a.error_json AS error
     FROM generation_attempts a JOIN jobs j ON a.job_id = j.id
-    JOIN json_each(j.input_json, '$.itemIds') items ON items.value = ?
-    WHERE j.project_id = ? AND a.provider = 'fal' AND a.item_key = ? AND a.state = 'failed'
-      AND a.error_json IS NOT NULL
-      AND (? = 0 OR EXISTS (SELECT 1 FROM generation_attempts writer WHERE writer.job_id = j.id AND writer.item_key = a.item_key || ':neutral'))
-  `).all(itemKey.split(':')[1], projectId, itemKey, Number(Boolean(neutralAppearanceRequest(request)))) as Array<{ request: string | null; error: string }>;
+    JOIN json_each(j.input_json, '$.itemIds') items ON items.value = @itemId
+    WHERE j.project_id = @projectId AND a.provider = 'fal' AND a.state = 'failed' AND a.error_json IS NOT NULL
+      AND (a.item_key = @writerKey OR (a.item_key = @itemKey AND (@writerKey IS NULL OR EXISTS (
+        SELECT 1 FROM generation_attempts writer WHERE writer.job_id = j.id AND writer.item_key = @writerKey
+      ))))
+  `).all({ itemId: itemKey.split(':')[1], projectId, itemKey, writerKey }) as Array<{ request: string | null; error: string }>;
   if (!rejected.some((row) => row.request && isContentRejection(JSON.parse(row.error))
     && mediaContent(JSON.parse(row.request) as MediaRequest) === mediaContent(request))) return;
   const edit = request.kind === 'characterReference' ? 'Edit the character or prop in the series guide'
@@ -703,6 +705,42 @@ function neutralAppearanceRequest(request: GenerationRequest): Extract<Generatio
   return { kind: 'neutralAppearance', input: { name, description } };
 }
 
+async function deriveNeutralReference(
+  job: Job,
+  context: JobContext,
+  provider: GenerationProvider,
+  reference: {
+    itemKey: string;
+    request: Extract<MediaRequest, { kind: 'characterReference' }>;
+    derive: NonNullable<ReturnType<typeof neutralAppearanceRequest>>;
+    imageEstimate: CostEstimate;
+    writerEstimate?: CostEstimate;
+    needsClaim: boolean;
+    claimIsCurrent: () => boolean;
+  },
+): Promise<MediaRequest | undefined> {
+  const { itemKey, request, derive, imageEstimate, writerEstimate, needsClaim, claimIsCurrent } = reference;
+  if (!('prop' in request.input)) throw new Error('only prop references need a neutral appearance');
+  const writerKey = `${itemKey}:neutral`;
+  if (!needsClaim && !latestAttempt(context.db, job.id, writerKey)) {
+    // Settle an image already submitted by the old fallback, but never publish it as neutral.
+    const old = await runGeneration(context.db, job.id, provider, request, { itemKey });
+    if ('file' in old) await removeDownloadedFile(old.file.path);
+    throw new Error('This reference used the previous prop rule. Generate a new reference.');
+  }
+  // Reserve both calls before spending on the writer. On recovery reuse the same attempts.
+  ensureAttempts(context.db, job.id, provider.name, [
+    { itemKey: writerKey, estimate: writerEstimate ?? provider.estimate(derive) },
+    { itemKey, estimate: imageEstimate },
+  ]);
+  const result = await runGeneration(context.db, job.id, provider, derive, { itemKey: writerKey });
+  if (result.kind !== 'neutralAppearance' || !result.neutralAppearance.trim()) throw new Error('The writer did not return a neutral appearance.');
+  context.saveItemResult(writerKey, { neutralAppearance: result.neutralAppearance });
+  if (context.isCancellationRequested()) return;
+  if (needsClaim && !claimIsCurrent()) throw new Error('The prop changed while deriving its neutral appearance. Generate a new reference.');
+  return { ...request, input: { ...request.input, prop: { ...request.input.prop, neutralAppearance: result.neutralAppearance } } };
+}
+
 async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, provider: GenerationProvider, input: PipelineInput) {
   const failures: Array<{ itemId: string; error: string }> = [];
   let writerEstimateIndex = input.requests.length;
@@ -714,33 +752,18 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
     const writerEstimate = derive ? input.estimates[writerEstimateIndex++] : undefined;
     if (context.completedItemIds().has(work.itemKey)) continue;
     const attempt = latestAttempt(context.db, job.id, work.itemKey);
+    const needsClaim = !attempt || attempt.state === 'reserved' || attempt.state === 'released';
+    const claimIsCurrent = () => mediaClaimIsCurrent(context.db, job, deps, input, index);
     try {
-      if ((!attempt || attempt.state === 'reserved' || attempt.state === 'released')
-        && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
+      if (needsClaim && !claimIsCurrent()) continue;
       if (!isMediaRequest(request)) throw new Error('media plan contains a non-media request');
-      if (provider.name === 'fal' && (!attempt || attempt.state === 'reserved' || attempt.state === 'released')) {
-        assertMediaNotRejected(context.db, job.projectId, work.itemKey, request);
-      }
-      if (derive && request.kind === 'characterReference' && 'prop' in request.input) {
-        const itemKey = `${work.itemKey}:neutral`;
-        if (attempt && attempt.state !== 'reserved' && attempt.state !== 'released' && !latestAttempt(context.db, job.id, itemKey)) {
-          // Settle an image already submitted by the old fallback, but never publish it as neutral.
-          const old = await runGeneration(context.db, job.id, provider, request, { itemKey: work.itemKey });
-          if ('file' in old) await removeDownloadedFile(old.file.path);
-          throw new Error('This reference used the previous prop rule. Generate a new reference.');
-        }
-        // Reserve both calls before spending on the writer. On recovery reuse the same attempts.
-        ensureAttempts(context.db, job.id, provider.name, [
-          { itemKey, estimate: writerEstimate ?? provider.estimate(derive) },
-          { itemKey: work.itemKey, estimate: input.estimates[index] },
-        ]);
-        const result = await runGeneration(context.db, job.id, provider, derive, { itemKey });
-        if (result.kind !== 'neutralAppearance' || !result.neutralAppearance.trim()) throw new Error('The writer did not return a neutral appearance.');
-        context.saveItemResult(itemKey, { neutralAppearance: result.neutralAppearance });
-        if (context.isCancellationRequested()) break;
-        if ((!attempt || attempt.state === 'reserved' || attempt.state === 'released')
-          && !mediaClaimIsCurrent(context.db, job, deps, input, index)) throw new Error('The prop changed while deriving its neutral appearance. Generate a new reference.');
-        request = { ...request, input: { ...request.input, prop: { ...request.input.prop, neutralAppearance: result.neutralAppearance } } };
+      if (provider.name === 'fal' && needsClaim) assertMediaNotRejected(context.db, job.projectId, work.itemKey, request);
+      if (derive && request.kind === 'characterReference') {
+        const neutral = await deriveNeutralReference(job, context, provider, {
+          itemKey: work.itemKey, request, derive, imageEstimate: input.estimates[index], writerEstimate, needsClaim, claimIsCurrent,
+        });
+        if (!neutral) break;
+        request = neutral;
       }
       const result = await runGeneration(context.db, job.id, provider, request, { itemKey: work.itemKey, plannedEstimate: input.estimates[index] });
       if (!('file' in result)) throw new Error('media generation returned a document');
