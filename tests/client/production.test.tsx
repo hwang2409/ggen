@@ -1373,6 +1373,25 @@ describe('delivery checks', () => {
     expect(row(list, 'Handoff')).toHaveTextContent(/^Warning.*episode subtitles are no longer current/);
   });
 
+  // pass 4 minor 5: the script says its hook as a line; the shot that said it is gone from the first 3 s
+  const spokenHook = (line: string) => (api: FakeApi) => {
+    for (const d of api.documents) {
+      if (d.kind === 'script') d.content = { ...d.content, hook: { text: line, tag: 'hook' }, beats: [{ ...d.content.beats[0], caption: line }, ...d.content.beats.slice(1)] };
+    }
+  };
+  it('warns when the script\'s hook line is no longer said in the first 3 s', async () => {
+    const list = await openChecks(spokenHook('Mara: Ninety days, then I disappear.'));
+    expect(row(list, 'Hook')).toHaveTextContent(/^Warning.*The script’s hook line “Mara: Ninety days, then I disappear\.” is no longer on screen: no shot in the first 3 s says it\./);
+  });
+  it('passes the hook when a shot in the first 3 s still says the line, with or without its speaker', async () => {
+    const list = await openChecks((api) => {
+      spokenHook('Mara: Ninety days, then I disappear.')(api);
+      const first = api.shots.find((s) => s.id === shotId(1))!;
+      first.content = { ...(first.content as object), subtitle: 'Ninety days, then I disappear' };
+    });
+    expect(row(list, 'Hook')).toHaveTextContent(/^Pass/);
+  });
+
   it.each(deliveryFailures)('warns on %s, names it, and keeps export available', async (_, mutate, label, why, ordinal) => {
     const list = await openChecks(mutate);
     const warned = row(list, label);

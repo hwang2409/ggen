@@ -3,7 +3,7 @@
 import {
   AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
   type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem, type ListedShot,
-  type ShotListInput, type SubtitleMode,
+  type ShotListInput, type SubtitleMode, scriptHookLine,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
 import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs } from './api';
@@ -73,6 +73,8 @@ export type Production = {
   bible: BibleInput | null;
   /** The episode's own title, from the approved script (else the newest); null before there is a readable script. */
   scriptTitle: string | null;
+  /** The script's hook when the script says it as a line: delivery checks that a shot in the first 3 s still says it. */
+  hookLine: string | null;
   spend: SpendSummary;
   entries: SpendEntry[];
 };
@@ -235,6 +237,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       const bible = bibleDocument ? Bible.safeParse(bibleDocument.content).data ?? null : null;
       const scriptDocument = newest(documents.filter((d) => d.status === 'approved'), 'script') ?? newest(documents, 'script');
       const scriptTitle = scriptDocument?.kind === 'script' ? scriptDocument.content.title : null;
+      const hookLine = scriptDocument?.kind === 'script' ? scriptHookLine(scriptDocument.content) : null;
       const shots = rawShots.map((shot) => {
         const content = shotContent.safeParse(shot.content);
         if (!content.success) throw new Error(`Shot ${shot.ordinal} has content the board cannot read`);
@@ -246,7 +249,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       }));
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {
-        shotList, bible, scriptTitle, entries, spend: spendView(spend), shots, assets, characters,
+        shotList, bible, scriptTitle, hookLine, entries, spend: spendView(spend), shots, assets, characters,
         jobs: jobs.map((job) => jobView(job, spend.lineItems.find((line) => line.jobId === job.id && line.model)?.model ?? null)).filter((j): j is Job => j !== null),
       };
     },

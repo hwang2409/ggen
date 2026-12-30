@@ -50,3 +50,26 @@ export function captionCoverageIssues(shotIds: readonly string[], captions: read
   if (!readableCaption(byShotId.get(shotIds.at(-1)!))) issues.push('/captions: last supplied shot requires readable unresolved cliffhanger dialogue or subtitle');
   return issues;
 }
+
+/** A line as the viewer reads it, for comparing: no speaker label, case, or closing punctuation. */
+const bare = (text: string) => text.replace(SPEAKER, '').trim().toLowerCase().replace(/[\s.!?…]+$/u, '');
+
+/**
+ * The script's hook when the script says it as a line (a beat's dialogue or caption), else null: a writer's hook such as
+ * "Elena confronts the groom." describes the scene, and no shot is expected to repeat it.
+ */
+export function scriptHookLine(script: { hook: { text: string }; beats: ReadonlyArray<{ dialogue?: string; caption?: string }> } | null | undefined): string | null {
+  const hook = script?.hook.text.trim();
+  if (!hook) return null;
+  return script!.beats.some((beat) => [beat.dialogue, beat.caption].some((line) => line !== undefined && bare(line) === bare(hook))) ? hook : null;
+}
+
+/** The hook line when none of the opening shots (those on screen in the first 3 s) says it any more, else null. */
+export function hookLineOffScreen(hookLine: string | null, opening: readonly unknown[]): string | null {
+  if (!hookLine) return null;
+  const says = (shot: unknown) => (['dialogue', 'subtitle'] as const).some((field) => {
+    const line = (shot as Record<string, unknown> | null)?.[field];
+    return typeof line === 'string' && bare(line) === bare(hookLine);
+  });
+  return opening.some(says) ? null : hookLine;
+}

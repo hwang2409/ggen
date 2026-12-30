@@ -1,5 +1,5 @@
 import type { ContentOf } from '../../data/workshop';
-import { readableCaption, type BibleInput, type DocumentKind, type ScriptInput, type ShotListInput } from '../../../shared';
+import { hookLineOffScreen, readableCaption, scriptHookLine, type BibleInput, type DocumentKind, type ScriptInput, type ShotListInput } from '../../../shared';
 
 /** Field path (also the control's DOM id) -> message naming the problem and the fix. */
 export type Issues = Record<string, string>;
@@ -129,13 +129,8 @@ function scriptOpening(script: ScriptInput): CheckLine[] {
   return [opening, { label: 'Line', text: 'No line or caption. With the sound off, the picture is all.', warning: true, jump: { kind: 'script', path } }];
 }
 
-/** The shot-list view's opening: shot 1's action, then the first subtitle or line before second 3. */
-function shotListOpening(shotList: ShotListInput): CheckLine[] {
-  const first = shotList.shots[0];
-  const opening: CheckLine = has(first?.action)
-    ? { label: 'Opening', text: first.action, jump: { kind: 'shot_list', path: 'shots.0.action' } }
-    : { label: 'Opening', text: 'Shot 01 has no action.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.action' } };
-  // every shot proven to start before second 3 is on screen in the hook window; an unknown duration hides the rest
+/** Every shot proven to start before second 3 is on screen in the hook window; an unknown duration hides the rest. */
+function hookWindow(shotList: ShotListInput) {
   const onScreen: ShotListInput['shots'] = [];
   let start = 0;
   let unknown: number | undefined;
@@ -146,6 +141,16 @@ function shotListOpening(shotList: ShotListInput): CheckLine[] {
     if (!(Number.isFinite(seconds) && seconds > 0)) { unknown = i; break; }
     start += seconds;
   }
+  return { onScreen, unknown };
+}
+
+/** The shot-list view's opening: shot 1's action, then the first subtitle or line before second 3. */
+function shotListOpening(shotList: ShotListInput): CheckLine[] {
+  const first = shotList.shots[0];
+  const opening: CheckLine = has(first?.action)
+    ? { label: 'Opening', text: first.action, jump: { kind: 'shot_list', path: 'shots.0.action' } }
+    : { label: 'Opening', text: 'Shot 01 has no action.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.action' } };
+  const { onScreen, unknown } = hookWindow(shotList);
   const at = onScreen.findIndex((shot) => readableCaption(shot));
   const spoken = onScreen[at];
   if (spoken) return [opening, { label: 'Line', text: `${two(spoken.ordinal)} · ${readableCaption(spoken)}`, jump: { kind: 'shot_list', path: `shots.${at}.line` } }];
@@ -156,9 +161,11 @@ function shotListOpening(shotList: ShotListInput): CheckLine[] {
   return [opening, { label: 'Line', text: 'No line on screen before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } }];
 }
 
-/** The hook's conflict, from the script. */
-function conflict(script: ScriptInput | undefined): CheckLine {
+/** The hook's conflict, from the script; a hook line the shot list no longer shows in its first 3 s says so. */
+function conflict(script: ScriptInput | undefined, shotList: ShotListInput | undefined): CheckLine {
   if (!script) return { label: 'Conflict', text: 'No episode script yet.', warning: true };
+  const gone = shotList && hookLineOffScreen(scriptHookLine(script), hookWindow(shotList).onScreen);
+  if (gone) return { label: 'Conflict', text: `${gone} · this hook line is no longer on screen: no shot in the first 3 s says it.`, warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } };
   const jump: Jump = { kind: 'script', path: 'hook.text' };
   return has(script.hook.text) ? { label: 'Conflict', text: script.hook.text, jump } : { label: 'Conflict', text: 'The hook is empty.', warning: true, jump };
 }
@@ -178,5 +185,5 @@ function promise(bible: BibleInput | undefined): CheckLine {
 export function firstSeconds(view: 'script' | 'shot_list', docs: { bible?: BibleInput; script?: ScriptInput; shotList?: ShotListInput }): CheckLine[] {
   const { bible, script, shotList } = docs;
   const opening = view === 'script' ? (script ? scriptOpening(script) : []) : shotList ? shotListOpening(shotList) : [];
-  return [...opening, conflict(script), promise(bible), secondThree(shotList)];
+  return [...opening, conflict(script, shotList), promise(bible), secondThree(shotList)];
 }
