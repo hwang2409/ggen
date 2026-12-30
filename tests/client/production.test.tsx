@@ -94,6 +94,18 @@ describe('production board', () => {
     expect(within(card('03')).getByText(note)).toHaveAttribute('title', note);
   });
 
+  it('tags HOOK on the first card and CLIFFHANGER on the last by timeline position, even when the shot numbers have a gap', async () => {
+    // what an older approval left: shot 01 and shot 05 removed, the others kept their numbers
+    await open(board, 'board', 'normal', (api) => {
+      api.shots = api.shots.filter((s) => s.id !== shotId(1) && s.id !== shotId(5));
+    });
+    await screen.findByRole('button', { name: /^Shot 02,/ });
+    expect(within(card('02')).getByText('HOOK'), 'the first shot in the timeline is the hook').toBeInTheDocument();
+    expect(within(card('10')).getByText('CLIFFHANGER'), 'the last shot in the timeline is the cliffhanger').toBeInTheDocument();
+    expect(screen.getAllByText('HOOK')).toHaveLength(1);
+    expect(screen.getAllByText('CLIFFHANGER')).toHaveLength(1);
+  });
+
   it('says a note most shots share once above the cards, names the shot that differs, and keeps a shot\'s own note on its card', async () => {
     const shared = 'Keep the amber scarf and rose pin visible.';
     const own = 'Rain on the window matches shot 02.';
@@ -924,6 +936,34 @@ describe('episode review', () => {
     });
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it('bands HOOK and CLIFFHANGER on the first and last shot of the strip after a removal left a gap in the numbers', async () => {
+    await open(review, 'episode', 'normal', (api) => {
+      // shot 03 removed earlier: the rows after it kept their numbers, so the last of 10 shots is number 11
+      for (const shot of api.shots) if (shot.ordinal >= 3) shot.ordinal += 1;
+    });
+    await screen.findByLabelText('Ninety Days a Wife, episode 1');
+    const strip = document.querySelector('.strip-foot')!;
+    expect(within(strip as HTMLElement).getByText('HOOK')).toBeInTheDocument();
+    expect(within(strip as HTMLElement).getByText('CLIFFHANGER'), 'the strip bands the last shot even though its number is 11 of 10').toBeInTheDocument();
+  });
+
+  it('calls a clip made again after its keyframe changed a redo in the provenance, and only another take of the same keyframe a retry', async () => {
+    await open(review, 'episode', 'normal', (api) => {
+      const clip = api.assets.find((a) => a.shotId === shotId(2) && a.id === api.shots.find((s) => s.id === shotId(2))!.approvedClipAssetId)!;
+      // v1 came from an earlier keyframe; the approved clip is its redo from the current one
+      api.assets.push({ ...clip, id: uid(9201), version: clip.version, metadata: { sourceAssetId: uid(9202) }, createdAt: '2026-12-27T09:00:00.000Z' });
+      clip.version += 1;
+      const third = api.assets.find((a) => a.shotId === shotId(3) && a.id === api.shots.find((s) => s.id === shotId(3))!.approvedClipAssetId)!;
+      api.assets.push({ ...third, id: uid(9203), version: third.version, createdAt: '2026-12-27T09:00:00.000Z' });
+      third.version += 1;
+    });
+    const table = await screen.findByRole('table');
+    const rowOf = (n: string) => within(table).getByText(n, { selector: 'td.m' }).closest('tr')!;
+    expect(rowOf('02'), 'the clip from the earlier keyframe is a redo; the sample\'s second take of this keyframe a retry').toHaveTextContent(/^02v3 1 redo, 1 retry/);
+    expect(rowOf('03'), 'another take of the same keyframe is a retry').toHaveTextContent(/^03v\d+ \d+ retr(y|ies)free/);
+    expect(rowOf('03')).not.toHaveTextContent(/redo/);
+  });
 
   it('plays on a Space pressed the moment the player first shows', async () => {
     // a key that lands right after the player's first paint, before React runs passive effects, must not be lost

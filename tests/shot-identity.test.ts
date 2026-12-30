@@ -10,11 +10,13 @@ import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { addShotAfter } from '../src/client/screens/workshop/editors';
 import { hasImpact, impactSentence } from '../src/client/screens/workshop/impact';
-import { ShotListShot, type Document, type EstimateResponse, type ListedShot, type ShotListInput, type StalenessImpact } from '../src/shared/schema';
+import { ShotListShot, type Asset, type Document, type EstimateResponse, type ListedShot, type ShotListInput, type StalenessImpact } from '../src/shared/schema';
 import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
 import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { serve } from './support/listen.js';
+import { shotViews } from '../src/shared/progress';
+import type { Production } from '../src/client/data/production';
 
 const cleanup: string[] = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map((entry) => fsp.rm(entry, { recursive: true, force: true }))); });
@@ -254,6 +256,32 @@ describe('a shot keeps its frames when the shot list around it changes', () => {
       const rewritten = await episode.board();
       expect({ keyframe: rewritten[6].keyframe, clipCurrent: rewritten[6].clipCurrent }, 'the changed shot shows no frame of another shot').toEqual({ keyframe: null, clipCurrent: false });
       for (const shot of rewritten.filter((_, index) => index !== 6)) expect(episode.drawnFor.get(shot.keyframe!), 'the other shots keep their own frames').toBe(shot.action);
+    } finally {
+      await episode.close();
+    }
+  }, 60_000);
+});
+
+describe('a version waiting for review', () => {
+  it('keeps its board review offer after an unrelated shot is removed', async () => {
+    const episode = await finishedEpisode();
+    try {
+      const { app, project } = episode;
+      const fourth = (await episode.board())[3];
+      await episode.run({ kind: 'keyframe', target: { scope: 'shot', shotId: fourth.id } });
+      const views = async () => shotViews({
+        shots: await app.json<ListedShot[]>(`/projects/${project.id}/shots`),
+        assets: await app.json<Asset[]>(`/projects/${project.id}/assets`),
+        jobs: [],
+      } as unknown as Production);
+      const waiting = (await views()).find(({ shot }) => shot.id === fourth.id)!;
+      expect({ approved: waiting.keyframeApproved, isNew: waiting.keyframe?.id !== fourth.keyframe }, 'shot 04 has a new keyframe waiting for review').toEqual({ approved: false, isNew: true });
+
+      const shots = ((await episode.approvedList()).content as ShotListInput).shots;
+      await episode.approveShots({ shots: shots.filter((_, index) => index !== 2) });
+      const after = (await views()).find(({ shot }) => shot.id === fourth.id)!;
+      expect({ ordinal: after.shot.ordinal, keyframe: after.keyframe?.id, approved: after.keyframeApproved }, 'shot 04 moved up to 03 and still offers its waiting keyframe for review')
+        .toEqual({ ordinal: 3, keyframe: waiting.keyframe!.id, approved: false });
     } finally {
       await episode.close();
     }

@@ -554,6 +554,9 @@ describe('story structure edits', { timeout: 20_000 }, () => {
     expect(api.documents.filter((d) => d.kind === 'shot_list')).toHaveLength(1);
     expect(screen.getByRole('textbox', { name: 'Shot 06 action' }), 'the empty action says what to write').toHaveAttribute('placeholder', 'Describe what happens in this shot');
     expect(within(await doc()).getAllByText('edited'), 'only the new shot is marked; the shots after it only moved').toHaveLength(1);
+    const side = (name: string) => screen.getByRole('group', { name }).querySelector('.row-side')!;
+    expect(side('Shot 06').firstElementChild, 'the new shot\'s actions sit on its first line, where every row has them, above its mark').toHaveAccessibleName('Add a shot after shot 06');
+    expect(side('Shot 05').firstElementChild).toHaveAccessibleName('Add a shot after shot 05');
     fireEvent.change(screen.getByRole('textbox', { name: 'Shot 06 action' }), { target: { value: 'Mara pockets the pen.' } });
     // the user never opens the prompts: the image prompt follows the action, the motion prompt is the writer's default
     fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
