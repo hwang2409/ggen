@@ -56,13 +56,27 @@ export function CastChips({ slugs, cast, wrap }: { slugs: string[]; cast: CastCh
   );
 }
 
-/** `sharedNote`: the note most shots repeat, which the board shows once; a card shows only a note of its own. */
-type Props = { view: ShotView; total: number; cast: CastChip[]; provider: ProviderMode; spend: SpendSummary; now: number; selected: boolean; sharedNote: string | null; onOpen: () => void };
+/**
+ * A newer version that waits for review while an approved one is in use: the card shows the shot as the episode has it, and the
+ * waiting version only by name. Null when nothing is in use yet (then the new version is the shot's only one) or nothing waits.
+ */
+export function inUse(view: ShotView): { view: ShotView; waiting: string } | null {
+  const approvedKeyframe = view.keyframes.find((asset) => asset.id === view.shot.approvedKeyframeAssetId);
+  if (view.keyframe && !view.keyframeApproved && approvedKeyframe) return { view: { ...view, keyframe: approvedKeyframe, keyframeApproved: true }, waiting: `keyframe v${view.keyframe.version} waiting` };
+  if (view.pendingClip && view.clip) return { view: { ...view, pendingClip: null }, waiting: `clip v${view.pendingClip.version} waiting` };
+  return null;
+}
+
+/** `sharedNote`: the note most shots repeat, which the board shows once; a card shows only a note of its own. `candidate`: picked for review, so the card shows the waiting version. */
+type Props = { view: ShotView; total: number; cast: CastChip[]; provider: ProviderMode; spend: SpendSummary; now: number; selected: boolean; sharedNote: string | null; candidate?: boolean; onOpen: () => void };
 
 /** One shot on the contact sheet: the action as its headline, then its line of dialogue. The whole card is one button that opens the inspector. */
-export function ShotCard({ view, total, cast, provider, spend, now, selected, sharedNote, onOpen }: Props) {
+export function ShotCard({ view: latest, total, cast, provider, spend, now, selected, sharedNote, candidate, onOpen }: Props) {
+  const used = candidate || latest.active || latest.failure ? null : inUse(latest);
+  const view = used?.view ?? latest;
   const { shot } = view;
-  const status = cardStatus(view, provider, spend, now);
+  const base = cardStatus(view, provider, spend, now);
+  const status: CardStatus = used ? { ...base, right: { text: used.waiting, waiting: true } } : base;
   const noteId = useId();
   const note = shot.content.continuityNotes === sharedNote ? null : shot.content.continuityNotes;
   const line = onScreenCaption(shot.content);
@@ -83,7 +97,8 @@ export function ShotCard({ view, total, cast, provider, spend, now, selected, sh
         {note && <span className="note" id={noteId} title={note}>{note}</span>}
         <span className="foot">
           <StatusMarker tone={status.left.tone}>{status.left.text}</StatusMarker>
-          {status.right && <span className="next num">{status.right.lock && <LockIcon className="i size-3.5" />}{status.right.text}</span>}
+          {status.right?.waiting ? <StatusMarker tone="draft">{status.right.text}</StatusMarker>
+            : status.right && <span className="next num">{status.right.lock && <LockIcon className="i size-3.5" />}{status.right.text}</span>}
         </span>
       </span>
     </button>
@@ -100,7 +115,7 @@ export function ShotPick({ label, checked, disabled, onChange }: { label: string
   );
 }
 
-type CardStatus = { left: { tone: Parameters<typeof StatusMarker>[0]['tone']; text: string }; right: { text: string; lock?: boolean } | null };
+type CardStatus = { left: { tone: Parameters<typeof StatusMarker>[0]['tone']; text: string }; right: { text: string; lock?: boolean; waiting?: boolean } | null };
 
 /** Footer: where the shot stands (left) and the next step (right). Paid prices live on the actions, which ask the estimate route. */
 export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendSummary, now: number): CardStatus {
