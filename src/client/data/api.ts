@@ -39,7 +39,7 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
 
 export const id = (value: string) => encodeURIComponent(value);
 
-const HealthResponse = z.object({ media: z.object({ ready: z.boolean(), error: z.string().nullable() }) });
+const HealthResponse = z.object({ falKeyPresent: z.boolean(), media: z.object({ ready: z.boolean(), error: z.string().nullable() }) });
 export const loadHealth = () => call('/health', HealthResponse);
 
 export const listProjects = () => call('/projects', ListProjectsResponse);

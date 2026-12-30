@@ -32,6 +32,8 @@ export type FakeApi = Store & {
   blockedReason?: string;
   /** Set to make every paid estimate pass the spend cap. */
   capReached?: boolean;
+  /** Set to report a fal.ai key on this machine in /api/health. */
+  falKeyPresent?: boolean;
   /** Set to make the handoff status refuse with this reason, as a stale source the board does not show would. */
   handoffReason?: string;
   /** Requests from index `from` on that change server state: every non-GET except estimates and impact previews, which only read. */
@@ -263,7 +265,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
 
   const handle = (method: string, path: string, body: unknown): Response => {
     let m: RegExpExecArray | null;
-    if (path === '/api/health' && method === 'GET') return json(200, { ok: true, falKeyPresent: false, media: { ready: !mediaError, error: mediaError ?? null } });
+    if (path === '/api/health' && method === 'GET') return json(200, { ok: true, falKeyPresent: Boolean(api.falKeyPresent), media: { ready: !mediaError, error: mediaError ?? null } });
     if ((m = /^\/api\/concepts(?:\?status=(\w+))?$/.exec(path)) && method === 'GET') {
       return json(200, api.concepts.filter((c) => c.status === (m![1] ?? 'active')).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
     }
@@ -346,7 +348,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     }
     if ((m = /^\/api\/projects\/([^/]+)\/writing-estimate$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
-      return json(200, { projectId: m[1], maxReservationUsdMicros: 80_000, model: 'openrouter/router' });
+      return json(200, { projectId: m[1], maxReservationUsdMicros: 80_000, model: 'openrouter/router', byKind: { bible: 15_000, script: 25_000, shot_list: 40_000 } });
     }
     if ((m = /^\/api\/projects\/([^/]+)\/(spend|finish-estimate)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });

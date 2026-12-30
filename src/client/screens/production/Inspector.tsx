@@ -171,8 +171,10 @@ function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view
   if (!keyframe) return <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('keyframe')}>{lock && <LockIcon />}Draw keyframe</Button>;
   const retry = failure?.job.type === 'clip';
   const label = retry ? 'Retry clip' : clip ? `New clip ${seconds(shot.durationSeconds)}` : `Animate ${seconds(shot.durationSeconds)}`;
+  // a done shot whose clip is in the cut has no next step: another clip is an option, not the thing to do (and in paid mode it spends)
+  const done = !retry && clip !== null && view.clipCurrent;
   return (
-    <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('clip')}>
+    <Button variant={done ? 'secondary' : 'primary'} estimate={price} disabled={off} onClick={() => actions.generate('clip')}>
       {lock ? <LockIcon /> : retry && <RefreshIcon />}{label}
     </Button>
   );

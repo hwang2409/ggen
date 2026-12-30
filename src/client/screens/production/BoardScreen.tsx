@@ -260,7 +260,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const shotJobs = running.filter(shotJob);
   const batch = shotJobs[0];
   // what every running shot job still makes, by kind: one shot's request is its own job
-  const making = (type: Job['type']) => shotJobs.filter((j) => j.type === type).reduce((sum, j) => sum + j.progressTotal - j.progressCurrent, 0);
+  // the whole job's count, as its job row names it ("Generate 10 clips · done 2 of 10"): one number for one job
+  const making = (type: Job['type']) => shotJobs.filter((j) => j.type === type).reduce((sum, j) => sum + j.progressTotal, 0);
   const assembling = running.find((j) => j.type === 'assemble');
   const withClip = views.filter((v) => v.clipCurrent).length;
   const failed = views.filter((v) => v.failure);
@@ -285,13 +286,16 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const note = sharedNote(views.map((v) => v.shot));
 
   // one filled primary per view: the inspector's when open, else the board's next step
-  const { primary, review, assembleWait } = nextStep({
-    inspecting: Boolean(open), reviewing: sheet !== null, retry: Boolean(partialBatch && !retryLock), castBlocked: Boolean(keyframesBlocked),
+  const stepInput = {
+    reviewing: sheet !== null, retry: Boolean(partialBatch && !retryLock), castBlocked: Boolean(keyframesBlocked),
     toDraw: keyframes.shots.length, toAnimate: clips.shots.length, paidLocked: Boolean(paidLock(data.spend, provider, null)),
     generating: { keyframe: shotJobs.some((j) => j.type === 'keyframe'), clip: shotJobs.some((j) => j.type === 'clip') },
     ready: { keyframe: ready.keyframe.length, clip: ready.clip.length }, uncut: missing, captionReady,
     episode: episode && { version: episode.version, current: episode.staleAt === null },
-  });
+  };
+  const { primary, review, assembleWait } = nextStep({ ...stepInput, inspecting: Boolean(open) });
+  // the way to the finished episode stays in the header while a shot is inspected, as a secondary beside the inspector's primary
+  const watchable = nextStep({ ...stepInput, inspecting: false }).primary === 'watch';
   // once an edit exists, assembling again replaces it: the action says so, and says why it waits
   const assembleVerb = episode ? 'Rebuild' : 'Assemble';
   const assembleTitle = missing > 0 ? `Assembly needs an approved clip for every shot: ${assembleWait}.`
@@ -364,7 +368,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           )}
           <ReviewActions ready={ready} offered={review} primary={primary === 'review'} reviewing={reviewing?.noun ?? null} disabled={busy}
             onToggle={(noun) => (reviewing?.noun === noun ? endReview() : startReview(noun))} />
-          {primary === 'watch' && <Link href={stagePath(project.id, 'review')} className="btn primary no-underline">Watch episode<ArrowRightIcon /></Link>}
+          {watchable && <Link href={stagePath(project.id, 'review')} className={`btn ${primary === 'watch' ? 'primary' : 'secondary'} no-underline`}>Watch episode<ArrowRightIcon /></Link>}
           {missing === 0 && !captionReady ? (
             <>
               <CaptionAction variant={primary === 'captions' ? 'primary' : 'secondary'} provider={provider} spend={data.spend} busy={busy || Boolean(batch) || Boolean(captioning)} api={api} onStart={start} />

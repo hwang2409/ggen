@@ -103,5 +103,7 @@ export const WritingEstimateResponse = z.object({
   projectId: z.string().min(1),
   maxReservationUsdMicros: micros,
   model: z.string().min(1),
+  // the parts of that sum, one call each: a chained rewrite of script and shot list is priced before the new script exists
+  byKind: z.object({ bible: micros, script: micros, shot_list: micros }).strict(),
 }).strict();
 export type WritingEstimateResponse = z.infer<typeof WritingEstimateResponse>;
