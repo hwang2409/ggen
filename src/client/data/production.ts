@@ -92,10 +92,11 @@ export type ProductionApi = {
   assemble(subtitleMode: SubtitleMode): Promise<Job>;
   shotAssetImpact(shotId: string, assetId: string): Promise<StalenessImpact>;
   /**
-   * `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId, expectedApprovedId?}`: one write; the server marks what goes stale.
+   * `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId, expectedApprovedId?, expectedImpact?}`: one write; the server marks what goes stale.
    * With `expectedApprovedId` it writes only while that is still the approved one (null: none), else 409 `approval changed`.
+   * With `expectedImpact` it also requires the previewed stale asset sets, else 409 `impact changed`.
    */
-  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string, expectedApprovedId?: string | null): Promise<void>;
+  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string, expectedApprovedId?: string | null, expectedImpact?: string): Promise<void>;
   /** `POST /api/jobs/:id/cancel`. */
   cancelQueued(jobId: string): Promise<void>;
   /** `GET /api/projects/:id/export/handoff/status`: whether the handoff download would be served now, and the server's reason if not. */
@@ -263,8 +264,8 @@ export function createProductionApi(projectId: string, episode: number): Product
       return jobView(job)!;
     },
     shotAssetImpact: (shotId, assetId) => shotAssetImpact(projectId, shotId, assetId),
-    async useVersion(shotId, kind, assetId, expectedApprovedId) {
-      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId } });
+    async useVersion(shotId, kind, assetId, expectedApprovedId, expectedImpact) {
+      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId, expectedImpact } });
     },
     async cancelQueued(jobId) {
       await call(`/jobs/${id(jobId)}/cancel`, CancelJobResponse, { method: 'POST', body: {} });

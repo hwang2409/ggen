@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
-import { Bible, BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
+import { Bible, BibleCharacter, BibleProp, ShotListShot, referenceSlugs, shotAssetImpactFingerprint, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
 import { styleFingerprint } from '../../shared/style.js';
 import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
 import { listed } from '../db/repositories/listed.js';
@@ -557,7 +557,8 @@ export function approveShotAsset(
   assetId: string,
   kind: 'keyframe' | 'clip',
   expectedApprovedId?: string | null,
-): ApprovalResult {
+  expectedImpact?: string,
+): ApprovalResult | 'impact_changed' {
   return db.transaction(() => {
     const shot = db.prepare(`SELECT id, project_id, approved_keyframe_asset_id, approved_clip_asset_id
       FROM shots WHERE id = ?`)
@@ -580,6 +581,8 @@ export function approveShotAsset(
     if (expectedApprovedId !== undefined && previous !== expectedApprovedId) {
       return { conflict: true, currentApprovedId: previous };
     }
+
+    if (expectedImpact !== undefined && shotAssetImpactFingerprint(impact) !== expectedImpact) return 'impact_changed';
 
     const timestamp = now();
     const column = kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';

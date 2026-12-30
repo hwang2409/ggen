@@ -25,6 +25,7 @@ const fixture = (variant: ProductionVariant, before?: (server: FakeApi) => void)
     load: vi.fn(api.load),
     generate: vi.fn(api.generate),
     assemble: vi.fn(api.assemble),
+    shotAssetImpact: vi.fn(api.shotAssetImpact),
     useVersion: vi.fn(api.useVersion),
   };
   return spied;
@@ -101,6 +102,72 @@ describe('production writes', () => {
     expect(api.useVersion).toHaveBeenCalledTimes(1);
   });
 
+  it('announces the impact check in the inspector and disables approvals until it finishes', async () => {
+    const api = fixture('board');
+    const preview = api.shotAssetImpact;
+    let finishPreview: (() => void) | undefined;
+    vi.mocked(preview).mockImplementationOnce((...args) => new Promise((resolve, reject) => {
+      finishPreview = () => void preview(...args).then(resolve, reject);
+    }));
+    board(api, `${board_}?shot=${shotId(7)}`);
+    const approve = await screen.findByRole('button', { name: 'Use keyframe v1' });
+    fireEvent.click(approve);
+    try {
+      expect(within(screen.getByRole('complementary')).getByText('Checking approval impact…').closest('[role="status"]')).not.toBeNull();
+      expect(approve).toBeDisabled();
+      expect(api.useVersion).not.toHaveBeenCalled();
+    } finally {
+      finishPreview?.();
+    }
+    await waitFor(() => expect(screen.queryByText('Checking approval impact…')).not.toBeInTheDocument());
+    expect(api.useVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes after a stale-source preview refusal and removes the obsolete approval', async () => {
+    let server!: FakeApi;
+    const api = fixture('board', (fixture) => { server = fixture; });
+    board(api, `${board_}?shot=${shotId(9)}`);
+    const approve = await screen.findByRole('button', { name: /Approve keyframe v1/ });
+    server.assets.find((a) => a.kind === 'keyframe' && a.shotId === shotId(9))!.staleAt = new Date().toISOString();
+    fireEvent.click(approve);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('That approval was not applied.');
+    expect(alert).toHaveTextContent('asset source is no longer current');
+    expect(screen.queryByRole('button', { name: /Approve keyframe v1/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Use keyframe v1' })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'History' })).toHaveTextContent('source changed');
+    expect(api.load).toHaveBeenCalledTimes(2);
+    expect(api.useVersion).not.toHaveBeenCalled();
+  });
+
+  it('shows the updated plan after a confirm conflict and requires a second confirmation', async () => {
+    const api = fixture('board', (server) => {
+      keyframesReady(server);
+      server.shots[0].updatedAt = '2026-12-28T08:44:00.000Z';
+    });
+    board(api, `${board_}?shot=${shotId(1)}`);
+    fireEvent.click(await screen.findByRole('button', { name: /Approve keyframe v2/ }));
+    const confirm = await screen.findByText('Confirm approval');
+    const original = await vi.mocked(api.shotAssetImpact).mock.results[0].value;
+    // The clip no longer needs staling. Even an empty updated plan must be confirmed again.
+    vi.mocked(api.shotAssetImpact).mockResolvedValueOnce({
+      ...original, stale: { ...original.stale, assets: { ...original.stale.assets, clip: { count: 0, ids: [] } } },
+    });
+    vi.mocked(api.useVersion).mockRejectedValueOnce(new ApiError(409, 'impact changed', 'impact changed'));
+    fireEvent.click(confirm);
+    expect(await screen.findByText('Approval impact changed. Review the updated plan before confirming.')).toBeInTheDocument();
+    expect(screen.getByText('No downstream assets will become stale.')).toBeInTheDocument();
+    expect(api.shotAssetImpact).toHaveBeenCalledTimes(2);
+    expect(api.useVersion).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(confirm);
+    await waitFor(() => expect(screen.queryByText('Confirm approval')).not.toBeInTheDocument());
+    const [first, second] = vi.mocked(api.useVersion).mock.calls;
+    expect(first[4]).toEqual(expect.any(String));
+    expect(second[4]).toEqual(expect.any(String));
+    expect(first[4]).not.toBe(second[4]);
+  });
+
   it('reports a committed write whose reload failed, and its retry only reloads', async () => {
     const api = fixture('board');
     board(api, `/projects/${ninetyDaysId}/board?shot=${shotId(7)}`);
@@ -128,14 +195,17 @@ describe('production writes', () => {
     expect(screen.queryByText(/could not refresh/)).not.toBeInTheDocument();
   });
 
-  it('keeps the missing-clip banner for assembly: another write refused with 409 shows its own cause', async () => {
-    const api = fixture('board');
-    board(api, `/projects/${ninetyDaysId}/board?shot=${shotId(7)}`);
+  it('refreshes after an approval changed conflict without showing an assembly refusal', async () => {
+    let server!: FakeApi;
+    const api = fixture('board', (fixture) => { server = fixture; });
+    board(api, `${board_}?shot=${shotId(7)}`);
     const use = await screen.findByRole('button', { name: 'Use keyframe v1' });
-    vi.mocked(api.useVersion).mockRejectedValueOnce(new ApiError(409, 'approval changed'));
+    server.shots.find((s) => s.id === shotId(7))!.approvedKeyframeAssetId = server.assets.find((a) => a.kind === 'keyframe' && a.shotId === shotId(7))!.id;
     fireEvent.click(use);
-    expect(await screen.findByRole('alert'), 'the refusal names its own cause').toHaveTextContent('That did not start.approval changed');
-    expect(screen.queryByText(/Assembly needs a clip/), 'a refused approval is not an assembly refusal').not.toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/That approval was not applied\..*approval changed/);
+    await waitFor(() => expect(use).not.toBeInTheDocument());
+    expect(api.load).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/Assembly needs a clip/)).not.toBeInTheDocument();
   });
 
   it('names the shot without a clip when a rebuild is refused', async () => {

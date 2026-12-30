@@ -105,8 +105,8 @@ export function impactSentence(subject: string, impact: StalenessImpact) {
 }
 
 /** The one confirmation before an approval with downstream impact. Esc or Cancel writes nothing; Confirm runs the caller's approval. */
-export function ImpactSheet({ impact, subject, after, writing, onCancel, onConfirm }: {
-  impact: StalenessImpact | null; subject: string; after?: string; writing: boolean; onCancel: () => void; onConfirm: () => void;
+export function ImpactSheet({ impact, subject, after, notice, writing, onCancel, onConfirm }: {
+  impact: StalenessImpact | null; subject: string; after?: string; notice?: string; writing: boolean; onCancel: () => void; onConfirm: () => void;
 }) {
   const confirm = useRef<HTMLButtonElement | null>(null);
   const sentence = impact && impactSentence(subject, impact);
@@ -114,7 +114,8 @@ export function ImpactSheet({ impact, subject, after, writing, onCancel, onConfi
   return (
     <SideSheet open={Boolean(impact)} title="Confirm approval impact" busy={writing} initialFocus={confirm} onClose={() => { if (!writing) onCancel(); }}>
       {impact && <div className="flex flex-col gap-5">
-        {sentence && <p className="text-14 text-fg-2">{sentence}</p>}
+        <div aria-live="polite" className={notice ? 'text-14 text-fg' : 'sr-only'}>{notice}</div>
+        {(sentence || (notice && !continuity)) && <p className="text-14 text-fg-2">{sentence ?? 'No downstream assets will become stale.'}</p>}
         {continuity && <section className="flex flex-col gap-2">
           <p className="text-14 text-fg-2">{continuity}</p>
           {impact.continuity.changes.length > 0 && <>
