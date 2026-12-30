@@ -129,7 +129,7 @@ export function createProjectSummaryRepository(db: Database.Database) {
           episodeReady: summary.episodeReady,
           ...(summary.thumbnailAssetId !== undefined ? { thumbnailAssetId: summary.thumbnailAssetId } : {}),
           continuityChanged,
-          scriptApproved: Boolean(approvedScript),
+          scriptApproved: memoryScript?.approved === true,
           castReady: characters.length > 0 && characters.every((character) => character.approvedAssetId !== null),
         };
       });
