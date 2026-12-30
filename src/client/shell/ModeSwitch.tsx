@@ -48,8 +48,9 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
   const [writing, setWriting] = useState<{ projectId: string; usd: number | null } | null>(null);
   const route = useRoute();
   const confirm = useRef<HTMLButtonElement>(null);
-  const toPaid = project.providerMode === 'mock';
-  const show = () => { setStep('ask'); setError(null); setOpen(true); };
+  // the direction is fixed when the sheet opens, so the switch does not swap its content while it closes
+  const [toPaid, setToPaid] = useState(project.providerMode === 'mock');
+  const show = () => { setToPaid(project.providerMode === 'mock'); setStep('ask'); setError(null); setOpen(true); };
   // the price comes from the server each time the sheet opens for a free project; nothing is reserved
   useEffect(() => {
     if (!open || !toPaid) return;
