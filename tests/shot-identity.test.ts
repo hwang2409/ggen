@@ -33,7 +33,6 @@ async function start(directory: string) {
   const send = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
   return { db, worker, json, send, close: async () => { await server.close(); db.close(); } };
 }
-type App = Awaited<ReturnType<typeof start>>;
 
 /** A finished free episode: every document written by the mock writer and approved, every reference, keyframe, and clip approved, and a cut. */
 async function finishedEpisode() {
@@ -246,7 +245,7 @@ describe('a shot keeps its frames when the shot list around it changes', () => {
       expect(await episode.toDraw(), 'nothing needs a new keyframe').toBe(0);
 
       // a rewrite that changes one shot's content: that shot is new, and no other shot's frame moves onto it
-      const changed = ((await episode.approvedList()).content as ShotListInput).shots.map(({ shotKey: _key, ...shot }, index) => (index === 6 ? { ...shot, action: 'Ada burns the ledger.', imagePrompt: 'Ada burns the ledger.' } : shot));
+      const changed = ((await episode.approvedList()).content as ShotListInput).shots.map((shot, index) => ({ ...shot, shotKey: undefined, ...(index === 6 ? { action: 'Ada burns the ledger.', imagePrompt: 'Ada burns the ledger.' } : {}) }));
       const changedImpact = (await episode.approveShots({ shots: changed })).impact;
       expect(changedImpact.added.shots, 'a keyless shot with new content is a new shot').toEqual([7]);
       const rewritten = await episode.board();
