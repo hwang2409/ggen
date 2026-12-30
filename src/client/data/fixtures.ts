@@ -2,7 +2,7 @@
 // place: the example logline, trope list, logline rule, and fal first-pass figure. Everything else comes from /api.
 import type { CreateProjectRequest } from '../../shared';
 
-export type NewProjectInput = Required<Pick<CreateProjectRequest, 'logline' | 'tropes' | 'targetSeconds' | 'providerMode'>>;
+export type NewProjectInput = Required<Pick<CreateProjectRequest, 'logline' | 'tropes' | 'targetSeconds' | 'providerMode'>> & Pick<CreateProjectRequest, 'visualStyle' | 'styleReference'>;
 
 /** Money is integer USD micros, like the server ledger. */
 export type SpendSummary = {
@@ -14,6 +14,8 @@ export type SpendSummary = {
   hardCapUsdMicros: number;
   /** The server's safety pause: a provider charged more than its reservation, so no paid call may start, even under the cap. */
   paidDisabled: boolean;
+  /** While paused: the call whose charge passed its reservation. Null when not paused, or when the ledger names no such call. */
+  pausedBy: { operation: string; model: string | null; estimatedUsdMicros: number; actualUsdMicros: number; createdAt: string } | null;
   callsByModel: { model: string; calls: number; usdMicros: number }[];
   /** Settled + reserved ledger spend that no project's job owns; the server reports it so the projects add up to the total. */
   unattributedUsdMicros: number;

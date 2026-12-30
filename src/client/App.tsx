@@ -10,22 +10,24 @@ import { ReviewScreen } from './screens/production/ReviewScreen';
 import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
+import { projectTitle } from '../shared/progress';
 
 // progress is extra: when the summary read fails, the rows still list and open every project
 const fetchProjects = () => Promise.all([listProjects(), listProjectSummaries().catch(() => null)])
   .then(([projects, summaries]) => ({ projects, summaries }));
 
 export default function App() {
-  // the meter reads the server ledger; the board and review replace it with every poll
+  // the one client copy of the server ledger: the meter, the board, and review read it; their polls and the resume replace it
   const [spend, setSpend] = useState<SpendSummary | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [falReady, setFalReady] = useState<boolean | null>(null);
   // a failed read leaves the meter empty; the board and review load it again with every poll
   const spendLoaded = useRef(false);
   useEffect(() => {
     if (spendLoaded.current) return;
     spendLoaded.current = true;
     loadSpend().then(setSpend, () => undefined);
-    loadHealth().then(({ media }) => setMediaError(media.ready ? null : media.error), () => undefined);
+    loadHealth().then(({ media, falKeyPresent }) => { setMediaError(media.ready ? null : media.error); setFalReady(falKeyPresent); }, () => undefined);
   }, []);
   // one API per project for the life of the page
   const [productions] = useState(() => new Map<string, ProductionApi>());
@@ -79,11 +81,14 @@ export default function App() {
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
     const stage = project.isSample ? 'review' : route.screen;
-    const screen = stage === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} onSpend={setSpend} />
-      : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} onSpend={setSpend} />
+    const screen = stage === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} spend={spend} onSpend={setSpend} />
+      : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} spend={spend} onSpend={setSpend} />
       : <StageScreen project={project} stage={stage} />;
-    const reached = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id)?.stage ?? null : null;
-    return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, stage, reached }}>{screen}</Shell>;
+    const summary = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id) : undefined;
+    // the start list's name for the project: the title the user gave it, else its script's title, else its logline
+    const title = projectTitle(project, summary?.scriptTitle);
+    return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, title, stage, reached: summary?.reached ?? null }}
+      falReady={falReady} onSwitchMode={(providerMode) => update(project.id, { providerMode })}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend} onSpend={setSpend} mediaError={mediaError}>

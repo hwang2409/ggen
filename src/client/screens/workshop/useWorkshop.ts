@@ -26,7 +26,21 @@ export function useWorkshopData(api: WorkshopApi, project: Project) {
     setLoad({ status: 'ready', data });
     return data;
   }, [fetch]);
-  return { load, retry, refresh };
+  // a switch between the free preview and paid AI changes every price: read them again, keeping unsaved edits on screen
+  const mode = useRef(project.providerMode);
+  const [repriceFailed, setRepriceFailed] = useState(false);
+  useEffect(() => {
+    if (mode.current === project.providerMode) return;
+    mode.current = project.providerMode;
+    setRepriceFailed(false);
+    refresh().catch(() => setRepriceFailed(true));
+  }, [project.providerMode, refresh]);
+  // until then the prices on screen are the other mode's (a "$0 · free" button would queue a paid job): generate waits, with this reason
+  const now = project.providerMode === 'fal' ? 'paid AI' : 'free preview';
+  const repricing = load.status === 'ready' && load.data.estimates.documents.bible.provider !== project.providerMode
+    ? (repriceFailed ? `The ${now} prices did not load, so generate stays off. Reload the page to try again.` : `Reading the ${now} prices. Generate opens when they arrive.`)
+    : null;
+  return { load, retry, refresh, repricing };
 }
 
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -44,9 +58,9 @@ export function useElapsed(since: number | undefined): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** Price shown inside a generate button, from the server's estimate: `$0.00 mock`, or the upper bound for fal (none while blocked, since the server priced no call). */
+/** Price shown inside a generate button, from the server's estimate: `$0 · free` for the free local preview, or the upper bound for fal (none while blocked, since the server priced no call). */
 export const estimateLabel = (estimate: EstimateResponse) =>
-  estimate.provider === 'mock' ? `${usd(estimate.maxReservationUsdMicros)} mock` : estimate.calls ? `up to ${usd(estimate.maxReservationUsdMicros)}` : undefined;
+  estimate.provider === 'mock' ? '$0 · free' : estimate.calls ? `up to ${usd(estimate.maxReservationUsdMicros)}` : undefined;
 
 /** Why the server would refuse to queue this call, or null when it would take it. There is no bypass. */
 export const blockedBy = (estimate: EstimateResponse) =>

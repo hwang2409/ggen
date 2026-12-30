@@ -17,7 +17,8 @@ test('board with a running job', async ({ page }) => {
   await open(page, board);
   await page.getByRole('button', { name: /Generate 3 missing clips/ }).click();
   await page.getByRole('button', { name: 'Reserve up to $1.30 and start' }).click();
-  await expect(page.getByRole('region', { name: 'Running job' })).toHaveCount(3);
+  // one job for the three shots
+  await expect(page.getByRole('region', { name: 'Running job' })).toHaveCount(1);
   await expect(page).toHaveScreenshot('board-running-job.png', { fullPage: true });
 });
 
@@ -47,6 +48,73 @@ test('board with the inspector', async ({ page }) => {
   await expect(page).toHaveScreenshot('board-inspector.png');
 });
 
+test('the mock contact sheet reviews by keyboard: a 44 px pick per ready card, no card moves, one confirmation', async ({ page }) => {
+  const server = await mockApi(page, { production: 'board' });
+  // mock project, keyframes drawn for every shot and none approved but shot 01's, no clips
+  // fresh rows, never edits: the seed objects are shared with the worker's later tests
+  server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+  server.assets = server.assets.filter((a) => a.kind !== 'clip');
+  const first = server.assets.find((a) => a.shotId === shotId(1) && a.kind === 'keyframe')!.id;
+  server.shots = server.shots.map((shot) => ({ ...shot, approvedKeyframeAssetId: shot.id === shotId(1) ? first : null, approvedClipAssetId: null, staleAt: null }));
+  await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+  await page.goto(board);
+  await page.evaluate(() => document.fonts.ready);
+  const places = () => page.locator('.shot-card').evaluateAll((cards) => cards.map((c) => { const r = c.getBoundingClientRect(); return [r.x, r.y + window.scrollY, r.width, r.height]; }));
+  const enter = page.getByRole('button', { name: 'Review 9 keyframes' });
+  await expect(enter).toBeVisible();
+  const before = await places();
+
+  await enter.click();
+  await expect(enter).toHaveAttribute('aria-pressed', 'true');
+  const pick = (n: string) => page.getByRole('checkbox', { name: new RegExp(`^Select shot ${n}, keyframe`) });
+  await expect(pick('02')).toBeFocused();
+  expect(await places(), 'entering review moves no card').toEqual(before);
+  const target = (await page.locator('.shot-pick').first().boundingBox())!;
+  expect([target.width, target.height]).toEqual([44, 44]);
+  // keyboard: Space unpicks shot 02; Tab passes shot 03's card and lands on its pick
+  await page.keyboard.press('Space');
+  await expect(pick('02')).not.toBeChecked();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(pick('03')).toBeFocused();
+  await page.keyboard.press('Space');
+  const bar = page.getByRole('region', { name: 'Review keyframes' });
+  await expect(bar).toContainText('7 of 9 keyframes selected');
+  await expect(bar).toBeInViewport();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(page).toHaveScreenshot('board-review.png');
+
+  await bar.getByRole('button', { name: /^Approve 7 keyframes/ }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Approved 7 keyframes.' })).toBeVisible();
+  await expect(page.getByRole('checkbox')).toHaveCount(0);
+  // the focused Approve left with the bar; focus is on what is left to review, not on body
+  await expect(page.getByRole('button', { name: 'Review 2 keyframes' })).toBeFocused();
+  for (const n of ['02', '03']) await expect(page.getByRole('button', { name: new RegExp(`^Shot ${n},`) })).toHaveAccessibleName(/needs review$/);
+  // approving the last two by keyboard: the clip batch grows to all 10 and re-estimates, and focus waits for it, never stranded on body
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: /^Approve 2 keyframes/ }).press('Enter');
+  await expect(page.getByRole('button', { name: /^Generate 10 missing clips/ })).toBeFocused();
+});
+
+test('a double-clicked New keyframe starts once and holds every other shot, naming a shared reference', async ({ page }) => {
+  const starts: string[] = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/generate')) starts.push(r.url()); });
+  await open(page, `${board}?shot=${shotId(1)}`);
+  const sheet = page.getByRole('complementary');
+  const newKeyframe = sheet.getByRole('button', { name: /^New keyframe/ });
+  await expect(newKeyframe).toBeEnabled();
+  await newKeyframe.dblclick();
+  // shot 01's own primary says it is in the job
+  await expect(sheet.getByRole('button', { name: /^(In queue|Drawing)/ })).toBeVisible();
+  const held = "New keyframe opens again when shot 01 is done (they share Mara Quell's reference).";
+  // shot 02 shares Mara: its New keyframe holds with the reason in view
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('heading', { name: 'Shot 02' })).toBeVisible();
+  await expect(sheet.getByText(held)).toBeVisible();
+  await expect(sheet.getByRole('button', { name: /^New keyframe/ })).toBeDisabled();
+  expect(starts).toHaveLength(1);
+});
+
 test('inspector plays the shot clip, paused on its poster', async ({ page }) => {
   await open(page, `${board}?shot=${shotId(2)}`);
   const player = page.getByRole('complementary').getByLabel('Shot 02 clip v2');
@@ -61,7 +129,7 @@ test('inspector plays the shot clip, paused on its poster', async ({ page }) => 
 
 test('board at the planned stop', async ({ page }) => {
   await open(page, board, 'board', 'stop');
-  await expect(page.getByRole('button', { name: /planned stop reached/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /planned cap reached/ })).toBeVisible();
   await expect(page.getByRole('list', { name: 'Shots in timeline order' })).toBeVisible();
   await expect(page).toHaveScreenshot('board-budget-stop.png', { fullPage: true });
 });
@@ -272,6 +340,17 @@ test.describe('phone 390 px', () => {
     expect(box.x + box.width).toBeLessThanOrEqual(390);
   });
 
+  test('a queued job row wraps on the phone and keeps Cancel queued on screen', async ({ page }) => {
+    await open(page, board);
+    await page.getByRole('button', { name: /Generate 3 missing clips/ }).click();
+    await page.getByRole('button', { name: 'Reserve up to $1.30 and start' }).click();
+    const cancel = page.getByRole('region', { name: 'Running job' }).first().getByRole('button', { name: 'Cancel queued' });
+    await expect(cancel).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    const box = (await cancel.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  });
+
   test('episode review fits the phone', async ({ page }) => {
     await open(page, review, 'episode');
     await expect(page.getByRole('region', { name: 'Player' }).locator('video')).toBeVisible();
@@ -300,7 +379,8 @@ test.describe('phone 390 px', () => {
     await page.keyboard.press('Tab');
     await expect(crumb).toBeFocused();
     await expect(crumb).toHaveAttribute('aria-expanded', 'true');
-    await expect(full).toHaveText('Ninety Days a Wife');
+    await expect(full).toContainText('Ninety Days a Wife');
+    await expect(full, 'the logline is there on demand').toContainText('A broke pastry chef signs');
     await expect(full).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Escape');
     await expect(full).toBeHidden();

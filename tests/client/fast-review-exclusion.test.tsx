@@ -21,6 +21,8 @@ type Row = {
   screen: string;
   server: () => FakeApi;
   path: string;
+  /** The action that opens the batch's review first (the board's contact sheet), if any. */
+  enter?: string;
   batch: string;
   /** The approval route of each batch item, in batch order. */
   routes: (api: FakeApi) => string[];
@@ -33,7 +35,7 @@ type Row = {
   /** The item at which the failure case stops (1-based), and the retry's label. */
   failAt: number;
   retry: string;
-  /** The batch button once item 1 is approved. */
+  /** The batch's entry once item 1 is approved. */
   rest: string;
 };
 
@@ -49,41 +51,46 @@ const rows: Row[] = [
       return api;
     },
     path: `/projects/${ninetyDaysId}/cast`,
-    batch: 'Approve 2 mock references',
+    batch: 'Approve 2 references',
     routes: (api) => [julian(api), celeste(api)].map((c) => `/api/characters/${c.id}/approved-asset`),
     competing: () => within(screen.getByRole('article', { name: 'Celeste Vance' })).getAllByRole('button'),
     approveElsewhere: (api) => { celeste(api).approvedAssetId = '00000000-0000-4000-8000-000000009997'; },
     secondApproved: (api) => celeste(api).approvedAssetId,
     failAt: 2,
     retry: 'Approve 1 remaining',
-    rest: 'Approve 1 mock reference',
+    rest: 'Approve 1 reference',
   },
   {
     screen: 'board',
     server: () => {
       const api = installFakeApi({ production: 'board' });
       api.projects[0].providerMode = 'mock';
-      // keyframes drawn for every shot, none approved, no clips; shot 01 keeps its approved v1; shot 03 has v1 and a newer v2
+      // keyframes drawn for every shot, none approved, no clips; shot 01 keeps its approved v1 (chosen after every version was drawn); shot 03 has v1 and a newer v2
       api.assets = api.assets.filter((a) => a.kind !== 'clip');
       for (const shot of api.shots) Object.assign(shot, { approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null });
-      api.shots[0].approvedKeyframeAssetId = keyframeOf(api, shotId(1), 1).id;
+      Object.assign(api.shots[0], { approvedKeyframeAssetId: keyframeOf(api, shotId(1), 1).id, updatedAt: '2026-12-28T08:50:00.000Z' });
       api.assets.push({ ...keyframeOf(api, shotId(3), 1), id: '00000000-0000-4000-8000-000000009996', version: 2, createdAt: '2026-12-28T08:45:00.000Z' });
       return api;
     },
     // the inspector is open on shot 03 (item 2), so its history rows sit beside the running batch
     path: `/projects/${ninetyDaysId}/board?shot=${shotId(3)}`,
-    batch: 'Approve 9 mock keyframes',
+    enter: 'Review 9 keyframes',
+    batch: 'Approve 9 keyframes$0',
     routes: () => [2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `/api/shots/${shotId(n)}/approved-keyframe`),
     competing: () => [
       screen.getByRole('button', { name: 'Use keyframe v1' }),
       screen.getByRole('button', { name: /^New keyframe/ }),
       screen.getByRole('button', { name: /^Approve keyframe v2/ }),
+      // the sheet's own controls: a pick changed mid-batch would not match what is being approved
+      ...screen.getAllByRole('checkbox'),
+      ...['Select none', 'Cancel'].map((name) => within(screen.getByRole('region', { name: 'Review keyframes' })).getByRole('button', { name })),
     ],
-    approveElsewhere: (api) => { shot3(api).approvedKeyframeAssetId = keyframeOf(api, shotId(3), 1).id; },
+    // as the approval route does: the approval is the shot's newest write, so v2 is no longer newer than it
+    approveElsewhere: (api) => { Object.assign(shot3(api), { approvedKeyframeAssetId: keyframeOf(api, shotId(3), 1).id, updatedAt: '2026-12-28T08:50:00.000Z' }); },
     secondApproved: (api) => shot3(api).approvedKeyframeAssetId,
     failAt: 4,
     retry: 'Approve 6 remaining',
-    rest: 'Approve 8 mock keyframes',
+    rest: 'Review 8 keyframes',
   },
 ];
 
@@ -107,6 +114,7 @@ const open = async (row: Row) => {
   vi.resetModules();
   const { default: App } = await import('../../src/client/App');
   render(<StrictMode><App /></StrictMode>);
+  if (row.enter) fireEvent.click(await screen.findByRole('button', { name: row.enter }, slow));
   return screen.findByRole('button', { name: row.batch }, slow);
 };
 
@@ -141,7 +149,7 @@ describe.each(rows)('mock fast review on $screen', (row) => {
     release();
     const done = await screen.findByRole('status', {}, slow);
     expect(sent, 'the batch never approves over the choice made meanwhile').toEqual(routes.filter((r) => r !== routes[1]));
-    expect(done).toHaveTextContent(`Approved ${routes.length - 1} of ${routes.length} mock`);
+    expect(done).toHaveTextContent(`Approved ${routes.length - 1} of ${routes.length}`);
   });
 
   it('stops at the first failure with "approved k-1 of M", and the retry sends only the rest', async () => {
@@ -171,7 +179,7 @@ describe.each(rows)('mock fast review on $screen', (row) => {
     expect(kept).not.toBeNull();
     expect(row.secondApproved(api), 'the choice made elsewhere is kept').toBe(kept);
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent(`Approved 1 of ${routes.length} mock`);
+    expect(alert).toHaveTextContent(`Approved 1 of ${routes.length}`);
     expect(alert).toHaveTextContent('was not approved: it was changed elsewhere meanwhile.');
     expect(api.writes(), 'the batch stops at the refused item').toEqual(routes.slice(0, 2).map((r) => `PATCH ${r}`));
     const before = api.requests.length;

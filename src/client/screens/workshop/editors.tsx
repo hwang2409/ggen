@@ -1,8 +1,10 @@
+import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared';
+import { captionField, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
+import { DEFAULT_MOTION_PROMPT, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX } from '../../../shared/shot-limits';
 import { DocField } from '../../ui/DocField';
-import { AlertIcon, CrossIcon } from '../../ui/icons';
+import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
 import { Chip, initials, Tag } from '../../ui/Tag';
 import { splitDialogue, subtitleMax, type CheckLine, type Issues, type Jump } from './validate';
 
@@ -23,9 +25,12 @@ type Props<T> = {
   onTouch: (path: string) => void;
   /** Title block label, e.g. "Episode 1 · 44 s target · from bible v3". */
   label: string;
+  disabled?: boolean;
+  /** An old version on view: it reads as text, with no edit controls, until it is restored as a new version. */
+  readOnly?: boolean;
 };
 
-function useEditor<T>({ content, issues, onChange, onTouch }: Props<T>) {
+function useEditor<T>({ content, issues, onChange, onTouch, disabled, readOnly }: Props<T>) {
   const edit = (change: (draft: T) => void) => {
     const next = structuredClone(content);
     change(next);
@@ -33,7 +38,7 @@ function useEditor<T>({ content, issues, onChange, onTouch }: Props<T>) {
   };
   const field = (path: string, label: string, value: string, set: (draft: T, value: string) => void, more: Partial<Parameters<typeof DocField>[0]> = {}) => (
     <DocField id={fieldId(path)} label={label} value={value} error={issues[path]} onBlur={() => onTouch(path)}
-      onValue={(v) => edit((draft) => set(draft, v))} {...more} />
+      onValue={(v) => edit((draft) => set(draft, v))} disabled={disabled} readOnly={readOnly} {...more} />
   );
   return { edit, field };
 }
@@ -45,11 +50,29 @@ const fromLines = (value: string) => value.split('\n');
 const counter = (value = '') => `${value.trim().length} / ${subtitleMax}`;
 const edited = (a: unknown, b: unknown) => (JSON.stringify(a) === JSON.stringify(b) ? null : <span className="proof">edited</span>);
 
+/** Focuses a field after the edit that created or removed its row has rendered. */
+const focusField = (path: string) => document.getElementById(fieldId(path))?.focus();
+
+/** The right margin of a beat or shot row: "Add after" and "Remove" on the row's first line, always visible, then the "edited" mark below them. */
+function RowSide({ mark, noun, n, onAdd, onRemove, addDisabled, removeDisabled, readOnly }: {
+  mark: ReactNode; noun: string; n: string; onAdd: () => void; onRemove: () => void; addDisabled: boolean; removeDisabled: boolean; readOnly?: boolean;
+}) {
+  return (
+    <div className="row-side">
+      {!readOnly && <>
+        <button type="button" className="row-act" aria-label={`Add a ${noun} after ${noun} ${n}`} disabled={addDisabled} onClick={onAdd}>Add after</button>
+        <button type="button" className="row-act" aria-label={`Remove ${noun} ${n}`} disabled={removeDisabled} onClick={onRemove}>Remove</button>
+      </>}
+      {mark}
+    </div>
+  );
+}
+
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return <section id={sectionId(id)} className="doc-sec" aria-label={title}><h3 className="doc-label">{title}</h3>{children}</section>;
 }
 
-export function BibleDoc(props: Props<BibleInput>) {
+export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }) {
   const { content: bible, label } = props;
   const { edit, field } = useEditor(props);
   const propsList = bible.props ?? [];
@@ -59,16 +82,35 @@ export function BibleDoc(props: Props<BibleInput>) {
     while (used.has(`prop-${n}`)) n += 1;
     (d.props ??= []).push({ name: '', slug: `prop-${n}`, description: '' });
   });
+  const style = bible.visualRules.style;
+  const { mode, brief } = effectiveStyle(bible.visualRules);
   return (
     <>
       <div className="flex flex-col gap-2">
         <span className="doc-label">{label}</span>
-        <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series bible</h2>
+        <h2 className="serif text-32 font-normal tracking-[-0.01em]">Series guide</h2>
       </div>
+      <Section id="style" title="Visual style">
+        <div className="flex flex-col gap-1 min-w-0">
+          <p className="text-16 font-semibold">{mode === 'anime' ? 'Anime' : 'Photoreal'}</p>
+          <p className="text-13 [overflow-wrap:anywhere]">{style?.reference ? <>Reference: <strong>{style.reference}</strong> (title only)</> : mode === 'anime' ? 'Built-in anime style' : 'Uses the palette, lens and light below.'}</p>
+          {style?.status === 'unrecognized' && <p className="text-13" role="status">Show not recognized. The draft started with the built-in anime brief.</p>}
+        </div>
+        {brief && <div className="grid grid-cols-2 gap-x-5 gap-y-3 max-[699px]:grid-cols-1">
+          {([
+            ['linework', 'Linework'], ['shading', 'Shading'], ['characterDesign', 'Character design'], ['framing', 'Framing'],
+          ] as const).map(([key, caption]) => <div key={key} className="min-w-0">
+            {field(`visualRules.style.brief.${key}`, caption, brief[key], (d, v) => {
+              d.visualRules.style = { ...style, mode, brief: { ...brief, [key]: v } };
+            }, { showLabel: true, maxLength: 300, className: '[&_textarea]:max-[699px]:!text-16' })}
+          </div>)}
+        </div>}
+        {props.styleActions}
+      </Section>
       <Section id="premise" title="Premise">
         {field('premise', 'Premise', bible.premise, (d, v) => { d.premise = v; }, { look: 'lede' })}
         <div className="grid grid-cols-2 gap-6">
-          {field('genre', 'Genre', bible.genre, (d, v) => { d.genre = v; }, { caption: 'genre', look: 'small' })}
+          {field('genre', 'Genre', bible.genre, (d, v) => { d.genre = v; }, { showLabel: true, look: 'small' })}
           {field('tropes', 'Tropes, comma separated', bible.tropes.join(', '), (d, v) => { d.tropes = v.split(/,\s*/); }, { showLabel: true, look: 'small' })}
         </div>
       </Section>
@@ -78,8 +120,8 @@ export function BibleDoc(props: Props<BibleInput>) {
             <div className="flex items-center gap-3"><Chip label={initials(c.name)} index={i} />{field(`characters.${i}.name`, `Character ${i + 1} name`, c.name, (d, v) => { d.characters[i].name = v; }, { look: 'heading', className: 'flex-1' })}</div>
             <div className="pl-8 flex flex-col gap-1">
               {field(`characters.${i}.role`, `${c.name} role`, c.role, (d, v) => { d.characters[i].role = v; }, { look: 'small' })}
-              {field(`characters.${i}.wardrobe`, `${c.name} wardrobe`, c.wardrobe, (d, v) => { d.characters[i].wardrobe = v; }, { caption: 'wardrobe', look: 'small' })}
-              {field(`characters.${i}.identityRules`, `${c.name} identity rules, one per line`, lines(c.identityRules), (d, v) => { d.characters[i].identityRules = fromLines(v); }, { caption: 'identity rules, one per line', look: 'small' })}
+              {field(`characters.${i}.wardrobe`, `${c.name} wardrobe`, c.wardrobe, (d, v) => { d.characters[i].wardrobe = v; }, { caption: 'Wardrobe', look: 'small' })}
+              {field(`characters.${i}.identityRules`, `${c.name} identity rules, one per line`, lines(c.identityRules), (d, v) => { d.characters[i].identityRules = fromLines(v); }, { caption: 'Identity rules, one per line', look: 'small' })}
             </div>
           </div>
         ))}
@@ -90,16 +132,15 @@ export function BibleDoc(props: Props<BibleInput>) {
             <div className="flex items-center gap-3">
               <Chip label={initials(prop.name) || `P${i + 1}`} />
               {field(`props.${i}.name`, `Prop ${i + 1} name`, prop.name, (d, v) => { d.props![i].name = v; }, { look: 'heading', className: 'flex-1', placeholder: 'Prop name' })}
-              <button type="button" className={paperButton} aria-label={`Remove prop ${i + 1}${prop.name ? `: ${prop.name}` : ''}`}
-                onClick={() => edit((d) => { d.props!.splice(i, 1); })}>Remove</button>
+              {!props.readOnly && <button type="button" className={paperButton} aria-label={`Remove prop ${i + 1}${prop.name ? `: ${prop.name}` : ''}`}
+                disabled={props.disabled} onClick={() => edit((d) => { d.props!.splice(i, 1); })}>Remove</button>}
             </div>
             <div className="pl-8 flex flex-col gap-1">
-              {field(`props.${i}.slug`, `Prop ${i + 1} slug`, prop.slug, (d, v) => { d.props![i].slug = v; }, { caption: 'slug', look: 'small' })}
-              {field(`props.${i}.description`, `Prop ${i + 1} description`, prop.description, (d, v) => { d.props![i].description = v; }, { caption: 'description', look: 'small' })}
+              {field(`props.${i}.description`, `Prop ${i + 1} description`, prop.description, (d, v) => { d.props![i].description = v; }, { caption: 'Description', look: 'small' })}
             </div>
           </div>
         ))}
-        <button type="button" className={`${paperButton} self-start`} disabled={propsList.length >= 5} onClick={addProp}>Add prop</button>
+        {!props.readOnly && <button type="button" className={`${paperButton} self-start`} disabled={props.disabled || propsList.length >= 5} onClick={addProp}>Add prop</button>}
       </Section>
       <Section id="locations" title={`Locations · ${bible.locations.length}`}>
         {bible.locations.map((l, i) => (
@@ -129,7 +170,15 @@ export function BibleDoc(props: Props<BibleInput>) {
 
 export function ScriptDoc(props: Props<ScriptInput>) {
   const { content: script, saved, label } = props;
-  const { field } = useEditor(props);
+  const { edit, field } = useEditor(props);
+  const addBeat = (i: number) => {
+    flushSync(() => edit((d) => { d.beats.splice(i + 1, 0, { visual: '' }); }));
+    focusField(`beats.${i + 1}.visual`);
+  };
+  const removeBeat = (i: number) => {
+    flushSync(() => edit((d) => { d.beats.splice(i, 1); }));
+    focusField(`beats.${Math.min(i, script.beats.length - 2)}.visual`);
+  };
   const tagNote = (tag: string, fallback: string) => (/^(hook|cliffhanger)$/i.test(tag.trim()) ? fallback : tag);
   return (
     <>
@@ -163,7 +212,9 @@ export function ScriptDoc(props: Props<ScriptInput>) {
                 )}
                 {beat.caption !== undefined && field(`beats.${i}.caption`, `Beat ${n} caption`, beat.caption, (d, v) => { d.beats[i].caption = v; }, { look: 'small', showLabel: true, aside: counter(beat.caption) })}
               </div>
-              {edited(beat, saved.beats[i])}
+              {/* a beat that only moved up after a removal is not marked edited */}
+              <RowSide mark={saved.beats.some((b) => JSON.stringify(b) === JSON.stringify(beat)) ? null : edited(beat, null)} noun="beat" n={n} readOnly={props.readOnly}
+                onAdd={() => addBeat(i)} onRemove={() => removeBeat(i)} addDisabled={Boolean(props.disabled) || script.beats.length >= 100} removeDisabled={Boolean(props.disabled) || script.beats.length <= 1} />
             </div>
           );
         })}
@@ -186,10 +237,44 @@ type ShotListProps = Props<ShotListInput> & {
   locations: { slug: string; name: string }[];
   /** Ordinal of the one shot being edited: the other shots collapse to one line each. `null` shows every shot. */
   focus: number | null;
+  /** The project's episode length; the shot durations should add up to it. */
+  targetSeconds: number;
 };
 
+/**
+ * A new shot after shot n: it takes n + 1 and the shots after it move up one number. The number is only the position; each shot
+ * keeps its key, so the others keep their keyframes and clips. Its image prompt follows its action until the user edits it, and
+ * its motion prompt is the writer's default, so the action is the one field the user must write. Its continuity names no number,
+ * so a later renumber cannot point it at the wrong shot.
+ */
+export function addShotAfter(shots: ShotListInput['shots'], i: number): ShotListInput['shots'] {
+  const next = structuredClone(shots);
+  const before = next[i];
+  const ordinal = i + 2;
+  // a typical length, so a normal line passes the reading-speed check; the schema keeps durations whole seconds
+  const lengths = shots.map((shot) => shot.durationSeconds).sort((a, b) => a - b);
+  next.splice(i + 1, 0, {
+    ordinal, durationSeconds: lengths[Math.floor(lengths.length / 2)] ?? 4, castSlugs: [...before.castSlugs], propSlugs: [...(before.propSlugs ?? [])], locationSlug: before.locationSlug,
+    framing: before.framing, action: '', continuityNotes: 'Continues from the previous shot.', imagePrompt: '', motionPrompt: DEFAULT_MOTION_PROMPT,
+  });
+  next.forEach((shot, index) => { shot.ordinal = index + 1; });
+  return next;
+}
+
+/** What the shot count and durations break, in words that say what to change; empty when nothing does. */
+export function shotListRules(shots: ShotListInput['shots'], targetSeconds: number): string[] {
+  const total = shots.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
+  const rules: string[] = [];
+  if (shots.length <= SHOT_COUNT_FLOOR) rules.push(`${SHOT_COUNT_FLOOR} shots is the fewest a shot list can have. Add a shot before you remove another.`);
+  if (shots.length >= SHOT_COUNT_MAX) rules.push(`${SHOT_COUNT_MAX} shots is the most a shot list can have. Remove a shot before you add another.`);
+  const off = Math.round((total - targetSeconds) * 10) / 10;
+  if (off < 0) rules.push(`${-off} s under the ${targetSeconds} s target. Lengthen a shot or add one to match it.`);
+  if (off > 0) rules.push(`${off} s over the ${targetSeconds} s target. Shorten a shot or remove one to match it.`);
+  return rules;
+}
+
 export function ShotListDoc(props: ShotListProps) {
-  const { content, saved, label, cast, propsList, locations, focus } = props;
+  const { content, saved, label, cast, propsList, locations, focus, targetSeconds } = props;
   const { edit, field } = useEditor(props);
   // collapsed shots the user opened by hand; a shot with a shown issue never collapses, so a failed save can focus it
   const [opened, setOpened] = useState<Set<number>>(new Set());
@@ -200,12 +285,33 @@ export function ShotListDoc(props: ShotListProps) {
     document.getElementById(fieldId(`shots.${i}.action`))?.focus();
   };
   const total = content.shots.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
+  const rules = props.readOnly ? [] : shotListRules(content.shots, targetSeconds);
+  // the stored shot with the same key (in a version without keys: the same content, else the same number); its number alone is no edit
+  const unplaced = (shot: ShotListInput['shots'][number]) => ({ ...shot, ordinal: 0 });
+  const savedShot = (shot: ShotListInput['shots'][number]) => (shot.shotKey ? saved.shots.find((s) => s.shotKey === shot.shotKey)
+    : saved.shots.find((s) => !s.shotKey && JSON.stringify(unplaced(s)) === JSON.stringify(unplaced(shot))) ?? saved.shots.find((s) => s.ordinal === shot.ordinal));
+  const editedShot = (shot: ShotListInput['shots'][number]) => { const before = savedShot(shot); return edited(unplaced(shot), before && unplaced(before)); };
+  const addShot = (i: number) => {
+    const ordinal = content.shots[i].ordinal + 1;
+    flushSync(() => {
+      props.onChange({ ...content, shots: addShotAfter(content.shots, i) });
+      setOpened((all) => new Set(all).add(ordinal));
+    });
+    focusField(`shots.${i + 1}.action`);
+  };
+  const removeShot = (i: number) => {
+    flushSync(() => edit((d) => { d.shots.splice(i, 1); d.shots.forEach((shot, index) => { shot.ordinal = index + 1; }); }));
+    focusField(`shots.${Math.min(i, content.shots.length - 2)}.action`);
+  };
   return (
     <>
       <div className="flex flex-col gap-2">
         <span className="doc-label">{label}</span>
         <h2 className="serif text-32 font-normal tracking-[-0.01em]">Shot list</h2>
-        <span className="text-13 text-on-paper-2 num">{content.shots.length} shots · {total.toFixed(1)} s · clips are 2–5 s</span>
+        <span className="text-13 text-on-paper-2 num">{content.shots.length} shots · {total.toFixed(1)} s of {targetSeconds} s · clips are 2–5 s</span>
+        {rules.length > 0 && <ul className="text-13 text-on-paper-2 flex flex-col gap-1" aria-live="polite" aria-label="Shot list length">
+          {rules.map((rule) => <li key={rule} className="flex items-start gap-1.5"><AlertIcon className="i size-3.5 mt-[3px] flex-none text-amber-on-paper" />{rule}</li>)}
+        </ul>}
       </div>
       <Section id="shots" title="Shots, in timeline order">
         {content.shots.map((shot, i) => {
@@ -213,26 +319,27 @@ export function ShotListDoc(props: ShotListProps) {
           const location = locations.findIndex((l) => l.slug === shot.locationSlug);
           if (collapsed(shot.ordinal, i)) {
             return (
-              <div key={i} className="doc-row -my-2.5" aria-label={`Shot ${n}`} role="group">
+              <div key={shot.shotKey ?? shot.ordinal} className="doc-row -my-2.5" aria-label={`Shot ${n}`} role="group">
                 <span className="n !leading-[44px]">{n}</span>
                 <button type="button" className="min-h-[var(--target)] min-w-0 flex items-center gap-4 rounded-[var(--r-1)] text-left text-13 text-on-paper-2 hover:text-on-paper transition-colors"
                   onClick={() => open(shot.ordinal, i)}>
                   <span className="truncate">{shot.action}</span>
                   <span className="num ml-auto flex-none">{shot.durationSeconds} s</span>
                 </button>
-                {edited(shot, saved.shots[i])}
+                {editedShot(shot)}
               </div>
             );
           }
           const focused = shot.ordinal === focus;
+          const lineField = captionField(shot) ?? 'subtitle';
           return (
-            <div key={i} id={shotRowId(shot.ordinal)} tabIndex={focused ? -1 : undefined} className="doc-row scroll-mt-[calc(var(--topbar-h)+68px)] focus-visible:shadow-none" aria-label={`Shot ${n}`} role="group">
+            <div key={shot.shotKey ?? shot.ordinal} id={shotRowId(shot.ordinal)} tabIndex={focused ? -1 : undefined} className="doc-row scroll-mt-[calc(var(--topbar-h)+68px)] focus-visible:shadow-none" aria-label={`Shot ${n}`} role="group">
               <span className="n">{n}</span>
               <div className="flex flex-col gap-1 min-w-0">
                 <div className="flex items-center gap-3 flex-wrap text-12 text-on-paper-2">
                   <label className="inline-flex items-center gap-1.5">
                     <span className="sr-only">Shot {n} duration in seconds</span>
-                    <input id={fieldId(`shots.${i}.durationSeconds`)} type="number" min={2} max={5} step={1} value={shot.durationSeconds}
+                    <input id={fieldId(`shots.${i}.durationSeconds`)} type="number" min={2} max={5} step={1} value={shot.durationSeconds} readOnly={props.readOnly}
                       aria-invalid={Boolean(props.issues[`shots.${i}.durationSeconds`])} aria-describedby={props.issues[`shots.${i}.durationSeconds`] ? `${fieldId(`shots.${i}.durationSeconds`)}-error` : undefined}
                       onBlur={() => props.onTouch(`shots.${i}.durationSeconds`)}
                       onChange={(e) => { const next = structuredClone(content); next.shots[i].durationSeconds = e.target.valueAsNumber; props.onChange(next); }}
@@ -249,32 +356,39 @@ export function ShotListDoc(props: ShotListProps) {
                   </span>
                 </div>
                 {propsList.length > 0 && (
-                  <div role="group" aria-label="Props" className="flex items-center gap-1.5 flex-wrap">
-                    <span className="doc-label mr-1">Props</span>
+                  <div role="group" aria-label="Props in frame" className="flex items-center gap-1.5 flex-wrap">
+                    <span className="doc-label mr-1" aria-hidden="true">Props in frame</span>
                     {propsList.map(({ slug, name }) => {
                       const inShot = shot.propSlugs?.includes(slug) ?? false;
-                      return <button key={slug} type="button" className={`${paperButton} aria-pressed:bg-on-paper aria-pressed:text-paper`}
-                        aria-pressed={inShot} aria-label={`Shot ${n}: ${name} prop`} disabled={!inShot && (shot.propSlugs?.length ?? 0) >= 5}
+                      return <button key={slug} type="button" className={`${paperButton} inline-flex items-center gap-1.5 aria-pressed:bg-on-paper aria-pressed:text-paper`}
+                        aria-pressed={inShot} aria-label={`Shot ${n}: ${name} prop`} disabled={props.readOnly || (!inShot && (shot.propSlugs?.length ?? 0) >= 5)}
                         onClick={() => edit((d) => {
                           const slugs = d.shots[i].propSlugs ?? [];
                           d.shots[i].propSlugs = inShot ? slugs.filter((s) => s !== slug) : [...slugs, slug];
-                        })}>{name}</button>;
+                        })}>{inShot && <CheckIcon />}{name}</button>;
                     })}
                   </div>
                 )}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
-                {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { d.shots[i].action = v; })}
-                {field(`shots.${i}.subtitle`, `Shot ${n} subtitle`, shot.subtitle ?? '', (d, v) => { d.shots[i].subtitle = v || undefined; }, { look: 'small', caption: 'subtitle', aside: counter(shot.subtitle) })}
-                {field(`shots.${i}.continuityNotes`, `Shot ${n} continuity`, shot.continuityNotes, (d, v) => { d.shots[i].continuityNotes = v; }, { look: 'small', caption: 'continuity' })}
-                <details className="prompts" open={focused || Boolean(props.issues[`shots.${i}.imagePrompt`] || props.issues[`shots.${i}.motionPrompt`]) || undefined}>
+                {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { if (d.shots[i].imagePrompt === d.shots[i].action) d.shots[i].imagePrompt = v; d.shots[i].action = v; }, { placeholder: 'Describe what happens in this shot' })}
+                {/* the one line burned in for this shot (subtitle, else dialogue); clearing it leaves the shot silent */}
+                {field(`shots.${i}.line`, `Shot ${n} line on screen`, shot[lineField] ?? '', (d, v) => {
+                  if (v.trim()) d.shots[i][lineField] = v;
+                  else { delete d.shots[i].subtitle; delete d.shots[i].dialogue; }
+                }, { look: 'small', caption: 'Line on screen', aside: counter(readableCaption(shot)) })}
+                {field(`shots.${i}.continuityNotes`, `Shot ${n} continuity`, shot.continuityNotes, (d, v) => { d.shots[i].continuityNotes = v; }, { look: 'small', caption: 'Continuity' })}
+                {/* open for the focused shot, a prompt with an issue, and an added shot whose prompts are still empty */}
+                <details className="prompts" open={focused || Boolean(props.issues[`shots.${i}.imagePrompt`] || props.issues[`shots.${i}.motionPrompt`]) || !shot.imagePrompt || !shot.motionPrompt || undefined}>
                   <summary>Image and motion prompts</summary>
-                  <div className="grid grid-cols-2 gap-4 pt-2">
-                    {field(`shots.${i}.imagePrompt`, `Shot ${n} image prompt`, shot.imagePrompt, (d, v) => { d.shots[i].imagePrompt = v; }, { look: 'mono', caption: 'image prompt' })}
-                    {field(`shots.${i}.motionPrompt`, `Shot ${n} motion prompt`, shot.motionPrompt, (d, v) => { d.shots[i].motionPrompt = v; }, { look: 'mono', caption: 'motion prompt' })}
+                  <div className="workshop-prompt-fields grid grid-cols-2 gap-4 pt-2">
+                    {field(`shots.${i}.imagePrompt`, `Shot ${n} image prompt`, shot.imagePrompt, (d, v) => { d.shots[i].imagePrompt = v; }, { look: 'mono', caption: 'Image prompt' })}
+                    {field(`shots.${i}.motionPrompt`, `Shot ${n} motion prompt`, shot.motionPrompt, (d, v) => { d.shots[i].motionPrompt = v; }, { look: 'mono', caption: 'Motion prompt' })}
                   </div>
                 </details>
               </div>
-              {edited(shot, saved.shots[i])}
+              <RowSide mark={editedShot(shot)} noun="shot" n={n} readOnly={props.readOnly}
+                onAdd={() => addShot(i)} onRemove={() => removeShot(i)}
+                addDisabled={Boolean(props.disabled) || content.shots.length >= SHOT_COUNT_MAX} removeDisabled={Boolean(props.disabled) || content.shots.length <= SHOT_COUNT_FLOOR} />
             </div>
           );
         })}
@@ -286,7 +400,7 @@ export function ShotListDoc(props: ShotListProps) {
 /** The first-3-seconds checkpoint above the episode and shot list: each line jumps to the field it comes from. Advisory only. */
 export function FirstSeconds({ lines, onJump }: { lines: CheckLine[]; onJump: (jump: Jump) => void }) {
   return (
-    <section aria-label="First 3 seconds" className="w-[720px] max-w-full border border-line rounded-[var(--r-2)] bg-ink-1 px-2 pt-3 pb-1">
+    <section aria-label="First 3 seconds" className="first-seconds w-[720px] max-w-full border border-line rounded-[var(--r-2)] bg-ink-1 px-2 pt-3 pb-1">
       <h2 className="sec-h px-2">First 3 seconds<span className="font-normal">advisory, never blocks approval</span></h2>
       <ul className="grid grid-cols-2 gap-x-2 mt-1">
         {lines.map((line) => {

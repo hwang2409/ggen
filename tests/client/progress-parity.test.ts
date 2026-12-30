@@ -66,7 +66,7 @@ describe('shared progress keeps dev client behavior', () => {
     const documents = createDocumentRepository(db).list(project.id);
     expect(approvedOf(documents, 'bible')).toEqual(clientApprovedOf(documents, 'bible'));
     expect(clientApprovedOf(documents, 'bible')?.id).toBe(v1);
-    expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ stage: 'cast', needsReview: 0, stale: 1 });
+    expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ stage: 'story', reached: 'cast', needsReview: 0, stale: 1 });
     db.close();
   });
 
@@ -93,8 +93,20 @@ describe('shared progress keeps dev client behavior', () => {
     expect(sharedViews).toEqual(clientViews);
     expect(clientViews[0]).toMatchObject({ keyframe: { id: v2, version: 2 }, keyframeApproved: false, stale: true });
     expect(batchPlans(sharedViews)).toEqual(clientBatchPlans(clientViews));
-    expect(clientBatchPlans(clientViews).staleKeyframes.shots).toEqual([]);
+    expect(clientBatchPlans(clientViews).keyframes.shots).toEqual([]);
     expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ needsReview: 1, stale: 1, keyframesApproved: 1 });
     db.close();
+  });
+
+  it('takes clip currency from the server: a clip the server says assembly would not cut is a stale clip to redo', () => {
+    const shot = { id: 'shot-1', ordinal: 1, staleAt: null, approvedKeyframeAssetId: 'kf-1', approvedClipAssetId: 'clip-1', updatedAt: '2026-01-02T00:00:00.000Z', clipCurrent: false };
+    const assets = [
+      { id: 'kf-1', shotId: 'shot-1', kind: 'keyframe', version: 1, staleAt: null, createdAt: '2026-01-01T00:00:00.000Z' },
+      // not marked stale, yet the server's rule says it is not current (an older clip that does not name its keyframe)
+      { id: 'clip-1', shotId: 'shot-1', kind: 'clip', version: 1, staleAt: null, createdAt: '2026-01-01T00:00:00.000Z' },
+    ];
+    const views = shotViews({ shots: [shot], assets, jobs: [] } as unknown as Production);
+    expect(views[0].clipCurrent, 'the board follows the server, not the stale mark').toBe(false);
+    expect(batchPlans(views).clips.shots.map((s) => s.id)).toEqual(['shot-1']);
   });
 });

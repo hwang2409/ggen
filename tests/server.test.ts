@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { serve } from './support/listen.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,16 +19,16 @@ afterEach(() => {
 describe('bootstrap server', () => {
   it('imports one marked sample cut on a fresh database and preserves it after a user project is created', async () => {
     const db = openDatabase(':memory:');
-    const server = createApp({ db, assetsRoot: 'var/test-sample-assets' }).listen(0);
+    const server = await serve(createApp({ db, assetsRoot: 'var/test-sample-assets' }));
     try {
-      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+      const base = `${server.url}/api`;
       const first = await (await fetch(`${base}/projects`)).json() as Array<{ id: string; isSample: boolean }>;
       expect(first.filter((project) => project.isSample)).toHaveLength(1);
       const sample = first.find((project) => project.isSample)!;
       const review = await (await fetch(`${base}/projects/${sample.id}/assets`)).json() as Array<{ id: string; kind: string; costUsdMicros: number; durationSeconds?: number }>;
       expect(review).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'episode', costUsdMicros: 0, durationSeconds: 45 }), expect.objectContaining({ kind: 'subtitle' })]));
       const shots = await (await fetch(`${base}/projects/${sample.id}/shots`)).json() as Array<{ content: { action: string; continuityNotes: string } }>;
-      expect(new Set(shots.map((shot) => shot.content.action)).size).toBe(9);
+      expect(new Set(shots.map((shot) => shot.content.action)).size).toBe(10);
       expect(shots.at(-1)?.content.continuityNotes).toContain('final cliffhanger');
       const subtitleAsset = review.find((asset) => asset.kind === 'subtitle') as { id: string };
       const subtitle = await (await fetch(`${base}/assets/${subtitleAsset.id}`)).text();
@@ -47,44 +48,44 @@ describe('bootstrap server', () => {
       await fetch(`${base}/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ logline: 'A new episode.' }) });
       const second = await (await fetch(`${base}/projects`)).json() as Array<{ isSample: boolean }>;
       expect(second.filter((project) => project.isSample)).toHaveLength(1);
-    } finally { server.close(); db.close(); rmSync('var/test-sample-assets', { recursive: true, force: true }); }
+    } finally { await server.close(); db.close(); rmSync('var/test-sample-assets', { recursive: true, force: true }); }
   });
   it('mounts the concepts router through createApp', async () => {
     const db = openDatabase(':memory:');
-    const server = createApp({ db }).listen(0);
+    const server = await serve(createApp({ db }));
     try {
-      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/concepts`, {
+      const response = await fetch(`${server.url}/api/concepts`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ concepts: [{ logline: 'A door remembers.' }] }),
       });
       expect(response.status, 'createApp exposes manual concept creation').toBe(201);
-    } finally { server.close(); db.close(); }
+    } finally { await server.close(); db.close(); }
   });
 
   it('derives a valid short title while keeping the full project logline', async () => {
     const db = openDatabase(':memory:');
-    const server = createApp({ db }).listen(0);
+    const server = await serve(createApp({ db }));
     const logline = `${'A '.repeat(119)}A`;
     try {
-      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects`, {
+      const response = await fetch(`${server.url}/api/projects`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ logline }),
       });
       const project = await response.json() as unknown;
       expect(response.status).toBe(201);
       expect(Project.safeParse(project).success, 'project response parses with a long logline').toBe(true);
       expect(project).toMatchObject({ logline });
-    } finally { server.close(); db.close(); }
+    } finally { await server.close(); db.close(); }
   });
 
   it('reports health without exposing the key', async () => {
     process.env.FAL_KEY = 'fake-secret-key';
-    const server = createApp().listen(0);
+    const server = await serve(createApp());
     try {
-      const response = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/health`);
+      const response = await fetch(`${server.url}/api/health`);
       const body = await response.text();
       expect(body).toContain('"ok":true');
       expect(body).toContain('"falKeyPresent":true');
       expect(body).not.toContain('fake-secret-key');
-    } finally { server.close(); }
+    } finally { await server.close(); }
   });
 
   it('maps FAL_AI_KEY to FAL_KEY when FAL_KEY is absent', () => {

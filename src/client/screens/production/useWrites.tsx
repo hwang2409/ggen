@@ -5,8 +5,8 @@ import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** A write that did not commit: nothing changed. `status` is the route's HTTP status when it refused. */
-export type WriteFailure = { message: string; status?: number };
+/** A write that did not commit: nothing changed. `key` is the write's key; `status` and `code` are the route's HTTP status and `error` code when it refused. */
+export type WriteFailure = { message: string; key?: string; status?: number; code?: string; kind?: 'keyframe' | 'clip' };
 
 /** `busy`: the same write is already running, so nothing was sent. `failed`: nothing changed. `written`: it committed. */
 export type Outcome<T> = { status: 'busy' } | { status: 'failed'; failure: WriteFailure } | { status: 'written'; result: T };
@@ -36,6 +36,8 @@ export function useWrites(reload: () => Promise<unknown>) {
   const running = useRef(new Set<string>());
   const lifetime = useLifetime();
   const [pending, setPending] = useState<string[]>([]);
+  // the key of the newest write started: a batch's report belongs on screen only until the next write begins
+  const [latest, setLatest] = useState<string | null>(null);
   const [failure, setFailure] = useState<WriteFailure | null>(null);
   const [unrefreshed, setUnrefreshed] = useState<{ title: string; detail: string } | null>(null);
   const [reloading, setReloading] = useState(false);
@@ -44,13 +46,14 @@ export function useWrites(reload: () => Promise<unknown>) {
     if (refused(running.current, key)) return { status: 'busy' };
     running.current.add(key);
     setPending((keys) => [...keys, key]);
+    setLatest(key);
     setFailure(null);
     try {
       let result: T;
       try {
         result = await write(lifetime.current.signal);
       } catch (error) {
-        const failed = { message: messageOf(error), ...(error instanceof ApiError && { status: error.status }) };
+        const failed = { message: messageOf(error), key, ...(error instanceof ApiError && { status: error.status, code: error.code }) };
         setFailure(failed);
         return { status: 'failed', failure: failed };
       }
@@ -90,7 +93,7 @@ export function useWrites(reload: () => Promise<unknown>) {
     </div>
   );
 
-  return { run, busy: pending.length > 0, isPending: (key: string) => pending.includes(key), failure, setFailure, refreshAlert };
+  return { run, busy: pending.length > 0, isPending: (key: string) => pending.includes(key), latest, failure, setFailure, refreshAlert };
 }
 
 /**
@@ -101,7 +104,7 @@ export type Approval = { id: string; label: string; assetId: string; approve: ()
 /** How a batch approval ended. `failed` names the item that stopped it; `remaining` holds the ids not approved, that one first. */
 export type ApprovalReport = { noun: string; approved: number; total: number; failed: { label: string; cause: string } | null; remaining: string[] };
 
-const plural = (n: number, noun: string) => `${n} mock ${n === 1 ? noun : `${noun}s`}`;
+export const plural = (n: number, noun: string) => `${n} ${n === 1 ? noun : `${noun}s`}`;
 export const approveLabel = (n: number, noun: string) => `Approve ${plural(n, noun)}`;
 
 /**

@@ -1,10 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { ProjectSpendStage, UpdateSpendSettingsRequest, type Project } from '../../shared';
-import { loadProjectSpend, type ProjectSpend } from '../data/api';
-import { ApiError, saveSpendSettings } from '../data/production';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ProjectSpendStage, ResumeRefusedResponse, UpdateSpendSettingsRequest, type OpenReservation, type Project } from '../../shared';
+import { ApiError, loadProjectSpend, type ProjectSpend } from '../data/api';
 import type { SpendSummary } from '../data/fixtures';
+import { loadSpend, resumePaid, saveSpendSettings } from '../data/production';
 import { Button } from './Button';
-import { ChevronDownIcon } from './icons';
+import { ChevronDownIcon, CrossIcon } from './icons';
 
 export type SpendLevel = 'ok' | 'warn' | 'stop';
 
@@ -34,7 +34,7 @@ const shortModel = (model: string) => (model.includes('/') ? model.slice(model.i
 
 const pct = (micros: number, cap: number) => `${Math.min(100, (micros / cap) * 100).toFixed(1)}%`;
 
-const levelWords: Record<SpendLevel, string> = { ok: '', warn: ', near the planned stop', stop: ', planned stop reached, paid actions are off' };
+const levelWords: Record<SpendLevel, string> = { ok: '', warn: ', near the planned cap', stop: ', planned cap reached, paid actions are off' };
 
 /** Other screens open the ledger with `popoverTarget={ledgerPopoverId}`: there is one meter per page. */
 export const ledgerPopoverId = 'spend-ledger';
@@ -42,8 +42,8 @@ const popoverId = ledgerPopoverId;
 
 /** Persistent top-right meter. The button opens a native popover with the ledger breakdown; there is never a bypass. */
 export function SpendMeter({ spend, project, onSpend }: { spend: SpendSummary; project?: Project; onSpend: (spend: SpendSummary) => void }) {
-  // the meter shows tonight's total, so the popover opens on it; inside a project it can switch to that project
-  const [view, setView] = useState<'tonight' | 'project'>('tonight');
+  // the meter shows the total across projects, so the popover opens on it; inside a project it can switch to that project
+  const [view, setView] = useState<'all' | 'project'>('all');
   // counts popover openings, so the project view reads the ledger again each time it is shown
   const [opened, setOpened] = useState(0);
   useEffect(() => {
@@ -72,22 +72,22 @@ export function SpendMeter({ spend, project, onSpend }: { spend: SpendSummary; p
       <div id={popoverId} popover="auto" className="popover" role="dialog" aria-labelledby={`${popoverId}-h`}>
         {project && (
           <div className="seg w-full" role="radiogroup" aria-label="Spend view">
-            {(['tonight', 'project'] as const).map((key) => (
+            {(['all', 'project'] as const).map((key) => (
               <label key={key} className="flex-1 justify-center">
                 <input type="radio" className="sr-only" name={`${popoverId}-view`} checked={view === key} onChange={() => setView(key)} />
-                {key === 'tonight' ? 'Tonight' : 'This project'}
+                {key === 'all' ? 'All projects' : 'This project'}
               </label>
             ))}
           </div>
         )}
-        {view === 'project' && project ? <ProjectPanel key={project.id} project={project} reload={opened} /> : <TonightPanel spend={spend} onSpend={onSpend} />}
+        {view === 'project' && project ? <ProjectPanel key={project.id} project={project} reload={opened} /> : <TotalPanel spend={spend} onSpend={onSpend} />}
       </div>
     </>
   );
 }
 
-/** Tonight's ledger: settled, reserved, what is left to the planned stop, and calls by model. */
-function TonightPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: SpendSummary) => void }) {
+/** The ledger across projects: settled, reserved, what is left to the planned cap, and calls by model. */
+function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: SpendSummary) => void }) {
   const level = spendLevel(spend);
   const planned = spend.plannedCapUsdMicros;
   const plannedLabel = capLabel(planned);
@@ -95,18 +95,19 @@ function TonightPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
   return (
     <>
       <div className="flex justify-between items-baseline">
-        <h2 id={`${popoverId}-h`} className="text-14 font-semibold">Spend tonight</h2>
+        <h2 id={`${popoverId}-h`} className="text-14 font-semibold">Spend, all projects</h2>
         <span className="text-12 text-fg-3">settled + reserved</span>
       </div>
       <dl className="flex flex-col m-0">
         <div className="kv"><dt>Settled</dt><dd>{usd(spend.settledUsdMicros)}</dd></div>
         <div className="kv"><dt>Reserved{spend.openReservations > 0 && <span className="text-fg-3"> ({spend.openReservations} open {spend.openReservations === 1 ? 'reservation' : 'reservations'})</span>}</dt><dd>{usd(spend.reservedUsdMicros)}</dd></div>
-        <div className="kv"><dt>Remaining to planned {plannedLabel}</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
-        <div className="kv"><dt>Hard stop</dt><dd>{capLabel(spend.hardCapUsdMicros, 2)}</dd></div>
+        <div className="kv"><dt>Left before the planned cap</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
+        <div className="kv"><dt>Planned cap</dt><dd>{capLabel(planned, 2)}</dd></div>
+        <div className="kv"><dt>Hard cap</dt><dd>{capLabel(spend.hardCapUsdMicros, 2)}</dd></div>
       </dl>
       <SpendCapEditor spend={spend} onSpend={onSpend} />
       <hr className="rule" />
-      {spend.callsByModel.length === 0 ? <p className="text-12 text-fg-3">No paid calls yet. Mock work costs $0.</p> : (
+      {spend.callsByModel.length === 0 ? <p className="text-12 text-fg-3">No paid calls yet. Free previews cost $0.</p> : (
         <table className="ptable">
           <caption className="sr-only">Calls by model</caption>
           <thead><tr><th>Model</th><th className="r">Calls</th><th className="r">Spent</th></tr></thead>
@@ -116,12 +117,11 @@ function TonightPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
         </table>
       )}
       {spend.unattributedUsdMicros > 0 && <p className="text-12 text-fg-3">{usd(spend.unattributedUsdMicros)} of this is not tied to any project.</p>}
-      <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
-        {spend.paidDisabled ? 'Paid generation is paused: a provider charged more than its reserved estimate, so no new paid call starts. Mock actions and assembly still work.'
-          : level === 'stop' ? `Planned stop reached. Paid actions are off; mock actions and assembly still work.`
-          : level === 'warn' ? `Near the planned stop. Paid controls turn off at ${plannedLabel}.`
-          : `Paid controls turn off at ${plannedLabel}. The last ${capLabel(spend.hardCapUsdMicros - planned)} is never used for retries.`}
-      </p>
+      {spend.paidDisabled ? <PausedNotice spend={spend} onSpend={onSpend} /> : <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
+        {level === 'stop' ? `Planned cap reached. Paid actions are off; free local preview actions and assembly still work.`
+          : level === 'warn' ? `Near the planned cap. Paid actions turn off at ${plannedLabel}.`
+          : `New paid work stops at the planned cap. The ${capLabel(spend.hardCapUsdMicros - planned)} above it, up to the hard cap, only covers calls that cost more than their estimate.`}
+      </p>}
     </>
   );
 }
@@ -199,6 +199,83 @@ function SpendCapEditor({ spend, onSpend }: { spend: SpendSummary; onSpend: (spe
           </Button>
         </form>
       )}
+    </div>
+  );
+}
+
+/** Overruns are often fractions of a cent: when any amount in a sentence is under $1, every amount in it keeps four decimals. */
+const exactFor = (...amounts: number[]) => (amounts.some((micros) => micros < 1_000_000) ? (micros: number) => `$${(micros / 1_000_000).toFixed(4)}` : usd);
+const callNames: Record<string, string> = { shot_list: 'shot list', character_ref: 'character reference' };
+const callName = (operation: string, model: string | null) => `${callNames[operation] ?? operation} call${model ? ` (${shortModel(model)})` : ''}`;
+const clockOf = (at: string) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+/** The server's 409 in plain words: each open call, since when, its job, and where to look. Ends without a period. */
+function openCallsWords(open: OpenReservation[]): string {
+  const calls = open.map((o) => `the ${callName(o.operation, o.model)} since ${clockOf(o.since)}${o.submitted ? ', already sent to the provider' : ''}${
+    o.jobId ? `, in a ${(o.jobStatus ?? 'missing').replace(/_/g, ' ')} job of “${o.projectTitle ?? 'a deleted project'}”` : ', tied to no job'}`);
+  const titles = [...new Set(open.flatMap((o) => (o.jobId && o.projectTitle ? [`“${o.projectTitle}”`] : [])))];
+  const where = [
+    titles.length > 0 && `${open.length === 1 ? 'Its job is' : 'The jobs are'} on the board of ${titles.join(' and ')}`,
+    open.some((o) => !o.jobId) && 'A call tied to no job never closes on its own; release it in the spend_entries table of the database',
+  ].filter(Boolean).join('. ');
+  return `${open.length === 1 ? 'A paid call is' : `${open.length} paid calls are`} still open: ${calls.join('; ')}. Resume after ${open.length === 1 ? 'it settles or is released' : 'they settle or are released'}${where ? `. ${where}` : ''}`;
+}
+// paid run 6 paused on a captions overrun; writing calls reserve from the prompt they send since #74 merged at this time
+const writingEstimateFixedAt = '2026-12-29T08:33:19Z';
+const writingCalls = new Set(['bible', 'script', 'shot_list', 'captions']);
+
+/** The overrun pause: which call passed its reservation and by how much, and the user's own way back. Nothing resumes on its own. */
+function PausedNotice({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: SpendSummary) => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const resumeRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (confirming) confirmRef.current?.focus(); }, [confirming]);
+  const by = spend.pausedBy;
+  const call = by && callName(by.operation, by.model);
+  const exact = by ? exactFor(by.actualUsdMicros, by.estimatedUsdMicros, by.actualUsdMicros - by.estimatedUsdMicros) : usd;
+  const fixed = by && writingCalls.has(by.operation) && by.createdAt < writingEstimateFixedAt;
+  const cancel = () => { setConfirming(false); setError(undefined); requestAnimationFrame(() => resumeRef.current?.focus()); };
+  const resume = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      onSpend(await resumePaid());
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.code === 'reservations_open') {
+        const refused = ResumeRefusedResponse.safeParse(cause.body);
+        setError(refused.success ? openCallsWords(refused.data.open) : 'A paid call is still open. Resume after it settles or is released');
+        loadSpend().then(onSpend, () => undefined);
+      } else setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-12 text-red-text">
+        {by ? <>Paid generation is paused. The {call} at <time dateTime={by.createdAt}>{clockOf(by.createdAt)}</time> was
+          charged <span className="num">{exact(by.actualUsdMicros)}</span> against a <span className="num">{exact(by.estimatedUsdMicros)}</span> reservation,{' '}
+          <span className="num">{exact(by.actualUsdMicros - by.estimatedUsdMicros)}</span> over.</>
+          : 'Paid generation is paused: a provider charged more than its reserved estimate.'}
+        {' '}No new paid call starts until you resume. Free local preview actions and assembly still work.
+      </p>
+      {confirming ? (
+        <div role="group" aria-label="Resume paid generation?" className="flex flex-col gap-3 pt-3 border-t border-line">
+          <p className="text-12 text-fg-2">
+            {by && <>The {call} went <span className="num">{exact(by.actualUsdMicros - by.estimatedUsdMicros)}</span> over its reservation. </>}
+            {fixed ? 'That estimate was fixed after this call: writing calls now reserve from the prompt they send. '
+              : 'No fix to this estimate is recorded, so the same call may overrun again. '}
+            If any call costs more than its reservation, paid generation pauses again.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button ref={confirmRef} variant="primary" busy={busy} onClick={() => void resume()}>Resume paid generation</Button>
+            <Button variant="text" disabled={busy} onClick={cancel}>Cancel</Button>
+          </div>
+        </div>
+      ) : <Button ref={resumeRef} className="self-start" onClick={() => setConfirming(true)}>Resume paid generation…</Button>}
+      {error && <p className="ferr" role="alert"><CrossIcon /><span>{error}. Nothing changed.</span></p>}
     </div>
   );
 }

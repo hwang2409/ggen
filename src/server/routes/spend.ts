@@ -1,17 +1,23 @@
 import { Router } from 'express';
 import type Database from 'better-sqlite3';
 import { UpdateSpendSettingsRequest } from '../../shared/schema/spend.js';
-import { getSpendSummary, getProjectSpend, activeReservationsForJob, updateSpendSettings } from '../spend/index.js';
+import { getSpendSummary, getProjectSpend, activeReservationsForJob, OpenReservationsError, resumePaid, updateSpendSettings } from '../spend/index.js';
 import { createProjectRepository } from '../db/repositories/projects.js';
 import { activePipelineItems, planPipelineAction, type PipelineAction } from '../pipeline/orchestrator.js';
 import type { GenerationRuntime } from '../generation/stages.js';
+import { listed } from '../db/repositories/listed.js';
+import { createDocumentRepository } from '../db/repositories/documents.js';
+import { estimateFalWritingPass } from '../providers/fal/index.js';
+import { FalLlmProvider } from '../providers/fal/llm.js';
+import { WritingEstimateResponse } from '../../shared/schema/spend.js';
+import type { BibleInput, ScriptInput } from '../../shared/schema/index.js';
 
 type FinishStage = { stage: 'references' | 'keyframes' | 'clips'; action: Exclude<PipelineAction, 'assembly'>; missingItemIds: (db: Database.Database, projectId: string) => string[] };
 
 const finishStages: FinishStage[] = [
-  { stage: 'references', action: 'character-references', missingItemIds: (db, projectId) => (db.prepare("SELECT c.id FROM characters c WHERE c.project_id = ? AND c.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.character_id = c.id AND a.kind = 'character_ref' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
-  { stage: 'keyframes', action: 'keyframes', missingItemIds: (db, projectId) => (db.prepare("SELECT s.id FROM shots s WHERE s.project_id = ? AND s.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'keyframe' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
-  { stage: 'clips', action: 'clips', missingItemIds: (db, projectId) => (db.prepare("SELECT s.id FROM shots s WHERE s.project_id = ? AND s.stale_at IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'clip' AND a.stale_at IS NULL)").all(projectId) as Array<{ id: string }>).map(({ id }) => id) }, 
+  { stage: 'references', action: 'character-references', missingItemIds: (db, projectId) => (db.prepare(`SELECT c.id FROM characters c WHERE c.project_id = ? AND ${listed('c')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.character_id = c.id AND a.kind = 'character_ref' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
+  { stage: 'keyframes', action: 'keyframes', missingItemIds: (db, projectId) => (db.prepare(`SELECT s.id FROM shots s WHERE s.project_id = ? AND ${listed('s')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'keyframe' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
+  { stage: 'clips', action: 'clips', missingItemIds: (db, projectId) => (db.prepare(`SELECT s.id FROM shots s WHERE s.project_id = ? AND ${listed('s')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'clip' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) }, 
 ];
 
 function estimateFinishStage(
@@ -46,6 +52,8 @@ function estimateFinishStage(
 export function spendRouter(db: Database.Database, generation: GenerationRuntime): Router {
   const router = Router();
   const projects = createProjectRepository(db);
+  const documents = createDocumentRepository(db);
+  let writingEstimator: FalLlmProvider | undefined;
   router.get('/spend', (_request, response) => response.json(getSpendSummary(db)));
   router.patch('/spend/settings', (request, response) => {
     const body = UpdateSpendSettingsRequest.safeParse(request.body);
@@ -57,6 +65,16 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
     if (!spend) return response.status(409).json({ error: 'The hard cap cannot be lower than settled plus reserved spend.' });
     return response.json(spend);
   });
+  // the user's explicit resume after an overrun pause; nothing resumes on its own
+  router.post('/spend/resume', (_request, response) => {
+    try {
+      resumePaid(db);
+    } catch (error) {
+      if (error instanceof OpenReservationsError) return response.status(409).json({ error: 'reservations_open', openReservations: error.openReservations, message: error.message, open: error.open });
+      throw error;
+    }
+    return response.json(getSpendSummary(db));
+  });
   router.get('/projects/:id/spend', (request, response) => {
     if (!projects.exists(request.params.id)) return response.status(404).json({ error: 'not found' });
     return response.json(getProjectSpend(db, request.params.id));
@@ -66,6 +84,16 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
     const stages = finishStages.map((stage) => estimateFinishStage(db, generation, request.params.id, stage));
     const complete = stages.every((stage) => stage.maxReservationUsdMicros !== null);
     return response.json({ projectId: request.params.id, maxReservationUsdMicros: stages.reduce((sum, stage) => sum + (stage.maxReservationUsdMicros ?? 0), 0), complete, stages });
+  });
+  // the price a free project shows for switching to AI writing; priced from this project's latest guide and script
+  router.get('/projects/:id/writing-estimate', (request, response) => {
+    const project = projects.get(request.params.id);
+    if (!project) return response.status(404).json({ error: 'not found' });
+    const latest = (kind: 'bible' | 'script') => documents.list(project.id, kind).at(-1)?.content;
+    const estimate = estimateFalWritingPass(writingEstimator ??= new FalLlmProvider(), {
+      logline: project.logline, targetSeconds: project.targetSeconds, bible: latest('bible') as BibleInput | undefined, script: latest('script') as ScriptInput | undefined,
+    });
+    return response.json(WritingEstimateResponse.parse({ projectId: project.id, maxReservationUsdMicros: estimate.usdMicros, model: estimate.model, byKind: estimate.byKind }));
   });
   return router;
 }

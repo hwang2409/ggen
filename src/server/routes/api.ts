@@ -1,3 +1,4 @@
+import { styleReferenceIssues } from '../pipeline/style-reference.js';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import type Database from 'better-sqlite3';
@@ -10,13 +11,16 @@ import {
   createProjectRepository, createProjectSummaryRepository, createShotRepository,
 } from '../db/repositories';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
+import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
+import { missingApprovedClips } from '../jobs/assemble.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
 const ImpactQuery = z.union([
-  z.object({ documentId: Id }).strict(),
+  // content: the unsaved candidate, so the preview counts exactly what approval will write (a body: long shot lists outgrow a URL)
+  z.object({ documentId: Id, content: z.unknown().optional() }).strict(),
   z.object({ characterId: Id, assetId: Id }).strict(),
 ]);
 
@@ -40,6 +44,14 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const shots=createShotRepository(db);
   const assets=createAssetRepository(db);
   const rejectProjectWrite = createProjectWriteGuard(db);
+  const validateReference = (projectId: string, input: Pick<import('../../shared/schema').Document, 'kind'> & { content: unknown }) => {
+    if (input.kind === 'script') return [];
+    if (input.kind === 'bible') {
+      const bible = input.content as import('../../shared/schema').BibleInput;
+      return styleReferenceIssues(bible.visualRules.style, bible);
+    }
+    return styleReferenceIssues(approvedBible(db, projectId)?.visualRules.style, input.content as import('../../shared/schema').ShotListInput);
+  };
   router.post('/projects',(request,response) => response.status(201).json(projects.create(parse(request.body,NewProject))));
   router.get('/projects',(_request,response) => response.json(projects.list()));
   router.get('/projects/summaries',(_request,response) => response.json(summaries.list()));
@@ -57,13 +69,15 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
     return response.json(documents.list(request.params.id,kind));
   });
-  router.get('/projects/:id/impact',(request,response) => {
-    const query = parse(request.query, ImpactQuery);
+  router.post('/projects/:id/impact',(request,response) => {
+    const query = parse(request.body, ImpactQuery);
     if (!projects.exists(request.params.id)) return notFound(response);
     if ('documentId' in query) {
       const document = documents.get(query.documentId);
       if (!document || document.projectId !== request.params.id) return notFound(response);
-      return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
+      if (query.content === undefined) return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
+      const candidate = parse({ kind: document.kind, content: query.content }, CreateDocument);
+      return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, { ...document, content: candidate.content } as typeof document)));
     }
     const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;
     if (!character || character.project_id !== request.params.id) return notFound(response);
@@ -73,14 +87,35 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   router.post('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
     if (rejectProjectWrite(request.params.id, response)) return;
-    return response.status(201).json(documents.create(request.params.id,parse(request.body,CreateDocument)));
+    const input = parse(request.body, CreateDocument);
+    if (input.kind === 'bible') {
+      const source = input.sourceDocumentId ? documents.get(input.sourceDocumentId) : documents.list(request.params.id, 'bible').at(-1);
+      if (input.sourceDocumentId && (!source || source.kind !== 'bible' || source.projectId !== request.params.id)) {
+        return response.status(400).json({ error: '/sourceDocumentId: select a bible from this project' });
+      }
+      const previous = source?.kind === 'bible' && source.projectId === request.params.id ? source.content.visualRules.style : undefined;
+      const style = input.content.visualRules.style;
+      if (style?.reference !== previous?.reference || style?.status !== previous?.status
+        || JSON.stringify(style?.avoidTerms) !== JSON.stringify(previous?.avoidTerms)
+        || (previous?.reference && style?.mode !== previous.mode)) {
+        return response.status(400).json({ error: '/visualRules/style/reference: create a style draft to change reference provenance' });
+      }
+    }
+    const issues = validateReference(request.params.id, input);
+    if (issues.length) return response.status(400).json({ error: issues.join('; ') });
+    return response.status(201).json(documents.create(request.params.id, input));
   });
   router.patch('/documents/:id/status',(request,response) => {
     const document=documents.get(request.params.id);
     if (!document) return notFound(response);
     if (rejectProjectWrite(document.projectId, response)) return;
-    const {status}=parse(request.body,UpdateDocumentStatus);
-    const updated=setDocumentStatus(db,request.params.id,status);
+    const {status, expectedApprovedId}=parse(request.body,UpdateDocumentStatus);
+    if (status === 'approved') {
+      const issues = validateReference(document.projectId, document);
+      if (issues.length) return response.status(400).json({ error: issues.join('; ') });
+    }
+    const updated=setDocumentStatus(db,request.params.id,status,expectedApprovedId);
+    if (updated && 'conflict' in updated) return response.status(409).json({error:'approval changed', currentApprovedId:updated.currentApprovedId});
     return updated ? response.json(updated) : notFound(response);
   });
   router.patch('/characters/:id/approved-asset',(request,response) => {
@@ -121,7 +156,8 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   });
   router.get('/projects/:id/shots',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
-    return response.json(shots.list(request.params.id));
+    const missing = new Set(missingApprovedClips(db, request.params.id).map(({ id }) => id));
+    return response.json(shots.list(request.params.id).map((shot) => ({ ...shot, clipCurrent: !missing.has(shot.id) })));
   });
   router.get('/projects/:id/assets',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
@@ -140,6 +176,11 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     } catch (error) {
       if (error instanceof GenerationBlockedError) {
         return response.status(409).json({ error: 'blocked', blockedReason: error.blockedReason });
+      }
+      // one job per action per project: a different set of the same kind waits for the running one; the board shows it as waiting
+      if (error instanceof PipelineJobRunningError) {
+        const noun = { keyframes: 'keyframe', clips: 'clip', 'character-references': 'reference', 'shot-list': 'shot list', bible: 'series guide' }[error.action as string] ?? error.action;
+        return response.status(409).json({ error: 'job_running', activeJobId: error.activeJobId, blockedReason: `a ${noun} job is already running; this one can start when it finishes` });
       }
       if (error instanceof CapExceededError) {
         return response.status(409).json({ error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });

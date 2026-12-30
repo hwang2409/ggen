@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { serve } from './support/listen.js';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,8 +46,8 @@ describe('POST /api/projects/:id/assemble', () => {
     const assetsRoot = join(directory, 'assets');
     const storage = createAssetStorage(db, assetsRoot);
     const app = createApp({ db, assetsRoot });
-    const server = app.listen(0);
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const server = await serve(app);
+    const base = server.url;
     try {
       expect((await post(base, project.id, { unexpected: true })).status).toBe(400);
       expect((await post(base, crypto.randomUUID())).status).toBe(404);
@@ -151,7 +152,7 @@ describe('POST /api/projects/:id/assemble', () => {
       ]);
       expect((db.prepare('SELECT count(*) AS count FROM spend_entries').get() as { count: number }).count).toBe(0);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.close();
       db.close();
     }
   });

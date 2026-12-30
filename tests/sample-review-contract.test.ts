@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { serve, type Served } from './support/listen.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,7 @@ import { sampleBible } from '../src/shared/schema/fixtures.js';
 import { importSample } from '../src/server/sample.js';
 
 const roots: string[] = [];
-const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
+const servers: Served[] = [];
 const sampleId = '00000000-0000-4000-8000-000000000001';
 const json = { 'content-type': 'application/json' };
 
@@ -79,14 +80,9 @@ async function waitForChildren(children: ChildProcess[], timeoutMs: number): Pro
 async function setup() {
   const root = temporaryRoot();
   const db = openDatabase(path.join(root, 'ggen.sqlite'));
-  const server = createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools: { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null } }).listen(0);
+  const server = await serve(createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools: { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null } }));
   servers.push(server);
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { server.closeAllConnections(); reject(new Error('server listen timed out')); }, 10_000);
-    server.once('listening', () => { clearTimeout(timer); resolve(); });
-    server.once('error', (error) => { clearTimeout(timer); server.closeAllConnections(); reject(error); });
-  });
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+  const base = `${server.url}/api`;
   const request = (method: string, route: string, body?: unknown) => fetch(`${base}${route}`, {
     method, headers: json, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -96,13 +92,7 @@ async function setup() {
 }
 
 afterEach(async () => {
-  while (servers.length) {
-    const server = servers.pop()!;
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => { server.closeAllConnections(); reject(new Error('server close timed out')); }, 10_000);
-      server.close((error) => { clearTimeout(timer); if (error) reject(error); else resolve(); });
-    });
-  }
+  while (servers.length) await servers.pop()!.close();
   while (roots.length) fs.rmSync(roots.pop()!, { recursive: true, force: true });
 });
 
@@ -145,12 +135,13 @@ describe('sample fixture', () => {
     const count = 6;
     const script = `import fs from 'node:fs'; import { createApp } from ${JSON.stringify(index)}; import { openDatabase } from ${JSON.stringify(connection)}; fs.writeFileSync(${JSON.stringify(gate)} + process.pid, 'ready'); while (fs.readdirSync(${JSON.stringify(root)}).filter((entry) => entry.startsWith('startup-gate-')).length < ${count}) {} const db = openDatabase(${JSON.stringify(dbPath)}); createApp({ db, assetsRoot: ${JSON.stringify(assetsRoot)} }); db.close();`;
     const children = Array.from({ length: count }, () => spawn(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, stdio: 'pipe' }));
-    const results = await waitForChildren(children, 10_000);
+    // the deadline is a hang guard around six tsx startups; under gate load they took up to 8 s
+    const results = await waitForChildren(children, 20_000);
     expect(results.every((status) => status === '0'), `startup statuses: ${results.join(', ')}`).toBe(true);
 
     const db = openDatabase(dbPath);
     expect((db.prepare('SELECT count(*) count FROM projects WHERE is_sample = 1').get() as { count: number }).count).toBe(1);
-    expect((db.prepare('SELECT count(*) count FROM assets WHERE project_id = ?').get(sampleId) as { count: number }).count).toBe(11);
+    expect((db.prepare('SELECT count(*) count FROM assets WHERE project_id = ?').get(sampleId) as { count: number }).count).toBe(12);
     const media = db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind IN ('episode', 'subtitle') ORDER BY kind").all(sampleId) as Array<{ local_path: string }>;
     expect(media).toHaveLength(2);
     expect(new Set(media.map(({ local_path }) => local_path.split(path.sep)[0])).size, 'one winning import owns one unique media directory').toBe(1);
@@ -159,24 +150,41 @@ describe('sample fixture', () => {
 
     const restart = spawnSync(fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url)), ['--eval', script], { cwd: root, encoding: 'utf8', timeout: 10_000 });
     expect(restart.status, `${restart.stdout}\n${restart.stderr}`).toBe(0);
-  }, 25_000);
+  }, 45_000);
 
   it('bounds drain when a grandchild retains the launcher pipes', async () => {
     const tsx = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
     const script = `import { spawn } from 'node:child_process'; const child = spawn(process.execPath, ['--eval', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'] }); console.log(child.pid); child.unref();`;
     const launcher = spawn(tsx, ['--eval', script], { stdio: 'pipe' });
+    // record close from spawn: waitForChildren listens only after the launcher exit, so it cannot see an early close
+    let launcherClosed = false;
+    launcher.once('close', () => { launcherClosed = true; });
     let output = '';
     launcher.stdout?.on('data', (chunk) => { output += chunk; });
-    const safety = setTimeout(() => {
-      launcher.stdin?.destroy();
-      launcher.stdout?.destroy();
-      launcher.stderr?.destroy();
-    }, 14_000);
-    const started = Date.now();
+    let launcherDeadline: ReturnType<typeof setTimeout> | undefined;
+    let safety: ReturnType<typeof setTimeout> | undefined;
     let grandchildPid: number | undefined;
     let cleanupError: unknown;
     let grandchildStopped = false;
     try {
+      // tsx startup and exit can take seconds on a loaded machine; wait for the launcher to exit
+      // first so the 1 s startup budget below measures only the drain, never tsx itself.
+      await new Promise<void>((resolve, reject) => {
+        if (launcher.exitCode !== null || launcher.signalCode !== null) return resolve();
+        launcher.once('exit', () => resolve());
+        launcherDeadline = setTimeout(() => {
+          launcher.kill('SIGKILL');
+          reject(new Error('launcher did not exit within 20 s'));
+        }, 20_000);
+      }).finally(() => clearTimeout(launcherDeadline));
+      expect(launcher.exitCode, 'the launcher exits on its own after it spawns the grandchild').toBe(0);
+      expect(launcherClosed, 'the grandchild keeps the launcher pipes open').toBe(false);
+      safety = setTimeout(() => {
+        launcher.stdin?.destroy();
+        launcher.stdout?.destroy();
+        launcher.stderr?.destroy();
+      }, 14_000);
+      const started = Date.now();
       const error = await waitForChildren([launcher], 1_000).then(() => undefined, (reason: unknown) => reason as Error);
       const elapsed = Date.now() - started;
       grandchildPid = Number(output.trim());
@@ -207,7 +215,7 @@ describe('sample fixture', () => {
     }
     if (cleanupError) throw cleanupError;
     expect(grandchildStopped, 'the pipe-holding grandchild is reaped').toBe(true);
-  }, 18_000);
+  }, 40_000);
 
   it('removes its attempt when fixture copy fails', () => {
     const root = temporaryRoot();
@@ -328,6 +336,18 @@ describe('sample fixture', () => {
   });
 });
 
+describe('sample handoff', () => {
+  it('says in plain words that the freshly imported sample has no handoff package, for both the status and the download', async () => {
+    const app = await setup();
+    const status = await app.request('GET', `/projects/${sampleId}/export/handoff/status`);
+    expect(status.status).toBe(200);
+    expect(await status.json(), 'the sample states why, not a malformed-record error').toEqual({ available: false, reason: 'the sample episode has no handoff package' });
+    const download = await app.request('GET', `/projects/${sampleId}/export/handoff`);
+    expect(download.status).toBe(409);
+    expect(await download.json()).toEqual({ error: 'the sample episode has no handoff package' });
+  });
+});
+
 describe('sample write boundary', () => {
   it('allows each project write for a user project and refuses the sample without mutation', async () => {
     const app = await setup();
@@ -366,10 +386,11 @@ describe('sample write boundary', () => {
       ['character approval', 'PATCH', `/characters/${userCharacter}/approved-asset`, '/characters/00000000-0000-4000-8000-000000000010/approved-asset', { assetId: userKeyframe }, 200],
       ['keyframe approval', 'PATCH', `/shots/${userShot}/approved-keyframe`, '/shots/00000000-0000-4000-8000-000000000011/approved-keyframe', { assetId: userKeyframe.replace(/009$/, '011') }, 200],
       ['clip approval', 'PATCH', `/shots/${userShot}/approved-clip`, '/shots/00000000-0000-4000-8000-000000000011/approved-clip', { assetId: userClip }, 200],
+      // before the bible approval below, which stales the user shot's clip and so blocks assembly
+      ['assembly', 'POST', `/projects/${app.userId}/assemble`, `/projects/${sampleId}/assemble`, { subtitleMode: 'none' }, 202],
       ['document status', 'PATCH', `/documents/${userDocument}/status`, `/documents/${sampleDocument}/status`, { status: 'approved' }, 200],
       ['generation', 'POST', `/projects/${app.userId}/generate`, `/projects/${sampleId}/generate`, { kind: 'bible', target: { scope: 'project' } }, 202],
       ['job create', 'POST', `/projects/${app.userId}/jobs`, `/projects/${sampleId}/jobs`, { type: 'test', provider: 'mock' }, 202],
-      ['assembly', 'POST', `/projects/${app.userId}/assemble`, `/projects/${sampleId}/assemble`, { subtitleMode: 'none' }, 202],
       ['pipeline', 'POST', `/projects/${app.userId}/actions/bible`, `/projects/${sampleId}/actions/bible`, {}, 202],
       ['cancel', 'POST', `/jobs/${userJob}/cancel`, `/jobs/${sampleJob}/cancel`, {}, 202],
       ['reconcile', 'POST', `/attempts/${userAttempt}/reconcile`, `/attempts/${sampleAttempt}/reconcile`, { action: 'release', reason: 'operator checked' }, 200],

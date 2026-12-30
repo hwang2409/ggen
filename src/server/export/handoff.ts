@@ -8,6 +8,7 @@ import { createProjectRepository } from '../db/repositories/projects.js';
 import { createDocumentRepository } from '../db/repositories/documents.js';
 import { createAssetRepository } from '../db/repositories/assets.js';
 import type { Asset, HandoffStatusResponse, ScriptInput } from '../../shared/schema/index.js';
+import { projectTitle, scriptTitleOf } from '../../shared/progress.js';
 
 export class HandoffError extends Error {
   constructor(readonly status: 404 | 409 | 503, message: string) { super(message); this.name = 'HandoffError'; }
@@ -32,6 +33,8 @@ type ResolvedCut = {
 /** The newest episode and every source it was cut from, each still current: the one rule for both the status and the download. */
 function resolveCut(db: Database.Database, storage: Storage, projectId: string): ResolvedCut {
   const project = createProjectRepository(db).get(projectId); if (!project) throw new HandoffError(404, 'project not found');
+  // the sample ships only its preview cut (no keyframes, no approved script), so it has no package to build
+  if (project.isSample) throw new HandoffError(409, 'the sample episode has no handoff package');
   const assets = createAssetRepository(db).list(projectId); const meta = (asset: Asset) => object(asset.metadata);
   const episode = assets.filter((asset) => asset.kind === 'episode').sort((a, b) => b.version - a.version)[0]; if (!episode) throw new HandoffError(404, 'episode not found');
   if (episode.staleAt) throw new HandoffError(409, 'episode source is no longer current');
@@ -64,10 +67,16 @@ export function handoffStatus(db: Database.Database, storage: Storage, projectId
 
 export type ZipRunner = (args: string[]) => Promise<void>;
 
-function titleSlug(title: unknown): string {
+/** An ASCII file-name slug: accents folded, everything else outside a-z0-9 a single dash, at most 64 characters. */
+export function titleSlug(title: unknown): string {
   if (typeof title !== 'string') return '';
   return title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 64).replace(/-$/, '');
+}
+
+/** Every download of one cut shares a name: `<title-slug>-v1.mp4`, `.srt`, and `-handoff.zip`. */
+export function downloadFilename(title: string | undefined, version: number, suffix: '.mp4' | '.srt' | '-handoff.zip'): string {
+  return `${titleSlug(title) || 'project'}-v${version}${suffix}`;
 }
 
 export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string, zipRunner: ZipRunner = runZip) {
@@ -81,7 +90,7 @@ export async function createHandoffPackage(db: Database.Database, storage: Stora
     await copyFile(storage.pathForTrustedAsset(cut.episode.id), join(directory, 'episode.mp4')); await copyFile(storage.pathForTrustedAsset(cut.subtitle.id), join(directory, 'subtitles.srt')); await copyFile(storage.pathForTrustedAsset(cut.poster.id), join(directory, `poster.${ext}`)); await writeFile(join(directory, 'metadata.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
     const zipPath = join(directory, 'handoff.zip'); await zipRunner(['-q', '-j', zipPath, join(directory, 'episode.mp4'), join(directory, 'subtitles.srt'), join(directory, `poster.${ext}`), join(directory, 'metadata.json')]);
     validateCutCurrency(storage, cut);
-    const slug = titleSlug(content.title) || titleSlug(project.title) || 'project';
-    return { path: zipPath, filename: `${slug}-episode-1-v${cut.episode.version}-handoff.zip`, size: (await stat(zipPath)).size, cleanup };
+    const filename = downloadFilename(projectTitle(project, scriptTitleOf(createDocumentRepository(db).list(projectId, 'script'))), cut.episode.version, '-handoff.zip');
+    return { path: zipPath, filename, size: (await stat(zipPath)).size, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }

@@ -8,10 +8,12 @@ import { getMediaTools, type MediaTools } from '../media/tools.js';
 import { isAssetSourceCurrent } from '../pipeline/staleness.js';
 import { createJob, getJob, updateJob, type Job } from './store.js';
 import type { JobRegistry } from './worker.js';
+import { listed } from '../db/repositories/listed.js';
 
-export function missingApprovedClipOrdinals(db: Database.Database, projectId: string): number[] {
+/** listed shots, in timeline order, whose approved clip assembly could not cut now; the id finds the shot, the ordinal names it */
+export function missingApprovedClips(db: Database.Database, projectId: string): Array<{ id: string; ordinal: number }> {
   const shots = db.prepare(`SELECT id, ordinal, approved_clip_asset_id FROM shots
-    WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal`).all(projectId) as Array<{
+    WHERE project_id = ? AND ${listed()} ORDER BY ordinal`).all(projectId) as Array<{
       id: string;
       ordinal: number;
       approved_clip_asset_id: string | null;
@@ -22,7 +24,7 @@ export function missingApprovedClipOrdinals(db: Database.Database, projectId: st
     const asset = assets.get(shot.approved_clip_asset_id);
     return !asset || asset.projectId !== projectId || asset.shotId !== shot.id || asset.kind !== 'clip'
       || !isAssetSourceCurrent(db, asset.id);
-  }).map((shot) => shot.ordinal);
+  }).map(({ id, ordinal }) => ({ id, ordinal }));
 }
 
 export class AssemblyModeConflictError extends Error {
@@ -41,7 +43,7 @@ export function enqueueAssemblyJob(db: Database.Database, projectId: string, sub
       if (activeMode !== subtitleMode) throw new AssemblyModeConflictError();
       return getJob(db, existing.id)!;
     }
-    const { count } = db.prepare('SELECT count(*) AS count FROM shots WHERE project_id = ?').get(projectId) as { count: number };
+    const { count } = db.prepare(`SELECT count(*) AS count FROM shots WHERE project_id = ? AND ${listed()}`).get(projectId) as { count: number };
     return createJob(db, { type: 'assemble', projectId, provider: 'local', input: { subtitleMode }, progressTotal: count });
   })();
 }

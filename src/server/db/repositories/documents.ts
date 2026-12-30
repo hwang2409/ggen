@@ -4,7 +4,7 @@ import type { CreateDocumentInput, Document, DocumentKind, DocumentStatus } from
 
 export type DocumentRow = {
   id: string; project_id: string; kind: DocumentKind; version: number; status: DocumentStatus;
-  content_json: string; story_warnings_json: string | null; source_document_id: string | null; created_at: string; updated_at: string;
+  content_json: string; story_warnings_json: string | null; source_document_id: string | null; created_at: string; updated_at: string; approved_at: string | null;
 };
 
 export const mapDocument = (row: DocumentRow): Document => ({
@@ -16,6 +16,7 @@ export const mapDocument = (row: DocumentRow): Document => ({
   content: JSON.parse(row.content_json) as never,
   ...(row.story_warnings_json ? { storyWarnings: JSON.parse(row.story_warnings_json) } : {}),
   sourceDocumentId: row.source_document_id,
+  approvedAt: row.approved_at,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 } as Document);
@@ -46,8 +47,9 @@ export function createDocumentRepository(db: Database.Database) {
       return (rows as DocumentRow[]).map(mapDocument);
     },
     setStatus(id: string, status: DocumentStatus): Document | undefined {
-      const result = db.prepare('UPDATE documents SET status = ?, updated_at = ? WHERE id = ?')
-        .run(status, new Date().toISOString(), id);
+      const at = new Date().toISOString();
+      const result = db.prepare("UPDATE documents SET status = ?, updated_at = ?, approved_at = CASE WHEN ? = 'approved' THEN ? ELSE approved_at END WHERE id = ?")
+        .run(status, at, status, at, id);
       return result.changes ? get(id) : undefined;
     },
   };

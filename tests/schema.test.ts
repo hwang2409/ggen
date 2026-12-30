@@ -49,7 +49,7 @@ describe('shared schemas', () => {
   });
 
   it('ties document content to its discriminant', () => {
-    const base={id:crypto.randomUUID(),projectId:crypto.randomUUID(),version:1,status:'draft',sourceDocumentId:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+    const base={id:crypto.randomUUID(),projectId:crypto.randomUUID(),version:1,status:'draft',sourceDocumentId:null,approvedAt:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
     expect(() => Document.parse({...base,kind:'bible',content:{not:'a bible'}})).toThrow();
     expect(Document.parse({...base,kind:'script',content:sampleScript}).kind).toBe('script');
   });

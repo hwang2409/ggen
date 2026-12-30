@@ -2,11 +2,11 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  CreateConceptsRequest, CreateDocument, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
+  CreateConceptsRequest, CreateDocument, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
-import { deriveProjectTitle } from '../../src/server/db/repositories/projectTitle';
+import { loglineTitle, scriptTitleOf, thumbnailOf } from '../../src/shared/progress';
 import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 import { assembleJob, ninetyDaysProduction, ninetyDaysProjectSpend, ninetyDaysSpend, noProjectSpend, type ProductionVariant, type ProjectSpendReads, type SpendVariant } from './ninetyDaysProduction';
@@ -32,9 +32,11 @@ export type FakeApi = Store & {
   blockedReason?: string;
   /** Set to make every paid estimate pass the spend cap. */
   capReached?: boolean;
+  /** Set to report a fal.ai key on this machine in /api/health. */
+  falKeyPresent?: boolean;
   /** Set to make the handoff status refuse with this reason, as a stale source the board does not show would. */
   handoffReason?: string;
-  /** Requests from index `from` on that change server state: every non-GET except estimates, which only read. */
+  /** Requests from index `from` on that change server state: every non-GET except estimates and impact previews, which only read. */
   writes(from?: number): string[];
   /** Puts a queued generation job straight into the store, as one left running before a reload. It reserved nothing. */
   queueJob(kind: string, itemKeys: string[], createdAt?: string): Job;
@@ -62,7 +64,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     requests: [],
     failNext(request) { failures.push(request); },
     failNextJob(message) { jobFailures.push(message); },
-    writes(from = 0) { return api.requests.slice(from).filter((r) => !r.startsWith('GET') && !r.endsWith('/estimate')); },
+    writes(from = 0) { return api.requests.slice(from).filter((r) => !r.startsWith('GET') && !r.endsWith('/estimate') && !r.endsWith('/impact')); },
     queueJob(kind, itemKeys, createdAt = now()) {
       const job: Job = {
         id: id(), projectId: api.projects[0].id, type: `generate:${kind}`, provider: api.projects[0].providerMode, status: 'queued', phase: 'queued',
@@ -159,10 +161,12 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     if (kind === 'keyframe' || kind === 'clip') {
       const all = api.shots.filter((x) => x.projectId === project.id);
       const shots = target.scope === 'shot' ? all.filter((x) => x.id === target.shotId)
+        : target.scope === 'shots' ? all.filter((x) => target.shotIds.includes(x.id))
         : target.scope === 'missing' ? all.filter((x) => !(kind === 'keyframe' ? x.approvedKeyframeAssetId : x.approvedClipAssetId)) : [];
       // shortcut: the keyframe stage's cast-reference check is not faked; the fixtures stand after the cast was approved
       prerequisite = !has('shot_list') ? 'an approved shot list is required'
         : target.scope === 'shot' && shots.length === 0 ? 'shot not found'
+        : target.scope === 'shots' && shots.length !== new Set(target.shotIds).size ? 'itemIds must be unique ids in this project'
         : target.scope === 'missing' && shots.length === 0 ? `no missing ${kind} items`
         : kind === 'clip' && shots.some((x) => !x.approvedKeyframeAssetId) ? 'an approved keyframe is required for every clip' : null;
       items = shots.map((x) => ({ key: x.id, usd: !fal ? 0 : kind === 'keyframe' ? 9_000 : x.durationSeconds * 100_000 }));
@@ -173,7 +177,11 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         : kind === 'character_ref' ? (!has('bible') ? 'an approved bible is required'
           : target.scope === 'character' && !api.characters.some((c) => c.id === target.characterId) ? 'character not found' : null)
         : null;
-      items = [{ key: target.scope === 'character' ? target.characterId : kind, usd: fal ? falCallUsdMicros : 0 }];
+      // src/server/pipeline/orchestrator.ts resolveCharacterReferenceIds: `missing` is every character without a current reference
+      const missing = kind === 'character_ref' && target.scope === 'missing'
+        ? api.characters.filter((c) => c.projectId === project.id && !api.assets.some((a) => a.characterId === c.id && a.kind === 'character_ref' && a.staleAt === null)) : null;
+      items = missing ? missing.map((c) => ({ key: c.id, usd: fal ? falCallUsdMicros : 0 }))
+        : [{ key: target.scope === 'character' ? target.characterId : kind, usd: fal ? falCallUsdMicros : 0 }];
     }
     const blockedReason = api.blockedReason ?? prerequisite ?? undefined;
     if (blockedReason) items = [];
@@ -204,7 +212,9 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const shot = api.shots.find((x) => x.id === itemKey)!;
       const version = api.assets.filter((a) => a.shotId === shot.id && a.kind === kind).length + 1;
       api.assets.push({ ...file, id: id(), projectId: job.projectId, characterId: null, shotId: shot.id, kind, version, model: kind === 'clip' ? 'mock/ffmpeg-push' : 'mock/keyframe',
-        mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', durationSeconds: kind === 'clip' ? shot.durationSeconds : null });
+        mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', durationSeconds: kind === 'clip' ? shot.durationSeconds : null,
+        // a clip records the keyframe it animates, as src/server/pipeline/orchestrator.ts publishMedia does
+        ...(kind === 'clip' ? { metadata: { sourceAssetId: shot.approvedKeyframeAssetId } } : {}) });
       return;
     }
     if (kind === 'captions') {
@@ -224,7 +234,10 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     const content = kind === 'bible' ? mockBible(project) : kind === 'script' ? mockScript(bible!.content as BibleInput, project.targetSeconds) : mockShotList(bible!.content as BibleInput, script!.content as ScriptInput);
     const version = Math.max(0, ...api.documents.filter((d) => d.projectId === project.id && d.kind === kind).map((d) => d.version)) + 1;
     const source = kind === 'script' ? bible : kind === 'shot_list' ? script : undefined;
-    api.documents.push({ id: id(), projectId: project.id, version, status: 'draft', sourceDocumentId: source?.id ?? null, createdAt: at, updatedAt: at, kind, content } as Document);
+    const documentId = id();
+    // as the server's job result names the version it wrote: the client tells a writer's version from the user's own by it
+    job.result = { documentId };
+    api.documents.push({ id: documentId, projectId: project.id, version, status: 'draft', sourceDocumentId: source?.id ?? null, approvedAt: null, createdAt: at, updatedAt: at, kind, content } as Document);
   };
   const startJob = (job: Job) => {
     Object.assign(job, { status: 'running', phase: 'generating', updatedAt: now() });
@@ -242,18 +255,20 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
   // Start-screen progress is a fixed fixture. Repository SQL rules are covered by project-summaries.test.ts.
   const summary = (projectId: string): ProjectSummary => {
     const fixture = production === 'board'
-      ? { stage: 'board' as const, stageLabel: '5/10 clips', needsReview: 3, stale: 1, shots: 10, keyframesApproved: 9, clipsApproved: 5, episodeReady: false }
+      ? { stage: 'board' as const, reached: 'board' as const, stageLabel: '5/10 clips', needsReview: 3, stale: 1, shots: 10, keyframesApproved: 9, clipsApproved: 5, episodeReady: false }
       : production === 'ready'
-        ? { stage: 'review' as const, stageLabel: '10/10 clips', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: false }
+        ? { stage: 'review' as const, reached: 'review' as const, stageLabel: '10/10 clips', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: false }
         : production === 'episode'
-          ? { stage: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
-          : { stage: 'cast' as const, stageLabel: 'series bible approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
-    return { projectId, ...fixture };
+          ? { stage: 'review' as const, reached: 'review' as const, stageLabel: 'episode assembled', needsReview: 0, stale: 0, shots: 10, keyframesApproved: 10, clipsApproved: 10, episodeReady: true }
+          : { stage: 'story' as const, reached: 'cast' as const, stageLabel: 'series guide approved', needsReview: 1, stale: 1, shots: 0, keyframesApproved: 0, clipsApproved: 0, episodeReady: false };
+    // titles and thumbnails come from the stored rows through the shared derivation, so rows can show real stills
+    const own = <T extends { projectId: string }>(rows: T[]) => rows.filter((row) => row.projectId === projectId);
+    return { projectId, ...fixture, scriptTitle: scriptTitleOf(own(api.documents)), thumbnailAssetId: thumbnailOf(own(api.shots), own(api.assets)) };
   };
 
   const handle = (method: string, path: string, body: unknown): Response => {
     let m: RegExpExecArray | null;
-    if (path === '/api/health' && method === 'GET') return json(200, { ok: true, falKeyPresent: false, media: { ready: !mediaError, error: mediaError ?? null } });
+    if (path === '/api/health' && method === 'GET') return json(200, { ok: true, falKeyPresent: Boolean(api.falKeyPresent), media: { ready: !mediaError, error: mediaError ?? null } });
     if ((m = /^\/api\/concepts(?:\?status=(\w+))?$/.exec(path)) && method === 'GET') {
       return json(200, api.concepts.filter((c) => c.status === (m![1] ?? 'active')).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
     }
@@ -289,7 +304,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (concept.status !== 'active') return json(409, { error: 'only active concepts can be promoted' });
       const at = now();
       const project: Project = {
-        id: id(), title: deriveProjectTitle(concept.logline), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock', styleSeed: { mode: 'anime' },
+        id: id(), title: loglineTitle(concept.logline), logline: concept.logline, tropes: concept.tropes, providerMode: 'mock', styleSeed: { mode: 'anime' },
         targetSeconds: concept.targetSeconds, status: 'active', createdAt: at, updatedAt: at,
       };
       api.projects.push(project);
@@ -328,6 +343,27 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       });
       return json(200, api.spend);
     }
+    // resumePaid (src/server/spend/index.ts): a no-op unless paused; refused while any reservation is open
+    if (path === '/api/spend/resume' && method === 'POST') {
+      if (!api.spend.paidDisabled) return json(200, api.spend);
+      // like the server's ledger: only a settled or released row closes a reservation; a submitted call stays open
+      const closed = new Set(api.spend.lineItems.filter((l) => l.state === 'settled' || l.state === 'released').map((l) => l.reservationId));
+      const open = api.spend.lineItems.filter((l) => l.state === 'reserved' && !closed.has(l.id)).map((l) => {
+        const job = api.jobs.find((j) => j.id === l.jobId);
+        return {
+          reservationId: l.id, operation: l.operation, kind: l.kind, model: l.model, since: l.createdAt, jobId: l.jobId, jobStatus: job?.status ?? null,
+          submitted: api.spend.lineItems.some((s) => s.reservationId === l.id && s.state === 'submitted'),
+          projectId: job?.projectId ?? null, projectTitle: api.projects.find((p) => p.id === job?.projectId)?.title ?? null,
+        };
+      });
+      if (open.length > 0) return json(409, { error: 'reservations_open', openReservations: open.length, message: `${open.length} reservation(s) still open`, open });
+      Object.assign(api.spend, { paidDisabled: false, paidPausedBy: null, paidResumedAt: now() });
+      return json(200, api.spend);
+    }
+    if ((m = /^\/api\/projects\/([^/]+)\/writing-estimate$/.exec(path)) && method === 'GET') {
+      if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
+      return json(200, { projectId: m[1], maxReservationUsdMicros: 80_000, model: 'openrouter/router', byKind: { bible: 15_000, script: 25_000, shot_list: 40_000 } });
+    }
     if ((m = /^\/api\/projects\/([^/]+)\/(spend|finish-estimate)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
       const reads = api.projectSpend[m[1]] ?? noProjectSpend(m[1]);
@@ -335,7 +371,9 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     }
     if ((m = /^\/api\/projects\/([^/]+)\/(shots|jobs)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
-      return json(200, m[2] === 'shots' ? api.shots.filter((x) => x.projectId === m![1]) : api.jobs.filter((j) => j.projectId === m![1]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+      // clipCurrent: the server's rule (missingApprovedClips), coarse: only the stale marks
+      const clipCurrent = (x: Shot) => Boolean(x.approvedClipAssetId && x.staleAt === null && api.assets.find((a) => a.id === x.approvedClipAssetId)?.staleAt === null);
+      return json(200, m[2] === 'shots' ? api.shots.filter((x) => x.projectId === m![1]).map((x) => ({ ...x, clipCurrent: clipCurrent(x) })) : api.jobs.filter((j) => j.projectId === m![1]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
     }
     if ((m = /^\/api\/projects\/([^/]+)\/(estimate|generate)$/.exec(path)) && method === 'POST') {
       // src/server/routes/api.ts: estimate answers 200 even when blocked; generate refuses a blocked or over-cap plan with 409
@@ -347,6 +385,10 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (m[2] === 'estimate') return json(200, estimate);
       if (estimate.blockedReason) return json(409, { error: 'blocked', blockedReason: estimate.blockedReason });
       if (estimate.wouldExceedCap && estimate.maxReservationUsdMicros > 0) return json(409, { error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
+      // src/server/pipeline/orchestrator.ts: one job per kind per project; a request inside the running one joins it, another waits (409)
+      const running = api.jobs.find((j) => j.projectId === project.id && j.type === `generate:${estimate.kind}` && (j.status === 'queued' || j.status === 'running'));
+      if (running && itemKeys.every((key) => running.items.some((item) => item.itemKey === key))) return json(202, { jobId: running.id, estimate });
+      if (running) return json(409, { error: 'job_running', activeJobId: running.id, blockedReason: `a ${estimate.kind} job is already running; this one can start when it finishes` });
       const at = now();
       const job: Job = {
         id: id(), projectId: project.id, type: `generate:${estimate.kind}`, provider: project.providerMode, status: 'queued', phase: 'queued',
@@ -443,15 +485,77 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       }
       return json(200, shot);
     }
-    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets)(?:\?kind=(\w+))?$/.exec(path))) {
-      const [, projectId, what, kind] = m;
+    if ((m = /^\/api\/projects\/([^/]+)\/(documents|characters|assets|impact)(?:\?(.*))?$/.exec(path))) {
+      const [, projectId, what, query] = m;
+      const params = new URLSearchParams(query ?? '');
+      const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
+      if (what === 'impact' && method === 'POST') {
+        const preview = body as { documentId?: string; content?: Document['content']; characterId?: string; assetId?: string };
+        // the planner's rules (src/server/pipeline/staleness.ts), coarse: shots and descriptions compare as JSON
+        const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
+        const shots = api.shots.filter((shot) => shot.projectId === projectId);
+        const docIds: string[] = []; const characterIds: string[] = []; const shotIds: string[] = []; const assetIds = new Set<string>();
+        const retiredShots: string[] = []; const retiredCharacters: string[] = []; const addedShots: number[] = []; const lineShots: number[] = [];
+        const outputsOf = (shotId: string) => projectAssets.filter((asset) => asset.shotId === shotId && (asset.kind === 'keyframe' || asset.kind === 'clip')).forEach((asset) => assetIds.add(asset.id));
+        const episodes = () => projectAssets.filter((asset) => asset.kind === 'episode').forEach((asset) => assetIds.add(asset.id));
+        const target = api.documents.find((doc) => doc.id === preview.documentId);
+        const characterId = preview.characterId;
+        if (target) {
+          const candidate = preview.content ?? target.content;
+          const below = target.kind === 'bible' ? ['script', 'shot_list'] : target.kind === 'script' ? ['shot_list'] : [];
+          docIds.push(...api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && below.includes(doc.kind)).map((doc) => doc.id));
+          if (target.kind === 'shot_list') {
+            // a shot is its key; a shot without one is the row with the same content (src/server/pipeline/staleness.ts withShotKeys)
+            const next = (candidate as { shots: Array<{ ordinal: number; durationSeconds: number; shotKey?: string }> }).shots;
+            const unplaced = (content: unknown) => JSON.stringify({ ...ShotListShot.parse(content), ordinal: undefined, shotKey: undefined });
+            const match = (shot: typeof shots[number]) => next.find((entry) => (entry.shotKey
+              ? entry.shotKey === ((shot.content as { shotKey?: string }).shotKey ?? shot.id) : unplaced(entry) === unplaced(shot.content)));
+            const changed = shots.filter((shot) => { const item = match(shot); return item && (item.durationSeconds !== shot.durationSeconds || unplaced(item) !== unplaced(shot.content)); });
+            for (const shot of changed) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
+            retiredShots.push(...shots.filter((shot) => !match(shot)).map((shot) => shot.id));
+            // the first list adds to nothing; a listed shot whose dialogue or subtitle differs gets a new line
+            if (shots.length) addedShots.push(...next.flatMap((entry, index) => (shots.some((shot) => match(shot) === entry) ? [] : [index + 1])));
+            const line = (content: unknown) => JSON.stringify([(content as { dialogue?: string }).dialogue ?? null, (content as { subtitle?: string }).subtitle ?? null]);
+            lineShots.push(...next.flatMap((entry, index) => { const shot = shots.find((row) => match(row) === entry); return shot && line(shot.content) !== line(entry) ? [index + 1] : []; }));
+            if (changed.length || retiredShots.length || addedShots.length) episodes();
+          } else {
+            for (const shot of shots) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
+            episodes();
+          }
+          if (target.kind === 'bible') {
+            for (const character of api.characters.filter((c) => c.projectId === projectId)) {
+              const next = (candidate as { characters: { slug: string }[] }).characters.find((item) => item.slug === character.slug);
+              if (!next && character.kind === 'character') retiredCharacters.push(character.id);
+              if (next && JSON.stringify(next) === JSON.stringify(character.description)) continue;
+              if (character.staleAt === null) characterIds.push(character.id);
+              projectAssets.filter((asset) => asset.characterId === character.id && asset.kind === 'character_ref').forEach((asset) => assetIds.add(asset.id));
+            }
+          }
+        } else if (characterId) {
+          const character = api.characters.find((c) => c.id === characterId && c.projectId === projectId);
+          if (!character) return json(404, { error: 'not found' });
+          if (character.approvedAssetId !== preview.assetId) {
+            for (const shot of shots) if ([...((shot.content as { castSlugs?: string[] }).castSlugs ?? []), ...((shot.content as { propSlugs?: string[] }).propSlugs ?? [])].includes(character.slug)) outputsOf(shot.id);
+            episodes();
+          }
+        } else return json(400, { error: 'validation failed' });
+        const bucket = (ids: string[]) => ({ count: ids.length, ids });
+        const byKind = (kind: Asset['kind']) => bucket(projectAssets.filter((asset) => asset.kind === kind && assetIds.has(asset.id)).map((asset) => asset.id));
+        return json(200, { stale: {
+          documents: bucket(docIds), characters: bucket(characterIds), shots: bucket(shotIds),
+          assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
+        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, added: { shots: addedShots }, lines: { shots: lineShots }, history: { documents: [], assets: [] }, subjects: Object.fromEntries([
+          ...api.characters.filter((c) => [...characterIds, ...retiredCharacters].includes(c.id)).map((c) => [c.id, { kind: c.kind, name: c.name }]),
+          ...shots.filter((shot) => [...shotIds, ...retiredShots].includes(shot.id)).map((shot) => [shot.id, { kind: 'shot', ordinal: shot.ordinal }]),
+        ]), episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
+      }
       if (what === 'documents' && method === 'POST') {
         const input = CreateDocument.safeParse(body);
         if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
         const version = Math.max(0, ...api.documents.filter((d) => d.projectId === projectId && d.kind === input.data.kind).map((d) => d.version)) + 1;
         const at = now();
-        const document = { id: id(), projectId, version, status: 'draft', sourceDocumentId: input.data.sourceDocumentId ?? null, createdAt: at, updatedAt: at, kind: input.data.kind, content: input.data.content } as Document;
+        const document = { id: id(), projectId, version, status: 'draft', sourceDocumentId: input.data.sourceDocumentId ?? null, approvedAt: null, createdAt: at, updatedAt: at, kind: input.data.kind, content: input.data.content } as Document;
         api.documents.push(document);
         return json(201, document);
       }
@@ -464,6 +568,8 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
       const document = api.documents.find((d) => d.id === m![1]);
       if (!document) return json(404, { error: 'not found' });
+      const approvedNow = api.documents.find((d) => d.projectId === document.projectId && d.kind === document.kind && d.status === 'approved')?.id ?? null;
+      if (input.data.expectedApprovedId !== undefined && approvedNow !== input.data.expectedApprovedId) return json(409, { error: 'approval changed', currentApprovedId: approvedNow });
       const at = now();
       // the server's approval rules (src/server/pipeline/staleness.ts) for the documents and characters this fake keeps
       if (input.data.status === 'approved') {
@@ -480,6 +586,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       }
       document.status = input.data.status;
       document.updatedAt = at;
+      if (input.data.status === 'approved') document.approvedAt = at;
       return json(200, document);
     }
     if ((m = /^\/api\/characters\/([^/]+)\/approved-asset$/.exec(path)) && method === 'PATCH') {

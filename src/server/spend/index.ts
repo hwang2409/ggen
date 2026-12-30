@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { ProjectSpendResponse, ProjectSpendStage, UpdateSpendSettingsRequest } from '../../shared/schema/spend.js';
+import type { OpenReservation, ProjectSpendResponse, ProjectSpendStage, UpdateSpendSettingsRequest } from '../../shared/schema/spend.js';
 
 export type Reservation = {
   reservationId: string;
@@ -40,6 +40,10 @@ export type SpendSummary = {
   availableToPlannedUsdMicros: number;
   availableToHardUsdMicros: number;
   paidDisabled: boolean;
+  /** While paused: the latest settled entry that cost more than its reservation, the one that paused paid work. */
+  paidPausedBy: SpendLineItem | null;
+  /** When the user last cleared the pause; null before the first resume. */
+  paidResumedAt: string | null;
   lineItems: SpendLineItem[];
 };
 
@@ -47,6 +51,7 @@ type SettingsRow = {
   planned_cap_usd_micros: number;
   hard_cap_usd_micros: number;
   paid_disabled: number;
+  paid_resumed_at: string | null;
 };
 
 type EntryRow = {
@@ -79,6 +84,17 @@ export class PaidDisabledError extends Error {
   constructor() {
     super('paid generation is disabled after a spend invariant breach');
     this.name = 'PaidDisabledError';
+  }
+}
+
+export class OpenReservationsError extends Error {
+  readonly openReservations: number;
+
+  constructor(readonly open: OpenReservation[]) {
+    const count = open.length;
+    super(`${count} reservation${count === 1 ? ' is' : 's are'} still open; resume paid generation after ${count === 1 ? 'it settles or is released' : 'they settle or are released'}`);
+    this.name = 'OpenReservationsError';
+    this.openReservations = count;
   }
 }
 
@@ -119,7 +135,7 @@ function beginImmediate<T>(db: Database.Database, work: () => T): T {
 }
 
 function settings(db: Database.Database): SettingsRow {
-  const row = db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, paid_disabled FROM settings WHERE id = 1').get() as SettingsRow | undefined;
+  const row = db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, paid_disabled, paid_resumed_at FROM settings WHERE id = 1').get() as SettingsRow | undefined;
   if (!row) throw new Error('spend settings are missing');
   return row;
 }
@@ -361,6 +377,11 @@ export function getProjectSpend(db: Database.Database, projectId: string): Proje
   };
 }
 
+function lastOverrun(rows: EntryRow[]): SpendLineItem | null {
+  const row = rows.filter((entry) => entry.state === 'settled' && (entry.actual_usd_micros ?? 0) > entry.estimated_usd_micros).at(-1);
+  return row ? mapLineItem(row) : null;
+}
+
 function unattributedTotals(db: Database.Database): { settled: number; reserved: number } {
   const settled = db.prepare(`
     SELECT COALESCE(SUM(e.actual_usd_micros), 0) value
@@ -390,6 +411,38 @@ export function updateSpendSettings(db: Database.Database, caps: UpdateSpendSett
   });
 }
 
+/** Reservations with no settled or released row: reserved, or submitted to the provider and not yet answered. */
+function openReservations(db: Database.Database): OpenReservation[] {
+  const rows = db.prepare(`
+    SELECT r.id, r.operation, r.kind, r.model, r.created_at, r.job_id, j.status job_status, j.project_id, p.title project_title,
+      EXISTS (SELECT 1 FROM spend_entries s WHERE s.reservation_id = r.id AND s.state = 'submitted') submitted
+    FROM spend_entries r LEFT JOIN jobs j ON j.id = r.job_id LEFT JOIN projects p ON p.id = j.project_id
+    WHERE r.state = 'reserved'
+      AND NOT EXISTS (
+        SELECT 1 FROM spend_entries terminal
+        WHERE terminal.reservation_id = r.id AND terminal.state IN ('settled', 'released')
+      )
+    ORDER BY r.created_at, r.id
+  `).all() as Array<{ id: string; operation: string; kind: string | null; model: string | null; created_at: string; job_id: string | null; job_status: string | null; project_id: string | null; project_title: string | null; submitted: number }>;
+  return rows.map((row) => ({
+    reservationId: row.id, operation: row.operation, kind: row.kind, model: row.model, submitted: Boolean(row.submitted), since: row.created_at,
+    jobId: row.job_id, jobStatus: row.job_status, projectId: row.project_id, projectTitle: row.project_title,
+  }));
+}
+
+/**
+ * Clears the pause that an overrun sets. Refused while any reservation is open (reserved or submitted, not settled or
+ * released), since that call could overrun too. A no-op when paid work is not paused. A later overrun pauses again.
+ */
+export function resumePaid(db: Database.Database): void {
+  beginImmediate(db, () => {
+    if (!settings(db).paid_disabled) return;
+    const open = openReservations(db);
+    if (open.length > 0) throw new OpenReservationsError(open);
+    db.prepare('UPDATE settings SET paid_disabled = 0, paid_resumed_at = ? WHERE id = 1').run(now());
+  });
+}
+
 export function getSpendSummary(db: Database.Database): SpendSummary {
   const config = settings(db);
   const current = totals(db);
@@ -405,6 +458,9 @@ export function getSpendSummary(db: Database.Database): SpendSummary {
     availableToPlannedUsdMicros: Math.max(0, config.planned_cap_usd_micros - current.settled - current.reserved),
     availableToHardUsdMicros: Math.max(0, config.hard_cap_usd_micros - current.settled - current.reserved),
     paidDisabled: Boolean(config.paid_disabled),
+    // the pause is set by an overrun and cleared only by resumePaid, so the latest overrun is the one that set it
+    paidPausedBy: config.paid_disabled ? lastOverrun(rows) : null,
+    paidResumedAt: config.paid_resumed_at,
     lineItems: rows.map(mapLineItem),
   };
 }

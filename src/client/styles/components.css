@@ -58,31 +58,37 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
   .stage .n { display: none; }
   .stage[aria-current="page"]::after { left: 10px; right: 10px; }
 }
-/* writing needs 900 px; the start screen, the review screen (the 9:16 player) and the production board (read cards, open a shot)
-   go narrower, so only their top bar collapses further */
-body:has(.app:is([data-stage="review"], [data-stage="board"]), main.start) { min-width: 0; }
+/* These screens fit smaller widths; collapse their top bar to match. */
+body:has(.app:is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]), main.start) { min-width: 0; }
 @media (max-width: 899px) {
-  :is([data-stage="review"], [data-stage="board"]) .topbar { padding-right: 16px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .topbar { padding-right: 16px; }
   /* the project stays named: up to two lines of title in whatever room the bar has left; a tap shows all of it */
-  :is([data-stage="review"], [data-stage="board"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb > button { padding: 0 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb .s { display: none; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-  :is([data-stage="review"], [data-stage="board"]) .crumb-full { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
-  :is([data-stage="review"], [data-stage="board"]) .stages { margin-left: 0; }
-  :is([data-stage="review"], [data-stage="board"]) .stage { padding: 0 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
-  :is([data-stage="review"], [data-stage="board"]) .topbar .right { gap: 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .crumb > button { padding: 0 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .crumb .s { display: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .crumb-full { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .stages { margin-left: 0; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .stage { padding: 0 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .topbar .right { gap: 12px; }
   /* Stack the amounts so the denominator does not take width from the project title. */
-  :is([data-stage="review"], [data-stage="board"]) .meter { width: auto; padding-block: 4px; gap: 4px; }
-  :is([data-stage="review"], [data-stage="board"]) .meter .row { align-items: center; line-height: 14px; }
-  :is([data-stage="review"], [data-stage="board"]) .meter .cap { display: block; }
-  :is([data-stage="review"], [data-stage="board"]) .meter .cap-word { display: none; }
-  :is([data-stage="review"], [data-stage="board"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .meter { width: auto; padding-block: 4px; gap: 4px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .meter .row { align-items: center; line-height: 14px; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .meter .cap { display: block; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .meter .cap-word { display: none; }
+  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
 }
-/* phone: authoring is out, so the bar keeps the home mark, the current stage, the mode, and the spend meter */
+/* phone: two rows. the home mark, the title, the mode, and the spend meter on top; all four stages, one tap each, under them */
 @media (max-width: 699px) {
-  :is([data-stage="review"], [data-stage="board"]) .stage:not([aria-current="page"]) { display: none; }
+  .app:has(.stages) { --topbar-h: 102px; /* 56 + 45 (a 44 px tab under its rule) + the bar's 1 px rule */ }
+  .topbar:has(.stages) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: 56px 45px; align-items: center; padding-right: 0; }
+  .topbar:has(.stages) .brand { height: 56px; }
+  .topbar:has(.stages) .right { grid-area: 1 / 3; padding-right: 16px; }
+  .stages { grid-area: 2 / 1 / 3 / -1; height: 45px; border-top: 1px solid var(--line); }
+  .stages .stage { flex: 1 1 0; padding: 0 4px; }
+  /* the right half's reasons open leftward, so they stay on screen */
+  .stages .stage:nth-child(n + 3) .why { left: auto; right: 8px; }
 }
 .rail { width: var(--rail-stage); flex: none; border-right: 1px solid var(--line); background: var(--ink-1); padding: 24px 16px; display: flex; flex-direction: column; gap: 24px; }
 .sec-h { font-size: 12px; line-height: 16px; color: var(--fg-3); font-weight: 500; display: flex; justify-content: space-between; align-items: center; }
@@ -125,7 +131,13 @@ body:has(.app:is([data-stage="review"], [data-stage="board"]), main.start) { min
 .mode { height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-1); font-size: 12px; line-height: 16px; color: var(--fg-2); white-space: nowrap; flex: none; }
 .mode .sq { width: 7px; height: 7px; border: 1.5px solid var(--fg-3); }
 .mode.fal { border-color: #5c2a25; color: var(--fg); } .mode.fal .sq { background: var(--red); border-color: var(--red); }
-.mode .x { color: var(--fg-3); }
+@media (max-width: 1023px) { .topbar .mode .long { display: none; } }
+/* the project's chip is a button that opens its provider sheet: 44 px tall hit area around the 24 px chip */
+button.mode { position: relative; background: transparent; font-family: inherit; cursor: pointer; transition: border-color var(--dur-1) ease, color var(--dur-1) ease; }
+button.mode::after { content: ""; position: absolute; inset: -11px -2px; } /* measured inside the 1 px border: 22 + 22 = 44 px tall */
+@media (hover: hover) and (pointer: fine) { button.mode:hover { border-color: var(--fg-3); color: var(--fg); } }
+button.mode:focus-visible { outline: 3px solid var(--lime); outline-offset: 2px; }
+@media (max-width: 699px) { .topbar button.mode > .i { display: none; } } /* the phone bar keeps its width for the project title */
 
 /* ---------- buttons ---------- */
 .btn { height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border-radius: var(--r-2); font: 500 14px/20px var(--font-sans); white-space: nowrap; border: 1px solid transparent; background: transparent; color: var(--fg); font-variant-numeric: tabular-nums; position: relative; user-select: none; touch-action: manipulation;
@@ -139,6 +151,7 @@ body:has(.app:is([data-stage="review"], [data-stage="board"]), main.start) { min
 .btn.secondary { border-color: var(--line-strong); }
 .btn.secondary .est, .btn.text .est { color: var(--fg-3); padding-left: 8px; border-left: 1px solid var(--line-strong); }
 .btn.text { color: var(--fg-2); padding: 0 8px; }
+.btn.secondary[aria-pressed="true"] { border-color: var(--fg-2); background: var(--ink-3); } /* a toggle action that is on (the board's open review) */
 @media (hover: hover) and (pointer: fine) {
   .btn.primary:hover:not(:disabled) { background: #fffaf1; }
   .btn.secondary:hover:not(:disabled) { background: var(--ink-3); }
@@ -216,6 +229,8 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .scan { position: relative; overflow: hidden; }
 .scan::after { content: ""; position: absolute; inset: 0; opacity: .9; animation: scan var(--scan-dur) linear infinite;
   background: linear-gradient(to bottom, transparent 0, transparent calc(100% - 2px), var(--lime) calc(100% - 2px)); }
+/* on a text row the line passes behind the words, never through them */
+.banner.scan > * { position: relative; z-index: 1; padding: 0 8px; margin: 0 -8px; background: var(--ink-1); }
 
 /* ---------- tags and chips ---------- */
 .tag { height: 20px; padding: 0 6px; display: inline-flex; align-items: center; border-radius: var(--r-1); border: 1px solid var(--red); color: var(--red-text); font-size: 11px; line-height: 14px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; flex: none; }
@@ -233,12 +248,20 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .doc-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) 120px; column-gap: 0; align-items: start; }
 .doc-row > .n { font-size: 13px; line-height: 40px; color: var(--on-paper-2); font-variant-numeric: tabular-nums; }
 .proof { font: italic 12px/16px var(--font-serif); color: var(--red-on-paper); padding: 10px 0 0 16px; }
+/* right margin of a beat or shot row: the edited mark, then Add after and Remove; with a mouse they show on hover or focus */
+.row-side { display: flex; flex-wrap: wrap; align-items: flex-start; min-width: 0; padding-left: 4px; margin-right: -32px; } /* into the sheet's 40 px right padding, so both actions fit on one line */
+.row-side > .proof { flex-basis: 100%; padding-left: 12px; padding-bottom: 4px; }
+.row-act { min-height: var(--target); padding: 0 6px; white-space: nowrap; border-radius: var(--r-1); font-size: 12px; line-height: 16px; color: var(--on-paper-2); text-align: left; transition: color var(--dur-1) ease, background-color var(--dur-1) ease; }
+.row-act:disabled { opacity: 0.5; }
+@media (hover: hover) and (pointer: fine) {
+  .row-act:not(:disabled):hover { color: var(--on-paper); background: var(--paper-2); }
+}
 .speaker { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; margin: 8px 0 -6px 48px; }
 .dfield-wrap { display: flex; flex-direction: column; min-width: 0; scroll-margin-top: calc(var(--topbar-h) + 96px); }
 .dfield-label { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 16px; color: var(--on-paper-2); }
 .dfield { width: calc(100% + 20px); margin: 0 -10px; padding: 8px 10px; min-height: 40px; border: 1px solid transparent; border-radius: var(--r-2); background: transparent; color: inherit; font: 16px/24px var(--font-sans); resize: none; field-sizing: content; overflow: hidden;
   transition: background-color var(--dur-1) ease, border-color var(--dur-1) ease; }
-@media (hover: hover) and (pointer: fine) { .dfield:hover { background: var(--paper-2); } }
+@media (hover: hover) and (pointer: fine) { .dfield:not([readonly]):hover { background: var(--paper-2); } }
 .doc .dfield:focus-visible { background: #fbf9f4; border-color: var(--on-paper); box-shadow: none; }
 .dfield[aria-invalid="true"], .doc .dfield[aria-invalid="true"]:focus-visible { background: #f8ece8; border-color: var(--red-on-paper); }
 .dfield.line { font: 17px/25px var(--font-serif); margin-left: 38px; width: calc(100% - 28px); }
@@ -265,7 +288,8 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 /* ---------- cast contact sheet ---------- */
 .look { min-height: 88px; display: flex; align-items: center; gap: 32px; padding: 12px 32px; border-bottom: 1px solid var(--line); background: var(--ink-1); }
 .look > .sep { width: 1px; height: 40px; background: var(--line); flex: none; }
-.cast-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 24px; }
+/* columns of at least 400 px (three at 1440); auto-fill keeps a lone card (one prop) at one column's width */
+.cast-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 24px; }
 .cast-card { display: flex; flex-direction: column; background: var(--ink-1); border: 1px solid var(--line); border-radius: var(--r-2); }
 .cast-card[data-needs-action="true"] { border-color: var(--line-strong); }
 .cast-card .foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); min-height: 64px; }
@@ -293,6 +317,13 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .banner.err { border-color: #6b2a24; }
 .banner .what { color: var(--fg); font-weight: 500; }
 .empty-state { display: flex; flex-direction: column; gap: 24px; align-items: flex-start; padding: 72px 48px; border: 1px dashed var(--line-strong); border-radius: var(--r-2); }
+
+/* the story workshop keeps its desktop rails, but uses one compact document control on phones. */
+.workshop-mobile-nav { display: none; }
+.version-pick { height: var(--target); min-width: 0; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-2); background: var(--ink-2); color: var(--fg); font: 13px/20px var(--font-sans); font-variant-numeric: tabular-nums; }
+@media (max-width: 699px) { .version-pick { font-size: 16px; } } /* under 16 px, phone browsers zoom in on focus */
+.workshop-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -300,4 +331,59 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
   .popover:not(:popover-open), .sheet:not([open]) { transform: none; }
   @starting-style { .popover:popover-open, .sheet[open] { transform: none; } }
   .scan::after { transform: none; background: none; border-top: 2px dashed var(--lime); }
+}
+
+/* phone story and cast. unlayered on purpose: these rules must beat the desktop Tailwind utilities in the markup.
+   cast stays a contact sheet on wide screens and becomes a readable vertical queue on phones. */
+@media (max-width: 699px) {
+  body:has(.app[data-stage="story"]) { min-width: 0; }
+  .app[data-stage="story"] .workshop { display: block; }
+  .app[data-stage="story"] .workshop > .border-r { display: none; }
+  .app[data-stage="story"] .workshop-mobile-nav { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--ink-1); }
+  .app[data-stage="story"] .workshop-mobile-nav label { color: var(--fg-3); font-size: 12px; }
+  .app[data-stage="story"] .workshop-mobile-nav select { min-width: 0; flex: 1; height: 40px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-2); background: var(--ink-2); color: var(--fg); font: 16px/24px var(--font-sans); }
+  .app[data-stage="story"] .workshop > main { padding: 16px 12px 40px; gap: 16px; }
+  .app[data-stage="story"] .workshop-toolbar { align-items: flex-start; gap: 12px; }
+  .app[data-stage="story"] .workshop-toolbar > .flex.flex-col { flex: 1 1 100%; }
+  .app[data-stage="story"] .workshop-actions { width: 100%; display: flex; align-items: stretch; gap: 8px; }
+  .app[data-stage="story"] .workshop-actions { flex-wrap: wrap; }
+  .app[data-stage="story"] .workshop-actions > .btn { flex: 1 1 auto; }
+  .app[data-stage="story"] .workshop-actions > .btn.primary { flex-basis: 100%; }
+  .app[data-stage="story"] .workshop-actions > .btn.text { order: 3; }
+  .app[data-stage="story"] .workshop-actions > .btn.primary { order: 1; }
+  .app[data-stage="story"] .workshop-actions > .btn:not(.text):not(.primary) { order: 2; }
+  .app[data-stage="story"] .doc { padding: 28px 16px 36px; border-radius: var(--r-2); }
+  .app[data-stage="story"] .doc-row { grid-template-columns: 24px minmax(0, 1fr); }
+  .app[data-stage="story"] .doc-row > .proof { display: none; }
+  .app[data-stage="story"] .row-side { grid-column: 2; gap: 8px; margin-left: -10px; margin-right: 0; padding-left: 0; }
+  .app[data-stage="story"] .row-side > .proof { display: none; }
+  .app[data-stage="story"] .row-act { padding: 0 10px; }
+  .app[data-stage="story"] .doc .grid-cols-2 { grid-template-columns: minmax(0, 1fr); }
+  .app[data-stage="story"] .workshop-prompt-fields { grid-template-columns: minmax(0, 1fr); }
+  .app[data-stage="story"] .doc .dfield.small { font-size: 16px; line-height: 24px; }
+  .app[data-stage="story"] .doc .dfield.mono { font-size: 16px; line-height: 24px; }
+  .app[data-stage="story"] .workshop > .border-l { display: none; }
+  .app[data-stage="story"] .first-seconds ul { grid-template-columns: minmax(0, 1fr); }
+  .app[data-stage="story"] .first-seconds li { grid-column: auto; }
+  .app[data-stage="story"] .first-seconds :is(button, div) { grid-template-columns: 64px minmax(0, 1fr); }
+
+  .app[data-stage="cast"] main { padding: 16px; gap: 16px; }
+  .app[data-stage="cast"] .look { min-height: 0; flex-wrap: wrap; align-items: flex-start; gap: 12px 16px; padding: 16px; }
+  .app[data-stage="cast"] .look > .sep { display: none; }
+  .app[data-stage="cast"] .look > div { flex: 1 1 calc(50% - 8px); }
+  .app[data-stage="cast"] .look > .btn { flex: 0 0 auto; margin-left: auto; }
+  .app[data-stage="cast"] main > .flex.items-end { flex-wrap: wrap; gap: 12px 16px; align-items: flex-start; }
+  .app[data-stage="cast"] main > .flex.items-end > div { flex: 1 1 100%; }
+  .app[data-stage="cast"] main > .flex.items-end > .num { margin-right: auto; }
+  .app[data-stage="cast"] .cast-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .app[data-stage="cast"] .cast-card > .flex { flex-direction: column; gap: 16px; padding: 16px; }
+  .app[data-stage="cast"] .cast-card > .flex > .relative { align-self: center; }
+  .app[data-stage="cast"] .cast-card .foot { flex-wrap: wrap; padding: 12px 16px; gap: 8px; }
+  .app[data-stage="cast"] .cast-card .foot > .btn { flex: 1 1 auto; min-width: 0; }
+  .app[data-stage="cast"] .cast-card .foot > .text-fg-3 { flex: 1 1 100%; }
+  .app[data-stage="cast"] .cast-card .foot > span:empty { display: none; }
+  .app[data-stage="cast"] .cast-card .foot .btn { white-space: normal; text-align: center; }
+  .app[data-stage="cast"] main > .banner { flex-wrap: wrap; align-items: flex-start; }
+  .app[data-stage="cast"] main > .banner > p { min-width: 0; flex: 1 1 calc(100% - 34px); }
+  .app[data-stage="cast"] main > .banner > .btn { margin-left: auto; }
 }
