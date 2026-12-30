@@ -254,7 +254,7 @@ function mediaPrompt(request: GenerationRequest): string {
       ? propPrompt(request.input.prop, request.input.visualRules)
       : characterPrompt(request.input.character, request.input.visualRules);
   }
-  if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
+  if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.subjects);
   if (request.kind === 'clip') return motionPrompt(request.input);
   throw new Error('document requests do not have media prompts');
 }
