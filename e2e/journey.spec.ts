@@ -85,7 +85,7 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
     await waitForIdle(page);
     await page.getByRole('button', { name: /approve v1/i }).first().click();
   }
-  const prop = page.getByRole('region', { name: 'Props' }).getByRole('article', { name: 'Amber scarf' });
+  const prop = page.getByRole('article', { name: 'Amber scarf' });
   await expect(prop.getByText('used in shots 2, 10')).toBeVisible();
   await prop.getByRole('button', { name: /generate v1/i }).click();
   await waitForIdle(page);

@@ -177,7 +177,7 @@ export function CastScreen({ project, api }: Props) {
   const renderCard = ({ character, versions, shown, awaiting }: (typeof cards)[number]) => (
     <CastCard key={character.id} character={character} info={character.kind === 'prop' ? undefined : bible.characters.find((c) => c.slug === character.slug)}
       propDescription={character.kind === 'prop' ? bible.props?.find((p) => p.slug === character.slug)?.description : undefined}
-      usedIn={shots?.filter((shot) => (character.kind === 'prop' ? shot.propSlugs ?? [] : shot.castSlugs).includes(character.slug)).map((shot) => shot.ordinal)} versions={versions} shown={shown} awaiting={awaiting}
+      shotCount={shots?.length ?? 0} usedIn={shots?.filter((shot) => (character.kind === 'prop' ? shot.propSlugs ?? [] : shot.castSlugs).includes(character.slug)).map((shot) => shot.ordinal)} versions={versions} shown={shown} awaiting={awaiting}
       primary={primaryId === character.id} locked={review.busy || previewing || approvalLocked || Boolean(impactPreview)} startedAt={pending[character.id]} waitingFor={waitingFor} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
       estimate={data.estimates.references[character.id]}
       onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
@@ -229,15 +229,8 @@ export function CastScreen({ project, api }: Props) {
 
         {refreshAlert()}
 
-        <div className="cast-grid">
-          {cast.map(renderCard)}
-        </div>
-        {props.length > 0 && (
-          <section aria-labelledby="cast-props" className="flex flex-col gap-4">
-            <h2 id="cast-props" className="text-20 font-semibold">Props</h2>
-            <div className="cast-grid">{props.map(renderCard)}</div>
-          </section>
-        )}
+        {/* one contact sheet: props follow the cast in the same columns, so a typical cast of two and a prop fills a 1440 px row */}
+        <div className="cast-grid">{cards.map(renderCard)}</div>
 
         <div className="banner">
           <AlertIcon className="i size-[18px] text-fg-3" />
@@ -260,6 +253,8 @@ type CardProps = {
   info?: BibleInput['characters'][number];
   propDescription?: string;
   usedIn?: number[];
+  /** The approved shot list's shot count: a subject in every shot reads "used in all 11 shots". */
+  shotCount: number;
   versions: Asset[];
   shown?: Asset;
   awaiting: boolean;
@@ -278,8 +273,8 @@ type CardProps = {
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, propDescription, usedIn, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
-  const Heading = character.kind === 'prop' ? 'h3' : 'h2';
+function CastCard({ character, info, propDescription, usedIn, shotCount, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
+  const Heading = 'h2';
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
   const elapsed = useElapsed(generating ? startedAt : undefined);
@@ -301,8 +296,9 @@ function CastCard({ character, info, propDescription, usedIn, versions, shown, a
         <div className="flex-1 min-w-0 flex flex-col gap-3">
           <div className="flex flex-col gap-1">
             <Heading className="serif text-[22px] leading-7 font-normal">{character.name}</Heading>
+            {character.kind === 'prop' && <span className="text-13 text-fg-3">prop</span>}
             {info && <span className="text-13 text-fg-3">{info.role}</span>}
-            {usedIn && <span className="text-13 text-fg-3">{usedIn.length ? `used in shots ${usedIn.join(', ')}` : 'not used in any approved shots'}</span>}
+            {usedIn && <span className="text-13 text-fg-3">{usedIn.length === 0 ? 'not used in any approved shots' : usedIn.length === shotCount && shotCount > 1 ? `used in all ${shotCount} shots` : `used in shots ${usedIn.join(', ')}`}</span>}
           </div>
           {generating ? (
             <div className="flex flex-col gap-1" role="status">
