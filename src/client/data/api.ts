@@ -14,13 +14,13 @@ export class ApiError extends Error {
 }
 
 const patchListeners = new Set<() => void>();
-/** Calls `listener` after every successful PATCH (approvals and project edits move progress); returns the unsubscribe. */
+/** Calls `listener` after every successful PATCH or DELETE (approvals, discards and project edits move progress); returns the unsubscribe. */
 export const onPatch = (listener: () => void) => { patchListeners.add(listener); return () => { patchListeners.delete(listener); }; };
 
-export async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST' | 'PATCH'; body: unknown }): Promise<T> {
+export async function call<T>(path: string, schema: ZodType<T>, init?: { method: 'POST' | 'PATCH' | 'DELETE'; body?: unknown }): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api${path}`, init && { method: init.method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(init.body) });
+    response = await fetch(`/api${path}`, init && { method: init.method, headers: { 'Content-Type': 'application/json' }, body: init.body === undefined ? undefined : JSON.stringify(init.body) });
   } catch {
     throw new Error('The local server did not answer');
   }
@@ -33,7 +33,7 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new Error(`The server sent an unexpected ${path} response`);
-  if (init?.method === 'PATCH') patchListeners.forEach((listener) => listener());
+  if (init?.method === 'PATCH' || init?.method === 'DELETE') patchListeners.forEach((listener) => listener());
   return parsed.data;
 }
 
@@ -56,6 +56,8 @@ export const documentImpact = (projectId: string, documentId: string, candidate?
 export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) =>
   call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { characterId, assetId } });
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
+/** Throws away the newest draft that was never approved (`discardable`); 409 for any other version. */
+export const discardDocument = (documentId: string) => call(`/documents/${id(documentId)}`, z.object({ id: z.string() }), { method: 'DELETE' }).then(() => undefined);
 /** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
 export const setDocumentStatus = (documentId: string, status: DocumentStatus, expectedApprovedId?: string | null) =>
   call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status, expectedApprovedId } });

@@ -6,7 +6,8 @@ import {
   type ShotListInput, type SubtitleMode, scriptHookLine,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
-import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs } from './api';
+import { shotListState, type ShotListState } from '../../shared/shot-list-state';
+import { assetUrl as fileUrl, call, discardDocument, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs } from './api';
 
 export { isActive } from '../../shared/progress';
 
@@ -14,7 +15,6 @@ export { ApiError } from './api';
 
 export type ShotContent = ShotListInput['shots'][number];
 export type BoardShot = ListedShot & { content: ShotContent };
-export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
 
 /** Files stream from `GET /api/assets/:id`. */
 export const assetUrl = (asset: Asset): string => fileUrl(asset.id);
@@ -61,8 +61,8 @@ export type Job = {
 export type SpendEntry = { id: string; jobId: string | null; state: string; model: string; operation: string; usdMicros: number };
 
 export type Production = {
-  /** The newest shot list; board cards exist only once it is approved. */
-  shotList: ShotListDocument | null;
+  /** The shot list production is built from, and whether a newer draft or a story change blocks the next step (`shotListState`). */
+  shotList: ShotListState;
   shots: BoardShot[];
   /** Every asset of the project, cast references included. */
   assets: Asset[];
@@ -97,6 +97,8 @@ export type ProductionApi = {
   useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string, expectedApprovedId?: string | null): Promise<void>;
   /** `POST /api/jobs/:id/cancel`. */
   cancelQueued(jobId: string): Promise<void>;
+  /** `DELETE /api/documents/:id`: throws away a draft nobody approved (`discardable`); production keeps the list before it. */
+  discardDraft(documentId: string): Promise<void>;
   /** `GET /api/projects/:id/export/handoff/status`: whether the handoff download would be served now, and the server's reason if not. */
   handoffStatus(): Promise<HandoffStatusResponse>;
 };
@@ -231,7 +233,6 @@ export function createProductionApi(projectId: string): ProductionApi {
         listJobs(projectId),
         call('/spend', SpendSummaryResponse),
       ]);
-      const shotList = (newest(documents, 'shot_list') ?? null) as ShotListDocument | null;
       // the approved bible is what the shots were built from; a newer draft does not change the board
       const bibleDocument = newest(documents.filter((d) => d.status === 'approved'), 'bible') ?? newest(documents, 'bible');
       const bible = bibleDocument ? Bible.safeParse(bibleDocument.content).data ?? null : null;
@@ -247,6 +248,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       const entries = spend.lineItems.filter((l) => l.state === 'settled' && l.jobId && jobIds.has(l.jobId)).map((l) => ({
         id: l.id, jobId: l.jobId, state: l.state, model: l.model ?? '', operation: l.operation, usdMicros: l.actualUsdMicros ?? l.estimatedUsdMicros,
       }));
+      const shotList = shotListState(documents, shots.length > 0);
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {
         shotList, bible, scriptTitle, hookLine, entries, spend: spendView(spend), shots, assets, characters,
@@ -265,6 +267,7 @@ export function createProductionApi(projectId: string): ProductionApi {
     async cancelQueued(jobId) {
       await call(`/jobs/${id(jobId)}/cancel`, CancelJobResponse, { method: 'POST', body: {} });
     },
+    discardDraft: discardDocument,
     handoffStatus: () => call(`/projects/${p}/export/handoff/status`, HandoffStatusResponse),
   };
 }

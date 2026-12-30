@@ -16,6 +16,7 @@ import { missingApprovedClips } from '../jobs/assemble.js';
 import type { GenerationRuntime } from '../generation/stages.js';
 import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
+import { discardable } from '../../shared/shot-list-state';
 import { createProjectWriteGuard } from '../project-writes.js';
 
 const ImpactQuery = z.union([
@@ -117,6 +118,16 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const updated=setDocumentStatus(db,request.params.id,status,expectedApprovedId);
     if (updated && 'conflict' in updated) return response.status(409).json({error:'approval changed', currentApprovedId:updated.currentApprovedId});
     return updated ? response.json(updated) : notFound(response);
+  });
+  // a draft nobody approved is thrown away, so the story and the board fall back to the version before it; anything else is history and stays
+  router.delete('/documents/:id',(request,response) => {
+    const document=documents.get(request.params.id);
+    if (!document) return notFound(response);
+    if (rejectProjectWrite(document.projectId, response)) return;
+    const removed = db.transaction(() => discardable(documents.get(document.id), documents.list(document.projectId))
+      && db.prepare('DELETE FROM documents WHERE id = ?').run(document.id).changes === 1)();
+    if (!removed) return response.status(409).json({error:'only the newest draft that was never approved can be discarded'});
+    return response.json({id:document.id});
   });
   router.patch('/characters/:id/approved-asset',(request,response) => {
     const characterProject = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;

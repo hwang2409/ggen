@@ -11,11 +11,13 @@ import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronDownIcon, CrossIcon, Downl
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
 import { projectTitle } from '../../../shared/progress';
-import { modelLabel, newest, pad2, seconds, shotViews, timecode, type ShotView } from './model';
+import { assemblyFailure, modelLabel, newest, pad2, seconds, shotViews, timecode, type ShotView } from './model';
 import { clipHistory, shotTag } from './ShotCard';
 import { subtitleMax } from '../workshop/validate';
 import { useProduction } from './useProduction';
 import { useWrites, type WriteFailure } from './useWrites';
+import { ShotListNotice } from './ShotListNotice';
+import { shotListBlocker, type ShotListBlocker } from '../../../shared/shot-list-state';
 
 type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
@@ -80,23 +82,24 @@ export function ReviewScreen({ project, api, spend, onSpend }: Props) {
       </main>
     );
   }
-  return <Review project={project} data={data} views={views} episode={episode} assemblyMode={assembling?.subtitleMode} handoff={handoff} handoffFailed={handoffFailed} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
+  return <Review project={project} data={data} views={views} episode={episode} assemblyMode={assembling?.subtitleMode} handoff={handoff} handoffFailed={handoffFailed} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure?.key === 'assemble' && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>}
+    shotList={<ShotListNotice projectId={project.id} data={data} primary={false} busy={writes.isPending('discard')} failure={writes.failure?.key === 'discard' ? writes.failure.message : null}
+      onDiscard={(documentId) => void writes.run('discard', () => api.discardDraft(documentId), () => 'Draft discarded')} />} />;
 }
 
-type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; assemblyMode?: SubtitleMode; handoff: HandoffStatusResponse | null; handoffFailed: boolean; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode };
+type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; assemblyMode?: SubtitleMode; handoff: HandoffStatusResponse | null; handoffFailed: boolean; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode; shotList: ReactNode };
 
-/** A refused rebuild: 409 names the shots without a clip and opens the first; anything else is shown as is. */
+/** A refused rebuild in plain words (`assemblyFailure`); shots without a current clip open the first of them. */
 function RebuildFailure({ failure, views, project }: { failure: WriteFailure; views: ShotView[]; project: Project }) {
-  const noClip = views.filter((v) => !v.clip);
-  const missing = failure.status === 409 && noClip.length > 0;
+  const { title, detail, shots } = assemblyFailure(failure, views);
   return (
     <div className="banner err" role="alert">
       <CrossIcon className="i size-[18px] text-red-text" />
       <div className="flex-1 flex flex-col gap-0.5">
-        <span className="what num">{missing ? `Shot ${noClip.map((v) => pad2(v.shot.ordinal)).join(', ')} ${noClip.length === 1 ? 'has' : 'have'} no clip, so the edit was not rebuilt.` : 'The edit was not rebuilt.'}</span>
-        <span className="text-13 text-fg-2">{missing ? 'Nothing changed. Give it a clip in production, then rebuild.' : `${failure.message.replace(/\.$/, '')}. Nothing changed.`}</span>
+        <span className="what num">{title}</span>
+        <span className="text-13 text-fg-2">{detail}</span>
       </div>
-      {missing && <Link href={`${stagePath(project.id, 'board')}?shot=${noClip[0].shot.id}`} className="btn sm no-underline">Open shot {pad2(noClip[0].shot.ordinal)}</Link>}
+      {shots[0] && <Link href={`${stagePath(project.id, 'board')}?shot=${shots[0].shot.id}`} className="btn sm no-underline">Open shot {pad2(shots[0].shot.ordinal)}</Link>}
     </div>
   );
 }
@@ -119,9 +122,10 @@ export function rulerTicks(total: number, pxPerSecond: number): number[] {
   return Array.from({ length: Math.floor(total / step) + 1 }, (_, i) => i * step).filter((t) => t === 0 || (total - t) * pxPerSecond >= 64);
 }
 
-/** One delivery check: `ok` true passes, false warns, null is a plain fact. `shots` are the shots a warning names. */
-type Check = { label: string; ok: boolean | null; value: string; why?: string; shots: ShotView[] };
-type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: ShotView[]; cut: ShotView[]; spend: SpendSummary; handoff: HandoffStatusResponse | null; handoffFailed: boolean; playback: boolean | null; sample: boolean; hookLine: string | null };
+/** One delivery check: `ok` true passes, false warns, null is a plain fact. `shots` are the shots a warning names; `story`: its one action opens the shot list. */
+type Check = { label: string; ok: boolean | null; value: string; why?: string; shots: ShotView[]; story?: boolean };
+/** `blocker`: the shot list's state holds the rebuild (`shotListBlocker`), so the checks say that once instead of per shot. */
+type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: ShotView[]; cut: ShotView[]; spend: SpendSummary; handoff: HandoffStatusResponse | null; handoffFailed: boolean; playback: boolean | null; sample: boolean; hookLine: string | null; blocker: ShotListBlocker };
 
 type SubtitlePolicy = { state: 'unknown' | 'warning' | 'pass'; value: string; reason?: string; shots: ShotView[] };
 type DeliveryState = ReturnType<typeof deliveryState>;
@@ -188,10 +192,11 @@ function captionCheck(state: DeliveryState): Check {
   return { label: 'Subtitles', ok: subtitle.state === 'unknown' ? null : subtitle.state === 'pass', value: subtitle.value, why: subtitle.reason, shots: subtitle.shots };
 }
 
-function handoffCheck(handoff: HandoffStatusResponse | null, failed: boolean, sample: boolean): Check {
+function handoffCheck(handoff: HandoffStatusResponse | null, failed: boolean, sample: boolean, episode: Asset, blocker: ShotListBlocker): Check {
   if (sample) return { label: 'Handoff', ok: null, value: 'not offered for the sample', shots: [] };
   if (failed || handoff === null) return { label: 'Handoff', ok: null, value: 'unknown', shots: [] };
-  if (handoff.available) return { label: 'Handoff', ok: true, value: 'available', shots: [] };
+  // the package of the edit that exists is a fact, not a pass, while the shot list it was cut from waits to be settled
+  if (handoff.available) return blocker ? { label: 'Handoff', ok: null, value: `edit v${episode.version} only`, shots: [] } : { label: 'Handoff', ok: true, value: 'available', shots: [] };
   return { label: 'Handoff', ok: false, value: 'not available', why: handoff.reason, shots: [] };
 }
 
@@ -210,20 +215,21 @@ function spendChecks(state: DeliveryState, spend: SpendSummary): Check[] {
  */
 export function deliveryChecks(input: CheckInput): Check[] {
   const state = deliveryState(input);
-  const { episode, views, cut, handoff, handoffFailed, playback, sample } = input;
+  const { episode, views, cut, handoff, handoffFailed, playback, sample, blocker } = input;
   const { n, fix, hook, last, planned, exact, size, vertical, mp4, hookFails, lastFails, missing, staleShots, staleCut } = state;
   const format = mp4 ? 'MP4' : episode.mime;
   const assetWhy = fix([staleCut && 'The cut is stale: a source changed after it was assembled. Rebuild the edit.', missing.length > 0 && `No approved clip: ${missing.map((v) => `${n(v)} missing`).join(', ')}.`, staleShots.length > 0 && `Changed since the clip: ${staleShots.map((v) => `${n(v)} stale`).join(', ')}.`]);
   return [
+    ...(blocker ? [{ label: 'Shot list', ok: false, value: blocker.marker, why: `${blocker.title}. ${blocker.detail}`, shots: [], story: true }] : []),
     { label: 'Format', ok: mp4 ? vertical : false, value: size === null ? `${format} · dimensions unknown` : `${size} · ${format}`, why: 'Short-video apps take a 9:16 MP4. Rebuild the edit.', shots: [] },
     { label: 'Duration', ok: exact, value: episode.durationSeconds === null ? 'unknown' : seconds(episode.durationSeconds), why: `The cut runs ${episode.durationSeconds === null ? 'an unknown length' : seconds(episode.durationSeconds)}; the shot list adds to ${seconds(planned)}. Rebuild the edit.`, shots: [] },
     { label: 'Hook', ok: !fix(hookFails), value: !hook ? 'none' : cut[0] !== hook ? `shot ${n(hook)} · not in the cut` : `shot ${n(hook)} · 0:00 to ${seconds(hook.shot.durationSeconds)}`, why: fix(hookFails), shots: hook ? [hook] : [] },
     { label: 'Cliffhanger', ok: !fix(lastFails), value: !last ? 'none' : cut.at(-1) !== last ? `shot ${n(last)} · not in the cut` : state.line(last) ? `shot ${n(last)} ends on a line` : `shot ${n(last)} · no line`, why: fix(lastFails), shots: last ? [last] : [] },
     captionCheck(state),
-    { label: 'Assets', ok: !assetWhy, value: `${views.length - missing.length - staleShots.length} of ${views.length} clips current`, why: assetWhy, shots: [...missing, ...staleShots] },
+    { label: 'Assets', ok: !assetWhy, value: `${views.length - missing.length - staleShots.length} of ${views.length} clips current`, why: blocker ? 'The clips wait on the shot list.' : assetWhy, shots: blocker ? [] : [...missing, ...staleShots] },
     { label: 'Audio', ok: null, value: 'silent track', shots: [] },
     ...spendChecks(state, input.spend),
-    handoffCheck(handoff, handoffFailed, sample),
+    handoffCheck(handoff, handoffFailed, sample, episode, blocker),
     { label: 'Playback', ok: playback, value: playback === null ? 'checking' : playback ? 'playable' : 'video failed to load', why: playback === false ? 'The episode video reported a load error.' : undefined, shots: [] },
   ];
 }
@@ -248,6 +254,7 @@ function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project
             {c.ok === false && (
               <div className="why">
                 <p className="text-12 text-fg-2 num">{c.why}</p>
+                {c.story && <Link href={stagePath(project.id, 'story')} className="btn text sm no-underline">Open shot list<ArrowRightIcon /></Link>}
                 {c.shots.map((v) => <Link key={v.shot.id} href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(v.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(v.shot.ordinal)}<ArrowRightIcon /></Link>)}
               </div>
             )}
@@ -258,7 +265,7 @@ function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project
   );
 }
 
-function Review({ project, data, views, episode, assemblyMode, handoff, handoffFailed, assembling, captionReady, onRebuild, notice }: ReviewProps) {
+function Review({ project, data, views, episode, assemblyMode, handoff, handoffFailed, assembling, captionReady, onRebuild, notice, shotList }: ReviewProps) {
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
   const starts = cut.reduce<number[]>((acc, v, i) => [...acc, i === 0 ? 0 : acc[i - 1] + cut[i - 1].shot.durationSeconds], []);
@@ -267,6 +274,8 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
   const subtitleMode = storedSubtitleMode ?? 'required';
   const subtitles = newest(data.assets, 'subtitle');
   const stale = episode.staleAt !== null; // the server marks the cut stale when an approved clip changes
+  // a waiting draft or a stale shot list holds the rebuild: one line says so, with the story page as its one action
+  const blocker = shotListBlocker(data.shotList);
 
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -375,7 +384,8 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
         <h1 className="serif text-32 font-normal tracking-[-0.01em]">{data.scriptTitle ?? 'Episode 1'}</h1>
         {/* the crumb shows the logline when it is still the project's name */}
         {projectTitle(project, data.scriptTitle ?? undefined) !== project.logline && <p className="review-logline text-14 text-fg-2">{project.logline}</p>}
-        {stale ? <StatusMarker tone="stale">source changed · rebuild to include new clips</StatusMarker>
+        {blocker ? <StatusMarker tone={data.shotList.kind === 'stale' ? 'stale' : 'draft'}>{blocker.marker}</StatusMarker>
+          : stale ? <StatusMarker tone="stale">source changed · rebuild to include new clips</StatusMarker>
           : <StatusMarker tone="complete">{`episode 1 · assembled ${assembledAt} · edit v${episode.version}`}</StatusMarker>}
       </header>
 
@@ -451,10 +461,11 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
           {!handoffFailed && handoff?.available ? <a className="btn secondary" href={`/api/projects/${encodeURIComponent(project.id)}/export/handoff`} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
             : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
           <p id="handoff-note" className="text-12 text-fg-3">{handoffFailed ? 'The export check did not answer. Reload the page to try again.' : !handoff ? 'Checking the package…' : handoff.available ? `ZIP · episode.mp4${subtitleMode === 'required' ? ', subtitles.srt' : ''}, a poster image, metadata.json · $0`
-            : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
+            : blocker ? `Not ready: ${blocker.title[0].toLowerCase()}${blocker.title.slice(1)}.` : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
         </div>}
         {!readOnly && <>
           {notice}
+          {blocker ? shotList : <>
           {captionReady ? (
             <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild edit'}</Button>
           ) : (
@@ -464,6 +475,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
             </>
           )}
           <p className="text-12 text-fg-3">Rebuild re-cuts the approved clips on this computer. It never calls a paid model.</p>
+          </>}
         </>}
       </section>
 
@@ -492,7 +504,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
           </table>
         </details>
         {/* beside provenance: wide, the column has room under the table, so the strip stays near the fold */}
-        <DeliveryChecks project={project} checks={deliveryChecks({ episode, subtitleMode: storedSubtitleMode, views, cut, spend: data.spend, handoff, handoffFailed, playback, sample: readOnly, hookLine: data.hookLine })} />
+        <DeliveryChecks project={project} checks={deliveryChecks({ episode, subtitleMode: storedSubtitleMode, views, cut, spend: data.spend, handoff, handoffFailed, playback, sample: readOnly, hookLine: data.hookLine, blocker })} />
       </section>
 
     </main>

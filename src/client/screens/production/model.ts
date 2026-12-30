@@ -99,7 +99,7 @@ export function castReferences(shot: Parameters<typeof referenceSlugs>[0], keyfr
 }
 
 /** The board header's next step: at most one filled primary. */
-export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'review' | 'captions' | 'assemble' | 'watch';
+export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'review' | 'captions' | 'assemble' | 'watch' | 'story';
 type Noun = 'keyframe' | 'clip';
 export type StepInput = {
   inspecting: boolean;
@@ -120,6 +120,8 @@ export type StepInput = {
   captionReady: boolean;
   /** The newest assembled edit: its version, and whether nothing changed since it was cut (the server stales it on any change). */
   episode: { version: number; current: boolean } | null;
+  /** `shotListState`: a waiting draft or a stale list holds the edit until the story page settles it; a stale list also holds new frames. */
+  shotList: 'current' | 'draft' | 'stale';
 };
 
 /**
@@ -130,7 +132,9 @@ export type StepInput = {
 export function nextStep(s: StepInput): { primary: Step | null; review: Noun[]; assembleWait: string | null } {
   const review = (['keyframe', 'clip'] as const).filter((noun) => s.ready[noun] > 0 && !s.generating[noun]);
   const idle = !s.generating.keyframe && !s.generating.clip;
-  const primary = s.inspecting || s.reviewing ? null
+  // nothing is made or approved from a stale list (the server refuses): settling it on the story page is the one step
+  if (s.shotList === 'stale') return { primary: s.inspecting || s.reviewing ? null : 'story', review: [], assembleWait: 'shot list changed' };
+  const step = s.inspecting || s.reviewing ? null
     : s.retry ? 'retry'
     : s.castBlocked ? 'cast'
     : s.toDraw > 0 && !s.paidLocked && idle ? 'keyframes'
@@ -138,7 +142,10 @@ export function nextStep(s: StepInput): { primary: Step | null; review: Noun[]; 
     : s.uncut > 0 ? (review.length > 0 ? 'review' : null)
     : s.episode?.current ? 'watch'
     : s.captionReady ? 'assemble' : 'captions';
+  // a waiting draft is the next thing to settle once nothing else is left to make
+  const primary = s.shotList === 'draft' && (step === 'watch' || step === 'assemble' || step === 'captions') ? 'story' : step;
   const assembleWait = s.uncut > 0 ? `${s.uncut} ${s.uncut === 1 ? 'clip' : 'clips'} to go`
+    : s.shotList === 'draft' ? 'draft waiting'
     : s.episode?.current ? 'up to date' : null;
   return { primary, review, assembleWait };
 }
@@ -161,4 +168,24 @@ export function jobLock(views: ShotView[], shot: ShotView['shot'], kind: 'keyfra
   const why = owners.length === 0 ? `one ${kind} job runs at a time`
     : `they share ${owners.length === 1 ? `${owners[0]} reference` : `${owners.slice(0, -1).join(', ')} and ${owners.at(-1)} references`}`;
   return `New ${kind} opens again when ${who} done (${why}).`;
+}
+
+/**
+ * A refused assembly in plain words, never a status code: shots without a current clip by their padded numbers (the route's 409),
+ * another rebuild running, no line to burn in, or video tools missing. `shots` are the ones a missing-clip refusal names.
+ */
+export function assemblyFailure(failure: { message: string; status?: number; code?: string }, views: ShotView[]): { title: string; detail: string; shots: ShotView[] } {
+  const code = failure.code ?? '';
+  if (failure.status === 409 && code.startsWith('missing approved clips')) {
+    const shots = views.filter((v) => !v.clipCurrent);
+    const names = shots.map((v) => pad2(v.shot.ordinal));
+    const list = names.length > 4 ? `${names.length} shots` : `${names.length === 1 ? 'Shot' : 'Shots'} ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]}`;
+    return shots.length === 0
+      ? { title: 'The edit was not rebuilt: a clip changed meanwhile.', detail: 'Nothing changed. Reload the page to see which shot needs a clip.', shots }
+      : { title: `${list} ${shots.length === 1 ? 'has' : 'have'} no current clip, so the edit was not rebuilt.`, detail: 'Nothing changed. Give each a clip in production, then rebuild.', shots };
+  }
+  if (failure.status === 409 && code.startsWith('another assembly')) return { title: 'Another rebuild is still running.', detail: 'Nothing changed. Wait for it to finish, then rebuild.', shots: [] };
+  if (failure.status === 409 && code.startsWith('assembly requires')) return { title: 'No shot has a line to burn in.', detail: 'Nothing changed. Write captions, or rebuild without subtitles.', shots: [] };
+  if (failure.status === 503) return { title: 'This computer cannot cut video right now.', detail: 'Nothing changed. The video tools (ffmpeg) did not start; restart the app, then rebuild.', shots: [] };
+  return { title: 'The edit was not rebuilt.', detail: failure.status === undefined ? `${failure.message.replace(/\.$/, '')}. Nothing changed.` : 'The local server refused it. Nothing changed; reload the page and try again.', shots: [] };
 }

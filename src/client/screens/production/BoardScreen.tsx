@@ -12,8 +12,10 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
-import { batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
+import { assemblyFailure, batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
 import { ShotCard, ShotPick } from './ShotCard';
+import { ShotListNotice } from './ShotListNotice';
+import { shotListBlocker } from '../../../shared/shot-list-state';
 import { useNow, useProduction } from './useProduction';
 import { approveEach, approveLabel, BATCH, plural, useFastReview, useWrites, type Approval } from './useWrites';
 
@@ -103,6 +105,7 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, r
       const kind = asset.kind === 'clip' ? 'clip' : 'keyframe';
       return run(`version:${shotId}:${kind}`, () => api.useVersion(shotId, kind, asset.id), () => `Now using ${kind} v${asset.version}`);
     },
+    discard: (documentId: string) => void run('discard', () => api.discardDraft(documentId), () => 'Draft discarded'),
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
     // each item is checked against a fresh read first (`ready` of the reloaded production), so the batch never approves over a newer choice
     approveAll: (noun: string, items: Approval[], ready: (data: Production) => Approval[]) =>
@@ -235,8 +238,9 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     return Boolean(next);
   } : null, stagePath(project.id, 'board'));
 
-  if (data.shotList?.status !== 'approved' || views.length === 0) {
-    const list = data.shotList;
+  // "No shots yet" only before any shot list was approved; afterwards the board keeps the last approved list and says what waits
+  if (data.shotList.kind === 'none' || views.length === 0) {
+    const list = data.shotList.newest;
     return (
       <main className="board">
         <BoardHeader summary={`no shots · shot list ${list ? 'not approved' : 'not written'}`} />
@@ -255,8 +259,12 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       </main>
     );
   }
+  const shotList = data.shotList;
+  // a stale list makes nothing new: the server refuses frames, clips and the cut until the story page settles it
+  const frozen = shotList.kind === 'stale';
 
-  const { keyframes, clips } = batchPlans(views);
+  const plans = batchPlans(views);
+  const { keyframes, clips } = frozen ? { keyframes: { ...plans.keyframes, shots: [] }, clips: { ...plans.clips, shots: [] } } : plans;
   const shotJobs = running.filter(shotJob);
   const batch = shotJobs[0];
   // what every running shot job still makes, by kind: one shot's request is its own job
@@ -273,7 +281,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const stopped = provider === 'fal' ? paidStop(data.spend) : null;
   // assembly cuts each shot of the approved shot list from its approved clip, and only while it is current (approving a new keyframe or
   // a source edit stales it); a shot row whose ordinal left the list is not cut, so it never waits on a clip
-  const listed = new Set(data.shotList.content.shots.map((s) => s.shotKey ?? `ordinal:${s.ordinal}`));
+  const listed = new Set(shotList.list.content.shots.map((s) => s.shotKey ?? `ordinal:${s.ordinal}`));
   const noClip = views.filter((v) => {
     const content = v.shot.content as { shotKey?: string };
     return listed.has(content.shotKey ?? `ordinal:${v.shot.ordinal}`) && !v.clipCurrent;
@@ -291,14 +299,15 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     toDraw: keyframes.shots.length, toAnimate: clips.shots.length, paidLocked: Boolean(paidLock(data.spend, provider, null)),
     generating: { keyframe: shotJobs.some((j) => j.type === 'keyframe'), clip: shotJobs.some((j) => j.type === 'clip') },
     ready: { keyframe: ready.keyframe.length, clip: ready.clip.length }, uncut: missing, captionReady,
-    episode: episode && { version: episode.version, current: episode.staleAt === null },
+    episode: episode && { version: episode.version, current: episode.staleAt === null }, shotList: shotList.kind,
   };
   const { primary, review, assembleWait } = nextStep({ ...stepInput, inspecting: Boolean(open) });
   // the way to the finished episode stays in the header while a shot is inspected, as a secondary beside the inspector's primary
-  const watchable = nextStep({ ...stepInput, inspecting: false }).primary === 'watch';
+  const watchable = nextStep({ ...stepInput, inspecting: false, shotList: 'current' }).primary === 'watch';
   // once an edit exists, assembling again replaces it: the action says so, and says why it waits
   const assembleVerb = episode ? 'Rebuild' : 'Assemble';
-  const assembleTitle = missing > 0 ? `Assembly needs an approved clip for every shot: ${assembleWait}.`
+  const blocker = shotListBlocker(shotList);
+  const assembleTitle = blocker ? `${blocker.title}. ${blocker.detail}` : missing > 0 ? `Assembly needs an approved clip for every shot: ${assembleWait}.`
     : assembleWait && episode ? `Nothing changed since edit v${episode.version} was cut. Approving a new keyframe or clip, or editing a shot, opens the rebuild again.` : undefined;
   // a batch still generating is not offered for approval, not even the part already done
   const offeredReady = { keyframe: review.includes('keyframe') ? ready.keyframe : [], clip: review.includes('clip') ? ready.clip : [] };
@@ -369,7 +378,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           <ReviewActions ready={ready} offered={review} primary={primary === 'review'} reviewing={reviewing?.noun ?? null} disabled={busy}
             onToggle={(noun) => (reviewing?.noun === noun ? endReview() : startReview(noun))} />
           {watchable && <Link href={stagePath(project.id, 'review')} className={`btn ${primary === 'watch' ? 'primary' : 'secondary'} no-underline`}>Watch episode<ArrowRightIcon /></Link>}
-          {missing === 0 && !captionReady ? (
+          {frozen ? null : missing === 0 && !captionReady ? (
             <>
               <CaptionAction variant={primary === 'captions' ? 'primary' : 'secondary'} provider={provider} spend={data.spend} busy={busy || Boolean(batch) || Boolean(captioning)} api={api} onStart={start} />
               <Button variant="secondary" estimate={assembleWait ?? '$0'} disabled={busy || Boolean(batch) || Boolean(captioning) || Boolean(assembleWait)} title={assembleTitle} busy={Boolean(assembling)} onClick={() => assemble('none')}>
@@ -387,6 +396,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
 
         <div className="board-body">
           {writes.refreshAlert}
+          <ShotListNotice projectId={project.id} data={data} primary={primary === 'story'} busy={busy} failure={failure?.key === 'discard' ? failure.message : null} onDiscard={writes.discard} />
           {keyframesBlocked && (
             <div className="banner" role="status">
               <LockIcon className="i size-[18px] text-fg-3" />
@@ -421,7 +431,15 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
                 })()}
               </div>
             </div>
-          ) : failure && (
+          ) : failure?.key === 'assemble' ? (() => {
+            const { title, detail } = assemblyFailure(failure, views);
+            return (
+              <div className="banner err" role="alert">
+                <CrossIcon className="i size-[18px] text-red-text" />
+                <div className="flex-1 flex flex-col gap-0.5"><span className="what num">{title}</span><span className="text-13 text-fg-2">{detail}</span></div>
+              </div>
+            );
+          })() : failure && failure.key !== 'discard' && (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5"><span className="what">That did not start.</span><span className="text-13 text-fg-2">{failure.message}</span></div>

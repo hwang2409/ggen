@@ -2,7 +2,7 @@
 // to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
 import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot, StalenessImpact, WritingEstimateResponse } from '../../shared';
 import {
-  approveCharacterAsset, characterReferenceImpact, createDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
+  approveCharacterAsset, characterReferenceImpact, createDocument, discardDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
   setDocumentStatus, writingEstimate, type Job,
 } from './api';
 import { generationJobKind, jobView } from './production';
@@ -74,6 +74,8 @@ export type WorkshopApi = {
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
   setDocumentStatus(documentId: string, status: DocumentStatus, expectedApprovedId?: string | null): Promise<void>;
+  /** Throws away the newest draft nobody approved (`discardable`); the version before it is the latest again. */
+  discardDocument(documentId: string): Promise<void>;
   documentImpact(projectId: string, documentId: string, candidate?: ContentOf<DocumentKind>): Promise<StalenessImpact>;
   characterReferenceImpact(projectId: string, characterId: string, assetId: string): Promise<StalenessImpact>;
   /** Points the character at one reference version; older versions stay. `expectedApprovedId`: see `approveCharacterAsset`. */
@@ -166,6 +168,7 @@ export function createWorkshopApi(): WorkshopApi {
     },
     createStyleDraft,
     saveDocument: (projectId, input) => createDocument(projectId, input),
+    discardDocument,
     async setDocumentStatus(documentId, status, expectedApprovedId) {
       await setDocumentStatus(documentId, status, expectedApprovedId);
     },

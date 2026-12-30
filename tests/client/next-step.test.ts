@@ -4,7 +4,7 @@ import { nextStep, type StepInput } from '../../src/client/screens/production/mo
 // The board's header derives its one next step from current data only (BoardScreen).
 const base: StepInput = {
   inspecting: false, reviewing: false, retry: false, castBlocked: false, toDraw: 0, toAnimate: 0, paidLocked: false,
-  generating: { keyframe: false, clip: false }, ready: { keyframe: 0, clip: 0 }, uncut: 0, captionReady: true, episode: null,
+  generating: { keyframe: false, clip: false }, ready: { keyframe: 0, clip: 0 }, uncut: 0, captionReady: true, episode: null, shotList: 'current',
 };
 const rows: Array<[string, Partial<StepInput>, ReturnType<typeof nextStep>]> = [
   ['clip batch running with 2 done: no partial review, assembly waits', { generating: { keyframe: false, clip: true }, ready: { keyframe: 0, clip: 2 }, uncut: 11 },
@@ -39,6 +39,12 @@ const rows: Array<[string, Partial<StepInput>, ReturnType<typeof nextStep>]> = [
     { primary: null, review: ['keyframe'], assembleWait: '3 clips to go' }],
   ['the contact sheet in review mode owns the primary', { reviewing: true, ready: { keyframe: 2, clip: 0 }, uncut: 3 },
     { primary: null, review: ['keyframe'], assembleWait: '3 clips to go' }],
+  ['a shot list draft waits over a current edit: review it, the rebuild waits on it', { shotList: 'draft', episode: { version: 3, current: true } },
+    { primary: 'story', review: [], assembleWait: 'draft waiting' }],
+  ['a shot list draft does not hold frames of the approved list', { shotList: 'draft', toDraw: 2, uncut: 2 },
+    { primary: 'keyframes', review: [], assembleWait: '2 clips to go' }],
+  ['a stale shot list holds everything: the story page is the one step', { shotList: 'stale', toDraw: 2, ready: { keyframe: 2, clip: 0 }, uncut: 12 },
+    { primary: 'story', review: [], assembleWait: 'shot list changed' }],
 ];
 
 describe('nextStep', () => {
