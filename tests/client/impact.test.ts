@@ -3,12 +3,13 @@ import type { StalenessImpact } from '../../src/shared';
 import { hasImpact, impactSentence } from '../../src/client/screens/workshop/impact';
 
 const ids = (...list: string[]) => ({ count: list.length, ids: list });
-const impact = (over: { shots?: string[]; characters?: string[]; keyframes?: string[]; retiredShots?: string[]; retiredCharacters?: string[]; subjects?: StalenessImpact['subjects'] } = {}): StalenessImpact => ({
+const impact = (over: { shots?: string[]; characters?: string[]; keyframes?: string[]; retiredShots?: string[]; retiredCharacters?: string[]; addedShots?: number[]; episodes?: string[]; subjects?: StalenessImpact['subjects'] } = {}): StalenessImpact => ({
   stale: {
     documents: ids(), characters: ids(...(over.characters ?? [])), shots: ids(...(over.shots ?? [])),
-    assets: { character_ref: ids(), keyframe: ids(...(over.keyframes ?? [])), clip: ids(), episode: ids(), subtitle: ids() },
+    assets: { character_ref: ids(), keyframe: ids(...(over.keyframes ?? [])), clip: ids(), episode: ids(...(over.episodes ?? [])), subtitle: ids() },
   },
   retired: { characters: ids(...(over.retiredCharacters ?? [])), shots: ids(...(over.retiredShots ?? [])) },
+  added: { shots: over.addedShots ?? [] },
   subjects: over.subjects ?? {},
   episodeHasPath: false,
 });
@@ -36,6 +37,26 @@ describe('impact sentence', () => {
   it('counts a stale prop as a prop', () => {
     const plan = impact({ characters: ['p1', 'p2'], subjects: { p1: { kind: 'prop', name: 'Ring' }, p2: { kind: 'prop', name: 'Watch' } } });
     expect(impactSentence('This approval', plan)).toBe('This approval will make 2 props stale.');
+  });
+
+  it('names an added shot by its number and stales only the cut', () => {
+    const plan = impact({ addedShots: [6], episodes: ['e1'] });
+    expect(impactSentence('This approval', plan)).toBe('This approval will add shot 06 and make 1 episode cut stale.');
+  });
+
+  it('names a removed shot as taken out, with its frames, and an added one, in one sentence', () => {
+    const plan = impact({ addedShots: [4], retiredShots: ['s3'], episodes: ['e1'], subjects: { s3: { kind: 'shot', ordinal: 3 } } });
+    expect(impactSentence('This approval', plan)).toBe('This approval will add shot 04, make 1 episode cut stale and take shot 03 out of the episode (kept in history).');
+  });
+
+  it('names a new shot where one leaves at the same number as a replacement', () => {
+    const plan = impact({ addedShots: [3, 4, 7], retiredShots: ['s3', 's7'], episodes: ['e1'], subjects: { s3: { kind: 'shot', ordinal: 3 }, s7: { kind: 'shot', ordinal: 7 } } });
+    expect(impactSentence('This approval', plan)).toBe('This approval will replace shots 03 and 07, add shot 04 and make 1 episode cut stale.');
+    expect(hasImpact(plan), 'the replaced shots take their frames out of the cut').toBe(true);
+  });
+
+  it('asks nothing for shots added to an episode that has nothing yet', () => {
+    expect(hasImpact(impact({ addedShots: [1, 2, 3, 4, 5, 6] }))).toBe(false);
   });
 
   it('opens nothing for an approval with no downstream change', () => {

@@ -38,7 +38,25 @@ describe('versionDiff', () => {
   it('shows only the fields that changed inside a list item', () => {
     const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya', 'leo'], action: 'waits' };
     const { changed } = versionDiff({ shots: [shot] } as never, { shots: [{ ...shot, action: 'runs', castSlugs: ['maya'] }] } as never);
-    expect(changed).toEqual([{ label: 'Shot 01', before: 'Cast slugs: maya, leo\nAction: waits', after: 'Cast slugs: maya\nAction: runs' }]);
+    expect(changed).toEqual([{ label: 'Shot 01', before: 'Cast: maya, leo\nAction: waits', after: 'Cast: maya\nAction: runs' }]);
+  });
+
+  it('matches shots by key after a removal and an insert: names the removed and added shot, plain labels, and a move is no change', () => {
+    const shot = (n: number, extra: object = {}) => ({ shotKey: `00000000-0000-4000-8000-00000000000${n}`, ordinal: n, durationSeconds: 3, castSlugs: ['maya'], propSlugs: [], action: `action ${n}`, ...extra });
+    const v1 = [shot(1), shot(2), shot(3), shot(4), shot(5)];
+    // shot 03 removed, a shot added after 04 (now at position 04), shot 05 lengthened and given a prop
+    const added = { ordinal: 4, durationSeconds: 2, castSlugs: ['maya'], propSlugs: [], action: 'a new shot' };
+    const v2 = [shot(1), shot(2), { ...shot(4), ordinal: 3 }, added, { ...shot(5), ordinal: 5, durationSeconds: 4, propSlugs: ['amber-scarf'] }];
+    const { changed, unchanged } = versionDiff({ shots: v1 } as never, { shots: v2 } as never);
+    expect(changed).toEqual([
+      { label: 'Shot 04 added', before: '—', after: 'Ordinal: 4\nDuration: 2\nCast: maya\nProps: —\nAction: a new shot' },
+      { label: 'Shot 05', before: 'Duration: 3\nProps: —', after: 'Duration: 4\nProps: amber-scarf' },
+      { label: 'Shot 03 removed', before: 'Duration: 3\nCast: maya\nProps: —\nAction: action 3', after: '—' },
+    ]);
+    expect(unchanged.map((row) => row.label), 'shot 04 only moved to 03').toEqual(['Shot 01', 'Shot 02', 'Shot 03']);
+    // an older version saved before keys: its shots match the keyed ones by content
+    const legacy = v1.map((item) => ({ ...item, shotKey: undefined }));
+    expect(versionDiff({ shots: legacy } as never, { shots: v2 } as never).changed.map((row) => row.label)).toEqual(['Shot 04 added', 'Shot 05', 'Shot 03 removed']);
   });
 
   it('returns no changed rows when versions have the same content', () => {

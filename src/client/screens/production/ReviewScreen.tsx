@@ -12,7 +12,7 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
 import { projectTitle } from '../../../shared/progress';
 import { modelLabel, newest, pad2, seconds, shotViews, timecode, type ShotView } from './model';
-import { shotTag } from './ShotCard';
+import { clipHistory, shotTag } from './ShotCard';
 import { subtitleMax } from '../workshop/validate';
 import { useProduction } from './useProduction';
 import { useWrites, type WriteFailure } from './useWrites';
@@ -145,8 +145,16 @@ function subtitlePolicy({ subtitleMode, subtitleUnknown, subtitleFailure, long, 
   return { state: 'pass', value: `${lines.length} lines · ≤ ${subtitleMax} chars · ≤ ${READING_CHARS_PER_SECOND_MAX} a second`, shots: [] };
 }
 
+/** " 1 redo", " 2 retries", " 1 redo, 1 retry": the board's rule, so a clip redone after its source changed is a redo, not a retry. */
+const clipNote = (view: ShotView) => {
+  const { retries, redos } = clipHistory(view);
+  const parts = [redos > 0 && `${redos} ${redos === 1 ? 'redo' : 'redos'}`, retries > 0 && `${retries} ${retries === 1 ? 'retry' : 'retries'}`].filter(Boolean);
+  return parts.length ? ` ${parts.join(', ')}` : '';
+};
+
 function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, handoffFailed }: CheckInput) {
-  const [hook, last] = [views[0], views.at(-1)];
+  const hook = views.find((v) => shotTag(v.index, views.length) === 'hook');
+  const last = views.find((v) => shotTag(v.index, views.length) === 'cliffhanger') ?? hook;
   const n = (v: ShotView) => pad2(v.shot.ordinal);
   const line = (v: ShotView | undefined) => onScreenCaption(v?.shot.content);
   const fix = (reasons: (string | false)[]) => reasons.filter(Boolean).join(' ');
@@ -411,9 +419,9 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
             </div>
             <div className="progress" aria-hidden="true"><span style={{ width: at(time, current) }} /></div>
             <div className="strip-foot">
-              {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
+              {cut[0] && shotTag(cut[0].index, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
               <span className="hint text-12 text-fg-3 mx-auto">Click the strip to seek. ← → step shots, Space plays, J / L skip a second.</span>
-              {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
+              {cut.at(-1) && shotTag(cut.at(-1)!.index, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
             </div>
           </div>
           {(more || less) && <button type="button" className="strip-page next" tabIndex={-1} aria-label="Later shots" disabled={!more} onClick={() => page(1)}><ChevronDownIcon /></button>}
@@ -470,7 +478,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
               {views.map((v) => (
                 <tr key={v.shot.id} aria-current={cut[current]?.shot.id === v.shot.id || undefined}>
                   <td className="m">{pad2(v.shot.ordinal)}</td>
-                  <td>{v.clip ? <>v{v.clip.version}{v.clips.length > 1 && <span className="text-fg-3"> {v.clips.length - 1} {v.clips.length === 2 ? 'retry' : 'retries'}</span>}</> : <span className="text-fg-3">no clip</span>}</td>
+                  <td>{v.clip ? <>v{v.clip.version}<span className="text-fg-3">{clipNote(v)}</span></> : <span className="text-fg-3">no clip</span>}</td>
                   <td>{v.clip ? modelLabel(v.clip.model) : '—'}</td>
                   <td className="r">{usd(clipCost(v))}</td>
                 </tr>

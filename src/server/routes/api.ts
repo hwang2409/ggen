@@ -12,7 +12,7 @@ import {
 } from '../db/repositories';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
-import { missingApprovedClipOrdinals } from '../jobs/assemble.js';
+import { missingApprovedClips } from '../jobs/assemble.js';
 import type { GenerationRuntime } from '../generation/stages.js';
 import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
@@ -156,8 +156,8 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   });
   router.get('/projects/:id/shots',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
-    const missing = new Set(missingApprovedClipOrdinals(db, request.params.id));
-    return response.json(shots.list(request.params.id).map((shot) => ({ ...shot, clipCurrent: !missing.has(shot.ordinal) })));
+    const missing = new Set(missingApprovedClips(db, request.params.id).map(({ id }) => id));
+    return response.json(shots.list(request.params.id).map((shot) => ({ ...shot, clipCurrent: !missing.has(shot.id) })));
   });
   router.get('/projects/:id/assets',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);

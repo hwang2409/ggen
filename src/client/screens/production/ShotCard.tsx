@@ -7,13 +7,23 @@ import { Chip } from '../../ui/Tag';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
 
-/** HOOK on the first shot, CLIFFHANGER on the last: the script puts them there. */
-export const shotTag = (ordinal: number, total: number) => (ordinal === 1 ? 'hook' : ordinal === total ? 'cliffhanger' : null);
+/**
+ * HOOK on the first shot of the timeline, CLIFFHANGER on the last: the script puts them there. By position, never by the shot's
+ * number; the board cards, the review strip, and the delivery checks all read this.
+ */
+export const shotTag = (index: number, total: number) => (index === 0 ? 'hook' : index === total - 1 ? 'cliffhanger' : null);
+
+/** Other clips of the shot: retries of the same keyframe, and redos made from an earlier keyframe (its source changed). */
+export function clipHistory({ clip, clips }: Pick<ShotView, 'clip' | 'clips'>) {
+  const source = (asset: { metadata: unknown }) => (asset.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
+  const retries = clip ? clips.filter((c) => source(c) === source(clip)).length - 1 : 0;
+  return { retries, redos: Math.max(0, clips.length - 1 - retries) };
+}
 
 /** The keyframe as a 9:16 frame with its corner mark and ordinal/duration overlay; the scan line while it generates. */
 export function ShotFrame({ view, total, width, mark }: { view: ShotView; total: number; width: number; mark?: string }) {
   const { shot, keyframe, active, failure } = view;
-  const tag = shotTag(shot.ordinal, total);
+  const tag = shotTag(view.index, total);
   const generating = active?.item.status === 'generating';
   const corner = mark ?? (failure ? `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed`
     : generating ? (active.job.type === 'clip' ? 'animating' : 'drawing')
@@ -94,7 +104,7 @@ type CardStatus = { left: { tone: Parameters<typeof StatusMarker>[0]['tone']; te
 
 /** Footer: where the shot stands (left) and the next step (right). Paid prices live on the actions, which ask the estimate route. */
 export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendSummary, now: number): CardStatus {
-  const { active, failure, clip, clips, keyframe, pendingClip } = view;
+  const { active, failure, clip, keyframe, pendingClip } = view;
   if (active) {
     // the ledger reserves per job; the job row shows that amount, so a card names only mock work's $0
     const reserved = active.job.provider === 'mock' ? { text: '$0' } : null;
@@ -117,9 +127,8 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };
   if (clip && !view.clipCurrent) return { left: { tone: 'stale', text: `clip v${clip.version} stale` }, right: next('redo') };
   if (clip) {
-    // retries are other clips of the same keyframe; a clip redone after its keyframe changed is not a retry
-    const source = (asset: { metadata: unknown }) => (asset.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
-    const retries = clips.filter((c) => source(c) === source(clip)).length - 1;
+    // a clip redone after its keyframe changed is not a retry
+    const { retries } = clipHistory(view);
     return { left: { tone: 'complete', text: `clip v${clip.version}` }, right: retries > 0 ? { text: `${retries} ${retries === 1 ? 'retry' : 'retries'}` } : null };
   }
   // the empty frame already says "no keyframe"

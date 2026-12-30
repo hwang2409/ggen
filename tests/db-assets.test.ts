@@ -51,7 +51,7 @@ describe('database migrations', () => {
       'id','job_id','item_key','attempt','reservation_id','state','provider','provider_request_id','result_json','error_json','created_at','updated_at','submitted_json',
     ]);
     migrate(db);
-    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(14);
+    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(15);
     expect(db.pragma('journal_mode',{simple:true})).toBe('wal');
     expect(db.pragma('foreign_keys',{simple:true})).toBe(1);
     expect(db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, default_provider FROM settings WHERE id=1').get()).toEqual({planned_cap_usd_micros:22_000_000,hard_cap_usd_micros:25_000_000,default_provider:'mock'});
@@ -185,7 +185,7 @@ describe('asset storage', () => {
     const characterIds=[crypto.randomUUID(),crypto.randomUUID()];
     for (const [index,id] of characterIds.entries()) db.prepare('INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)').run(id,project.id,`c${index}`,`C${index}`,'{}',timestamp,timestamp);
     const shotIds=[crypto.randomUUID(),crypto.randomUUID()];
-    for (const [index,id] of shotIds.entries()) db.prepare('INSERT INTO shots VALUES (?, ?, ?, 3, ?, NULL, NULL, NULL, ?, ?, NULL)').run(id,project.id,index+1,'{}',timestamp,timestamp);
+    for (const [index,id] of shotIds.entries()) db.prepare('INSERT INTO shots (id, project_id, shot_key, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL)').run(id,project.id,id,index+1,3,'{}',timestamp,timestamp);
     const characters=await Promise.all(characterIds.map((characterId) => storage.put(Buffer.from('x'),{projectId:project.id,characterId,kind:'character_ref',mime:'image/png',provider:'mock'})));
     const shots=await Promise.all(shotIds.map((shotId) => storage.put(Buffer.from('x'),{projectId:project.id,shotId,kind:'keyframe',mime:'image/png',provider:'mock'})));
     expect(characters.map((asset) => asset.version)).toEqual([1,1]);

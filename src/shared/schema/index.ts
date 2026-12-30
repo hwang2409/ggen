@@ -147,6 +147,8 @@ export const Script = z.object({
 export type ScriptInput = z.infer<typeof Script>;
 
 export const ShotListShot = z.object({
+  /** Stable identity for this shot. Older documents omit it; the server assigns one on approval. */
+  shotKey: z.string().uuid().optional(),
   ordinal: z.number().int().positive(),
   durationSeconds: z.number().int().min(SHOT_SECONDS_MIN).max(SHOT_SECONDS_MAX),
   castSlugs: z.array(text(100)).max(30),
@@ -164,7 +166,10 @@ export type ShotListShot = z.infer<typeof ShotListShot>;
 
 export const ShotList = z.object({
   shots: z.array(ShotListShot).min(SHOT_COUNT_FLOOR).max(SHOT_COUNT_MAX),
-}).strict();
+}).strict().refine((value) => {
+  const keys = value.shots.flatMap((shot) => (shot.shotKey ? [shot.shotKey] : []));
+  return new Set(keys).size === keys.length;
+}, 'shot keys must be unique');
 export type ShotListInput = z.infer<typeof ShotList>;
 
 /** Ordered reference subjects for one shot: cast members followed by props. */
@@ -237,7 +242,7 @@ export const Shot = z.object({
   updatedAt: timestamp,
 }).strict();
 export type Shot = z.infer<typeof Shot>;
-/** A shot as `GET /projects/:id/shots` lists it. `clipCurrent`: assembly would cut its approved clip now (the server's `missingApprovedClipOrdinals` rule). */
+/** A shot as `GET /projects/:id/shots` lists it. `clipCurrent`: assembly would cut its approved clip now (the server's `missingApprovedClips` rule). */
 export const ListedShot = Shot.extend({ clipCurrent: z.boolean() }).strict();
 export type ListedShot = z.infer<typeof ListedShot>;
 
@@ -251,8 +256,10 @@ export const StalenessImpact = z.object({
     shots: StalenessIds,
     assets: z.record(AssetKind, StalenessIds),
   }).strict(),
-  // rows whose slug or ordinal leaves the approved document: kept as history, never generated or assembled
+  // rows whose slug or shot key leaves the approved document: kept as history, never generated or assembled
   retired: z.object({ characters: StalenessIds, shots: StalenessIds }).strict(),
+  // shots the approval adds to the episode (new, or back from history), by their position in the new list
+  added: z.object({ shots: z.array(z.number().int().positive()) }).strict(),
   // what each character and shot id above is, so a sentence can say "the prop Amber scarf" or "shot 05", not "1 character"
   subjects: z.record(Id, z.discriminatedUnion('kind', [
     z.object({ kind: z.enum(['character', 'prop']), name: z.string() }).strict(),

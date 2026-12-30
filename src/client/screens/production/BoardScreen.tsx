@@ -12,7 +12,7 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
-import { batchPlans, castChips, castReferences, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
+import { batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
 import { ShotCard, ShotPick } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
 import { approveEach, approveLabel, BATCH, plural, useFastReview, useWrites, type Approval } from './useWrites';
@@ -273,8 +273,11 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const stopped = provider === 'fal' ? paidStop(data.spend) : null;
   // assembly cuts each shot of the approved shot list from its approved clip, and only while it is current (approving a new keyframe or
   // a source edit stales it); a shot row whose ordinal left the list is not cut, so it never waits on a clip
-  const listed = new Set(data.shotList.content.shots.map((s) => s.ordinal));
-  const noClip = views.filter((v) => listed.has(v.shot.ordinal) && !v.clipCurrent);
+  const listed = new Set(data.shotList.content.shots.map((s) => s.shotKey ?? `ordinal:${s.ordinal}`));
+  const noClip = views.filter((v) => {
+    const content = v.shot.content as { shotKey?: string };
+    return listed.has(content.shotKey ?? `ordinal:${v.shot.ordinal}`) && !v.clipCurrent;
+  });
   const missing = noClip.length;
   const captionReady = hasReadableCaption(views.map((view) => view.shot.content));
   const captioning = running.find((job) => job.type === 'captions');
@@ -475,7 +478,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             </div>
           )}
 
-          {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">{views.every((v) => v.shot.content.continuityNotes === note) ? 'Every shot:' : 'Most shots:'}</span> {note}</p>}
+          {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">{continuityLabel(views.map((v) => v.shot), note)}</span> {note}</p>}
           <ol className="shot-grid" aria-label="Shots in timeline order">
             {views.map((view) => {
               const item = reviewItems.find((i) => i.id === view.shot.id);

@@ -10,7 +10,7 @@ import { withNamedCast } from '../src/server/pipeline/shot-list';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, releaseReservedAttempts, runGeneration } from '../src/server/jobs';
+import { JobRegistry, JobWorker, getJob, missingApprovedClips, registerAssemblyHandler, releaseReservedAttempts, runGeneration } from '../src/server/jobs';
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { styleReferenceIssues } from '../src/server/pipeline/style-reference';
@@ -198,7 +198,7 @@ describe('microdrama pipeline', () => {
     // a restart reads the same state from the database
     const reopened = openDatabase(path.join(context.root, 'db.sqlite'));
     databases.push(reopened);
-    expect(missingApprovedClipOrdinals(reopened, context.project.id), 'every current shot needs a new clip').toEqual(currentOrdinals);
+    expect(missingApprovedClips(reopened, context.project.id).map(({ ordinal }) => ordinal), 'every current shot needs a new clip').toEqual(currentOrdinals);
     expect([...planPipelineAction(reopened, context.pipeline, context.project.id, 'character-references')!.resolvedItemIds].sort(), 'stale references are regenerable')
       .toEqual(characterIds(reopened, staleSlugs));
     const refused = enqueuePipelineAction(context, 'assembly');
@@ -226,7 +226,7 @@ describe('microdrama pipeline', () => {
         .toEqual(expect.arrayContaining([...content.castSlugs, ...(content.propSlugs ?? [])].map((slug) => approvedRefs.get(slug))));
     }
     await approveGeneratedAssets(context, 'clips');
-    expect(missingApprovedClipOrdinals(context.db, context.project.id)).toEqual([]);
+    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal)).toEqual([]);
     const assembly = enqueuePipelineAction(context, 'assembly');
     await run(context.worker, context.db, assembly.id);
     const episode = createAssetRepository(context.db).list(context.project.id, 'episode').at(-1)!;
@@ -387,7 +387,7 @@ describe('microdrama pipeline', () => {
     expect(published.staleAt !== null).toBe(expectedStale);
     expect(approveShotAsset(context.db, shot.id, asset.id, assetKind)).toBe(expectedApproval);
     if (kind === 'keyframe' && expectedApproval === 'updated') await approveGeneratedAssets(context, 'clips');
-    expect(missingApprovedClipOrdinals(context.db, context.project.id).length === 0).toBe(expectedAssemblyOpen);
+    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal).length === 0).toBe(expectedAssemblyOpen);
   });
 
   it('does not publish a second document when recovery starts after atomic publication', async () => {
@@ -646,7 +646,7 @@ describe('microdrama pipeline', () => {
       return Boolean(content.subtitle?.trim() || content.dialogue?.trim());
     })).toBe(true);
     expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip')).toEqual(visualBefore);
-    expect(missingApprovedClipOrdinals(context.db, context.project.id), 'captions keep every approved clip current').toEqual([]);
+    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal), 'captions keep every approved clip current').toEqual([]);
     expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'episode' || kind === 'subtitle').every(({ staleAt }) => staleAt !== null)).toBe(true);
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
     expect(activeReservationsForJob(context.db, first.id)).toHaveLength(0);

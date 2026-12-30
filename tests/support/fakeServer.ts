@@ -2,7 +2,7 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  CreateConceptsRequest, CreateDocument, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  CreateConceptsRequest, CreateDocument, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
@@ -357,7 +357,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     }
     if ((m = /^\/api\/projects\/([^/]+)\/(shots|jobs)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
-      // clipCurrent: the server's rule (missingApprovedClipOrdinals), coarse: only the stale marks
+      // clipCurrent: the server's rule (missingApprovedClips), coarse: only the stale marks
       const clipCurrent = (x: Shot) => Boolean(x.approvedClipAssetId && x.staleAt === null && api.assets.find((a) => a.id === x.approvedClipAssetId)?.staleAt === null);
       return json(200, m[2] === 'shots' ? api.shots.filter((x) => x.projectId === m![1]).map((x) => ({ ...x, clipCurrent: clipCurrent(x) })) : api.jobs.filter((j) => j.projectId === m![1]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
     }
@@ -482,7 +482,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
         const docIds: string[] = []; const characterIds: string[] = []; const shotIds: string[] = []; const assetIds = new Set<string>();
-        const retiredShots: string[] = []; const retiredCharacters: string[] = [];
+        const retiredShots: string[] = []; const retiredCharacters: string[] = []; const addedShots: number[] = [];
         const outputsOf = (shotId: string) => projectAssets.filter((asset) => asset.shotId === shotId && (asset.kind === 'keyframe' || asset.kind === 'clip')).forEach((asset) => assetIds.add(asset.id));
         const episodes = () => projectAssets.filter((asset) => asset.kind === 'episode').forEach((asset) => assetIds.add(asset.id));
         const target = api.documents.find((doc) => doc.id === preview.documentId);
@@ -492,14 +492,16 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
           const below = target.kind === 'bible' ? ['script', 'shot_list'] : target.kind === 'script' ? ['shot_list'] : [];
           docIds.push(...api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && below.includes(doc.kind)).map((doc) => doc.id));
           if (target.kind === 'shot_list') {
-            const next = (candidate as { shots: { ordinal: number; durationSeconds: number }[] }).shots;
-            const changed = shots.filter((shot) => {
-              const item = next.find((entry) => entry.ordinal === shot.ordinal);
-              return !item || item.durationSeconds !== shot.durationSeconds || JSON.stringify(item) !== JSON.stringify(shot.content);
-            });
+            // a shot is its key; a shot without one is the row with the same content (src/server/pipeline/staleness.ts withShotKeys)
+            const next = (candidate as { shots: Array<{ ordinal: number; durationSeconds: number; shotKey?: string }> }).shots;
+            const unplaced = (content: unknown) => JSON.stringify({ ...ShotListShot.parse(content), ordinal: undefined, shotKey: undefined });
+            const match = (shot: typeof shots[number]) => next.find((entry) => (entry.shotKey
+              ? entry.shotKey === ((shot.content as { shotKey?: string }).shotKey ?? shot.id) : unplaced(entry) === unplaced(shot.content)));
+            const changed = shots.filter((shot) => { const item = match(shot); return item && (item.durationSeconds !== shot.durationSeconds || unplaced(item) !== unplaced(shot.content)); });
             for (const shot of changed) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
-            retiredShots.push(...shots.filter((shot) => !next.some((entry) => entry.ordinal === shot.ordinal)).map((shot) => shot.id));
-            if (changed.length || next.length !== shots.length) episodes();
+            retiredShots.push(...shots.filter((shot) => !match(shot)).map((shot) => shot.id));
+            addedShots.push(...next.flatMap((entry, index) => (shots.some((shot) => match(shot) === entry) ? [] : [index + 1])));
+            if (changed.length || retiredShots.length || addedShots.length) episodes();
           } else {
             for (const shot of shots) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
             episodes();
@@ -526,7 +528,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         return json(200, { stale: {
           documents: bucket(docIds), characters: bucket(characterIds), shots: bucket(shotIds),
           assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
-        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, subjects: Object.fromEntries([
+        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, added: { shots: addedShots }, subjects: Object.fromEntries([
           ...api.characters.filter((c) => [...characterIds, ...retiredCharacters].includes(c.id)).map((c) => [c.id, { kind: c.kind, name: c.name }]),
           ...shots.filter((shot) => [...shotIds, ...retiredShots].includes(shot.id)).map((shot) => [shot.id, { kind: 'shot', ordinal: shot.ordinal }]),
         ]), episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });

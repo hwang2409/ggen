@@ -514,16 +514,19 @@ describe('story structure edits', { timeout: 20_000 }, () => {
     expect(await doc()).toHaveAccessibleName('Shot list v1');
   };
 
-  it('removes a shot without renumbering the others, says what the length rules need, and names the retired shot before approving', async () => {
+  it('removes a shot and numbers the rest by position, marks none of them edited, says what the length rules need, and names the retired shot before approving', async () => {
     const api = await renderAt('/projects/ninety-days/story', installFakeApi({ production: 'board' }));
     await doc();
     await openShots();
     const total = (await doc()).querySelectorAll('[id$="-durationSeconds"]').length;
     expect(total).toBe(10);
+    const fourth = (screen.getByRole('textbox', { name: 'Shot 04 action' }) as HTMLTextAreaElement).value;
     fireEvent.click(screen.getByRole('button', { name: 'Remove shot 03' }));
-    expect(groups(/^Shot \d\d$/), 'the other shots keep their numbers, so they keep their keyframes and clips')
-      .toEqual(['Shot 01', 'Shot 02', 'Shot 04', 'Shot 05', 'Shot 06', 'Shot 07', 'Shot 08', 'Shot 09', 'Shot 10']);
-    expect(screen.getByRole('textbox', { name: 'Shot 04 action' })).toHaveFocus();
+    expect(groups(/^Shot \d\d$/), 'the numbers are positions, with no gap')
+      .toEqual(['Shot 01', 'Shot 02', 'Shot 03', 'Shot 04', 'Shot 05', 'Shot 06', 'Shot 07', 'Shot 08', 'Shot 09']);
+    expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toHaveValue(fourth);
+    expect(screen.getByRole('textbox', { name: 'Shot 03 action' })).toHaveFocus();
+    expect(within(await doc()).queryAllByText('edited'), 'a shot that only moved up is not edited').toEqual([]);
     expect(screen.getByRole('list', { name: 'Shot list length' })).toHaveTextContent(/^\d+ s under the 45 s target\. Lengthen a shot or add one to match it\.$/);
 
     const before = api.requests.length;
@@ -535,7 +538,7 @@ describe('story structure edits', { timeout: 20_000 }, () => {
     expect(api.writes(before)).toEqual([]);
   });
 
-  it('adds a shot after another: it takes the next number, the shots after it move up one, and it must be written before saving', async () => {
+  it('adds a shot after another: it takes the next number, the shots after it move up one, and only its action must be written before saving', async () => {
     const api = await renderAt('/projects/ninety-days/story');
     await doc();
     await openShots();
@@ -549,14 +552,18 @@ describe('story structure edits', { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
     expect(screen.getByRole('textbox', { name: 'Shot 06 action' }), 'an empty new shot cannot be saved').toHaveFocus();
     expect(api.documents.filter((d) => d.kind === 'shot_list')).toHaveLength(1);
+    expect(screen.getByRole('textbox', { name: 'Shot 06 action' }), 'the empty action says what to write').toHaveAttribute('placeholder', 'Describe what happens in this shot');
+    expect(within(await doc()).getAllByText('edited'), 'only the new shot is marked; the shots after it only moved').toHaveLength(1);
+    const side = (name: string) => screen.getByRole('group', { name }).querySelector('.row-side')!;
+    expect(side('Shot 06').firstElementChild, 'the new shot\'s actions sit on its first line, where every row has them, above its mark').toHaveAccessibleName('Add a shot after shot 06');
+    expect(side('Shot 05').firstElementChild).toHaveAccessibleName('Add a shot after shot 05');
     fireEvent.change(screen.getByRole('textbox', { name: 'Shot 06 action' }), { target: { value: 'Mara pockets the pen.' } });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 06 image prompt' }), { target: { value: 'vertical 9:16 frame, 50mm, a pen in a pocket' } });
-    fireEvent.change(screen.getByRole('textbox', { name: 'Shot 06 motion prompt' }), { target: { value: 'slow push-in' } });
+    // the user never opens the prompts: the image prompt follows the action, the motion prompt is the writer's default
     fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
     expect(await toolbarState('v2 · draft')).toBeInTheDocument();
     const saved = api.documents.find((d) => d.kind === 'shot_list' && d.version === 2) as Extract<typeof api.documents[number], { kind: 'shot_list' }>;
     expect(saved.content.shots.map((shot) => shot.ordinal)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-    expect(saved.content.shots[5]).toMatchObject({ action: 'Mara pockets the pen.', continuityNotes: 'Continues from shot 05.', durationSeconds: 2 });
+    expect(saved.content.shots[5]).toMatchObject({ action: 'Mara pockets the pen.', imagePrompt: 'Mara pockets the pen.', motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition', continuityNotes: 'Continues from shot 05.', durationSeconds: 2 });
     expect(saved.content.shots[6].action).toBe(sixth);
   });
 
