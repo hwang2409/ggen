@@ -330,6 +330,24 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
     : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
 }
 
+function retryAnimeBible(db: Database.Database, projectId: string, request: GenerationRequest): GenerationRequest {
+  if (request.kind !== 'bible' || request.input.style?.mode !== 'anime' || request.input.styleOnly) return request;
+  // Match the source, not just the action: a changed pitch is not a retry.
+  // Ignore active jobs here so duplicate clicks produce the same plan for deduplication.
+  const previous = db.prepare(`
+    SELECT json_extract(error_json, '$.outputErrorKind') AS errorKind,
+      json_extract(input_json, '$.requests[0].input.afterTruncation') AS wasRetry
+    FROM jobs
+    WHERE project_id = ? AND type = 'pipeline' AND provider = 'fal'
+      AND status IN ('complete', 'failed') AND json_extract(input_json, '$.action') = 'bible'
+      AND json_remove(json_extract(input_json, '$.requests[0]'), '$.input.afterTruncation') = json(?)
+    ORDER BY created_at DESC, rowid DESC LIMIT 1
+  `).get(projectId, JSON.stringify(request)) as { errorKind: string | null; wasRetry: number | null } | undefined;
+  if (previous?.errorKind !== 'truncated') return request;
+  if (previous.wasRetry) throw new Error('The larger anime bible retry also hit its length limit. Simplify the logline in a new project before generating again.');
+  return { ...request, input: { ...request.input, afterTruncation: true } };
+}
+
 function captionRequest(db: Database.Database, projectId: string): Extract<GenerationRequest, { kind: 'captions' }> {
   const script = approvedDocument(db, projectId, 'script');
   const shotList = approvedDocument(db, projectId, 'shot_list');
@@ -620,7 +638,7 @@ export function planPipelineAction(
   }
   const resolvedItemIds = validateAndResolveItems(db, projectId, action, itemIds) ?? [];
   const provider = pipelineProvider(deps, project.providerMode);
-  const requests = action === 'bible' || action === 'script' || action === 'shot-list'
+  const baseRequests = action === 'bible' || action === 'script' || action === 'shot-list'
     ? [styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action)]
     : action === 'captions' ? [captionRequest(db, projectId)]
     : (() => {
@@ -629,6 +647,8 @@ export function planPipelineAction(
         const shotRows = shots(db, projectId);
         return resolvedItemIds.map((id) => mediaWork(action, id, deps, bible, characterRows, shotRows).request);
       })();
+  const requests = action === 'bible' && provider.name === 'fal'
+    ? baseRequests.map((request) => retryAnimeBible(db, projectId, request)) : baseRequests;
   return Object.freeze({
     provider,
     resolvedItemIds: Object.freeze([...resolvedItemIds]),
@@ -654,9 +674,18 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
         if (request.kind === 'bible' && request.input.styleOnly) {
           const current = approvedDocument(context.db, job.projectId, 'bible').content;
           if (JSON.stringify(current) !== JSON.stringify(request.input.styleOnly)) throw new Error('the approved bible changed; start a new style draft');
-        } else if (JSON.stringify(documentRequest(context.db, job.projectId, input.action)) !== JSON.stringify(request)) return undefined;
+        } else {
+          const current = documentRequest(context.db, job.projectId, input.action);
+          if (current.kind === 'bible' && request.kind === 'bible' && request.input.afterTruncation) {
+            current.input.afterTruncation = request.input.afterTruncation;
+          }
+          if (JSON.stringify(current) !== JSON.stringify(request)) return undefined;
+        }
       }
-      await runDocument(job, context, provider, input.action, request, input.estimates[0]);
+      // Pre-upgrade queued anime bibles may carry an estimate for the old cap.
+      const estimate = provider.name === 'fal' && request.kind === 'bible' && request.input.style?.mode === 'anime' && !request.input.styleOnly
+        ? provider.estimate(request) : input.estimates[0];
+      await runDocument(job, context, provider, input.action, request, estimate);
     } else {
       await runMediaBatch(job, context, deps, provider, input);
     }
