@@ -26,8 +26,11 @@ const ROUTER_FRAMING_TOKENS = 512;
 // New writer output must supply neutral design; stored guides still use the legacy-compatible Bible schema.
 const WrittenBible = Bible.safeExtend({ props: z.array(BibleProp.required()).max(5).default([]) });
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? WrittenBible : kind === 'script' ? Script : ShotList;
+// Four live derives used at most 610 completion tokens including reasoning.
+// Allow 590 tokens of headroom for more complex legacy prop descriptions.
+const NEUTRAL_APPEARANCE_CAP = 1200;
+const LEGACY_NEUTRAL_APPEARANCE_CAP = 512;
 // Pre-maxCompletionTokens persisted requests used the historical stage caps even for repair.
-const NEUTRAL_APPEARANCE_CAP = 512;
 const LEGACY_WRITING_CAP = { bible: 2800, script: 2200, shotList: 8000, captions: 4000 } as const;
 const SCRIPT_KEYS = new Set(Object.keys(Script.shape));
 const ScriptQuestion = Script.shape.question.unwrap();
@@ -105,7 +108,7 @@ function routerInput(request: LlmRequest) {
     model: WRITING_MODEL, prompt, system_prompt: systemPrompt, temperature,
     // max_tokens includes billed reasoning; no separate reasoning budget or web search.
     // https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#reasoning-tokens-and-max_tokens
-    max_tokens: maxTokens, reasoning: !derive, enable_web_search: false, enable_safety_checker: true,
+    max_tokens: maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true,
   };
 }
 
@@ -383,8 +386,10 @@ export class FalLlmProvider implements GenerationProvider {
     const request = submitted.request as LlmRequest;
     const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: WRITING_MODEL, usage };
     // Older persisted requests used the historical stage cap even for repair.
-    const cap = submitted.maxCompletionTokens ?? (request.kind === 'neutralAppearance' ? NEUTRAL_APPEARANCE_CAP : LEGACY_WRITING_CAP[request.kind]);
-    if (hitOutputLimit(data, usage, cap)) {
+    const cap = submitted.maxCompletionTokens ?? (request.kind === 'neutralAppearance' ? LEGACY_NEUTRAL_APPEARANCE_CAP : LEGACY_WRITING_CAP[request.kind]);
+    // Partial prose may look complete. If fal flags it as partial and reports usage,
+    // settle it as truncated output rather than accepting it for an image prompt.
+    if (hitOutputLimit(data, usage, cap) || (request.kind === 'neutralAppearance' && data.partial === true)) {
       throw new GenerationOutputError(actualUsdMicros, context.providerRequestId, WRITING_MODEL, undefined, usage, 'truncated');
     }
     if (data.partial === true) throw new FalEnvelopeError('fal returned a partial or missing result');
