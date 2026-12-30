@@ -162,6 +162,7 @@ export const BibleProp = z.object({
   slug: text(100),
   name: text(200),
   description: text(),
+  neutralAppearance: optionalText(),
 }).strict();
 export type BibleProp = z.infer<typeof BibleProp>;
 
@@ -227,7 +228,12 @@ export const ShotListShot = z.object({
   imagePrompt: text(),
   motionPrompt: text(),
   propSlugs: z.array(text(100)).max(5).default([]),
-  propStates: z.array(z.object({ slug: text(100), state: text(PROP_STATE_MAX) }).strict()).max(5).optional(),
+  extras: z.array(text(60)).min(1).max(3).optional(),
+  propStates: z.array(z.object({
+    slug: text(100),
+    state: text(PROP_STATE_MAX), // Opening state, or the fixed state when endState is absent.
+    endState: optionalText(PROP_STATE_MAX),
+  }).strict()).max(5).optional(),
 }).strict().superRefine(({ propSlugs, propStates }, ctx) => {
   const seen = new Set<string>();
   propStates?.forEach(({ slug }) => {

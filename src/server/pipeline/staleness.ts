@@ -9,12 +9,12 @@ import { continuityImpact, memoryDigest, seriesMemory } from './series-memory.js
 
 const now = () => new Date().toISOString();
 
-function normalizeElement<T>(schema: ZodType<T>, raw: unknown): string {
+function normalizeElement(schema: ZodType, raw: unknown): string {
   const parsed = schema.safeParse(raw);
   return JSON.stringify(parsed.success ? parsed.data : raw);
 }
 
-function normalizeStoredJson<T>(schema: ZodType<T>, json: string): string {
+function normalizeStoredJson(schema: ZodType, json: string): string {
   try {
     return normalizeElement(schema, JSON.parse(json));
   } catch {

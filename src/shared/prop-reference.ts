@@ -1,6 +1,6 @@
 import type { Asset } from './schema/index.js';
 
-export const NEUTRAL_PROP_REFERENCE_RULE_VERSION = 1;
+export const NEUTRAL_PROP_REFERENCE_RULE_VERSION = 2;
 
 export function predatesNeutralPropRule(reference: Asset | undefined): boolean {
   if (reference?.provider !== 'fal') return false;

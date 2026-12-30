@@ -5,7 +5,7 @@ import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propStateBlock } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shotComposition } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -49,12 +49,14 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
 }
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
-  const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
+  const appearance = prop.neutralAppearance ?? prop.description;
+  const neutral = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
+  const state = prop.neutralAppearance ? neutral : `${neutral} The neutral state takes priority over conflicting details in the description; keep its physical design, not any active effects.`;
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
-    return `Canonical reference of the original prop ${prop.name}. ${prop.description}. ${state} One object only, isolated, centered, full object visible with its original markings. Vertical 9:16 with safe margins, neutral flat backdrop, no decorative border, hands, people, added text, logo, collage, or duplicates.\n\n${animeStyleBlock(style)}`;
+    return `Canonical reference of the original prop ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible with its original markings. Vertical 9:16 with safe margins, neutral flat backdrop, no decorative border, hands, people, added text, logo, collage, or duplicates.\n\n${animeStyleBlock(style)}`;
   }
-  return `Canonical product reference of ${prop.name}. ${prop.description}. ${state} One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette ${list(visualRules.palette)}, lens and lighting guidance ${list(visualRules.lensLighting)}. No hands, no person, no added text, no logo, no collage, no duplicate object.`;
+  return `Canonical product reference of ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette ${list(visualRules.palette)}, lens and lighting guidance ${list(visualRules.lensLighting)}. No hands, no person, no added text, no logo, no collage, no duplicate object.`;
 }
 
 export function keyframePrompt(
@@ -76,21 +78,25 @@ export function keyframePrompt(
     const propSlug = propSlugs[index - shot.castSlugs.length];
     if (propSlug) {
       const prop = propsBySlug.get(propSlug);
-      const label = prop ? `${prop.name} (${prop.description})` : propSlug;
+      const design = propDesign(prop, shot);
+      const label = prop ? `${prop.name}${design ? ` (${design})` : ''}` : propSlug;
       return `- the ${ordinal(index + 1)} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.`;
     }
     return `- the ${ordinal(index + 1)} image is an additional approved visual reference; use it only for continuity and composition.`;
   }).join('\n');
   const style = effectiveStyle(visualRules);
   const binding = refs ? `Reference binding:\n${refs}\n${shot.castSlugs.length >= 2 ? `${distinctCastRule}\n` : ''}` : '';
-  const propStates = propStateBlock(shot, subjects?.props);
+  const propStates = propStateBlock(shot, 'opening', subjects?.props);
   const stateDirection = propStates
-    ? `${propStates} For any listed override, copy only the prop’s design from its reference. Do not copy visual effects of its pictured state, such as emitted light or glow, unless the specified opening state calls for them. Show only the opening state in this still.\n\n`
+    ? `${propStates} For any listed override, copy only the prop’s design from its reference. Do not copy visual effects of its pictured state, such as emitted light or glow, unless the specified opening state calls for them. Show only the opening state in this still; it takes priority over any conflicting shot directions.\n\n`
     : '';
+  // The action can describe the completed transition. Only the image direction stages its opening.
+  const action = shot.propStates?.some(({ endState }) => endState) ? '' : ` ${shot.action}.`;
+  const composition = shotComposition(shot);
   if (style.mode === 'anime') {
-    return `Create one keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}Target frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, split screen, collage, or motion blur.\n\n${animeStyleBlock(style)}`;
+    return `Create one keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}Target frame: ${shot.framing}.${action} Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${composition}\n\n${animeStyleBlock(style)}`;
   }
-  return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}\n`}${stateDirection}Target frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`;
+  return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}\n`}${stateDirection}Target frame: ${shot.framing}.${action} Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. ${composition}`;
 }
 function ordinal(index: number): string { return ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'][index - 1] ?? `${index}th`; }
 function requestId(value: unknown): string { const id = (value as { request_id?: string }).request_id; if (!id) throw new Error('fal did not return a request id'); return id; }

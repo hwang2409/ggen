@@ -1165,17 +1165,29 @@ describe('paid writing regressions', () => {
       .rejects.toMatchObject({ outputErrorKind: 'truncated', repair: undefined, usage: { completionTokens: 2196 } });
   });
 
-  it('parses the recorded watch bible and shot list fixture with props and propSlugs', async () => {
+  it('reports a repairable issue when a new bible prop omits neutral appearance', async () => {
+    const provider = new FalLlmProvider();
+    const watch = fixtures('watch-props');
+    submit.mockResolvedValueOnce({ request_id: 'missing-appearance' });
+    const submitted = await provider.submit(request, { reservationId: 'r' });
+    result.mockResolvedValueOnce({ data: { output: JSON.stringify(watch.bible), usage: { cost: 0 } } });
+    await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({
+      repairAllowed: true, issues: [expect.stringContaining('/props/0/neutralAppearance:')],
+    });
+  });
+
+  it('accepts neutral appearance on a new watch bible and reads the legacy bible for shot-list writing', async () => {
     const provider = new FalLlmProvider();
     const watch = fixtures('watch-props');
     submit.mockResolvedValueOnce({ request_id: 'watch-bible' }).mockResolvedValueOnce({ request_id: 'watch-shots' });
+    const newBible = { ...watch.bible, props: [{ ...watch.bible.props[0], neutralAppearance: 'Brass case, cream dial' }] };
     result
-      .mockResolvedValueOnce({ data: { output: JSON.stringify(watch.bible), usage: { cost: 0 } } })
+      .mockResolvedValueOnce({ data: { output: JSON.stringify(newBible), usage: { cost: 0 } } })
       .mockResolvedValueOnce({ data: { output: JSON.stringify(watch.shotList), usage: { cost: 0 } } });
 
     const bibleSubmitted = await provider.submit({ kind: 'bible', input: { logline: watch.bible.premise, targetSeconds: 12 } }, { reservationId: 'r1' });
     const parsedBible = await provider.collect(bibleSubmitted, { state: 'completed' });
-    expect(parsedBible).toMatchObject({ kind: 'bible', content: { props: [expect.objectContaining({ slug: 'watch', name: 'Watch' })] } });
+    expect(parsedBible).toMatchObject({ kind: 'bible', content: { props: [expect.objectContaining({ slug: 'watch', name: 'Watch', neutralAppearance: 'Brass case, cream dial' })] } });
 
     const shotListSubmitted = await provider.submit({ kind: 'shotList', input: { bible: watch.bible, script: firstScript.output, targetSeconds: 12 } }, { reservationId: 'r2' });
     const parsedShotList = await provider.collect(shotListSubmitted, { state: 'completed' });
