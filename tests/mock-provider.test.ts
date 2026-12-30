@@ -667,13 +667,13 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(stray.bandText, 'the shot metadata is drawn').toBeGreaterThan(500);
   });
 
-  it('never cuts an emoji at a wrap boundary, and labels the shot above its action', async () => {
+  it('never cuts an emoji at a wrap boundary, and labels the frame without a shot number that a renumber would make wrong', async () => {
     const family = '👩‍👩‍👧';
     const { svg } = await strayInk(`${'A'.repeat(31)}${family.repeat(60)} she reads the text 😱 and runs`);
     const text = [...svg.matchAll(/<tspan[^>]*>([^<]*)<\/tspan>/g)].map((match) => match[1]).join('\n');
     expect(text, 'text contains a replacement character').not.toContain('\uFFFD');
     expect(text, 'text contains a partial emoji').not.toMatch(/\u200d|\p{Extended_Pictographic}/u);
-    expect(text).toBe('FREE PREVIEW · SHOT 02 · KEYFRAME\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nshe reads the text and runs');
+    expect(text).toBe('FREE PREVIEW · KEYFRAME\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nshe reads the text and runs');
   });
 
   it('burns subtitles only where the mock keyframe has no ink, for latin, CJK, and emoji captions', async () => {
