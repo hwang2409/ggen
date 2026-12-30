@@ -37,7 +37,7 @@ type QueueResult = { data: { images: FalImage[]; seed?: number; has_nsfw_concept
 
 const list = (items: string[]) => items.join(', ');
 const referenceBackdrop = 'Use a plain, light neutral gray backdrop with no color swatches, stripes, or panels.';
-const propSurface = 'No text, labels, numbers, or measurements on the object.';
+const propSurface = 'No measurements or dimension labels (such as “25cm”) on the object. Keep markings as described, legible; do not add any undescribed text, labels, numbers, or logos.';
 
 function animeStyleBlock(style: ReturnType<typeof effectiveStyle>, scope: 'reference' | 'keyframe'): string {
   const brief = style.brief!;
@@ -58,9 +58,9 @@ export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules
   const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
-    return `Canonical reference of the original prop ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible. Vertical 9:16 with safe margins. ${referenceBackdrop} ${propSurface} No decorative border, hands, people, logo, collage, or duplicates.\n\n${animeStyleBlock(style, 'reference')}`;
+    return `Canonical reference of the original prop ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible. Vertical 9:16 with safe margins. ${referenceBackdrop} ${propSurface} No decorative border, hands, people, collage, or duplicates.\n\n${animeStyleBlock(style, 'reference')}`;
   }
-  return `Canonical product reference of ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible, even soft light, vertical 9:16 composition with safe margins, lens and lighting guidance ${list(visualRules.lensLighting)}. ${referenceBackdrop} ${propSurface} No hands, no person, no logo, no collage, no duplicate object.`;
+  return `Canonical product reference of ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible, even soft light, vertical 9:16 composition with safe margins, lens and lighting guidance ${list(visualRules.lensLighting)}. ${referenceBackdrop} ${propSurface} No hands, no person, no collage, no duplicate object.`;
 }
 
 export function keyframePrompt(

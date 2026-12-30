@@ -396,7 +396,7 @@ describe('fal image provider', () => {
     // uploads run in parallel; name each url by the bytes it received, not by call order.
     const urlForBytes = async (...args: unknown[]) => ((args[0] as Blob).size === watchBytes.length ? 'https://upload.invalid/watch.png' : 'https://upload.invalid/maren.png');
     fal.storage.upload.mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes);
-    const watch = { slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial, brown leather strap' };
+    const watch = { slug: 'watch', name: 'Watch', description: 'A watch that hides a message', neutralAppearance: 'brushed steel case, cream dial with black numerals 1–12, brown leather strap' };
     const propShot = { ...shot, castSlugs: ['maren'], propSlugs: ['watch'] };
     await new FalImageProvider(storage).submit({
       kind: 'keyframe',
@@ -419,7 +419,7 @@ describe('fal image provider', () => {
     const bindingLines = calls[0][1].input.prompt.split('\n').filter((line) => line.startsWith('- '));
     expect(bindingLines).toHaveLength(2);
     expect(bindingLines[1]).toBe(
-      '- the second image is the canonical design reference for the Watch (38 mm brushed steel case, cream dial, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.',
+      '- the second image is the canonical design reference for the Watch (brushed steel case, cream dial with black numerals 1–12, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.',
     );
     db.close();
   });
@@ -507,8 +507,24 @@ it.each(['anime', 'photoreal'] as const)('keeps the series palette in %s keyfram
     for (const color of palette) expect(ref).not.toContain(color);
     expect(ref).toContain('plain, light neutral gray backdrop with no color swatches, stripes, or panels');
   }
-  expect(prop).toContain('No text, labels, numbers, or measurements on the object.');
   expect(keyframe).toContain(`Palette${mode === 'anime' ? ':' : ''} ${palette.join(', ')}`);
+});
+
+it.each(['anime', 'photoreal'] as const)('keeps described prop markings legible without measurements or invented text in %s references', (mode) => {
+  const rules = { ...visualRules, style: styleFromSeed({ mode }) };
+  const props = [
+    { slug: 'watch', name: 'Watch', neutralAppearance: 'A steel watch with black numerals 1–12 on the dial' },
+    { slug: 'nameplate', name: 'Nameplate', neutralAppearance: 'A brass plate engraved with “M. Chen”' },
+    { slug: 'lamp', name: 'Lamp', neutralAppearance: 'A compact red steel lamp with a clear glass lens' },
+  ];
+  for (const prop of props) {
+    const prompt = propPrompt({ ...prop, description: prop.neutralAppearance }, rules);
+    expect(prompt).toContain(prop.neutralAppearance);
+    expect(prompt).toMatch(/keep markings as described, legible/i);
+    expect(prompt).toMatch(/no measurements or dimension labels \(such as “25cm”\)/i);
+    expect(prompt).toMatch(/do not add any undescribed text/i);
+    expect(prompt).not.toMatch(/no text, labels, numbers/i);
+  }
 });
 
 it('renders anime guidance after keyframe bindings and blocking, without leaking the title', () => {
