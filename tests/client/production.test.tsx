@@ -1233,6 +1233,22 @@ describe('delivery checks', () => {
     expect(within(list).queryAllByRole('link')).toHaveLength(0);
   });
 
+  it('checks reading speed as well as length: the pass says both, and a fast line is named beside a long one', async () => {
+    expect(row(await openChecks(), 'Subtitles')).toHaveTextContent(/lines · ≤ 84 chars · ≤ 17 a second$/);
+    cleanup();
+    const list = await openChecks((api) => {
+      const set = (n: number, subtitle: string) => { const s = api.shots.find((x) => x.id === shotId(n))!; s.content = { ...(s.content as object), subtitle }; };
+      set(4, 'She won’t last a week, and everyone in this registry office already knows exactly why.');
+      set(1, 'Ninety days, one signature, and a husband who never asked her name.');
+    });
+    const subtitles = row(list, 'Subtitles');
+    expect(subtitles).toHaveTextContent('1 of 5 lines too long · 1 of 5 too fast to read');
+    expect(subtitles).toHaveTextContent('Shot 04’s line is 86 characters');
+    expect(subtitles, 'the fast hook is named too, not hidden by the long line').toHaveTextContent('Shot 01’s line is 67 characters in 3.0 s, 22 a second');
+    const links = within(subtitles).getAllByRole('link').map((l) => l.getAttribute('href'));
+    expect(links).toEqual(expect.arrayContaining([`${board}?shot=${shotId(4)}`, `${board}?shot=${shotId(1)}`]));
+  });
+
   it('notes unknown dimensions without warning about the format', async () => {
     const list = await openChecks((api) => { Object.assign(api.assets.find((a) => a.id === episodeId)!, { width: null, height: null }); });
     expect(row(list, 'Format')).toHaveTextContent(/^Note.*MP4 · dimensions unknown/);

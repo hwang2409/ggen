@@ -133,16 +133,16 @@ function subtitlePolicy({ subtitleMode, subtitleUnknown, subtitleFailure, long, 
   if (subtitleMode === 'none') return { state: 'warning', value: 'not burned in', reason: 'This cut has no burned-in subtitles. Write captions, then rebuild.', shots: [] };
   if (subtitleMode === null || subtitleUnknown) return { state: 'unknown', value: 'unknown', shots: [] };
   if (subtitleFailure) return { state: 'warning', value: 'not current', reason: `The handoff check could not pair current episode subtitles: ${subtitleFailure}. Rebuild the edit.`, shots: [] };
-  if (long.length) return {
-    state: 'warning', value: `${long.length} of ${lines.length} lines too long`,
-    reason: long.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters; the limit is ${subtitleMax}, two lines at 720 px.`).join(' '), shots: long,
-  };
-  if (fast.length) return {
-    state: 'warning', value: `${fast.length} of ${lines.length} lines too fast to read`,
-    reason: fast.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters in ${seconds(v.shot.durationSeconds)}, ${Math.round(line(v)!.length / v.shot.durationSeconds)} a second; keep it at ${READING_CHARS_PER_SECOND_MAX} or less so it can be read.`).join(' '), shots: fast,
+  // both limits are read on every line, so a line that is short enough but too fast is named even beside a too-long one
+  if (long.length || fast.length) return {
+    state: 'warning', value: [long.length && `${long.length} of ${lines.length} lines too long`, fast.length && `${fast.length} of ${lines.length} too fast to read`].filter(Boolean).join(' · '),
+    reason: [
+      ...long.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters; the limit is ${subtitleMax}, two lines at 720 px.`),
+      ...fast.map((v) => `Shot ${n(v)}’s line is ${line(v)!.length} characters in ${seconds(v.shot.durationSeconds)}, ${Math.round(line(v)!.length / v.shot.durationSeconds)} a second; keep it at ${READING_CHARS_PER_SECOND_MAX} or less so it can be read.`),
+    ].join(' '), shots: [...new Set([...long, ...fast])],
   };
   if (!lines.length) return { state: 'warning', value: 'no lines', reason: 'No shot has a line to subtitle. Write captions, then rebuild.', shots: [] };
-  return { state: 'pass', value: `${lines.length} lines · ≤ ${subtitleMax} chars`, shots: [] };
+  return { state: 'pass', value: `${lines.length} lines · ≤ ${subtitleMax} chars · ≤ ${READING_CHARS_PER_SECOND_MAX} a second`, shots: [] };
 }
 
 function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, handoffFailed }: CheckInput) {
@@ -153,7 +153,8 @@ function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, hand
   const planned = views.reduce((sum, v) => sum + v.shot.durationSeconds, 0);
   const lines = views.filter((v) => line(v));
   const long = lines.filter((v) => line(v)!.length > subtitleMax);
-  const fast = lines.filter((v) => line(v)!.length > v.shot.durationSeconds * READING_CHARS_PER_SECOND_MAX);
+  // a line already too long is named once, as too long
+  const fast = lines.filter((v) => !long.includes(v) && line(v)!.length > v.shot.durationSeconds * READING_CHARS_PER_SECOND_MAX);
   const spent = spend.settledUsdMicros + spend.reservedUsdMicros;
   const subtitleFailure = !handoffFailed && handoff?.available === false && handoff.reason === 'episode subtitles are no longer current' ? handoff.reason : null;
   const { width, height } = episode;
