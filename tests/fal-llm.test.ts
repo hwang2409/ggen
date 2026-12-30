@@ -64,7 +64,7 @@ async function infeasibleShotListApp() {
 
 beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
 
-const neutralRequest = { kind: 'neutralAppearance', input: { name: 'Lamp', description: 'A steel case with brilliant emerald green luminescence.' } } as const;
+const neutralRequest = { kind: 'neutralAppearance', input: { name: 'Lamp', description: 'A 25-centimeter-tall steel case with brilliant emerald green luminescence.' } } as const;
 
 it('derives one short neutral description through the billed writer, with no schema repair', async () => {
   const provider = new FalLlmProvider();
@@ -76,12 +76,32 @@ it('derives one short neutral description through the billed writer, with no sch
   expect(submit).toHaveBeenCalledExactlyOnceWith('openrouter/router', { input: expect.objectContaining({
     prompt: JSON.stringify(request.input), system_prompt: expect.stringContaining('Remove light, motion, glow'),
   }) });
+  const systemPrompt = submit.mock.calls[0][1].input.system_prompt;
+  expect(systemPrompt).toMatch(/omit numeric measurements and units/i);
+  expect(systemPrompt).toMatch(/describe size in relative terms/i);
   await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({
     kind: 'neutralAppearance', neutralAppearance: 'Dented red steel case with a clear glass lens.', actualUsdMicros: 1000,
   });
   result.mockResolvedValue({ data: { output: '   ', usage: { cost: 0.001 } } });
   await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ actualUsdMicros: 1000, repair: undefined });
 });
+it.each([
+  ['Watch', 'A compact steel watch with black numerals 1–12 on the dial.'],
+  ['Nameplate', 'A brass plate engraved with “M. Chen”.'],
+])('asks the neutral writer to retain described markings on a %s without adding text or dimensions', async (name, appearance) => {
+  const provider = new FalLlmProvider();
+  const input = { name, description: `${appearance} It measures 5 cm across.` };
+  submit.mockResolvedValueOnce({ request_id: 'neutral-marked-prop' });
+  await provider.submit({ kind: 'neutralAppearance', input }, { reservationId: 'r' });
+  expect(submit).toHaveBeenCalledExactlyOnceWith('openrouter/router', { input: expect.objectContaining({
+    prompt: JSON.stringify(input),
+    system_prompt: expect.stringMatching(/keep markings named in the input, including dial numerals and exact inscriptions/i),
+  }) });
+  const systemPrompt = submit.mock.calls[0][1].input.system_prompt;
+  expect(systemPrompt).toMatch(/do not invent markings or text/i);
+  expect(systemPrompt).toMatch(/omit numeric measurements and units/i);
+});
+
 it.each(['partial output', 'old reservation'] as const)('does not submit a prop image after a neutral writer %s', async (scenario) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-fal-neutral-'));
   temporaryDirectories.push(directory);

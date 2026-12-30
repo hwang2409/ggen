@@ -396,7 +396,7 @@ describe('fal image provider', () => {
     // uploads run in parallel; name each url by the bytes it received, not by call order.
     const urlForBytes = async (...args: unknown[]) => ((args[0] as Blob).size === watchBytes.length ? 'https://upload.invalid/watch.png' : 'https://upload.invalid/maren.png');
     fal.storage.upload.mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes);
-    const watch = { slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial, brown leather strap' };
+    const watch = { slug: 'watch', name: 'Watch', description: 'A watch that hides a message', neutralAppearance: 'brushed steel case, cream dial with black numerals 1–12, brown leather strap' };
     const propShot = { ...shot, castSlugs: ['maren'], propSlugs: ['watch'] };
     await new FalImageProvider(storage).submit({
       kind: 'keyframe',
@@ -419,7 +419,7 @@ describe('fal image provider', () => {
     const bindingLines = calls[0][1].input.prompt.split('\n').filter((line) => line.startsWith('- '));
     expect(bindingLines).toHaveLength(2);
     expect(bindingLines[1]).toBe(
-      '- the second image is the canonical design reference for the Watch (38 mm brushed steel case, cream dial, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.',
+      '- the second image is the canonical design reference for the Watch (brushed steel case, cream dial with black numerals 1–12, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.',
     );
     db.close();
   });
@@ -481,12 +481,9 @@ describe('fal image provider', () => {
     expect(prompt).toMatch(/isolated/i);
     expect(prompt).toMatch(/centered/i);
     expect(prompt).toMatch(/full object visible/i);
-    expect(prompt).toMatch(/markings legible/i);
-    expect(prompt).toMatch(/neutral seamless background/i);
     expect(prompt).toMatch(/even soft light/i);
     expect(prompt).toMatch(/no hands/i);
     expect(prompt).toMatch(/no person/i);
-    expect(prompt).toMatch(/no added text/i);
     expect(prompt).not.toMatch(/one person|portrait|wardrobe|facial/i);
     db.close();
   });
@@ -499,23 +496,50 @@ const imagePromptsFor = (rules: Parameters<typeof characterPrompt>[1]) => [
 ];
 
 it('uses the same photoreal prompts for explicit and implicit photoreal style', () => {
-  const expected = [
-    `Canonical character reference for Maya, detective. One person only. sharp eyes. Stable facial geometry and visible identity. Distinctive identity anchors: short hair. Exact canonical wardrobe: blue coat. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette blue, lens and lighting guidance soft light. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`,
-    `Canonical product reference of Watch. brass case. Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit). One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette blue, lens and lighting guidance soft light. No hands, no person, no added text, no logo, no collage, no duplicate object.`,
-    `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n- the first image is the canonical identity and wardrobe reference for maya; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.\n\nTarget frame: close-up. waits. Shot image direction: unused. Location: roof. Continuity: keep the coat. Preserve screen direction and eyelines. Palette blue; lens and lighting guidance soft light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.`,
+  expect(imagePromptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } }))
+    .toEqual(imagePromptsFor(visualRules));
+});
+
+it.each(['anime', 'photoreal'] as const)('keeps the series palette in %s keyframes, not character or prop references', (mode) => {
+  const palette = ['mustard yellow', 'teal blue', 'phosphorescent emerald green'];
+  const [cast, prop, keyframe] = imagePromptsFor({ ...visualRules, palette, style: styleFromSeed({ mode }) });
+  for (const ref of [cast, prop]) {
+    for (const color of palette) expect(ref).not.toContain(color);
+    expect(ref).toContain('plain, light neutral gray backdrop with no color swatches, stripes, or panels');
+  }
+  expect(keyframe).toContain(`Palette${mode === 'anime' ? ':' : ''} ${palette.join(', ')}`);
+});
+
+it.each(['anime', 'photoreal'] as const)('keeps described prop markings legible without measurements or invented text in %s references', (mode) => {
+  const rules = { ...visualRules, style: styleFromSeed({ mode }) };
+  const props = [
+    { slug: 'watch', name: 'Watch', neutralAppearance: 'A steel watch with black numerals 1–12 on the dial' },
+    { slug: 'nameplate', name: 'Nameplate', neutralAppearance: 'A brass plate engraved with “M. Chen”' },
+    { slug: 'lamp', name: 'Lamp', neutralAppearance: 'A compact red steel lamp with a clear glass lens' },
   ];
-  expect(imagePromptsFor(visualRules)).toEqual(expected);
-  expect(imagePromptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } })).toEqual(expected);
+  for (const prop of props) {
+    const prompt = propPrompt({ ...prop, description: prop.neutralAppearance }, rules);
+    expect(prompt).toContain(prop.neutralAppearance);
+    expect(prompt).toMatch(/keep markings as described, legible/i);
+    expect(prompt).toMatch(/no measurements or dimension labels \(such as “25cm”\)/i);
+    expect(prompt).toMatch(/do not add any undescribed text/i);
+    expect(prompt).not.toMatch(/no text, labels, numbers/i);
+  }
 });
 
 it('renders anime guidance after keyframe bindings and blocking, without leaking the title', () => {
   const reference = 'Provenance only';
-  const [cast, prop, keyframe] = imagePromptsFor({ ...visualRules, style: styleFromSeed({ mode: 'anime', reference }) });
+  const style = styleFromSeed({ mode: 'anime', reference });
+  const [cast, prop, keyframe] = imagePromptsFor({ ...visualRules, style });
   const clip = motionPrompt({ shot, durationSeconds: 3, mediaProfile: 'anime' });
   expect(keyframe).toMatch(/Reference binding:\n- the first image[\s\S]+Target frame: close-up[\s\S]+Anime rendering style:/);
   expect(keyframe.match(/Anime rendering style:/g)).toHaveLength(1);
   expect(keyframe).toContain('Never recolor established wardrobe or props.');
-  for (const ref of [cast, prop]) expect(ref).toContain('neutral flat backdrop, no decorative border');
+  for (const ref of [cast, prop]) {
+    expect(ref).toContain(style.brief!.linework);
+    expect(ref).toContain(style.brief!.shading);
+    expect(ref).toContain(style.brief!.characterDesign);
+  }
   for (const prompt of [cast, prop, keyframe, clip]) {
     expect(prompt).not.toContain(reference);
     expect(prompt).not.toMatch(/true-to-life skin|cinematic|lens and lighting guidance/i);
