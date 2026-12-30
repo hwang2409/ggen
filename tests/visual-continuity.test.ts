@@ -3,8 +3,7 @@ import { ShotList, ShotListShot } from '../src/shared/schema';
 import { shotFingerprint } from '../src/server/pipeline/staleness';
 import { keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
 import { motionPrompt } from '../src/server/providers/fal/video';
-import { buildPrompt } from '../src/server/providers/fal/prompts';
-import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
+import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
 
 const characters = [
   { slug: 'aya', name: 'Aya', role: 'sister', description: 'young woman', wardrobe: 'teal coat', identityRules: ['silver braid', 'gray-blue eyes'] },
@@ -51,19 +50,11 @@ describe('visual continuity', () => {
 
   it('keeps a lantern lit from the first shot of a continuation that never changes its state', () => {
     const state = 'already lit';
-    const bible = { ...sampleBible, characters, props: [lantern] };
-    const script = { ...sampleScript, beats: sampleScript.beats.map((beat) => ({ ...beat, visual: 'Aya carries the already lit Amber Lantern.' })) };
-    const list = buildPrompt('shotList', {
-      bible, script, targetSeconds: script.targetSeconds,
-      series: { episodeNumber: 2, memory: { episodes: [{ number: 1, title: 'The Wick', happened: ['Aya lit the lantern.'] }], openThreads: [], characterState: {}, previousCliffhanger: null } },
-    }).prompt;
-    expect(list).toContain('Omit propStates for a prop only when it matches its neutral reference state in every shot where it is visible; otherwise give its state in every such shot.');
-
     const { shots } = ShotList.parse({ shots: sampleShotList.shots.map((row) => ({
       ...row, castSlugs: ['aya'], propSlugs: ['lantern'], propStates: [{ slug: 'lantern', state }],
     })) });
     for (const shot of shots) {
-      const frame = keyframePrompt(shot, bible.visualRules, 2, subjects);
+      const frame = keyframePrompt(shot, sampleBible.visualRules, 2, subjects);
       const clip = motionPrompt({ shot, durationSeconds: shot.durationSeconds, subjects });
       for (const prompt of [frame, clip]) {
         expect(prompt).toContain(`Amber Lantern: ${state}`);

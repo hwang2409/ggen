@@ -42,11 +42,14 @@ describe('cast & look', () => {
   });
 
   it.each([
-    { name: 'older prompt and a shot override', prompt: 'Canonical product reference of Lantern. One object only.', hasOverride: true, hint: true },
-    { name: 'neutral prompt and a shot override', prompt: 'Canonical product reference of Lantern. Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit). One object only.', hasOverride: true, hint: false },
-    { name: 'missing prompt and a shot override', prompt: null, hasOverride: true, hint: false },
-    { name: 'older prompt without a shot override', prompt: 'Canonical product reference of Lantern. One object only.', hasOverride: false, hint: false },
-  ])('shows a prop reference regeneration hint only when needed ($name)', async ({ prompt, hasOverride, hint }) => {
+    { name: 'current rule with the original wording', rule: 1, prompt: 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).', hint: false },
+    { name: 'current rule with revised wording', rule: 1, prompt: 'Depict the lantern before it is lit.', hint: false },
+    { name: 'missing marker despite neutral wording', prompt: 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).', hint: true },
+    { name: 'missing marker and missing prompt', hint: true },
+    { name: 'mock reference without a marker', provider: 'mock' as const, hint: false },
+    { name: 'no approved shot override', hasOverride: false, prompt: 'One object only.', hint: false },
+    { name: 'character card', kind: 'character' as const, prompt: 'One person only.', hint: false },
+  ])('shows a prop reference regeneration hint only when needed ($name)', async ({ rule, prompt = null, provider = 'fal', kind = 'prop' as const, hasOverride = true, hint }) => {
     const api = installFakeApi({ production: 'board' });
     const prop = { slug: 'lantern', name: 'Lantern', description: 'Amber paper with a diagonal tear.' };
     const bible = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved');
@@ -55,9 +58,9 @@ describe('cast & look', () => {
     bible.content.props = [prop];
     list.content.shots[0].propSlugs = [prop.slug];
     if (hasOverride) list.content.shots[0].propStates = [{ slug: prop.slug, state: 'lit' }];
-    const row = { ...api.characters[0], ...prop, description: prop, kind: 'prop' as const, id: uid(593), approvedAssetId: uid(594) };
+    const row = { ...api.characters[0], ...prop, description: prop, kind, id: uid(593), approvedAssetId: uid(594) };
     api.characters.push(row);
-    api.assets.push({ ...api.assets[0], id: row.approvedAssetId, characterId: row.id, version: 1, provider: 'fal', prompt });
+    api.assets.push({ ...api.assets[0], id: row.approvedAssetId, characterId: row.id, version: 1, provider, prompt, metadata: rule === undefined ? {} : { propReferenceRule: rule } });
 
     await renderAt('/projects/ninety-days/cast', api);
     const lantern = within(await screen.findByRole('article', { name: prop.name }, slow));

@@ -469,8 +469,9 @@ describe('generic generation routes',() => {
       expect(watch.kind).toBe('prop');
 
       await generate(app, project.id, { kind: 'character_ref', target: { scope: 'character', characterId: maren.id } });
-      const marenRef = (await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json() as Array<{ id: string; characterId: string }>)
+      const marenRef = Asset.array().parse(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json())
         .find((asset) => asset.characterId === maren.id)!;
+      expect(marenRef.metadata).not.toHaveProperty('propReferenceRule');
       expect((await patch(app.request, `/characters/${maren.id}/approved-asset`, { assetId: marenRef.id })).status).toBe(200);
 
       const shots = await (await app.request(`/projects/${project.id}/shots?episode=1`)).json() as Array<{ id: string; ordinal: number }>;
@@ -486,8 +487,10 @@ describe('generic generation routes',() => {
       expect(await blockedGenerate.json()).toEqual({ error: 'blocked', blockedReason: 'an approved prop reference is required for Watch' });
 
       await generate(app, project.id, { kind: 'character_ref', target: { scope: 'character', characterId: watch.id } });
-      const watchRef = (await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json() as Array<{ id: string; characterId: string }>)
+      const watchRef = Asset.array().parse(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json())
         .find((asset) => asset.characterId === watch.id)!;
+      expect(watchRef.provider).toBe('mock');
+      expect(watchRef.metadata).toHaveProperty('propReferenceRule', 1);
       expect((await patch(app.request, `/characters/${watch.id}/approved-asset`, { assetId: watchRef.id })).status).toBe(200);
 
       const readyEstimate = EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, {
