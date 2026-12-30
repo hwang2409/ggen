@@ -20,6 +20,7 @@ import { clean, firstSeconds, validate, type Issues, type Jump } from './worksho
 import { versionDiff } from './workshop/versionDiff';
 import { hasImpact, ImpactSheet } from './workshop/impact';
 import { usd } from '../ui/SpendMeter';
+import { useOpenModeSwitch } from '../shell/ModeSwitch';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 const names: Record<DocumentKind, { rail: string; title: string; noun: string }> = {
@@ -87,6 +88,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   const [jobState, setJobState] = useState<JobState>('queued');
   const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
   const mutation = useMutations<Busy>(refresh);
+  const openModeSwitch = useOpenModeSwitch();
   const { approvalLocked, beginApproval, endApproval, confirmApproval } = mutation;
   const busy = mutation.pending.document ?? null;
   const elapsed = useElapsed(busy?.action === 'generate' ? busy.startedAt : undefined);
@@ -324,6 +326,9 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     void generate(kind);
   };
 
+  const free = project.providerMode === 'mock';
+  // a paid project keeps the label on each document the free preview wrote, until AI rewrites that kind
+  const placeholder = Boolean(doc && !viewingOld && (free || data.writtenBy[kind] === 'mock'));
   // a stale document's banner carries the one rewrite action; the toolbar does not repeat it
   const staleBanner = Boolean(doc?.status === 'stale' && !viewingOld && upstream);
   const lockReason = <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue this: {lock}.</p>;
@@ -433,8 +438,6 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
               {!doc ? 'not written yet' : viewingOld ? `viewing v${doc.version} · v${latestDoc!.version} is the latest` : `v${doc.version} · ${doc.status}${dirty ? ' · unsaved edits' : ''}`}
               {attempted && issueCount > 0 && <span className="text-red-text"> · {issueCount === 1 ? '1 field needs' : `${issueCount} fields need`} fixing</span>}
             </span>
-            {/* shortcut: reads the project's mode, not who wrote this version; switch to document provenance if a project changes mode mid-story */}
-            {doc && project.providerMode === 'mock' && <span className="text-12 text-fg-3 max-w-[60ch]">Placeholder story, written without AI, for trying the workflow. Use AI writing{data.estimates.writing !== null && ` (about ${usd(data.estimates.writing)} per episode)`} for a real script.</span>}
           </div>
           <Button className="min-[1280px]:hidden" size="sm" onClick={() => setContinuityOpen(true)}>Continuity</Button>
           {doc && docsOf(kind).length > 1 && (
@@ -448,12 +451,21 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
             {doc && !viewingOld && (
               <>
                 <Button onClick={() => void save()} disabled={!dirty || Boolean(busy) || approvalLocked} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
-                {!staleBanner && <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+                {!staleBanner && !(placeholder && !free) && <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
                   title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>}
               </>
             )}
           </div>
         </div>
+
+        {placeholder && (
+          <div className="banner w-[720px] max-w-full max-[699px]:flex-wrap max-[699px]:gap-y-3" role="note" aria-label="Placeholder story">
+            <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-full"><span className="what">Placeholder story,</span> written without AI, for trying the workflow. {free ? 'Use AI writing for a real script.' : 'This project now uses paid AI: rewrite it for a real script.'}</p>
+            {free ? <Button size="sm" onClick={openModeSwitch} estimate={data.estimates.writing !== null ? `about ${usd(data.estimates.writing)} per episode` : undefined}>Switch to AI writing</Button>
+              : !staleBanner && <Button size="sm" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+                title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Rewrite with AI</Button>}
+          </div>
+        )}
 
         {doc && viewingOld && latestDoc && (
           <section className="w-[720px] max-w-full border border-line bg-ink-1 p-4 flex flex-col gap-4" aria-label={`Version v${doc.version}`}>

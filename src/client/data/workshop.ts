@@ -27,7 +27,8 @@ export type WorkshopData = {
   shots: Shot[];
   /** `missingReferences`: one job for every character without a current reference. `writing`: what a paid AI writing pass would reserve, shown on a free project's placeholder story; null in paid mode or when it did not load. */
   estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse>; missingReferences: EstimateResponse; writing: number | null };
-  jobs: RunningJob[];
+  jobs: RunningJob[];  /** The provider of the newest finished job that wrote each document kind: a paid project still shows a free placeholder until AI rewrites it. */
+  writtenBy: Partial<Record<DocumentKind, string>>;
 };
 
 export type ContentOf<K extends DocumentKind> = Extract<Document, { kind: K }>['content'];
@@ -109,6 +110,8 @@ export function createWorkshopApi(): WorkshopApi {
           writing,
         },
         jobs: jobs.map(asRunning).filter((j): j is RunningJob => j !== null),
+        writtenBy: Object.fromEntries([...jobs].filter((j) => j.status === 'complete' && kinds.includes(generationJobKind(j) as DocumentKind))
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((j) => [generationJobKind(j), j.provider])),
       };
     },
     generate: async (projectId, request) => (await generate(projectId, request)).jobId,

@@ -11,6 +11,7 @@ import { Field } from '../ui/Field';
 import { Frame } from '../ui/Frame';
 import { AlertIcon, CheckIcon, CrossIcon } from '../ui/icons';
 import { ModeBadge } from '../ui/ModeBadge';
+import { PaidQuestion } from '../shell/ModeSwitch';
 import { StatusMarker } from '../ui/StatusMarker';
 import { usd } from '../ui/SpendMeter';
 
@@ -419,7 +420,7 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
       {confirmFal && (
         <div className="banner max-[699px]:flex-wrap max-[699px]:gap-y-3" role="group" aria-label="Confirm paid provider">
           <AlertIcon className="i size-[18px] text-amber" />
-          <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-[calc(100%-34px)]"><span className="what">Use paid AI generation (fal.ai) for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. Creating the project costs nothing.</p>
+          <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-[calc(100%-34px)]"><PaidQuestion plannedCapUsdMicros={plannedCapUsdMicros} free="Creating the project costs nothing." /></p>
           <Button variant="text" size="sm" onClick={() => setConfirmFal(false)}>Keep free local preview</Button>
           <Button size="sm" onClick={() => { setProviderMode('fal'); setConfirmFal(false); }}>Use paid AI (fal.ai)</Button>
         </div>

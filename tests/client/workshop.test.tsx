@@ -965,10 +965,10 @@ describe('first 3 seconds checkpoint', () => {
     expect(screen.queryByRole('textbox', { name: 'Shot 08 action' })).toBeNull();
   });
   it('labels a free project\'s story as a placeholder, priced from the server\'s AI writing estimate, and a paid one not', async () => {
-    const placeholder = /^Placeholder story, written without AI, for trying the workflow\./;
+    const placeholder = () => screen.queryByRole('note', { name: 'Placeholder story' });
     await renderAt('/projects/ninety-days/story');
     await doc();
-    expect(screen.queryByText(placeholder)).toBeNull();
+    expect(placeholder()).toBeNull();
     cleanup();
     const api = installFakeApi();
     api.projects[0].providerMode = 'mock';
@@ -978,10 +978,11 @@ describe('first 3 seconds checkpoint', () => {
       : handle(method, path, body)) as typeof api.handle;
     await renderAt('/projects/ninety-days/story', api);
     await doc();
-    expect(screen.getByText(placeholder)).toHaveTextContent('Placeholder story, written without AI, for trying the workflow. Use AI writing (about $0.12 per episode) for a real script.');
+    expect(screen.getByRole('note', { name: 'Placeholder story' })).toHaveTextContent('Placeholder story, written without AI, for trying the workflow. Use AI writing for a real script.');
+    expect(screen.getByRole('button', { name: /^Switch to AI writing\s*about \$0\.12 per episode$/ })).toBeInTheDocument();
     for (const rail of [/^Guide/, /^Shots/]) {
       fireEvent.click(screen.getByRole('button', { name: rail }));
-      expect(await screen.findByText(placeholder), 'every story document carries the label').toBeInTheDocument();
+      await waitFor(() => expect(placeholder(), 'every story document carries the label').toBeInTheDocument());
     }
   });
   it('shows every stage tab in every state: reached ones link, the rest are disabled with the reason, and an approval opens them', async () => {

@@ -1,0 +1,125 @@
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Project, ProviderMode } from '../../shared';
+import { writingEstimate } from '../data/api';
+import type { SpendSummary } from '../data/fixtures';
+import { navigate, stagePath, useRoute } from '../route';
+import { Button } from '../ui/Button';
+import { ChevronDownIcon, LockIcon } from '../ui/icons';
+import { ModeBadge } from '../ui/ModeBadge';
+import { SideSheet } from '../ui/SideSheet';
+import { paidStop, usd } from '../ui/SpendMeter';
+
+/** The paid question the start screen and the project switch both ask, in the same words. `free` names what the step itself costs. */
+export function PaidQuestion({ plannedCapUsdMicros, free }: { plannedCapUsdMicros: number | null; free: string }) {
+  return <><span className="what">Use paid AI generation (fal.ai) for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. {free}</>;
+}
+
+/** Opens the project's provider sheet; the story's placeholder label uses it. A no-op outside a project. */
+const OpenModeSwitch = createContext<() => void>(() => undefined);
+export const useOpenModeSwitch = () => useContext(OpenModeSwitch);
+
+type Props = {
+  project: Project;
+  spend: SpendSummary | null;
+  /** From /api/health: whether this machine has a fal.ai key. Null until it answers. */
+  falReady: boolean | null;
+  /** PATCHes the project; rejects with a readable message. */
+  onSwitch: (mode: ProviderMode) => Promise<void>;
+  /** Lays out the page with the chip in its bar; the sheet and its opener cover the whole page. */
+  children: (chip: ReactNode) => ReactNode;
+};
+
+/** Why switching this project to paid AI is refused right now, or null. Switching spends nothing; these are the states in which nothing paid could run after it. */
+function switchBlock(spend: SpendSummary | null, falReady: boolean | null, writing: number | null): string | null {
+  if (falReady === false) return 'fal.ai is not set up on this machine: add FAL_AI_KEY to .env and restart the app.';
+  if (!spend || falReady === null) return 'Checking the spend ledger…';
+  const stop = paidStop(spend);
+  if (stop) return stop;
+  const left = Math.max(0, Math.min(spend.plannedCapUsdMicros, spend.hardCapUsdMicros) - spend.settledUsdMicros - spend.reservedUsdMicros);
+  if (writing !== null && writing > left) return `Only ${usd(left)} is left before the planned cap, less than one AI writing pass (about ${usd(writing)}).`;
+  return null;
+}
+
+/** The header's mode chip as a button, and the sheet it opens: free to paid behind one confirmation, paid back to free at once. */
+export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Props) {
+  const [open, setOpen] = useState(false);
+  const [step, setStep] = useState<'ask' | 'switching' | 'done'>('ask');
+  const [error, setError] = useState<string | null>(null);
+  const [writing, setWriting] = useState<{ projectId: string; usd: number | null } | null>(null);
+  const route = useRoute();
+  const confirm = useRef<HTMLButtonElement>(null);
+  const toPaid = project.providerMode === 'mock';
+  const show = () => { setStep('ask'); setError(null); setOpen(true); };
+  // the price comes from the server each time the sheet opens for a free project; nothing is reserved
+  useEffect(() => {
+    if (!open || !toPaid) return;
+    let current = true;
+    writingEstimate(project.id).then((e) => current && setWriting({ projectId: project.id, usd: e.maxReservationUsdMicros }), () => current && setWriting({ projectId: project.id, usd: null }));
+    return () => { current = false; };
+  }, [open, toPaid, project.id]);
+  const price = writing?.projectId === project.id ? writing.usd : null;
+  const block = toPaid && step === 'ask' ? switchBlock(spend, falReady, price) : null;
+
+  const run = async (mode: ProviderMode) => {
+    setStep('switching');
+    setError(null);
+    try {
+      await onSwitch(mode);
+      if (mode === 'fal') setStep('done');
+      else setOpen(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      setStep('ask');
+    }
+  };
+  const used = spend ? spend.settledUsdMicros + spend.reservedUsdMicros : 0;
+  const onStory = route.screen === 'story';
+
+  return (
+    <OpenModeSwitch.Provider value={show}>
+      {children(
+        <button type="button" className={`mode ${project.providerMode}`} aria-haspopup="dialog" onClick={show}
+          aria-label={`${project.providerMode === 'fal' ? 'Paid AI (fal.ai)' : 'Free local preview'}. Change how this project generates`}>
+          <ModeBadge mode={project.providerMode} bare /><ChevronDownIcon className="i size-3 text-fg-3" />
+        </button>,
+      )}
+      <SideSheet open={open} title={step === 'done' ? 'This project now uses paid AI' : toPaid ? 'Switch to AI writing' : 'Switch to the free local preview'}
+        busy={step === 'switching'} initialFocus={confirm} onClose={() => setOpen(false)}>
+        {step === 'done' ? (
+          <div className="flex flex-col gap-5">
+            <p className="text-14 text-fg-2">Nothing was rewritten and nothing was charged. Your story is still the placeholder. Rewrite it with AI from the story page: each rewrite shows its price and waits for your click.</p>
+            <div className="flex gap-2 justify-end">
+              <Button ref={confirm} variant="primary" onClick={() => { setOpen(false); if (!onStory) navigate(stagePath(project.id, 'story')); }}>{onStory ? 'Back to the story' : 'Open the story'}</Button>
+            </div>
+          </div>
+        ) : toPaid ? (
+          <div className="flex flex-col gap-5">
+            <p className="text-14 text-fg-2"><PaidQuestion plannedCapUsdMicros={spend?.plannedCapUsdMicros ?? null} free="Switching costs nothing, and nothing is rewritten on its own." /></p>
+            <dl className="flex flex-col m-0">
+              <div className="kv"><dt>Rewrite this story with AI</dt><dd>{price === null ? '…' : `about ${usd(price)}`}</dd></div>
+              <div className="kv"><dt>Spent so far, all projects</dt><dd>{spend ? usd(used) : '…'}</dd></div>
+              <div className="kv"><dt>Planned cap</dt><dd>{spend ? usd(spend.plannedCapUsdMicros) : '…'}</dd></div>
+              <div className="kv"><dt>Hard cap</dt><dd>{spend ? usd(spend.hardCapUsdMicros) : '…'}</dd></div>
+            </dl>
+            <p className="text-13 text-fg-3">Frames and clips are priced on their own buttons. You can switch back to the free local preview at any time; everything made so far stays.</p>
+            {block && <p className="text-13 text-fg-2 inline-flex items-start gap-1.5" role="status"><LockIcon className="i size-3.5 mt-[3px] flex-none" />{block}</p>}
+            {error && <p className="text-13 text-red-text" role="alert">The project was not switched: {error}. Nothing was charged.</p>}
+            <div className="flex gap-2 justify-end flex-wrap">
+              <Button variant="text" disabled={step === 'switching'} onClick={() => setOpen(false)}>Keep free local preview</Button>
+              <Button ref={confirm} variant="primary" busy={step === 'switching'} disabled={Boolean(block)} onClick={() => void run('fal')}>Use paid AI (fal.ai)</Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-5">
+            <p className="text-14 text-fg-2">Generate buttons then cost $0: the free local preview writes placeholder text and draws placeholder frames on this machine. Everything made so far stays, and nothing is regenerated.</p>
+            {error && <p className="text-13 text-red-text" role="alert">The project was not switched: {error}.</p>}
+            <div className="flex gap-2 justify-end flex-wrap">
+              <Button variant="text" disabled={step === 'switching'} onClick={() => setOpen(false)}>Keep paid AI</Button>
+              <Button ref={confirm} variant="primary" busy={step === 'switching'} onClick={() => void run('mock')}>Use free local preview</Button>
+            </div>
+          </div>
+        )}
+      </SideSheet>
+    </OpenModeSwitch.Provider>
+  );
+}
