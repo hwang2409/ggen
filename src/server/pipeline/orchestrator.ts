@@ -1,3 +1,4 @@
+import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
@@ -12,7 +13,7 @@ import {
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, getJob, latestAttempt, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
-import { GenerationOutputError, MediaProfileSchema, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
+import { GenerationOutputError, MediaProfileSchema, WritingRepairNeededError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
 import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
@@ -42,10 +43,12 @@ const PipelineInput = z.object({
   itemIds: z.array(z.string().uuid()),
   requests: z.array(GenerationRequestValue),
   estimates: z.array(CostEstimateValue),
+  writingRetry: z.literal(true).optional(),
 }).strict();
 type PipelineInput = z.infer<typeof PipelineInput>;
 export type PipelinePlan = Readonly<{
   episodeId: string | null;
+  writingRetry?: true;
   provider: GenerationProvider;
   resolvedItemIds: readonly string[];
   requests: readonly GenerationRequest[];
@@ -213,11 +216,16 @@ export function enqueuePipelinePlan(
   action: Exclude<PipelineAction, 'assembly'>,
   plan: PipelinePlan,
   intent: 'default' | 'explicit',
+  repair = false,
 ): Job {
+  if (repair !== (plan.estimates[0]?.repair === true)) throw new Error(repair ? 'No schema repair is available for this source.' : 'An explicit, separately priced schema repair is required.');
   return immediate(db, () => {
     const project = createProjectRepository(db).get(projectId);
     if (!project) throw new Error('project not found');
     const resolved = [...plan.resolvedItemIds];
+    if (project.providerMode === 'fal') plan.requests.forEach((request, index) => {
+      if (isMediaRequest(request)) assertMediaNotRejected(db, projectId, mediaItem(action, resolved[index]).itemKey, request);
+    });
     const active = activePipelineItems(db, projectId, action, plan.episodeId);
     if (active) {
       const coversRequest = action === 'captions'
@@ -238,6 +246,7 @@ export function enqueuePipelinePlan(
         itemIds: resolved,
         requests: [...plan.requests],
         estimates: [...plan.estimates],
+        ...(plan.writingRetry ? { writingRetry: true } : {}),
       },
       progressTotal: Math.max(resolved.length, plan.requests.length),
     });
@@ -358,20 +367,36 @@ function documentRequest(db: Database.Database, projectId: string, action: Writi
     : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script', scopedEpisodeId).content, targetSeconds: project.targetSeconds, series } };
 }
 
-function retryAfterTruncation(db: Database.Database, projectId: string, episodeId: string | null, action: WritingAction, request: WritingRequest): WritingRequest {
-  if (request.kind === 'bible' && (request.input.style?.mode !== 'anime' || request.input.styleOnly)) return request;
-  // Match the source and episode, not just the action. Ignore active jobs so concurrent clicks deduplicate.
+function planWriting(db: Database.Database, projectId: string, episodeId: string | null, action: WritingAction, request: WritingRequest): { request: WritingRequest; retry?: true } {
+  // Match the source and episode. Active jobs deduplicate on enqueue; non-output failures do not spend the writing retry.
   const previous = db.prepare(`
-    SELECT json_extract(error_json, '$.outputErrorKind') AS errorKind,
-      json_extract(input_json, '$.requests[0].input.afterTruncation') AS wasRetry
+    SELECT id, status, json_extract(error_json, '$.code') AS code,
+      json_extract(error_json, '$.outputErrorKind') AS errorKind,
+      json_extract(input_json, '$.requests[0].input.afterTruncation') AS wasLarger,
+      json_type(input_json, '$.requests[0].input.repair') IS NOT NULL AS wasRepair,
+      json_extract(input_json, '$.writingRetry') AS wasRetry
     FROM jobs
     WHERE project_id = ? AND episode_id IS ? AND type = 'pipeline' AND provider = 'fal'
-      AND status IN ('complete', 'failed') AND json_extract(input_json, '$.action') = ?
-      AND json_remove(json_extract(input_json, '$.requests[0]'), '$.input.afterTruncation') = json(?)
+      AND (status = 'complete' OR (status = 'failed' AND (
+        json_extract(error_json, '$.outputErrorKind') IN ('truncated', 'malformed')
+        OR json_extract(error_json, '$.code') = 'repair_needed'
+      ))) AND json_extract(input_json, '$.action') = ?
+      AND json_remove(json_extract(input_json, '$.requests[0]'), '$.input.afterTruncation', '$.input.repair') = json(?)
     ORDER BY created_at DESC, rowid DESC LIMIT 1
-  `).get(projectId, episodeId, action, JSON.stringify(request)) as { errorKind: string | null; wasRetry: number | null } | undefined;
-  if (previous?.errorKind !== 'truncated') return request;
-  if (previous.wasRetry) {
+  `).get(projectId, episodeId, action, JSON.stringify(request)) as { id: string; status: string; code: string | null; errorKind: string | null; wasLarger: number | null; wasRepair: number; wasRetry: number | null } | undefined;
+  if (previous?.status !== 'failed') return { request };
+  if (previous.wasRepair) throw new Error('The schema repair failed. Edit the source before generating again.');
+  if (previous.code === 'repair_needed') {
+    const repair = (latestAttempt(db, previous.id, `document:${request.kind}:initial`)?.error as GenerationOutputError | null)?.repair;
+    if (!repair?.repairAllowed) throw new Error('The retry needs repair, but there is no repairable output.');
+    return { request: { ...request, input: { ...request.input, repair: { invalidOutput: repair.invalidOutput, issues: repair.issues } } } as WritingRequest };
+  }
+  const canUseLargerCap = request.kind !== 'bible' || (request.input.style?.mode === 'anime' && !request.input.styleOnly);
+  if (previous.errorKind !== 'truncated' || !canUseLargerCap) {
+    if (previous.wasRetry || previous.wasLarger) throw new Error('The retry failed. Edit the source before generating again.');
+    return { request, retry: true };
+  }
+  if (previous.wasLarger || previous.wasRetry) {
     const guidance = {
       bible: 'The larger anime bible retry also hit its length limit. Simplify the logline in a new project before generating again.',
       script: 'The larger script retry also hit its length limit. Shorten the episode or simplify the approved bible before generating again.',
@@ -379,7 +404,7 @@ function retryAfterTruncation(db: Database.Database, projectId: string, episodeI
     };
     throw new Error(guidance[action]);
   }
-  return { ...request, input: { ...request.input, afterTruncation: true } } as WritingRequest;
+  return { request: { ...request, input: { ...request.input, afterTruncation: true } } as WritingRequest, retry: true };
 }
 
 function captionRequest(db: Database.Database, projectId: string, episodeId: string): Extract<GenerationRequest, { kind: 'captions' }> {
@@ -459,8 +484,9 @@ async function runDocument(
   context: JobContext,
   provider: GenerationProvider,
   action: WritingAction,
-  request: GenerationRequest,
+  request: WritingRequest,
   estimate: CostEstimate,
+  writingRetry?: true,
 ) {
   const documents = createDocumentRepository(context.db);
   const resultItemKey = `document:${request.kind}`;
@@ -472,6 +498,8 @@ async function runDocument(
     result = await runGeneration(context.db, job.id, provider, request, { itemKey: initialItemKey, plannedEstimate: estimate });
   } catch (error) {
     if (!(error instanceof GenerationOutputError) || error.repair?.repairAllowed !== true) throw error;
+    if (request.input.repair) throw error;
+    if (writingRetry || request.input.afterTruncation) throw new WritingRepairNeededError();
     const repair = { invalidOutput: error.repair.invalidOutput, issues: error.repair.issues };
     repairItemKey = `${resultItemKey}:repair`;
     result = await runGeneration(context.db, job.id, provider, { ...request, input: { ...request.input, repair } } as GenerationRequest, { itemKey: repairItemKey });
@@ -589,6 +617,40 @@ function mediaItem(action: PipelineInput['action'], id: string) {
   throw new Error(`action ${action} does not generate media`);
 }
 
+function isMediaRequest(request: GenerationRequest): request is MediaRequest {
+  return request.kind === 'characterReference' || request.kind === 'keyframe' || request.kind === 'clip';
+}
+
+function mediaContent(request: MediaRequest): string {
+  if (request.kind === 'clip') {
+    const { keyframe, mediaProfile, durationSeconds } = request.input;
+    return JSON.stringify([mediaProfile ?? 'photoreal', keyframe.assetId, durationSeconds, motionPrompt(request.input)]);
+  }
+  const { visualRules, mediaProfile, seed } = request.input;
+  if (request.kind === 'keyframe') {
+    const { shot, referenceAssets, subjects } = request.input;
+    return JSON.stringify([mediaProfile ?? 'photoreal', seed, referenceAssets.map(({ assetId }) => assetId), keyframePrompt(shot, visualRules, referenceAssets.length, subjects)]);
+  }
+  return JSON.stringify([mediaProfile ?? 'photoreal', seed, 'prop' in request.input
+    ? propPrompt(request.input.prop, visualRules) : characterPrompt(request.input.character, visualRules)]);
+}
+
+function assertMediaNotRejected(db: Database.Database, projectId: string, itemKey: string, request: MediaRequest): void {
+  const rejected = db.prepare(`
+    SELECT json_extract(j.input_json, '$.requests[' || items.key || ']') AS request, a.error_json AS error
+    FROM generation_attempts a JOIN jobs j ON a.job_id = j.id
+    JOIN json_each(j.input_json, '$.itemIds') items ON items.value = ?
+    WHERE j.project_id = ? AND a.provider = 'fal' AND a.item_key = ? AND a.state = 'failed'
+      AND a.error_json IS NOT NULL
+  `).all(itemKey.split(':')[1], projectId, itemKey) as Array<{ request: string | null; error: string }>;
+  if (!rejected.some((row) => row.request && isContentRejection(JSON.parse(row.error))
+    && mediaContent(JSON.parse(row.request) as MediaRequest) === mediaContent(request))) return;
+  const edit = request.kind === 'characterReference' ? 'Edit the character or prop in the series guide'
+    : request.kind === 'clip' ? 'Edit the shot action or motion prompt, or use a different keyframe'
+    : 'Edit the shot action or image prompt';
+  throw new Error(`${CONTENT_REJECTION_TITLE}. ${edit} before regenerating.`);
+}
+
 function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps, input: PipelineInput, index: number): boolean {
   const id = input.itemIds[index];
   const kind = input.action === 'character-references' ? 'character_ref' : input.action === 'keyframes' ? 'keyframe' : 'clip';
@@ -642,6 +704,9 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
         && !mediaClaimIsCurrent(context.db, job, deps, input, index)) continue;
       const request = input.requests[index];
       if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions') throw new Error('media plan contains a non-media request');
+      if (provider.name === 'fal' && (!attempt || attempt.state === 'reserved' || attempt.state === 'released')) {
+        assertMediaNotRejected(context.db, job.projectId, work.itemKey, request);
+      }
       const result = await runGeneration(context.db, job.id, provider, request, { itemKey: work.itemKey, plannedEstimate: input.estimates[index] });
       if (!('file' in result)) throw new Error('media generation returned a document');
       const asset = await publishMedia(job, context, deps, provider, request, result, work.itemKey, work.identity);
@@ -682,21 +747,29 @@ export function planPipelineAction(
   }
   const resolvedItemIds = validateAndResolveItems(db, projectId, action, episodeId, itemIds) ?? [];
   const provider = pipelineProvider(deps, project.providerMode);
+  let writingRetry: true | undefined;
   const requests = action === 'bible' || action === 'script' || action === 'shot-list'
     ? (() => {
         const request = styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action, episodeId);
-        return [provider.name === 'fal' ? retryAfterTruncation(db, projectId, episodeId, action, request) : request];
+        const writing = provider.name === 'fal' ? planWriting(db, projectId, episodeId, action, request) : { request };
+        writingRetry = writing.retry;
+        return [writing.request];
       })()
     : action === 'captions' ? [captionRequest(db, projectId, requireEpisodeId(episodeId))]
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const characterRows = characters(db, projectId);
         const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
-        return resolvedItemIds.map((id) => mediaWork(action, id, deps, bible, characterRows, shotRows).request);
+        return resolvedItemIds.map((id) => {
+          const work = mediaWork(action, id, deps, bible, characterRows, shotRows);
+          if (provider.name === 'fal') assertMediaNotRejected(db, projectId, work.itemKey, work.request);
+          return work.request;
+        });
       })();
   return Object.freeze({
     episodeId,
     provider,
+    writingRetry,
     resolvedItemIds: Object.freeze([...resolvedItemIds]),
     requests: Object.freeze([...requests]),
     estimates: Object.freeze(requests.map((request) => provider.estimate(request))),
@@ -715,6 +788,7 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
       await runCaptions(job, context, provider, request, input.estimates[0]);
     } else if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
       const request = input.requests[0];
+      if (request.kind !== 'bible' && request.kind !== 'script' && request.kind !== 'shotList') throw new Error('writing action requires a document request');
       const itemKey = `document:${request.kind}:initial`;
       if (!latestAttempt(context.db, job.id, itemKey)) {
         if (request.kind === 'bible' && request.input.styleOnly) {
@@ -722,7 +796,8 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
           if (JSON.stringify(current) !== JSON.stringify(request.input.styleOnly)) throw new Error('the approved bible changed; start a new style draft');
         } else {
           const current = documentRequest(context.db, job.projectId, input.action, job.episodeId);
-          if ('afterTruncation' in request.input && request.input.afterTruncation) {
+          if (request.input.repair) current.input.repair = request.input.repair;
+          if (request.input.afterTruncation) {
             current.input.afterTruncation = request.input.afterTruncation;
           }
           if (JSON.stringify(current) !== JSON.stringify(request)) return undefined;
@@ -730,7 +805,7 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
       }
       // Queued fal writing jobs may carry estimates from before a token cap change.
       const estimate = provider.name === 'fal' ? provider.estimate(request) : input.estimates[0];
-      await runDocument(job, context, provider, input.action, request, estimate);
+      await runDocument(job, context, provider, input.action, request, estimate, input.writingRetry);
     } else {
       await runMediaBatch(job, context, deps, provider, input);
     }

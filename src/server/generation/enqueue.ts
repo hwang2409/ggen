@@ -70,6 +70,7 @@ function responseFor(
     spend: summary,
     wouldExceedCap: maxReservationUsdMicros > Math.min(summary.availableToPlannedUsdMicros, summary.availableToHardUsdMicros),
     blockedReason,
+    ...(plan?.estimates[0]?.repair ? { repairNeeded: true } : {}),
   });
 }
 
@@ -110,13 +111,16 @@ export function enqueueGeneration(
   const planned = planGeneration(db, runtime, projectId, input);
   if (!planned) return null;
   if (planned.estimate.blockedReason) throw new GenerationBlockedError(planned.estimate.blockedReason);
+  if (Boolean(planned.estimate.repairNeeded) !== Boolean(input.repair)) {
+    throw new GenerationBlockedError(input.repair ? 'No schema repair is available for this source.' : 'An explicit, separately priced schema repair is required.');
+  }
   if (!planned.pipeline) throw new Error('generation plan is unavailable');
   if (planned.estimate.wouldExceedCap) {
     throw new CapExceededError(Math.min(planned.estimate.spend.availableToPlannedUsdMicros, planned.estimate.spend.availableToHardUsdMicros));
   }
   const intent = planned.adapter.itemIds === undefined ? 'default' : 'explicit';
   return {
-    job: enqueuePipelinePlan(db, projectId, planned.adapter.action, planned.pipeline, intent),
+    job: enqueuePipelinePlan(db, projectId, planned.adapter.action, planned.pipeline, intent, input.repair === true),
     estimate: planned.estimate,
   };
 }

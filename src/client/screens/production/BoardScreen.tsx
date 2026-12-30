@@ -298,6 +298,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const assembling = running.find((j) => j.type === 'assemble');
   const withClip = views.filter((v) => v.clipCurrent).length;
   const failed = views.filter((v) => v.failure);
+  const retryable = failed.filter((v) => !v.failure?.item.error?.contentRejected);
   const partial = failed.length > 0 ? failed[0].failure!.job : null;
   const partialBatch = partial && partial.items.length > 1 ? partial : null;
   // the retry asks the estimate route before it starts; until then only the planned stop locks it
@@ -320,7 +321,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
 
   // one filled primary per view: the inspector's when open, else the board's next step
   const stepInput = {
-    reviewing: sheet !== null, retry: Boolean(partialBatch && !retryLock), castBlocked: Boolean(keyframesBlocked),
+    reviewing: sheet !== null, retry: Boolean(partialBatch && retryable.length && !retryLock), castBlocked: Boolean(keyframesBlocked),
     toDraw: keyframes.shots.length, toAnimate: clips.shots.length, paidLocked: Boolean(paidLock(data.spend, provider, null)),
     generating: { keyframe: shotJobs.some((j) => j.type === 'keyframe'), clip: shotJobs.some((j) => j.type === 'clip') },
     ready: { keyframe: ready.keyframe.length, clip: ready.clip.length }, uncut: missing, captionReady,
@@ -488,8 +489,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
                   {failed.length === 1 ? `Shot ${pad2(failed[0].shot.ordinal)} failed.` : `${failed.length} shots failed.`}
                 </span>
                 <span className="text-13 text-fg-2">
-                  {failed[0].failure!.item.error?.cause}{' '}
-                  {failed[0].failure!.item.error?.mayHaveBeenCharged
+                  {failed[0].failure!.item.error?.contentRejected ? 'Rejected by the provider’s content check. Open the shot and edit it before regenerating.' : failed[0].failure!.item.error?.cause}{' '}
+                  {failed[0].failure!.item.error?.contentRejected ? 'The call settled at the reserved amount.' : failed[0].failure!.item.error?.mayHaveBeenCharged
                     ? 'It may have been charged: its reservation stays held until the call is reconciled.'
                     : 'It was not charged; its reservation was released.'}{' '}
                   The {partialBatch.progressCurrent} finished {partialBatch.progressCurrent === 1 ? `${retryNoun} is` : `${retryNoun}s are`} kept.
@@ -497,13 +498,13 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
                 {retryLock && !stopped && <span className="lock-reason"><LockIcon className="i size-3.5" />{retryLock}</span>}
               </div>
               <Button variant="text" onClick={() => onSelect(failed[0].shot.id)}>Details</Button>
-              <Button variant={primary === 'retry' ? 'primary' : 'secondary'} estimate={estimateLabel(null, provider)} disabled={busy || Boolean(retryLock)}
+              {retryable.length > 0 && <Button variant={primary === 'retry' ? 'primary' : 'secondary'} estimate={estimateLabel(null, provider)} disabled={busy || Boolean(retryLock)}
                 onClick={() => start((['keyframe', 'clip'] as const).flatMap((kind) => {
-                  const shotIds = failed.filter((v) => v.failure!.job.type === kind).map((v) => v.shot.id);
+                  const shotIds = retryable.filter((v) => v.failure!.job.type === kind).map((v) => v.shot.id);
                   return shotIds.length > 0 ? [{ kind, target: { scope: 'shots', shotIds } }] : [];
                 }))}>
-                {retryLock && <LockIcon />}Retry {failed.length} failed {retryNoun}{failed.length === 1 ? '' : 's'}
-              </Button>
+                {retryLock && <LockIcon />}Retry {retryable.length} failed {retryNoun}{retryable.length === 1 ? '' : 's'}
+              </Button>}
             </div>
           )}
           {stopped && (

@@ -10,7 +10,7 @@ import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, Pipelin
 import { ShotListTargetError } from '../pipeline/shot-list.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
-const Body = z.object({ episode: EpisodeNumber.optional(), itemIds: z.array(z.string().uuid()).min(1).optional() }).strict();
+const Body = z.object({ episode: EpisodeNumber.optional(), repair: z.literal(true).optional(), itemIds: z.array(z.string().uuid()).min(1).optional() }).strict();
 
 export function pipelineRouter(db: Database.Database, generation: GenerationRuntime): Router {
   const router = Router();
@@ -49,7 +49,7 @@ export function pipelineRouter(db: Database.Database, generation: GenerationRunt
         : (() => {
             const plan = planPipelineAction(db, { storage: generation.storage, providers: generation.providers }, request.params.id, action.data, body.data.episode, body.data.itemIds);
             if (!plan) throw new Error('project not found');
-            return enqueuePipelinePlan(db, request.params.id, action.data, plan, body.data.itemIds === undefined ? 'default' : 'explicit');
+            return enqueuePipelinePlan(db, request.params.id, action.data, plan, body.data.itemIds === undefined ? 'default' : 'explicit', body.data.repair === true);
           })();
       return response.status(202).json({ jobId: job.id });
     } catch (error) {

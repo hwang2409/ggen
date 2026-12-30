@@ -11,10 +11,13 @@ const Target = z.discriminatedUnion('scope', [
   z.object({ scope: z.literal('shots'), shotIds: z.array(z.string().min(1)).min(1) }).strict(),
 ]);
 
-export const GenerateRequest = z.object({ kind: Kind, target: Target, episode: EpisodeNumber.optional() }).strict().superRefine((value, context) => {
+export const GenerateRequest = z.object({ kind: Kind, target: Target, episode: EpisodeNumber.optional(), repair: z.literal(true).optional() }).strict().superRefine((value, context) => {
   const seriesWide = value.kind === 'bible' || value.kind === 'character_ref';
   if (seriesWide === (value.episode !== undefined)) {
     context.addIssue({ code: 'custom', path: ['episode'], message: seriesWide ? 'episode is not allowed' : 'episode is required' });
+  }
+  if (value.repair && value.kind !== 'bible' && value.kind !== 'script' && value.kind !== 'shot_list') {
+    context.addIssue({ code: 'custom', path: ['repair'], message: 'only writing supports schema repair' });
   }
   const valid = value.kind === 'bible' || value.kind === 'script' || value.kind === 'shot_list' || value.kind === 'captions'
     ? value.target.scope === 'project'
@@ -43,6 +46,7 @@ export const EstimateResponse = z.object({
   maxReservationUsdMicros: z.number().int().nonnegative(),
   spend: Spend,
   wouldExceedCap: z.boolean(),
+  repairNeeded: z.literal(true).optional(),
   blockedReason: z.string().min(1).optional(),
 }).strict();
 export type EstimateResponse = z.infer<typeof EstimateResponse>;

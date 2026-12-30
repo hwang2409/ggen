@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import { GenerationOutputError, type CostEstimate, type GenerationResult, type LlmUsage, type MediaDelivery, type OutputErrorKind, type SubmittedGeneration } from '../providers/types.js';
+import { CONTENT_REJECTION, isContentRejection } from '../../shared/provider-errors.js';
+import { GenerationOutputError, ProviderTerminalError, WritingRepairNeededError, type CostEstimate, type GenerationResult, type LlmUsage, type MediaDelivery, type OutputErrorKind, type SubmittedGeneration } from '../providers/types.js';
 import { activeReservationsForJob, markSubmitted as markSpendSubmitted, release, reserveBatch, settle, settleManually } from '../spend/index.js';
 
 export type AttemptState = 'reserved' | 'submitting' | 'submitted' | 'collected' | 'settled' | 'released' | 'ambiguous' | 'failed';
@@ -477,7 +478,7 @@ export function reconcileAttempt(
     const priorError = attempt.error as { message?: unknown } | null;
     const reconciled = transition(db, attempt.id, attempt.state, 'failed', {
       error: {
-        code: 'reconciled',
+        code: isContentRejection(priorError) ? CONTENT_REJECTION : 'reconciled',
         action: input.action,
         reason,
         message: typeof priorError?.message === 'string' ? priorError.message : reason,
@@ -510,6 +511,8 @@ function normalizeError(error: unknown) {
   return {
     name: error instanceof Error ? error.name : 'Error',
     message: error instanceof Error ? error.message : String(error),
+    ...(error instanceof WritingRepairNeededError ? { code: 'repair_needed' } : {}),
+    ...(error instanceof ProviderTerminalError && error.code ? { code: error.code } : {}),
     ...(error instanceof GenerationOutputError ? { outputErrorKind: error.outputErrorKind } : {}),
   };
 }

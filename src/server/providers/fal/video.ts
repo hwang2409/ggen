@@ -8,7 +8,7 @@ import type {
   SubmittedGeneration,
 } from '../types.js';
 import type { createAssetStorage } from '../../assets/storage.js';
-import { falCall, getFalClient } from './client.js';
+import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalVideo, downloadTurboVideo, FalMediaContentError, uploadTrustedAsset } from './media.js';
 import { falMediaProfile } from './profiles.js';
 import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
@@ -112,7 +112,8 @@ export class FalClipProvider implements GenerationProvider {
     const status = await falCall('status', () => getFalClient().queue.status(endpoint, { requestId: submitted.requestId, logs: true }));
     const value = status as { status?: string; error?: unknown; logs?: Array<{ message?: string }> };
     const state = String(value.status ?? '').toUpperCase();
-    if (state === 'COMPLETED' && value.error) return { state: 'failed', error: typeof value.error === 'string' ? value.error : JSON.stringify(value.error) };
+    assertFalContentAllowed(value.error ?? value);
+    if ((state === 'COMPLETED' && value.error) || state === 'FAILED' || state === 'ERROR') return { state: 'failed', error: typeof value.error === 'string' ? value.error : JSON.stringify(value.error) };
     if (state === 'COMPLETED') return { state: 'completed', logs: value.logs?.map((entry) => entry.message ?? '') };
     return { state: state === 'IN_PROGRESS' ? 'running' : 'queued' };
   }

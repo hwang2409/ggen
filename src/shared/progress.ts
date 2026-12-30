@@ -1,3 +1,4 @@
+import { referenceSlugs } from './schema';
 import type { Asset, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
 import type { WorkshopData } from '../client/data/workshop';
 import type { BoardShot, Job, JobItem, Production } from '../client/data/production';
@@ -97,6 +98,18 @@ const pending = (versions: Asset[], approved: Asset | undefined, shot: BoardShot
   return latest && latest !== approved && (!approved || latest.createdAt > shot.updatedAt) ? latest : null;
 };
 
+function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Production['characters']): boolean {
+  if (item.status !== 'failed') return false;
+  const source = item.rejectedSource;
+  if (!item.error?.contentRejected || !source?.shot) return true;
+  const visual = (content: BoardShot['content']) => [content.action, content.castSlugs, content.propSlugs ?? [], content.propStates ?? [],
+    ...(job.type === 'clip' ? [content.motionPrompt, content.durationSeconds] : [content.imagePrompt, content.framing, content.locationSlug, content.continuityNotes])];
+  if (JSON.stringify(visual(source.shot)) !== JSON.stringify(visual(shot.content))) return false;
+  if (job.type === 'clip') return source.keyframe?.assetId === shot.approvedKeyframeAssetId;
+  return !source.referenceAssets || JSON.stringify(source.referenceAssets.map(({ assetId }) => assetId)) === JSON.stringify(
+    referenceSlugs(shot.content).map((slug) => characters.find((character) => character.slug === slug)?.approvedAssetId));
+}
+
 export function shotViews(production: Production): ShotView[] {
   const jobs = production.jobs.filter(shotJob).sort(newestFirst);
   return production.shots.map((shot, index) => {
@@ -121,7 +134,7 @@ export function shotViews(production: Production): ShotView[] {
       clipCurrent: shot.clipCurrent,
       pendingClip: pending(clips, approvedClip, shot),
       active: latest && item && isActive(latest) && !done ? { job: latest, item, position: itemIndex + 1 } : null,
-      failure: latest && item?.status === 'failed' ? { job: latest, item } : null,
+      failure: latest && item && currentFailure(latest, item, shot, production.characters) ? { job: latest, item } : null,
       stale: shot.staleAt !== null,
     };
   });

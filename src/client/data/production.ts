@@ -5,6 +5,7 @@ import {
   type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem, type ListedShot,
   type ShotListInput, type StalenessImpact, type SubtitleMode, type UpdateSpendSettingsRequest, scriptHookLine,
 } from '../../shared';
+import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors';
 import type { SpendSummary } from './fixtures';
 import { assetUrl as fileUrl, call, episodeQuery, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs, listShots, shotAssetImpact } from './api';
 
@@ -28,10 +29,11 @@ export type JobError = {
   requestId?: string;
   /** Submitted to the provider and not confirmed: its reservation stays held until it is reconciled. */
   mayHaveBeenCharged: boolean;
+  contentRejected?: true;
 };
 
 /** One item of a job; `shotId` is the server's item key (a character id for references, `episode` for assembly). */
-export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null };
+export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null; rejectedSource?: { shot?: ShotContent; keyframe?: { assetId: string }; referenceAssets?: { assetId: string }[] } };
 
 export type JobType = GenerationKind | 'assemble';
 
@@ -178,11 +180,13 @@ function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
   const status = item.state === 'released' && cancelled ? 'cancelled' : attemptStatus[item.state];
   const shotId = subjectOf(item.itemKey);
   if (status !== 'failed') return { shotId, status, error: null };
+  const contentRejected = isContentRejection(item.error);
   const mayHaveBeenCharged = item.state === 'ambiguous' || errorField(item.error, 'code') === 'needs_reconcile';
   return {
     shotId, status,
     error: {
-      title: mayHaveBeenCharged ? 'The provider did not confirm this call' : 'The provider call failed',
+      ...(contentRejected ? { contentRejected: true } : {}),
+      title: contentRejected ? CONTENT_REJECTION_TITLE : mayHaveBeenCharged ? 'The provider did not confirm this call' : 'The provider call failed',
       cause: `${(errorField(item.error, 'message') ?? errorField(item.error, 'reason') ?? 'No reason was recorded').replace(/\.?$/, '.')}`,
       ...(item.providerRequestId ? { requestId: item.providerRequestId } : {}),
       mayHaveBeenCharged,
@@ -195,9 +199,14 @@ function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
  * so each card of a batch shows its place from the first poll. A finished job never reached the ones still waiting.
  */
 function planned(job: ServerJob, started: JobItem[], waiting: JobItemStatus): JobItem[] {
-  const ids = (job.input as { itemIds?: unknown } | null)?.itemIds;
+  const input = job.input as { itemIds?: unknown; requests?: { input?: JobItem['rejectedSource'] }[] } | null;
+  const ids = input?.itemIds;
   if (!Array.isArray(ids)) return started;
-  return ids.map((id) => started.find((item) => item.shotId === id) ?? { shotId: String(id), status: waiting, error: null });
+  return ids.map((id, index) => {
+    const item = started.find((item) => item.shotId === id);
+    if (item?.error?.contentRejected) return { ...item, rejectedSource: input?.requests?.[index]?.input };
+    return item ?? { shotId: String(id), status: waiting, error: null };
+  });
 }
 
 /** Every job type the server creates, so a reload finds a running job again and keeps polling it. */

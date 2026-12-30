@@ -553,6 +553,35 @@ describe('production board', () => {
     expect(screen.getByRole('region', { name: 'Running job' })).toHaveTextContent('Generate 1 clip');
   });
 
+  it('shows a content-rejected clip as edit-only on the board and in the inspector', async () => {
+    const api = await open(`${board}?shot=${shotId(6)}`, 'board', 'normal', (server) => {
+      const at = new Date(start).toISOString();
+      const shot = server.shots.find((s) => s.id === shotId(6))!;
+      server.jobs.push({
+        id: uid(990), projectId: ninetyDaysId, episodeId: shot.episodeId, type: 'pipeline', provider: 'fal', status: 'failed', phase: 'failed',
+        progressCurrent: 0, progressTotal: 2, reservedUsdMicros: 0, result: null, error: null, attempt: 1,
+        input: { action: 'clips', itemIds: [shot.id, shotId(7)], requests: [{ kind: 'clip', input: { shot: shot.content, keyframe: { assetId: shot.approvedKeyframeAssetId } } }] },
+        heartbeatAt: at, cancelRequestedAt: null, nextAttemptAt: null,
+        items: [{ itemKey: `shot:${shot.id}:clip`, state: 'failed', providerRequestId: 'test-rejection', error: { code: 'content_rejected' } }],
+        createdAt: at, updatedAt: at,
+      });
+    });
+    expect(await screen.findByRole('button', { name: /^Shot 06,.*rejected by the provider’s content check/i })).toBeInTheDocument();
+    const shotInspector = await screen.findByRole('complementary');
+    const rejection = within(shotInspector).getByRole('alert');
+    expect(rejection).toHaveTextContent(/settled at the reserved amount/i);
+    expect(rejection).toHaveTextContent('Edit the shot action or motion prompt.');
+    expect(within(rejection).getByRole('link', { name: 'Edit shot' })).toHaveAttribute('href', expect.stringContaining('/story'));
+    expect(within(shotInspector).getByRole('link', { name: 'Edit shot before regenerating' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Retry/ })).not.toBeInTheDocument();
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
+
+    const shot = api.shots.find((s) => s.id === shotId(6))!;
+    shot.content = { ...ShotListShot.parse(shot.content), motionPrompt: 'She stops and looks back.' };
+    await reload(`${board}?shot=${shotId(6)}`);
+    expect(within(await screen.findByRole('complementary')).getByRole('button', { name: /^Animate/ })).toBeInTheDocument();
+  });
+
   it('turns paid work off at the planned $22 and keeps approvals and assembly open, since they spend nothing', async () => {
     await open(`${board}?shot=${shotId(9)}`, 'board', 'stop');
     expect(await screen.findByRole('button', { name: /^Spend \$22.00 of \$22 planned, planned cap reached/ })).toBeInTheDocument();

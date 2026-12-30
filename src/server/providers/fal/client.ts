@@ -1,3 +1,4 @@
+import { CONTENT_CHECK_MESSAGE, CONTENT_REJECTION, CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors.js';
 import { fal } from '@fal-ai/client';
 import { ProviderTerminalError } from '../types.js';
 
@@ -12,6 +13,16 @@ export function getFalClient(env: NodeJS.ProcessEnv = process.env): typeof fal {
     configured = true;
   }
   return fal;
+}
+
+export function assertFalContentAllowed(error: unknown): void {
+  const body = error && typeof error === 'object' && 'body' in error ? error.body : error;
+  const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : undefined;
+  if ((typeof body === 'string' && body.includes(CONTENT_CHECK_MESSAGE))
+    || [body, ...(Array.isArray(detail) ? detail : [])].some((item) => item?.type === 'content_policy_violation' || item?.msg === CONTENT_CHECK_MESSAGE)) {
+    // A policy rejection does not itself confirm billing, even on submit.
+    throw new ProviderTerminalError(`${CONTENT_REJECTION_TITLE}.`, false, CONTENT_REJECTION);
+  }
 }
 
 function falErrorMessage(error: unknown): string {
@@ -30,6 +41,7 @@ export async function falCall<T>(phase: 'submit' | 'status' | 'result', call: ()
     return await call();
   } catch (error) {
     const status = error && typeof error === 'object' && 'status' in error ? (error as { status?: unknown }).status : undefined;
+    assertFalContentAllowed(error);
     if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
       throw new ProviderTerminalError(`fal rejected the request: ${falErrorMessage(error)}`, phase === 'submit');
     }
