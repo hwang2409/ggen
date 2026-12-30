@@ -7,8 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import type { ZodType } from 'zod';
-import { Bible, DOCUMENT_TEXT_MAX, Script, ShotList } from '../../../shared/schema/index.js';
+import { Bible, DOCUMENT_TEXT_MAX, Script, ShotList, type SeriesMemory } from '../../../shared/schema/index.js';
 import { getMediaTools } from '../../media/tools.js';
+import { memoryDigest } from '../../pipeline/series-memory.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
 import { DEFAULT_MOTION_PROMPT, HOOK_SECONDS_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits.js';
 import { READING_CHARS_PER_SECOND_MAX } from '../../../shared/captions.js';
@@ -18,6 +19,7 @@ import type {
   GenerationRequest,
   GenerationResult,
   GenerationStatus,
+  SeriesContext,
   SubmittedGeneration,
 } from '../types.js';
 
@@ -347,6 +349,7 @@ function arc(bible: MockBible) {
   const clock: Beat | null = story.stake ? { visual: `The clock jumps forward: ${L} ${story.stake}.`, caption: 'Time is running out.' } : null;
   const family = {
     thriller: () => ({
+      question: `Will ${L} keep ${S} safe at ${P} and force who is watching to show themselves?`,
       hook: fit(murder && object && `${cap(T)} knows who did it.`, murder && `${L}: I saw who did it.`, murder && 'I saw who did it.', object && `${cap(T)} is a warning.`, foe && `${L}: ${cap(M)} is here.`, `${L}: Someone is here.`, 'Someone is here.'),
       opening: murder && object ? `At ${P}, ${L} freezes: ${T} has seen ${foe ?? 'the killer'}.` : `At ${P}, ${L} looks up from ${T}: ${foe ?? 'someone'} is watching.`,
       cliffhanger: fit(murder && object && `${cap(T)} says the killer's name.`, foe && `${cap(foe)} is already inside.`, object && `${cap(T)} was the warning.`, murder ? 'The killer is already inside.' : 'Someone is already inside.'),
@@ -365,6 +368,7 @@ function arc(bible: MockBible) {
       ],
     }),
     romance: () => ({
+      question: `Will ${L} confront ${F} with ${T} and demand the truth?`,
       hook: fit(`${L}: I know what ${M} did.`, `${L}: I know what you did.`, 'I know what you did.'),
       opening: `At ${P}, ${L} stops smiling and looks straight at ${F}.`,
       cliffhanger: fit(`${cap(F)} planned all of it.`, `${R} planned all of it.`, 'It was all planned.'),
@@ -383,6 +387,7 @@ function arc(bible: MockBible) {
       ],
     }),
     twist: () => ({
+      question: `Will ${L} face ${F} with ${S} and force the real truth out?`,
       hook: fit(`${L}: Who are you really?`, 'Who are you really?'),
       opening: `At ${P}, ${L} catches ${R} staring at ${T}.`,
       cliffhanger: fit(`${cap(F)} knew about ${S} first.`, `${cap(F)} knew first.`, `${R} knew first.`, 'Someone knew first.'),
@@ -401,6 +406,7 @@ function arc(bible: MockBible) {
       ],
     }),
     default: () => ({
+      question: `Will ${L} protect ${S} at ${P} and confront who is behind the door?`,
       hook: fit(`${L}: Where did ${T} go?`, `${L}: Where did it go?`, 'Where did it go?'),
       opening: `At ${P}, ${L} finds the spot where ${T} should be, empty.`,
       cliffhanger: fit(`${cap(F)} has had ${T} all along.`, `${cap(F)} has ${T}.`, `${cap(F)} has it.`, `${R} has it.`, 'Someone has it.'),
@@ -424,20 +430,122 @@ function arc(bible: MockBible) {
   const ranked = family.beats as [number, Beat][];
   const interior = (count: number) => ranked.filter(([rank]) => rank <= count).map(([, beat]) => beat);
   return {
-    lead: L, story, hook, cliffhanger, interior,
+    lead: L, rival: R, place: P, target: F, thing: T, secret: S, story, question: family.question, hook, cliffhanger, interior, fit,
     opening: { visual: family.opening, caption: hook },
     closing: { visual: `${L} turns the handle. ${cliffhanger}`, caption: cliffhanger },
   };
 }
 
-function makeScript(bible: MockBible, targetSeconds: number) {
+function cliffhangerObject(memory: SeriesMemory, fallback: string): string {
+  const source = memory.previousCliffhanger ?? memory.openThreads[0] ?? '';
+  const phrases = nounPhrases(source);
+  const thing = phrases.find((p) => THING.test(p.head));
+  if (thing) return `the ${thing.words}`;
+  const nonGeneric = phrases.find((p) => p.det !== "'s" && p.words.split(' ').length <= 2 && !/^(?:all|it|one|way|night|time|name)$/i.test(p.head));
+  if (nonGeneric) return `the ${nonGeneric.words}`;
+  const wordMatch = source.match(/\b([a-z]{4,})\b/i);
+  return wordMatch ? `the ${wordMatch[1].toLowerCase()}` : fallback;
+}
+
+function makeScript(bible: MockBible, targetSeconds: number, series?: SeriesContext) {
   const episode = arc(bible);
+  const count = mockShotCount(targetSeconds);
+  const leadSlug = bible.characters[0]?.slug ?? 'lead';
+  const baseTitle = episodeTitle(bible.premise, episode.story.who);
+
+  if (series && series.episodeNumber >= 2) {
+    const L = episode.lead;
+    const R = episode.rival;
+    const P = episode.place;
+    const cap = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+    const epSeed = hash(`${bible.premise}|ep:${series.episodeNumber}|${memoryDigest(series.memory)}`);
+    const suffix = ` · Ep ${series.episodeNumber}`;
+    const title = `${baseTitle.slice(0, 200 - suffix.length).trimEnd()}${suffix}`;
+    const rivalRole = bible.characters[1]?.role ?? '';
+    const relationPhrase = episode.story.relation
+      ? `your ${episode.story.relation}`
+      : rivalRole.startsWith(`${L}'s `)
+        ? `your ${rivalRole.slice(L.length + 3)}`
+        : episode.story.foe
+          ?? (rivalRole && rivalRole !== 'the person holding the truth' ? rivalRole : R);
+    const rawObj = cliffhangerObject(series.memory, episode.thing);
+    const obj = rawObj.toLowerCase() === relationPhrase.toLowerCase() ? episode.thing : rawObj;
+    const hook = episode.fit(
+      `${L}, ${relationPhrase} kept ${obj}.`,
+      `${L}: ${relationPhrase} has ${obj}.`,
+      `${L}, ${R} kept ${obj}.`,
+      `${L}: ${R} has ${obj}.`,
+      `${L}: ${relationPhrase} lied.`,
+      `${L}: ${R} has it.`,
+    );
+    const prevFact = series.memory.previousCliffhanger ?? series.memory.openThreads[0] ?? `${R} kept ${obj}`;
+    const relationTag = relationPhrase === R ? '' : ` (${relationPhrase})`;
+    const opening: Beat = {
+      visual: fitText(`At ${P}, ${L} confronts ${R}${relationTag} over ${obj}: ${prevFact}`),
+      caption: hook,
+    };
+    const question = fitText(`Will ${L} take back ${obj} from ${R} and expose the truth at ${P}?`, 300);
+    const payoffVisual = fitText(`${L} corners ${R} at ${P}, reclaims ${obj}, and forces the truth out in the open.`);
+    const payoffDialogue = episode.fit(`${L}: ${cap(obj)} is mine now.`, `${L}: Now everyone knows.`, 'Now everyone knows.');
+    const payoffBeat: Beat = { visual: payoffVisual, dialogue: payoffDialogue };
+    const baseInterior = episode.interior(count - 2);
+    const interior = [...baseInterior.slice(0, Math.max(0, count - 3)), payoffBeat];
+    const bareObj = obj.replace(/^the /, '');
+    const cliffhangerCandidates = [
+      episode.fit(`${R} calls someone above ${L}.`, `${R} makes one call.`, 'A new name appears.'),
+      episode.fit(`A second ${bareObj} arrives.`, `${cap(obj)} is a trap.`, 'It was a decoy.'),
+      episode.fit(`${L}'s phone shows ${R}'s witness.`, `${R} was never alone.`, 'Someone else watched.'),
+      episode.fit(`The door locks behind ${L}.`, `${cap(P)} is sealed shut.`, 'No one leaves tonight.'),
+    ];
+    const fresh = cliffhangerCandidates.filter((line) => line !== series.memory.previousCliffhanger);
+    const pool = fresh.length ? fresh : cliffhangerCandidates;
+    const cliffhanger = pool[number(epSeed, 0) % pool.length];
+    const closing: Beat = { visual: fitText(`${L} turns as the next trap springs. ${cliffhanger}`), caption: cliffhanger };
+    const beats = [opening, ...interior, closing].map((beat) => ({ ...beat, visual: fitText(beat.visual) }));
+    const openThreads = [
+      fitText(cliffhanger, 200),
+      ...series.memory.openThreads.slice(1).map((thread) => fitText(thread, 200)),
+    ]
+      .filter((thread, index, list) => Boolean(thread) && list.indexOf(thread) === index)
+      .slice(0, 6);
+    return {
+      title,
+      targetSeconds,
+      question,
+      hook: { text: hook, tag: 'hook' },
+      beats,
+      payoff: { text: payoffVisual, tag: 'payoff' },
+      cliffhanger: { text: cliffhanger, tag: 'cliffhanger' },
+      memory: {
+        happened: [fitText(payoffVisual, 200)],
+        openThreads,
+        stateChanges: [{
+          slug: fitText(leadSlug, 100),
+          state: fitText(`${L} reclaimed ${obj} from ${R} in episode ${series.episodeNumber}`, 200),
+        }],
+      },
+    };
+  }
+
+  const beats = [episode.opening, ...episode.interior(count - 2), episode.closing]
+    .map((beat) => ({ ...beat, visual: fitText(beat.visual) }));
+  const payoffText = (beats.at(-2) ?? beats[0]).visual;
   return {
-    title: episodeTitle(bible.premise, episode.story.who), targetSeconds,
+    title: baseTitle,
+    targetSeconds,
+    question: fitText(episode.question, 300),
     hook: { text: episode.hook, tag: 'hook' },
-    beats: [episode.opening, ...episode.interior(mockShotCount(targetSeconds) - 2), episode.closing]
-      .map((beat) => ({ ...beat, visual: fitText(beat.visual) })),
+    beats,
+    payoff: { text: payoffText, tag: 'payoff' },
     cliffhanger: { text: episode.cliffhanger, tag: 'cliffhanger' },
+    memory: {
+      happened: [fitText(payoffText, 200)],
+      openThreads: [fitText(episode.cliffhanger, 200)],
+      stateChanges: [{
+        slug: fitText(leadSlug, 100),
+        state: fitText(`${episode.lead} confronted ${episode.target} at ${episode.place} over ${episode.secret}`, 200),
+      }],
+    },
   };
 }
 
@@ -451,7 +559,28 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
   // an edited script with too few beats is topped up from the bible's own arc, so no interior beat plays twice
   const written: Beat[] = script.beats.slice(1, -1);
   const seen = new Set(written.map((beat) => beat.visual));
-  const interior = spread([...written, ...arc(bible).interior(Infinity).filter((beat) => !seen.has(beat.visual))].slice(0, Math.max(written.length, count - 2)), count - 2);
+  const arcInterior = arc(bible).interior(Infinity);
+  const interior = spread([...written, ...arcInterior.filter((beat) => !seen.has(beat.visual))].slice(0, Math.max(written.length, count - 2)), count - 2);
+  if (script.payoff && interior.length > 0) {
+    const payoffText = script.payoff.text.trim().toLowerCase();
+    const matchesPayoff = (beat: Beat) => {
+      const visual = beat.visual.trim().toLowerCase();
+      return visual === payoffText || visual.includes(payoffText) || payoffText.includes(visual);
+    };
+    const lastThirdInteriorStart = Math.max(0, Math.floor((count * 2) / 3) - 1);
+    if (!interior.slice(lastThirdInteriorStart).some(matchesPayoff)) {
+      const existingIndex = interior.findIndex(matchesPayoff);
+      if (existingIndex >= 0) {
+        const [moved] = interior.splice(existingIndex, 1);
+        interior.push(moved);
+      } else {
+        const sourcePayoff = written.find(matchesPayoff)
+          ?? arcInterior.find(matchesPayoff)
+          ?? { visual: fitText(script.payoff.text) };
+        interior[interior.length - 1] = sourcePayoff;
+      }
+    }
+  }
   const scenes: Beat[] = [
     { visual: script.beats.length > 1 ? script.beats[0].visual : script.hook.text, caption: script.hook.text },
     ...interior,
@@ -563,7 +692,7 @@ export class MockProvider implements GenerationProvider {
 
   private async generate(request: GenerationRequest, providerRequestId: string): Promise<GenerationResult> {
     if (request.kind === 'bible') return { kind: 'bible', content: resolveMockBible(request.input, providerRequestId), actualUsdMicros: 0, model: 'mock', providerRequestId };
-    if (request.kind === 'script') return { kind: 'script', content: parseMockDocument(Script, makeScript(request.input.bible, request.input.targetSeconds), providerRequestId, !request.input.repair), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'script') return { kind: 'script', content: parseMockDocument(Script, makeScript(request.input.bible, request.input.targetSeconds, request.input.series), providerRequestId, !request.input.repair), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'shotList') {
       const content = parseMockDocument(ShotList, makeShotList(request.input.bible, request.input.script, request.input.targetSeconds), providerRequestId, !request.input.repair);
       const issues = styleReferenceIssues(request.input.bible.visualRules.style, content);

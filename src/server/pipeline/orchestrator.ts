@@ -11,14 +11,15 @@ import {
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, getJob, latestAttempt, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
-import { GenerationOutputError, MediaProfileSchema, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult } from '../providers/types.js';
+import { GenerationOutputError, MediaProfileSchema, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
 import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
 import { REFERENCES_MAX, requiredShotCount, withNamedCast } from './shot-list.js';
 import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
 import { effectiveStyle, styleFingerprint, styleFromSeed } from '../../shared/style.js';
-import { EpisodeScopeError, episodeScope } from '../db/repositories/episodes.js';
+import { EpisodeScopeError, createEpisodeRepository, episodeScope } from '../db/repositories/episodes.js';
+import { seriesMemory } from './series-memory.js';
 import { listed } from '../db/repositories/listed.js';
 
 export const PipelineActionSchema = z.enum([
@@ -254,7 +255,7 @@ function mediaPrompt(request: GenerationRequest): string {
       : characterPrompt(request.input.character, request.input.visualRules);
   }
   if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
-  if (request.kind === 'clip') return motionPrompt(request.input).slice(0, 2_000); // Asset.prompt is a preview; the full fal payload is in metadata.media.
+  if (request.kind === 'clip') return motionPrompt(request.input);
   throw new Error('document requests do not have media prompts');
 }
 
@@ -340,9 +341,16 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
   const visualRules = { ...bible.visualRules };
   delete visualRules.style;
   const storyBible = { ...bible, visualRules };
+  const scopedEpisodeId = requireEpisodeId(episodeId);
+  const episode = createEpisodeRepository(db).byId(scopedEpisodeId);
+  if (!episode || episode.projectId !== projectId) throw new EpisodeScopeError('episode does not belong to this project');
+  const series: SeriesContext = {
+    episodeNumber: episode.number,
+    memory: seriesMemory(db, projectId, episode.number),
+  };
   return action === 'script'
-    ? { kind: 'script', input: { bible: storyBible, targetSeconds: project.targetSeconds } }
-    : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script', requireEpisodeId(episodeId)).content, targetSeconds: project.targetSeconds } };
+    ? { kind: 'script', input: { bible: storyBible, targetSeconds: project.targetSeconds, series } }
+    : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script', scopedEpisodeId).content, targetSeconds: project.targetSeconds, series } };
 }
 
 function retryAnimeBible(db: Database.Database, projectId: string, request: GenerationRequest): GenerationRequest {

@@ -13,6 +13,7 @@ import { validateAndNormalizeShotList } from '../src/server/providers/fal/llm';
 import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/pipeline/story-warnings';
 import { assemble } from '../src/server/media/assembly';
 import { requiredShotCount } from '../src/server/pipeline/shot-list';
+import { emptySeriesMemory, foldSeriesMemory } from '../src/server/pipeline/series-memory';
 import { READING_CHARS_PER_SECOND_MAX, readableCaption } from '../src/shared/captions';
 
 const bibleRequest = (logline: string) => ({ kind: 'bible' as const, input: { logline, targetSeconds: 45 } });
@@ -124,7 +125,7 @@ describe('mock provider', { timeout: 30_000 }, () => {
       const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
       if (scriptResult.kind !== 'script') throw new Error('expected script result');
       const script = Script.parse(scriptResult.content);
-      expect(scriptStoryWarnings({ question: 'Will the truth come out?', payoff: { text: 'The truth comes out.', tag: 'payoff' }, ...script }, bible)).toEqual([]);
+      expect(scriptStoryWarnings(script, bible)).toEqual([]);
       const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } });
       if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
       const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), JSON.stringify(shotsResult.content), false, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
@@ -555,7 +556,7 @@ describe('mock provider', { timeout: 30_000 }, () => {
         const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds } });
         if (scriptResult.kind !== 'script') throw new Error('expected script result');
         const script = Script.parse(scriptResult.content);
-        expect(scriptStoryWarnings({ question: 'Will the truth come out?', payoff: { text: 'The truth comes out.', tag: 'payoff' }, ...script }, bible), label).toEqual([]);
+        expect(scriptStoryWarnings(script, bible), label).toEqual([]);
         const lines = (beat: { visual: string; dialogue?: string; caption?: string }) => [beat.visual, beat.dialogue, beat.caption].map(normalize);
         // the beat before the cliffhanger sets it up; it never says the cliffhanger line itself
         expect(lines(script.beats.at(-2)!), label).not.toContain(normalize(script.cliffhanger.text));
@@ -722,6 +723,58 @@ describe('mock provider', { timeout: 30_000 }, () => {
         expect(covered, `subtitle ${index + 1} (box y ${box.top}-${box.bottom}) covers keyframe ink`).toBe(0);
       }
     } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('writes schema-valid episode 1 and deterministic episode 2 scripts with memory and enterable continuity', async () => {
+    const provider = new MockProvider();
+    const logline = 'A night-shift florist discovers every bouquet predicts a customer’s death, and must break the pattern before her sister arrives.';
+    const bibleResult = await generate(provider, bibleRequest(logline));
+    if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+    const bible = Bible.parse(bibleResult.content);
+    const [lead, rival] = bible.characters;
+
+    const ep1Result = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45, series: { episodeNumber: 1, memory: emptySeriesMemory() } } });
+    if (ep1Result.kind !== 'script') throw new Error('expected script result');
+    const ep1 = Script.parse(ep1Result.content);
+    expect(ep1.question).toBeTruthy();
+    expect(ep1.payoff?.tag).toBe('payoff');
+    expect(ep1.memory?.happened.length).toBeGreaterThanOrEqual(1);
+    expect(ep1.memory?.openThreads.length).toBeGreaterThanOrEqual(1);
+    expect(ep1.memory?.stateChanges[0]?.slug).toBe(lead.slug);
+    expect(scriptStoryWarnings(ep1, bible)).toEqual([]);
+
+    const memory = foldSeriesMemory([{ number: 1, script: ep1 }]);
+    const ep2Input = { bible, targetSeconds: 45, series: { episodeNumber: 2, memory } };
+    const ep2Result = await generate(provider, { kind: 'script', input: ep2Input });
+    const ep2Again = await generate(provider, { kind: 'script', input: ep2Input });
+    if (ep2Result.kind !== 'script' || ep2Again.kind !== 'script') throw new Error('expected script results');
+    const ep2 = Script.parse(ep2Result.content);
+    expect(ep2).toEqual(Script.parse(ep2Again.content));
+    expect(ep2.title).toBe(`${ep1.title} · Ep 2`);
+    expect(ep2.question).toBeTruthy();
+    expect(ep2.payoff?.tag).toBe('payoff');
+    expect(ep2.memory?.happened.length).toBeGreaterThanOrEqual(1);
+    expect(ep2.memory?.openThreads[0]).toBe(ep2.cliffhanger.text);
+    expect(ep2.memory?.stateChanges[0]?.slug).toBe(lead.slug);
+    expect(scriptStoryWarnings(ep2, bible)).toEqual([]);
+
+    // First beat names lead, relationship, and a memory fact from episode 1 with no recap phrasing.
+    const firstBeat = `${ep2.beats[0].visual} ${ep2.beats[0].caption ?? ''} ${ep2.beats[0].dialogue ?? ''}`;
+    expect(firstBeat).toContain(lead.name);
+    expect(firstBeat).toContain(rival.name);
+    expect(firstBeat).toContain('sister');
+    expect(firstBeat).toContain(memory.previousCliffhanger!);
+    expect(firstBeat.toLowerCase()).not.toMatch(/\b(?:previously|last time|last episode|recap|as you know|remember when)\b/);
+
+    // Payoff sits in the last third before the final beat and stays in the last third of shots.
+    const lastThirdStart = Math.floor((ep2.beats.length * 2) / 3);
+    expect(ep2.beats.slice(lastThirdStart, -1).some((beat) => beat.visual === ep2.payoff!.text)).toBe(true);
+    const ep2ShotsResult = await generate(provider, { kind: 'shotList', input: { bible, script: ep2, targetSeconds: 45, series: { episodeNumber: 2, memory } } });
+    if (ep2ShotsResult.kind !== 'shotList') throw new Error('expected shot list result');
+    const ep2Shots = ShotList.parse(ep2ShotsResult.content).shots;
+    expect(shotStoryWarnings({ shots: ep2Shots }, bible, ep2)).toEqual([]);
+    const shotLastThirdStart = Math.floor((ep2Shots.length * 2) / 3);
+    expect(ep2Shots.slice(shotLastThirdStart, -1).some((s) => s.action.includes(ep2.payoff!.text))).toBe(true);
   });
 
   it('reports zero cost, preserves the repair flag, and rejects submission without a reservation', async () => {

@@ -6,6 +6,7 @@ import type {
   GenerationRequest,
   GenerationResult,
   GenerationStatus,
+  SeriesContext,
   SubmittedGeneration,
 } from '../types.js';
 import { FalImageProvider } from './images.js';
@@ -77,17 +78,18 @@ type WritingInput = {
   bible?: BibleInput;
   script?: ScriptInput;
   includeBible?: boolean;
+  series?: SeriesContext;
 };
 
 type WritingByKind = { bible?: number; script: number; shot_list: number };
 
 /** The writing calls of one episode: optional series guide, script, shot list; priced from real documents when they exist. */
-function writingRequests({ logline, targetSeconds, bible = bibleFixture(), script, includeBible = true }: WritingInput): GenerationRequest[] {
+function writingRequests({ logline, targetSeconds, bible = bibleFixture(), script, includeBible = true, series }: WritingInput): GenerationRequest[] {
   script ??= { title: 'concept estimate', targetSeconds, hook: { text: 'hook', tag: 'hook' }, beats: [{ visual: 'visual' }], cliffhanger: { text: 'cliffhanger', tag: 'cliffhanger' } };
   return [
     ...(includeBible ? [{ kind: 'bible' as const, input: { logline, targetSeconds } }] : []),
-    { kind: 'script', input: { bible, targetSeconds } },
-    { kind: 'shotList', input: { bible, script, targetSeconds } },
+    { kind: 'script', input: { bible, targetSeconds, ...(series ? { series } : {}) } },
+    { kind: 'shotList', input: { bible, script, targetSeconds, ...(series ? { series } : {}) } },
   ];
 }
 

@@ -8,12 +8,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server/index';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db/index';
+import { createAssetRepository } from '../src/server/db/repositories/assets';
 import type { GenerationRuntime } from '../src/server/generation/stages';
 import { getJob } from '../src/server/jobs/index';
+import { motionPrompt } from '../src/server/providers/fal/video';
 import { MockProvider } from '../src/server/providers/mock/index';
 import type { GenerationRequest, GenerationStatus, SubmittedGeneration } from '../src/server/providers/types';
 import { getSpendSummary, reserve, settle } from '../src/server/spend/index';
-import { EstimateResponse, GenerateResponse } from '../src/shared/schema/index';
+import { Asset, EstimateResponse, GenerateResponse } from '../src/shared/schema/index';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
 const cleanup:string[]=[];
@@ -142,6 +144,18 @@ describe('generic generation routes',() => {
         const estimate=EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,body)).json());
         expect(estimate).toMatchObject({kind,provider:'mock',calls:1,maxReservationUsdMicros:0,wouldExceedCap:false});
         await generate(app,project.id,body);
+        if (kind === 'shot_list') {
+          const route = `/projects/${project.id}/documents`;
+          const drafts = await (await app.request(`${route}?episode=1&kind=shot_list`)).json() as Document[];
+          const draft = drafts.at(-1)!;
+          if (draft.kind !== 'shot_list') throw new Error('expected a shot list');
+          const [first, ...rest] = draft.content.shots;
+          const edited = await post(app.request, route, {
+            kind, episodeId: project.latestEpisode.id, sourceDocumentId: draft.id,
+            content: { ...draft.content, shots: [{ ...first, action: 'She walks along the wall. '.repeat(76).trim() }, ...rest] },
+          });
+          expect(edited.status).toBe(201);
+        }
         await approveLatestDocument(app,project.id,kind);
       }
 
@@ -174,8 +188,20 @@ describe('generic generation routes',() => {
       })).json()).calls).toBe(1);
       const clipBody={kind:'clip',episode: 1, target:{scope:'missing'}};
       expect(EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,clipBody)).json()).calls).toBe(shots.length);
-      await generate(app,project.id,clipBody);
-      expect(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=clip`)).json()).toHaveLength(shots.length);
+      const { jobId } = await generate(app,project.id,clipBody);
+      const { itemIds, requests } = getJob(app.db, jobId)!.input as {
+        itemIds: string[];
+        requests: Extract<GenerationRequest, { kind: 'clip' }>[];
+      };
+      const expected = motionPrompt(requests[0].input);
+      expect(expected.length).toBeGreaterThan(2_000);
+      const response = await app.request(`/projects/${project.id}/assets?episode=1&kind=clip`);
+      expect(response.status).toBe(200);
+      const clips = Asset.array().parse(await response.json());
+      expect(clips).toHaveLength(shots.length);
+      const clip = clips.find((asset) => asset.shotId === itemIds[0])!;
+      expect(createAssetRepository(app.db).get(clip.id)?.prompt).toBe(expected);
+      expect(clip.prompt).toBe(expected);
     } finally { await app.close(); }
   },30_000);
 
