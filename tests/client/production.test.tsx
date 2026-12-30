@@ -179,7 +179,7 @@ describe('production board', () => {
     expect(screen.getByRole('button', { name: /^Spend \$5.22 of \$22 planned/ })).toBeInTheDocument();
 
     api.startJobs();
-    await waitFor(() => expect(card('06')).toHaveAccessibleName(/clip · 0:00/), poll);
+    await waitFor(() => expect(card('06')).toHaveAccessibleName(/animating · 0:00/), poll);
   });
 
   // the server's batch job (src/server/pipeline/orchestrator.ts): `pipeline` type, planned shots in `input.itemIds`, and an attempt
@@ -206,6 +206,23 @@ describe('production board', () => {
     // each card in the batch says where it stands, not an action it cannot take now
     expect(card('04')).toHaveAccessibleName(/queued 4 of 5, \$0/);
     expect(card('04')).not.toHaveAccessibleName(/open to/);
+    // the row's one button cancels what has not started, beside "working"
+    expect(within(job).getByRole('button', { name: 'Cancel the rest' })).toBeInTheDocument();
+  });
+
+  it('keeps a shot that settled before its keyframe was stored "drawing", never "not started"', async () => {
+    await open(board, 'board', 'normal', (api) => {
+      withoutKeyframe(api);
+      pipelineBatch(api, [[1, 'settled'], [2, 'settled'], [3, 'settled'], [4, 'settled'], [5, 'settled']]);
+      const job = api.jobs.at(-1)!;
+      // shot 06 is the one in the gap: its attempt settled, its keyframe not stored yet
+      Object.assign(job, { progressTotal: 6, input: { ...(job.input as object), itemIds: [1, 2, 3, 4, 5, 6, 7].map(shotId) } });
+      job.items.push({ itemKey: `shot:${shotId(6)}:keyframe`, state: 'settled', providerRequestId: null, error: null });
+    });
+    const job = await screen.findByRole('region', { name: 'Running job' });
+    expect(job).toHaveTextContent('next: shot 07');
+    expect(card('06')).toHaveAccessibleName(/drawing · /);
+    expect(card('06')).not.toHaveAccessibleName(/not started/);
   });
 
   it('names the shot in flight, and says queued only before the first shot starts', async () => {
@@ -213,7 +230,7 @@ describe('production board', () => {
     const job = await screen.findByRole('region', { name: 'Running job' });
     expect(job).toHaveTextContent('now: shot 02 generating');
     expect(job).not.toHaveTextContent(/item/);
-    expect(card('02')).toHaveAccessibleName(/keyframe · 0:30/);
+    expect(card('02')).toHaveAccessibleName(/drawing · 0:30/);
     cleanup();
     await open(board, 'board', 'normal', (api) => pipelineBatch(api, []));
     const queued = await screen.findByRole('region', { name: 'Running job' });
@@ -235,7 +252,7 @@ describe('production board', () => {
       runningKeyframeJob(server);
     });
     await screen.findByRole('list', { name: 'Shots in timeline order' });
-    expect(card('06')).toHaveAccessibleName(/keyframe · 0:00/);
+    expect(card('06')).toHaveAccessibleName(/drawing · 0:00/);
     expect(screen.getByRole('region', { name: 'Running job' })).toHaveTextContent('Draw 1 keyframe');
     fireEvent.click(card('06'));
     expect(within(inspector()).getByRole('button', { name: 'Drawing' })).toBeInTheDocument();

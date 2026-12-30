@@ -119,7 +119,9 @@ export function shotViews(production: Production): ShotView[] {
     const latest = jobs.find((job) => job.items.some((item) => item.shotId === shot.id));
     const itemIndex = latest?.items.findIndex((item) => item.shotId === shot.id) ?? -1;
     const item = latest?.items[itemIndex];
-    const done = item && (item.status === 'complete' || item.status === 'failed' || item.status === 'cancelled');
+    // an item settles a moment before its asset is stored, and the assets load beside the jobs: until this job's asset shows, the shot is still being made
+    const landed = item?.status === 'complete' && (latest!.type === 'clip' ? clips : keyframes).some((a) => a.createdAt >= latest!.createdAt);
+    const done = item && (landed || item.status === 'failed' || item.status === 'cancelled');
     return {
       index,
       shot,

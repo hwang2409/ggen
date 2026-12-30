@@ -32,11 +32,11 @@ export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; 
   const started = job.items.some((i) => i.status !== 'queued');
   const next = queued.map((i) => shot(i.shotId)).find(Boolean);
   const phase = job.type === 'assemble'
-    ? `now: cutting approved clips${job.subtitleMode === 'none' ? ' without subtitles' : ' and burning subtitles'}`
+    ? `${started ? 'now' : 'next'}: cutting approved clips${job.subtitleMode === 'none' ? ' without subtitles' : ' and burning subtitles'}`
+    : !started ? 'waiting for the worker'
     : inFlight.length > 0
       ? `now: ${inFlight.map((i) => { const v = shot(i.shotId); return `${v ? `shot ${pad2(v.shot.ordinal)} ` : ''}${i.status}`; }).join(', ')}`
-      : started ? (next ? `next: shot ${pad2(next.shot.ordinal)}` : 'finishing')
-      : 'waiting for the worker';
+      : next ? `next: shot ${pad2(next.shot.ordinal)}` : 'finishing';
   const total = Math.max(1, job.progressTotal);
   const fill = (done / total) * 100;
   const tone = inFlight.length > 0 && inFlight.every((i) => i.status === 'downloading') ? 'downloading' : started ? 'generating' : 'queued';
@@ -49,11 +49,12 @@ export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; 
           <span className="text-12 text-fg-3">{phase} · survives refresh and restart</span>
         </div>
         <dl className="job-stats num">
-          <div><dt>done</dt><dd>{done} of {job.progressTotal}</dd></div>
+          {/* an assembly is one cut, not one item per shot */}
+          {job.type !== 'assemble' && <div><dt>done</dt><dd>{done} of {job.progressTotal}</dd></div>}
           <div><dt>elapsed</dt><dd>{clock(now - Date.parse(job.createdAt))}</dd></div>
           <div><dt>reserved</dt><dd>{usd(job.reservedUsdMicros)}</dd></div>
         </dl>
-        {queued.length > 0 && <Button variant="text" disabled={locked} onClick={onCancelQueued}>Cancel queued</Button>}
+        {queued.length > 0 && <Button variant="text" disabled={locked} onClick={onCancelQueued}>{started ? 'Cancel the rest' : 'Cancel queued'}</Button>}
       </div>
       <div className="job-track" aria-hidden="true">
         <i style={{ width: `${fill}%` }} />

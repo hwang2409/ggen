@@ -124,7 +124,7 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   if (active) {
     // the ledger reserves per job; the job row shows that amount, so a card names only mock work's $0
     const reserved = active.job.provider === 'mock' ? { text: '$0' } : null;
-    const what = active.job.type === 'clip' ? 'clip' : 'keyframe';
+    const what = active.job.type === 'clip' ? 'animating' : 'drawing';
     if (active.item.status === 'queued') return { left: { tone: 'queued', text: `queued ${active.position} of ${active.job.progressTotal}` }, right: reserved };
     if (active.item.status === 'downloading') return { left: { tone: 'downloading', text: 'downloading' }, right: reserved };
     return { left: { tone: 'generating', text: `${what} · ${clock(now - Date.parse(active.job.createdAt))}` }, right: reserved };
