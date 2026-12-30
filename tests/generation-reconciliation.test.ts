@@ -18,7 +18,7 @@ function setup() {
   migrate(db);
   databases.push(db);
   db.prepare("INSERT INTO projects (id, title, logline, provider_mode, target_seconds, created_at, updated_at) VALUES ('p1', 'Project', 'Logline', 'mock', 60, 'now', 'now')").run();
-  const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'mock', input: {}, progressTotal: 1 });
+  const job = createJob(db, { episodeId: null, type: 'generate', projectId: 'p1', provider: 'mock', input: {}, progressTotal: 1 });
   return { db, job };
 }
 

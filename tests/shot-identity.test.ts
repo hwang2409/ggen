@@ -44,7 +44,7 @@ async function finishedEpisode() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-shot-identity-'));
   cleanup.push(directory);
   let app = await start(directory);
-  const project = await app.json<{ id: string }>('/projects', app.send('POST', { logline: 'A maid fired for a theft she did not commit returns as the heir.' }));
+  const project = await app.json<{ id: string; latestEpisode: { id: string } }>('/projects', app.send('POST', { logline: 'A maid fired for a theft she did not commit returns as the heir.' }));
   // which shot action each keyframe was drawn for: a frame on any other shot's content is NB2
   const drawnFor = new Map<string, string>();
   const run = async (body: object) => {
@@ -52,40 +52,40 @@ async function finishedEpisode() {
     expect(await app.worker.runOnce(), `${JSON.stringify(body)} runs`).toBe(true);
   };
   const approveLatest = async (kind: string) => {
-    const latest = (await app.json<Document[]>(`/projects/${project.id}/documents?kind=${kind}`)).at(-1)!;
+    const latest = (await app.json<Document[]>(`/projects/${project.id}/documents?episode=1&kind=${kind}`)).at(-1)!;
     await app.json(`/documents/${latest.id}/status`, app.send('PATCH', { status: 'approved' }));
   };
-  const shots = () => app.json<ListedShot[]>(`/projects/${project.id}/shots`);
+  const shots = () => app.json<ListedShot[]>(`/projects/${project.id}/shots?episode=1`);
   /** draws and approves a keyframe, then animates and approves a clip, for every listed shot without a current one */
   const produce = async () => {
-    const before = new Set((await app.json<Array<{ id: string }>>(`/projects/${project.id}/assets?kind=keyframe`)).map(({ id }) => id));
-    if ((await app.json<EstimateResponse>(`/projects/${project.id}/estimate`, app.send('POST', { kind: 'keyframe', target: { scope: 'missing' } }))).calls > 0) await run({ kind: 'keyframe', target: { scope: 'missing' } });
+    const before = new Set((await app.json<Array<{ id: string }>>(`/projects/${project.id}/assets?episode=1&kind=keyframe`)).map(({ id }) => id));
+    if ((await app.json<EstimateResponse>(`/projects/${project.id}/estimate`, app.send('POST', { kind: 'keyframe', episode: 1, target: { scope: 'missing' } }))).calls > 0) await run({ kind: 'keyframe', episode: 1, target: { scope: 'missing' } });
     const actions = new Map((await shots()).map((shot) => [shot.id, (shot.content as { action: string }).action]));
-    for (const keyframe of await app.json<Array<{ id: string; shotId: string }>>(`/projects/${project.id}/assets?kind=keyframe`)) {
+    for (const keyframe of await app.json<Array<{ id: string; shotId: string }>>(`/projects/${project.id}/assets?episode=1&kind=keyframe`)) {
       if (before.has(keyframe.id)) continue;
       drawnFor.set(keyframe.id, actions.get(keyframe.shotId)!);
       await app.json(`/shots/${keyframe.shotId}/approved-keyframe`, app.send('PATCH', { assetId: keyframe.id }));
     }
-    const clipsBefore = new Set((await app.json<Array<{ id: string }>>(`/projects/${project.id}/assets?kind=clip`)).map(({ id }) => id));
-    if ((await app.json<EstimateResponse>(`/projects/${project.id}/estimate`, app.send('POST', { kind: 'clip', target: { scope: 'missing' } }))).calls > 0) await run({ kind: 'clip', target: { scope: 'missing' } });
-    for (const clip of await app.json<Array<{ id: string; shotId: string }>>(`/projects/${project.id}/assets?kind=clip`)) {
+    const clipsBefore = new Set((await app.json<Array<{ id: string }>>(`/projects/${project.id}/assets?episode=1&kind=clip`)).map(({ id }) => id));
+    if ((await app.json<EstimateResponse>(`/projects/${project.id}/estimate`, app.send('POST', { kind: 'clip', episode: 1, target: { scope: 'missing' } }))).calls > 0) await run({ kind: 'clip', episode: 1, target: { scope: 'missing' } });
+    for (const clip of await app.json<Array<{ id: string; shotId: string }>>(`/projects/${project.id}/assets?episode=1&kind=clip`)) {
       if (!clipsBefore.has(clip.id)) await app.json(`/shots/${clip.shotId}/approved-clip`, app.send('PATCH', { assetId: clip.id }));
     }
   };
   for (const kind of ['bible', 'script', 'shot_list'] as const) {
-    await run({ kind, target: { scope: 'project' } });
+    await run({ kind, ...(kind === 'bible' ? {} : { episode: 1 }), target: { scope: 'project' } });
     await approveLatest(kind);
   }
   await run({ kind: 'character_ref', target: { scope: 'missing' } });
-  for (const reference of await app.json<Array<{ id: string; characterId: string }>>(`/projects/${project.id}/assets?kind=character_ref`)) {
+  for (const reference of await app.json<Array<{ id: string; characterId: string }>>(`/projects/${project.id}/assets?episode=1&kind=character_ref`)) {
     await app.json(`/characters/${reference.characterId}/approved-asset`, app.send('PATCH', { assetId: reference.id }));
   }
   await produce();
   // the cut: assembly needs ffmpeg, and only its staleness matters here
-  const recut = () => createAssetStorage(app.db, path.join(directory, 'assets')).put(Buffer.from('episode'), { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'mock' });
+  const recut = () => createAssetStorage(app.db, path.join(directory, 'assets')).put(Buffer.from('episode'), { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'video/mp4', provider: 'mock' });
   await recut();
 
-  const approvedList = async () => (await app.json<Document[]>(`/projects/${project.id}/documents?kind=shot_list`)).find(({ status }) => status === 'approved')!;
+  const approvedList = async () => (await app.json<Document[]>(`/projects/${project.id}/documents?episode=1&kind=shot_list`)).find(({ status }) => status === 'approved')!;
   /** what the board reads for each listed shot, in timeline order */
   const board = async () => (await shots()).map((shot) => ({
     id: shot.id, ordinal: shot.ordinal, action: (shot.content as { action: string }).action,
@@ -93,13 +93,13 @@ async function finishedEpisode() {
   }));
   /** saves `content` as a new version, previews its impact as the approval sheet does, and approves it */
   const approveShots = async (content: { shots: unknown[] }) => {
-    const draft = await app.json<Document>(`/projects/${project.id}/documents`, app.send('POST', { kind: 'shot_list', content }));
+    const draft = await app.json<Document>(`/projects/${project.id}/documents`, app.send('POST', { kind: 'shot_list', episodeId: project.latestEpisode.id, content }));
     const impact = await app.json<StalenessImpact>(`/projects/${project.id}/impact`, app.send('POST', { documentId: draft.id }));
     await app.json(`/documents/${draft.id}/status`, app.send('PATCH', { status: 'approved' }));
     return { draft, impact };
   };
-  const cut = async () => (await app.json<Asset[]>(`/projects/${project.id}/assets?kind=episode`)).at(-1)!;
-  const toDraw = async () => (await app.json<EstimateResponse>(`/projects/${project.id}/estimate`, app.send('POST', { kind: 'keyframe', target: { scope: 'missing' } }))).calls;
+  const cut = async () => (await app.json<Asset[]>(`/projects/${project.id}/assets?episode=1&kind=episode`)).at(-1)!;
+  const toDraw = async () => (await app.json<EstimateResponse>(`/projects/${project.id}/estimate`, app.send('POST', { kind: 'keyframe', episode: 1, target: { scope: 'missing' } }))).calls;
   return {
     project, drawnFor, board, approvedList, approveShots, toDraw, cut, recut, produce, run, approveLatest, shots,
     get app() { return app; },
@@ -164,7 +164,7 @@ const rows: Row[] = [
     name: 'restore the first version after shot 05 was removed: shot 05 comes back with its frames',
     edit: async (shots, episode) => {
       await episode.approveShots({ shots: shots.filter((_, index) => index !== 4) });
-      const first = (await episode.app.json<Document[]>(`/projects/${episode.project.id}/documents?kind=shot_list`)).find(({ version }) => version === 1)!;
+      const first = (await episode.app.json<Document[]>(`/projects/${episode.project.id}/documents?episode=1&kind=shot_list`)).find(({ version }) => version === 1)!;
       return (first.content as ShotListInput).shots;
     },
     timeline: (old) => old,
@@ -241,8 +241,8 @@ describe('a shot keeps its frames when the shot list around it changes', () => {
       const inserted = (await episode.board()).find(({ action }) => action === NEW)!;
 
       // "Rewrite from vN": the mock writer writes the same approved script again; its shots carry no keys
-      await episode.run({ kind: 'shot_list', target: { scope: 'project' } });
-      const rewrite = (await episode.app.json<Document[]>(`/projects/${episode.project.id}/documents?kind=shot_list`)).at(-1)!;
+      await episode.run({ kind: 'shot_list', episode: 1, target: { scope: 'project' } });
+      const rewrite = (await episode.app.json<Document[]>(`/projects/${episode.project.id}/documents?episode=1&kind=shot_list`)).at(-1)!;
       expect((rewrite.content as ShotListInput).shots.some((shot) => 'shotKey' in shot), 'the writer writes no shot keys').toBe(false);
       const impact = await episode.app.json<StalenessImpact>(`/projects/${episode.project.id}/impact`, episode.app.send('POST', { documentId: rewrite.id }));
       expect.soft(impactSentence('This approval', impact), 'the rewrite drops the inserted shot and stales nothing').toBe('This approval will take shot 04 out of the episode (kept in history); the current episode stays playable.');
@@ -279,12 +279,12 @@ describe('a shot list with two shots under one key', () => {
     cleanup.push(directory);
     const app = await start(directory);
     try {
-      const project = await app.json<{ id: string }>('/projects', app.send('POST', { logline: 'A maid fired for a theft she did not commit returns as the heir.' }));
+      const project = await app.json<{ id: string; latestEpisode: { id: string } }>('/projects', app.send('POST', { logline: 'A maid fired for a theft she did not commit returns as the heir.' }));
       const shotKey = randomUUID();
       const shots = sampleShotList.shots.map((shot, index) => ({ ...shot, shotKey: index < 2 ? shotKey : randomUUID() }));
-      const response = await app.request(`/projects/${project.id}/documents`, app.send('POST', { kind: 'shot_list', content: { shots } }));
+      const response = await app.request(`/projects/${project.id}/documents`, app.send('POST', { kind: 'shot_list', episodeId: project.latestEpisode.id, content: { shots } }));
       expect({ status: response.status, body: await response.text() }, 'the duplicate key is refused').toMatchObject({ status: 400, body: expect.stringContaining('shot keys must be unique') });
-      expect(await app.json<Document[]>(`/projects/${project.id}/documents?kind=shot_list`), 'nothing was saved').toEqual([]);
+      expect(await app.json<Document[]>(`/projects/${project.id}/documents?episode=1&kind=shot_list`), 'nothing was saved').toEqual([]);
     } finally {
       await app.close();
     }
@@ -299,7 +299,7 @@ describe('captions', () => {
       const approved = ((await episode.approvedList()).content as ShotListInput).shots;
       await episode.approveShots({ shots: approved.map((shot, index) => (index === 0 ? { ...shot, dialogue: undefined, subtitle: undefined } : shot)) });
       const listed = ((await episode.approvedList()).content as ShotListInput).shots;
-      await episode.run({ kind: 'captions', target: { scope: 'project' } });
+      await episode.run({ kind: 'captions', episode: 1, target: { scope: 'project' } });
       const line = (shot: unknown) => JSON.stringify([(shot as { dialogue?: string }).dialogue, (shot as { subtitle?: string }).subtitle]);
       const captioned = await episode.shots();
       const rewritten = captioned.filter((shot, index) => line(shot.content) !== line(listed[index]));
@@ -330,10 +330,10 @@ describe('a version waiting for review', () => {
     try {
       const { app, project } = episode;
       const fourth = (await episode.board())[3];
-      await episode.run({ kind: 'keyframe', target: { scope: 'shot', shotId: fourth.id } });
+      await episode.run({ kind: 'keyframe', episode: 1, target: { scope: 'shot', shotId: fourth.id } });
       const views = async () => shotViews({
-        shots: await app.json<ListedShot[]>(`/projects/${project.id}/shots`),
-        assets: await app.json<Asset[]>(`/projects/${project.id}/assets`),
+        shots: await app.json<ListedShot[]>(`/projects/${project.id}/shots?episode=1`),
+        assets: await app.json<Asset[]>(`/projects/${project.id}/assets?episode=1`),
         jobs: [],
       } as unknown as Production);
       const waiting = (await views()).find(({ shot }) => shot.id === fourth.id)!;
@@ -379,8 +379,8 @@ describe('a guide change counts only the current work it makes stale', () => {
       const { app, project } = episode;
       // shot 02 gets a second keyframe and clip, so its first keyframe is history: never counted, still marked
       const second = (await episode.board())[1];
-      await episode.run({ kind: 'keyframe', target: { scope: 'shot', shotId: second.id } });
-      const redrawn = (await app.json<Asset[]>(`/projects/${project.id}/assets?kind=keyframe`)).find((asset) => asset.shotId === second.id && asset.id !== second.keyframe)!;
+      await episode.run({ kind: 'keyframe', episode: 1, target: { scope: 'shot', shotId: second.id } });
+      const redrawn = (await app.json<Asset[]>(`/projects/${project.id}/assets?episode=1&kind=keyframe`)).find((asset) => asset.shotId === second.id && asset.id !== second.keyframe)!;
       await app.json(`/shots/${second.id}/approved-keyframe`, app.send('PATCH', { assetId: redrawn.id }));
       await episode.produce();
       await episode.recut();
@@ -388,7 +388,7 @@ describe('a guide change counts only the current work it makes stale', () => {
       const before = await episode.board();
       const cast = (await episode.shots()).map((shot) => (shot.content as { castSlugs: string[] }).castSlugs);
       const reached = row.reached(cast);
-      const guide = (await app.json<Document[]>(`/projects/${project.id}/documents?kind=bible`)).find(({ status }) => status === 'approved')!;
+      const guide = (await app.json<Document[]>(`/projects/${project.id}/documents?episode=1&kind=bible`)).find(({ status }) => status === 'approved')!;
       const draft = await app.json<Document>(`/projects/${project.id}/documents`, app.send('POST', { kind: 'bible', content: row.edit(guide.content as BibleInput) }));
       const impact = await app.json<StalenessImpact>(`/projects/${project.id}/impact`, app.send('POST', { documentId: draft.id }));
       expect(impactSentence('This approval', impact), 'the sheet counts the current script and shot list, the reached shots, and their current frames').toBe(row.sentence(reached.length));
@@ -461,12 +461,12 @@ describe('migration 0015 on a database built by migrations 0001-0014', () => {
     try {
       expect(app.db.prepare('SELECT content_json FROM documents WHERE project_id = ?').get(damagedId), 'the damaged list is left as it was').toEqual({ content_json: '{"shots": [' });
       const listedRows = rows.filter(({ retired }) => !retired);
-      const board = async () => (await app.json<ListedShot[]>(`/projects/${projectId}/shots`)).map((shot) => ({
+      const board = async () => (await app.json<ListedShot[]>(`/projects/${projectId}/shots?episode=1`)).map((shot) => ({
         id: shot.id, ordinal: shot.ordinal, keyframe: shot.approvedKeyframeAssetId, clip: shot.approvedClipAssetId, clipCurrent: shot.clipCurrent, stale: shot.staleAt !== null,
       }));
       const migrated = listedRows.map((row, index) => ({ id: row.id, ordinal: index + 1, keyframe: row.keyframe, clip: row.clip, clipCurrent: true, stale: false }));
       expect(await board(), 'the listed shots are numbered 01..06 and keep their current frames').toEqual(migrated);
-      const approved = (await app.json<Document[]>(`/projects/${projectId}/documents?kind=shot_list`)).find(({ status }) => status === 'approved')!;
+      const approved = (await app.json<Document[]>(`/projects/${projectId}/documents?episode=1&kind=shot_list`)).find(({ status }) => status === 'approved')!;
       expect((approved.content as ShotListInput).shots.map(({ shotKey, ordinal, action }) => ({ shotKey, ordinal, action })), 'the approved list names each row by its key, at its position')
         .toEqual(listedRows.map((row, index) => ({ shotKey: row.id, ordinal: index + 1, action: row.shot.action })));
       const sampleKeys = () => app.db.prepare('SELECT id, shot_key, ordinal, approved_clip_asset_id FROM shots WHERE project_id = ? ORDER BY ordinal').all(sampleId);
@@ -479,7 +479,7 @@ describe('migration 0015 on a database built by migrations 0001-0014', () => {
       expect((app.db.prepare("SELECT count(*) AS count FROM schema_migrations WHERE version LIKE '0015%'").get() as { count: number }).count).toBe(1);
 
       // the first edit after the upgrade: a shot inserted after shot 02 is the only one without frames
-      const draft = await app.json<Document>(`/projects/${projectId}/documents`, app.send('POST', { kind: 'shot_list', content: { shots: typed(addShotAfter((approved.content as ShotListInput).shots, 1), 2, NEW) } }));
+      const draft = await app.json<Document>(`/projects/${projectId}/documents`, app.send('POST', { kind: 'shot_list', episodeId: approved.episodeId, content: { shots: typed(addShotAfter((approved.content as ShotListInput).shots, 1), 2, NEW) } }));
       await app.json(`/documents/${draft.id}/status`, app.send('PATCH', { status: 'approved' }));
       const edited = await board();
       expect(edited.filter((_, index) => index !== 2), 'every migrated shot keeps its row and current frames, one position later after the insert')
@@ -534,10 +534,10 @@ describe('migration 0016 on a database built by migrations 0001-0015', () => {
     const app = await start(directory);
     try {
       const expected = ['rain', 'Same dress as shot 2.', 'rain', 'rain', 'Continues from the previous shot.', 'Continues from the previous shot.'];
-      const listed = await app.json<ListedShot[]>(`/projects/${projectId}/shots`);
+      const listed = await app.json<ListedShot[]>(`/projects/${projectId}/shots?episode=1`);
       expect(listed.map((shot) => (shot.content as Shots[number]).continuityNotes), 'the shot rows the prompt is built from name no number').toEqual(expected);
       expect(listed.map(({ clipCurrent, staleAt }) => ({ clipCurrent, stale: staleAt !== null })), 'every frame stays current').toEqual(shots.map(() => ({ clipCurrent: true, stale: false })));
-      const versions = await app.json<Document[]>(`/projects/${projectId}/documents?kind=shot_list`);
+      const versions = await app.json<Document[]>(`/projects/${projectId}/documents?episode=1&kind=shot_list`);
       expect(versions.map((version) => (version.content as ShotListInput).shots.map(({ continuityNotes }) => continuityNotes)), 'every version reads the same, so compare shows no change').toEqual([expected, expected]);
     } finally {
       await app.close();

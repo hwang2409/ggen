@@ -1,3 +1,4 @@
+import { documentGenerationRequest } from '../data/workshop';
 import { styleFingerprint } from '../../shared/style';
 import { StyleActions } from './workshop/StyleActions';
 import { useEffect, useRef, useState } from 'react';
@@ -210,16 +211,17 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
     setJobDocumentId(job?.documentId ?? null);
     const out = await write({ action: 'generate', kind: k }, {
       write: async () => {
-        const jobId = job?.id ?? await api.generate(project.id, { kind: k, target: { scope: 'project' } });
+        const jobId = job?.id ?? await api.generate(project.id, documentGenerationRequest(k, project.latestEpisode.number));
         queued = true;
-        const documentId = await api.waitForJob(jobId, (state, outputId) => {
+        const written = await api.waitForJob(jobId, (state, outputId) => {
           setJobState(state);
           if (outputId) setJobDocumentId(outputId);
         });
-        setJobDocumentId(documentId);
+        setJobDocumentId(written?.documentId ?? null);
+        return written;
       },
       committed: () => resetEdits(k, current?.id),
-      written: () => `${names[k].title} v${(current?.version ?? 0) + 1} was written`,
+      written: (saved) => `${names[k].title}${saved?.version === undefined ? '' : ` v${saved.version}`} was written`,
     }, job?.startedAt);
     if (out.status === 'failed') {
       setFailure({ kind: k, title: `The ${names[k].noun} was not written.`, detail: `${out.error}. ${chargeNote(queued ? price.maxReservationUsdMicros : 0)}`,
@@ -256,7 +258,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   };
 
   const saveAs = (k: DocumentKind, from: Document, edited: ContentOf<DocumentKind>, action: Busy['action']) => write({ action, kind: k }, {
-    write: () => api.saveDocument(project.id, { kind: k, content: clean(k, edited), sourceDocumentId: k === 'bible' ? from.id : from.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]),
+    write: () => api.saveDocument(project, { kind: k, content: clean(k, edited), sourceDocumentId: k === 'bible' ? from.id : from.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]),
     committed: () => resetEdits(k, from.id),
     written: (saved) => `Saved as v${saved.version}`,
   });
@@ -402,7 +404,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
 
   const primary = () => {
     if (!doc || !latestDoc) return null;
-    if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy) || approvalLocked} onClick={() => void save()}>Restore as v{latestDoc.version + 1}</Button>;
+    if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy) || approvalLocked} onClick={() => void save()}>Restore this version</Button>;
     if (doc.status === 'approved' && !dirty) {
       if (next) return <Button variant="primary" onClick={() => select(next)}>Open {names[next].noun}<ArrowRightIcon /></Button>;
       // with every reference approved and current there is nothing to do on cast: the next step is the board
@@ -565,7 +567,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
                   </details>
                 )}
               </>)}
-            <p className="text-12 text-fg-3">Restore as v{latestDoc.version + 1} copies v{doc.version} into a new version. Every version stays.</p>
+            <p className="text-12 text-fg-3">Restore this version copies v{doc.version} into a new version. Every version stays.</p>
           </section>
         )}
 

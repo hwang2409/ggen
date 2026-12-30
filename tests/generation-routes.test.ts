@@ -86,7 +86,7 @@ async function generate(app:Awaited<ReturnType<typeof setup>>,projectId:string,b
 }
 
 async function approveLatestDocument(app:Awaited<ReturnType<typeof setup>>,projectId:string,kind:string) {
-  const documents=await (await app.request(`/projects/${projectId}/documents?kind=${kind}`)).json() as Array<{id:string;status:string}>;
+  const documents=await (await app.request(`/projects/${projectId}/documents?episode=1&kind=${kind}`)).json() as Array<{id:string;status:string}>;
   const document=documents.at(-1)!;
   expect(document.status).toBe('draft');
   expect((await patch(app.request,`/documents/${document.id}/status`,{status:'approved'})).status).toBe(200);
@@ -96,10 +96,10 @@ describe('generic generation routes',() => {
   it('runs all six mock stages and persists draft documents and unapproved asset versions',async() => {
     const app=await setup();
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A hidden bride returns.',targetSeconds:12})).json() as {id:string};
+      const project=await (await post(app.request,'/projects',{logline:'A hidden bride returns.',targetSeconds:12})).json() as { id: string; latestEpisode: { id: string } };
 
       for (const kind of ['bible','script','shot_list'] as const) {
-        const body={kind,target:{scope:'project'}};
+        const body={ kind, ...(kind === 'bible' ? {} : { episode: 1 }), target: { scope: 'project' } };
         const estimate=EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,body)).json());
         expect(estimate).toMatchObject({kind,provider:'mock',calls:1,maxReservationUsdMicros:0,wouldExceedCap:false});
         await generate(app,project.id,body);
@@ -114,48 +114,48 @@ describe('generic generation routes',() => {
       const refBody={kind:'character_ref',target:{scope:'missing'}};
       expect(EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,refBody)).json()).calls).toBe(characters.length);
       await generate(app,project.id,refBody);
-      const refs=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
+      const refs=await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
       expect(refs).toHaveLength(characters.length);
       for (const ref of refs) expect((await patch(app.request,`/characters/${ref.characterId}/approved-asset`,{assetId:ref.id})).status).toBe(200);
 
-      const shots=await (await app.request(`/projects/${project.id}/shots`)).json() as Array<{id:string}>;
+      const shots=await (await app.request(`/projects/${project.id}/shots?episode=1`)).json() as Array<{id:string}>;
       expect(shots).toHaveLength(6);
       expect(EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,{
-        kind:'keyframe',target:{scope:'shot',shotId:shots[0].id},
+        kind:'keyframe',episode: 1, target:{scope:'shot',shotId:shots[0].id},
       })).json()).calls).toBe(1);
-      const keyframeBody={kind:'keyframe',target:{scope:'missing'}};
+      const keyframeBody={kind:'keyframe',episode: 1, target:{scope:'missing'}};
       expect(EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,keyframeBody)).json()).calls).toBe(shots.length);
       await generate(app,project.id,keyframeBody);
-      const keyframes=await (await app.request(`/projects/${project.id}/assets?kind=keyframe`)).json() as Array<{id:string;shotId:string}>;
+      const keyframes=await (await app.request(`/projects/${project.id}/assets?episode=1&kind=keyframe`)).json() as Array<{id:string;shotId:string}>;
       expect(keyframes).toHaveLength(shots.length);
       for (const keyframe of keyframes) expect((await patch(app.request,`/shots/${keyframe.shotId}/approved-keyframe`,{assetId:keyframe.id})).status).toBe(200);
 
       expect(EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,{
-        kind:'clip',target:{scope:'shot',shotId:shots[0].id},
+        kind:'clip',episode: 1, target:{scope:'shot',shotId:shots[0].id},
       })).json()).calls).toBe(1);
-      const clipBody={kind:'clip',target:{scope:'missing'}};
+      const clipBody={kind:'clip',episode: 1, target:{scope:'missing'}};
       expect(EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,clipBody)).json()).calls).toBe(shots.length);
       await generate(app,project.id,clipBody);
-      expect(await (await app.request(`/projects/${project.id}/assets?kind=clip`)).json()).toHaveLength(shots.length);
+      expect(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=clip`)).json()).toHaveLength(shots.length);
     } finally { await app.close(); }
   },30_000);
 
   it('maps the production board missing-clips request to one clips pipeline job',async() => {
     const app=await setup();
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string; latestEpisode: { id: string } };
       for (const kind of ['bible','script','shot_list'] as const) {
-        await generate(app,project.id,{kind,target:{scope:'project'}});
+        await generate(app,project.id,{ kind, ...(kind === 'bible' ? {} : { episode: 1 }), target: { scope: 'project' } });
         await approveLatestDocument(app,project.id,kind);
       }
       await generate(app,project.id,{kind:'character_ref',target:{scope:'missing'}});
-      const refs=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
+      const refs=await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
       for (const ref of refs) await patch(app.request,`/characters/${ref.characterId}/approved-asset`,{assetId:ref.id});
-      await generate(app,project.id,{kind:'keyframe',target:{scope:'missing'}});
-      const keyframes=await (await app.request(`/projects/${project.id}/assets?kind=keyframe`)).json() as Array<{id:string;shotId:string}>;
+      await generate(app,project.id,{kind:'keyframe',episode: 1, target:{scope:'missing'}});
+      const keyframes=await (await app.request(`/projects/${project.id}/assets?episode=1&kind=keyframe`)).json() as Array<{id:string;shotId:string}>;
       for (const keyframe of keyframes) await patch(app.request,`/shots/${keyframe.shotId}/approved-keyframe`,{assetId:keyframe.id});
 
-      const response=await post(app.request,`/projects/${project.id}/generate`,{kind:'clip',target:{scope:'missing'}});
+      const response=await post(app.request,`/projects/${project.id}/generate`,{kind:'clip',episode: 1, target:{scope:'missing'}});
       expect(response.status).toBe(202);
       const generated=GenerateResponse.parse(await response.json());
       expect(getJob(app.db,generated.jobId)).toMatchObject({type:'pipeline',input:{action:'clips'}});
@@ -166,7 +166,7 @@ describe('generic generation routes',() => {
     const fal=new CountingMockProvider();
     const app=await setup(new MockProvider(),fal);
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string; latestEpisode: { id: string } };
       expect((await patch(app.request,`/projects/${project.id}`,{providerMode:'fal'})).status).toBe(200);
       const generated=await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       expect(getJob(app.db,generated.jobId)).toMatchObject({type:'pipeline',provider:'fal',input:{action:'bible'}});
@@ -177,8 +177,8 @@ describe('generic generation routes',() => {
   it('returns blocked estimates as 200, blocks generate as 409, and reports an unavailable provider',async() => {
     const app=await setup();
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
-      const body={kind:'script',target:{scope:'project'}};
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string; latestEpisode: { id: string } };
+      const body={kind:'script',episode: 1, target:{scope:'project'}};
       const estimate=await post(app.request,`/projects/${project.id}/estimate`,body);
       expect(estimate.status).toBe(200);
       expect(await estimate.json()).toMatchObject({kind:'script',blockedReason:'an approved bible is required'});
@@ -246,7 +246,7 @@ describe('generic generation routes',() => {
   it('flags and refuses a new paid request that exceeds the lowered hard cap', async () => {
     const app = await setup(new MockProvider(), new PricedMockProvider());
     try {
-      const project = await (await post(app.request, '/projects', { logline: 'A secret.', providerMode: 'fal' })).json() as { id: string };
+      const project = await (await post(app.request, '/projects', { logline: 'A secret.', providerMode: 'fal' })).json() as { id: string; latestEpisode: { id: string } };
       const body = { kind: 'bible', target: { scope: 'project' } };
       const estimate = async () => EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, body)).json());
       expect(await estimate()).toMatchObject({ provider: 'fal', maxReservationUsdMicros: 15, wouldExceedCap: false });
@@ -261,14 +261,14 @@ describe('generic generation routes',() => {
   it('names the cast member by name when keyframes wait on a character reference',async() => {
     const app=await setup();
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string; latestEpisode: { id: string } };
       for (const kind of ['bible','script','shot_list'] as const) {
-        await generate(app,project.id,{kind,target:{scope:'project'}});
+        await generate(app,project.id,{ kind, ...(kind === 'bible' ? {} : { episode: 1 }), target: { scope: 'project' } });
         await approveLatestDocument(app,project.id,kind);
       }
       const [lead]=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{slug:string;name:string}>;
       expect(lead.name).not.toBe(lead.slug);
-      const estimate=EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,{kind:'keyframe',target:{scope:'missing'}})).json());
+      const estimate=EstimateResponse.parse(await (await post(app.request,`/projects/${project.id}/estimate`,{kind:'keyframe',episode: 1, target:{scope:'missing'}})).json());
       expect(estimate.blockedReason).toBe(`an approved character reference is required for ${lead.name}`);
     } finally { await app.close(); }
   },30_000);
@@ -276,7 +276,7 @@ describe('generic generation routes',() => {
   it('sums per-item prices and flags the cap before enqueueing',async() => {
     const app=await setup(new PricedMockProvider());
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string; latestEpisode: { id: string } };
       await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       await approveLatestDocument(app,project.id,'bible');
       app.db.prepare('UPDATE settings SET planned_cap_usd_micros = 20, hard_cap_usd_micros = 20 WHERE id = 1').run();
@@ -293,7 +293,7 @@ describe('generic generation routes',() => {
   it('deduplicates two concurrent adapters into one pipeline job',async() => {
     const app=await setup(new PricedMockProvider());
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string; latestEpisode: { id: string } };
       await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       await approveLatestDocument(app,project.id,'bible');
       app.db.prepare('UPDATE settings SET planned_cap_usd_micros = 45, hard_cap_usd_micros = 45 WHERE id = 1').run();
@@ -315,7 +315,7 @@ describe('generic generation routes',() => {
   it('never reserves above the shown immutable plan when source state changes after 202',async() => {
     const app=await setup(new PricedMockProvider());
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string; latestEpisode: { id: string } };
       await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       await approveLatestDocument(app,project.id,'bible');
       const [character]=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{id:string}>;
@@ -344,7 +344,7 @@ describe('generic generation routes',() => {
     const provider=new FailsSecondCharacterOnceProvider();
     const app=await setup(provider);
     try {
-      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as {id:string};
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string; latestEpisode: { id: string } };
       await generate(app,project.id,{kind:'bible',target:{scope:'project'}});
       await approveLatestDocument(app,project.id,'bible');
       const characters=await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{id:string;slug:string}>;
@@ -355,7 +355,7 @@ describe('generic generation routes',() => {
       expect(firstJob.estimate.calls).toBe(3);
       expect(await app.worker.runOnce()).toBe(true);
       expect(getJob(app.db,firstJob.jobId)?.status).toBe('failed');
-      const firstAssets=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
+      const firstAssets=await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json() as Array<{id:string;characterId:string}>;
       expect(firstAssets).toHaveLength(2);
       for (const asset of firstAssets) {
         expect((await patch(app.request,`/characters/${asset.characterId}/approved-asset`,{assetId:asset.id})).status).toBe(200);
@@ -366,7 +366,7 @@ describe('generic generation routes',() => {
       expect(secondJob.estimate.calls).toBe(1);
       expect(await app.worker.runOnce()).toBe(true);
       expect(provider.submitsBySlug.get(characters[0].slug)).toBe(1);
-      const assets=await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{characterId:string}>;
+      const assets=await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json() as Array<{characterId:string}>;
       expect(assets.filter((asset) => asset.characterId === characters[0].id)).toHaveLength(1);
     } finally { await app.close(); }
   });
@@ -374,7 +374,7 @@ describe('generic generation routes',() => {
   it('blocks keyframe estimate and generate with prop wording until the prop reference is approved', async () => {
     const app = await setup();
     try {
-      const project = await (await post(app.request, '/projects', { logline: 'A watchmaker protects a backward watch.' })).json() as { id: string };
+      const project = await (await post(app.request, '/projects', { logline: 'A watchmaker protects a backward watch.' })).json() as { id: string; latestEpisode: { id: string } };
       const bibleDoc = await (await post(app.request, `/projects/${project.id}/documents`, {
         kind: 'bible',
         content: {
@@ -384,10 +384,10 @@ describe('generic generation routes',() => {
         },
       })).json() as { id: string };
       expect((await patch(app.request, `/documents/${bibleDoc.id}/status`, { status: 'approved' })).status).toBe(200);
-      const scriptDoc = await (await post(app.request, `/projects/${project.id}/documents`, { kind: 'script', content: sampleScript })).json() as { id: string };
+      const scriptDoc = await (await post(app.request, `/projects/${project.id}/documents`, { kind: 'script', episodeId: project.latestEpisode.id, content: sampleScript })).json() as { id: string };
       expect((await patch(app.request, `/documents/${scriptDoc.id}/status`, { status: 'approved' })).status).toBe(200);
       const shotListDoc = await (await post(app.request, `/projects/${project.id}/documents`, {
-        kind: 'shot_list',
+        kind: 'shot_list', episodeId: project.latestEpisode.id,
         content: {
           shots: sampleShotList.shots.map((shot, index) => ({
             ...shot,
@@ -404,29 +404,29 @@ describe('generic generation routes',() => {
       expect(watch.kind).toBe('prop');
 
       await generate(app, project.id, { kind: 'character_ref', target: { scope: 'character', characterId: maren.id } });
-      const marenRef = (await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{ id: string; characterId: string }>)
+      const marenRef = (await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json() as Array<{ id: string; characterId: string }>)
         .find((asset) => asset.characterId === maren.id)!;
       expect((await patch(app.request, `/characters/${maren.id}/approved-asset`, { assetId: marenRef.id })).status).toBe(200);
 
-      const shots = await (await app.request(`/projects/${project.id}/shots`)).json() as Array<{ id: string; ordinal: number }>;
+      const shots = await (await app.request(`/projects/${project.id}/shots?episode=1`)).json() as Array<{ id: string; ordinal: number }>;
       const watchShot = shots.find((shot) => shot.ordinal === 1)!;
       const blockedEstimate = EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, {
-        kind: 'keyframe', target: { scope: 'shot', shotId: watchShot.id },
+        kind: 'keyframe', episode: 1, target: { scope: 'shot', shotId: watchShot.id },
       })).json());
       expect(blockedEstimate.blockedReason).toBe('an approved prop reference is required for Watch');
       const blockedGenerate = await post(app.request, `/projects/${project.id}/generate`, {
-        kind: 'keyframe', target: { scope: 'shot', shotId: watchShot.id },
+        kind: 'keyframe', episode: 1, target: { scope: 'shot', shotId: watchShot.id },
       });
       expect(blockedGenerate.status).toBe(409);
       expect(await blockedGenerate.json()).toEqual({ error: 'blocked', blockedReason: 'an approved prop reference is required for Watch' });
 
       await generate(app, project.id, { kind: 'character_ref', target: { scope: 'character', characterId: watch.id } });
-      const watchRef = (await (await app.request(`/projects/${project.id}/assets?kind=character_ref`)).json() as Array<{ id: string; characterId: string }>)
+      const watchRef = (await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json() as Array<{ id: string; characterId: string }>)
         .find((asset) => asset.characterId === watch.id)!;
       expect((await patch(app.request, `/characters/${watch.id}/approved-asset`, { assetId: watchRef.id })).status).toBe(200);
 
       const readyEstimate = EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, {
-        kind: 'keyframe', target: { scope: 'shot', shotId: watchShot.id },
+        kind: 'keyframe', episode: 1, target: { scope: 'shot', shotId: watchShot.id },
       })).json());
       expect(readyEstimate.blockedReason).toBeUndefined();
       expect(readyEstimate.calls).toBe(1);

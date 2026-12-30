@@ -20,7 +20,7 @@ function database(): Database.Database {
 }
 
 function job(db: Database.Database, progressTotal = 1) {
-  return createJob(db, { type: 'generate', projectId: 'p1', provider: 'mock', input: request, progressTotal });
+  return createJob(db, { episodeId: null, type: 'generate', projectId: 'p1', provider: 'mock', input: request, progressTotal });
 }
 
 function attempt(db: Database.Database, jobId: string) {
@@ -344,7 +344,7 @@ describe('generation attempts', () => {
 
   it('claims queued jobs and stops cleanly', async () => {
     const db = database();
-    const queued = createJob(db, { projectId: 'p1', type: 'quick', provider: 'mock', input: {}, progressTotal: 1 });
+    const queued = createJob(db, { episodeId: null, projectId: 'p1', type: 'quick', provider: 'mock', input: {}, progressTotal: 1 });
     const registry = new JobRegistry();
     registry.register('quick', async () => ({ ok: true }));
     const worker = new JobWorker(db, registry, { intervalMs: 5 });

@@ -94,7 +94,7 @@ describe('media tool startup', () => {
     const server = await serve(createApp({ mediaTools }));
     try {
       const response = await fetch(`${server.url}/api/projects/missing/assemble`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subtitleMode: 'required' }),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ episode: 1, subtitleMode: 'required' }),
       });
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: MEDIA_TOOLS_ERROR });

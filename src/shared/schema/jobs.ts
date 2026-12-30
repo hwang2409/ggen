@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EpisodeNumber } from './episode.js';
 import { SubtitleMode } from '../captions.js';
 
 // Responses of src/server/routes/jobs.ts and POST /projects/:id/assemble (src/server/routes/assemble.ts).
@@ -25,6 +26,7 @@ export type JobItem = z.infer<typeof JobItem>;
 export const Job = z.object({
   id: z.string().min(1),
   projectId: z.string().min(1),
+  episodeId: z.string().min(1).nullable(),
   /** `generate:<kind>` (src/server/generation/enqueue.ts) or `assemble`. */
   type: z.string().min(1),
   provider: z.string().min(1),
@@ -52,7 +54,7 @@ export const GetJobResponse = Job;
 export type GetJobResponse = z.infer<typeof GetJobResponse>;
 export const CancelJobResponse = z.object({ jobId: z.string().min(1), status: JobStatus }).strict();
 export type CancelJobResponse = z.infer<typeof CancelJobResponse>;
-export const AssembleRequest = z.object({ subtitleMode: SubtitleMode.optional() }).strict();
+export const AssembleRequest = z.object({ episode: EpisodeNumber, subtitleMode: SubtitleMode.optional() }).strict();
 export type AssembleRequest = z.infer<typeof AssembleRequest>;
 export const AssembleResponse = z.object({ job: Job }).strict();
 export type AssembleResponse = z.infer<typeof AssembleResponse>;

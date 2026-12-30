@@ -21,15 +21,15 @@ async function fixture(scriptTitle = 'Last Delivery', projectTitle?: string) {
   if (projectTitle !== undefined) projects.update(project.id, { title: projectTitle });
   const storage = createAssetStorage(db, join(dir, 'assets'));
   const shotId = crypto.randomUUID();
-  db.prepare('INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, 1, 2, ?, NULL, NULL, NULL, ?, ?)').run(shotId, project.id, '{}', new Date().toISOString(), new Date().toISOString());
+  db.prepare('INSERT INTO shots (id, project_id, episode_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, ?, 1, 2, ?, NULL, NULL, NULL, ?, ?)').run(shotId, project.id, project.latestEpisode.id, '{}', new Date().toISOString(), new Date().toISOString());
   const keyframe = await storage.put(Buffer.from('poster'), { projectId: project.id, shotId, kind: 'keyframe', provider: 'mock', model: 'fixture', mime: 'image/png', metadata: { referenceAssetIds: [] } });
   db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(keyframe.id, shotId);
   const clip = await storage.put(Buffer.from('clip'), { projectId: project.id, shotId, kind: 'clip', provider: 'mock', model: 'fixture', mime: 'video/mp4', metadata: { sourceAssetId: keyframe.id } });
   const pair = await storage.putGroup([
-    { input: Buffer.from('mp4'), meta: { projectId: project.id, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4', width: 720, height: 1280, durationSeconds: 2, metadata: { sourceClipAssetIds: [clip.id] } } },
-    { input: Buffer.from('srt'), meta: { projectId: project.id, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip', durationSeconds: 2, metadata: {} } },
+    { input: Buffer.from('mp4'), meta: { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4', width: 720, height: 1280, durationSeconds: 2, metadata: { sourceClipAssetIds: [clip.id] } } },
+    { input: Buffer.from('srt'), meta: { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip', durationSeconds: 2, metadata: {} } },
   ]);
-  const script = createDocumentRepository(db).create(project.id, { kind: 'script', content: { title: scriptTitle, targetSeconds: 12, hook: { text: 'Run.', tag: 'hook' }, beats: [{ visual: 'Run.' }], cliffhanger: { text: 'The door opens.', tag: 'end' } } });
+  const script = createDocumentRepository(db).create(project.id, { kind: 'script', episodeId: project.latestEpisode.id, content: { title: scriptTitle, targetSeconds: 12, hook: { text: 'Run.', tag: 'hook' }, beats: [{ visual: 'Run.' }], cliffhanger: { text: 'The door opens.', tag: 'end' } } });
   createDocumentRepository(db).setStatus(script.id, 'approved');
   return { dir, db, project, storage, clip, pair };
 }
@@ -40,7 +40,7 @@ describe('handoff export route', () => {
     const f = await fixture();
     const timestamp = new Date().toISOString();
     const secondShotId = crypto.randomUUID();
-    f.db.prepare('INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, 2, 2, ?, NULL, NULL, NULL, ?, ?)').run(secondShotId, f.project.id, '{}', timestamp, timestamp);
+    f.db.prepare('INSERT INTO shots (id, project_id, episode_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, ?, 2, 2, ?, NULL, NULL, NULL, ?, ?)').run(secondShotId, f.project.id, f.project.latestEpisode.id, '{}', timestamp, timestamp);
     const characterId = crypto.randomUUID();
     f.db.prepare('INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)').run(characterId, f.project.id, 'runner', 'Runner', '{}', timestamp, timestamp);
     const reference = await f.storage.put(Buffer.from('reference'), { projectId: f.project.id, characterId, kind: 'character_ref', provider: 'mock', model: 'fixture', mime: 'image/png', costUsdMicros: 7, metadata: {} });
@@ -53,7 +53,7 @@ describe('handoff export route', () => {
     f.db.prepare('UPDATE assets SET metadata_json = ? WHERE id = ?').run(JSON.stringify({ ...(episode.metadata as object), sourceClipAssetIds: [f.clip.id, secondClip.id] }), episode.id);
     const server = await serve(appFor(f.db, f.storage)); const base = server.url;
     try {
-      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
+      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff?episode=1`);
       expect(response.status).toBe(200); expect(response.headers.get('content-type')).toContain('application/zip'); expect(response.headers.get('content-disposition')).toBe('attachment; filename="last-delivery-v1-handoff.zip"');
       const zip = join(f.dir, 'result.zip'); await writeFile(zip, Buffer.from(await response.arrayBuffer()));
       const listing = await (await import('node:child_process')).execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' });
@@ -75,7 +75,7 @@ describe('handoff export route', () => {
     const server = await serve(appFor(f.db, f.storage));
     const base = server.url;
     try {
-      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
+      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff?episode=1`);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-disposition')).toBe(`attachment; filename="${expectedSlug}-v1-handoff.zip"`);
       await response.arrayBuffer();
@@ -87,7 +87,7 @@ describe('handoff export route', () => {
     const server = await serve(createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }));
     const base = server.url;
     try {
-      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
+      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff?episode=1`);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toContain('application/zip');
     } finally {
@@ -98,12 +98,12 @@ describe('handoff export route', () => {
   it('refuses a stale newest episode instead of exporting an older version', async () => {
     const f = await fixture();
     const newer = await f.storage.putGroup([
-      { input: Buffer.from('new episode'), meta: { projectId: f.project.id, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4', width: 720, height: 1280, durationSeconds: 2, metadata: { sourceClipAssetIds: [f.clip.id] } } },
-      { input: Buffer.from('new subtitles'), meta: { projectId: f.project.id, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip', durationSeconds: 2, metadata: {} } },
+      { input: Buffer.from('new episode'), meta: { projectId: f.project.id, episodeId: f.project.latestEpisode.id, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4', width: 720, height: 1280, durationSeconds: 2, metadata: { sourceClipAssetIds: [f.clip.id] } } },
+      { input: Buffer.from('new subtitles'), meta: { projectId: f.project.id, episodeId: f.project.latestEpisode.id, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip', durationSeconds: 2, metadata: {} } },
     ]);
     f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), newer[0].id);
     const server = await serve(appFor(f.db, f.storage)); const base = server.url;
-    try { expect((await fetch(`${base}/api/projects/${f.project.id}/export/handoff`)).status).toBe(409); }
+    try { expect((await fetch(`${base}/api/projects/${f.project.id}/export/handoff?episode=1`)).status).toBe(409); }
     finally { await server.close(); f.db.close(); }
   });
 
@@ -127,7 +127,7 @@ describe('handoff export route', () => {
       (await import('node:child_process')).execFileSync('zip', args, { stdio: 'ignore' });
     })));
     const base = server.url;
-    const responsePromise = fetch(`${base}/api/projects/${f.project.id}/export/handoff`);
+    const responsePromise = fetch(`${base}/api/projects/${f.project.id}/export/handoff?episode=1`);
     const packaging = responsePromise.then(async (response) => ({ response, body: await response.json() as { error: string } }));
     try {
       await waitFor(zipStarted, 'zip runner did not start within 10 s');
@@ -148,7 +148,7 @@ describe('handoff export route', () => {
   it('refuses an episode when its source clip was replaced and marked stale', async () => {
     const f = await fixture(); f.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), f.clip.id);
     const server = await serve(appFor(f.db, f.storage)); const base = server.url;
-    try { const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff`); expect(response.status).toBe(409); expect(await response.json()).toEqual({ error: 'asset source is no longer current' }); }
+    try { const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff?episode=1`); expect(response.status).toBe(409); expect(await response.json()).toEqual({ error: 'asset source is no longer current' }); }
     finally { await server.close(); f.db.close(); }
   });
 });
@@ -159,7 +159,7 @@ describe('handoff status route', () => {
     const f = await fixture(); change(f);
     const server = await serve(createApp({ db: f.db, assetsRoot: join(f.dir, 'assets') }));
     const base = server.url;
-    try { const response = await fetch(`${base}/api/projects/${projectId ?? f.project.id}/export/handoff/status`); return { status: response.status, body: await response.json() as unknown }; }
+    try { const response = await fetch(`${base}/api/projects/${projectId ?? f.project.id}/export/handoff/status?episode=1`); return { status: response.status, body: await response.json() as unknown }; }
     finally { await server.close(); f.db.close(); }
   };
   const staleAt = new Date().toISOString();

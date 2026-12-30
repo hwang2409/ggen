@@ -47,7 +47,7 @@ async function infeasibleShotListApp() {
   const documents = createDocumentRepository(db);
   const bibleDocument = documents.create(project.id, { kind: 'bible', content: bible });
   documents.setStatus(bibleDocument.id, 'approved');
-  const scriptDocument = documents.create(project.id, { kind: 'script', content: { title: 'x', targetSeconds: 60, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } }, sourceDocumentId: bibleDocument.id });
+  const scriptDocument = documents.create(project.id, { kind: 'script', episodeId: project.latestEpisode.id, content: { title: 'x', targetSeconds: 60, hook: { text: 'x', tag: 'hook' }, beats: [{ visual: 'x' }], cliffhanger: { text: 'x', tag: 'cliffhanger' } }, sourceDocumentId: bibleDocument.id });
   documents.setStatus(scriptDocument.id, 'approved');
   db.prepare('UPDATE projects SET target_seconds = 61 WHERE id = ?').run(project.id);
   const storage = createAssetStorage(db, path.join(directory, 'assets'));
@@ -129,18 +129,18 @@ describe('anime writing and media prompts', () => {
     const generation = createGenerationRuntime(storage, { fal: new FalLlmProvider() });
     const registry = new JobRegistry();
     registerPipelineHandler(registry, generation);
-    const job = enqueuePipelinePlan(db, project.id, 'bible', planPipelineAction(db, generation, project.id, 'bible')!, 'default');
+    const job = enqueuePipelinePlan(db, project.id, 'bible', planPipelineAction(db, generation, project.id, 'bible', undefined)!, 'default');
     await new JobWorker(db, registry).runOnce();
     expect(getJob(db, job.id)?.status).toBe('complete');
     expect(submit).toHaveBeenCalledTimes(2);
     expect(submit.mock.calls[1][1].input.prompt).toContain('/characters/0/name');
     expect(submit.mock.calls[1][1].input.prompt).toContain('/visualRules/style/brief/castConventions');
-    const document = createDocumentRepository(db).list(project.id, 'bible').at(-1)!;
+    const document = createDocumentRepository(db).list(project.id, project.latestEpisode.id, 'bible').at(-1)!;
     if (document.kind !== 'bible') throw new Error('expected bible');
     expect(document.content.characters[0].name).toBe('Ava');
     const server = await serve(createApp({ db, generation }));
     servers.push(server);
-    const url = `${server.url}/api/projects/${project.id}/documents`;
+    const url = `${server.url}/api/projects/${project.id}/documents?episode=1`;
     const edited = { ...document.content, characters: [{ ...bible.characters[0], wardrobe: 'A COWBOY BEBOP jacket' }] };
     const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'bible', sourceDocumentId: document.id, content: edited }) });
     expect(response.status).toBe(400);
@@ -191,7 +191,7 @@ describe('fal llm provider', () => {
     migrate(db);
     databases.push(db);
     db.prepare("INSERT INTO projects (id, title, logline, provider_mode, target_seconds, created_at, updated_at) VALUES ('p1', 'Project', 'Logline', 'fal', 12, 'now', 'now')").run();
-    const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'fal', input: smokeRequest, progressTotal: 1 });
+    const job = createJob(db, { episodeId: null, type: 'generate', projectId: 'p1', provider: 'fal', input: smokeRequest, progressTotal: 1 });
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', provider);
     // Use invalid output for the overrun to exercise diagnostics on charged schema failures too.
@@ -249,7 +249,7 @@ describe('fal llm provider', () => {
     migrate(db);
     databases.push(db);
     db.prepare("INSERT INTO projects (id, title, logline, provider_mode, target_seconds, created_at, updated_at) VALUES ('p1', 'Project', 'Logline', 'fal', 45, 'now', 'now')").run();
-    const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'fal', input: request, progressTotal: 1 });
+    const job = createJob(db, { episodeId: null, type: 'generate', projectId: 'p1', provider: 'fal', input: request, progressTotal: 1 });
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', new FalLlmProvider());
     submit.mockRejectedValue(Object.assign(new Error('terminal submit failure'), { status: httpStatus }));
@@ -279,7 +279,7 @@ describe('fal llm provider', () => {
     migrate(db);
     databases.push(db);
     db.prepare("INSERT INTO projects (id, title, logline, provider_mode, target_seconds, created_at, updated_at) VALUES ('p1', 'Project', 'Logline', 'fal', 45, 'now', 'now')").run();
-    const job = createJob(db, { type: 'generate', projectId: 'p1', provider: 'fal', input: request, progressTotal: 1 });
+    const job = createJob(db, { episodeId: null, type: 'generate', projectId: 'p1', provider: 'fal', input: request, progressTotal: 1 });
     const provider = new FalLlmProvider();
     const reservedUsdMicros = provider.estimate(request).usdMicros;
     const registry = new JobRegistry();
@@ -374,8 +374,8 @@ describe('fal llm provider', () => {
     await expect(provider.submit(request, { reservationId: 'reservation-3' })).rejects.toMatchObject({ name: 'FalEnvelopeError' });
   });
   it.each([
-    ['estimate', { kind: 'shot_list', target: { scope: 'project' } }],
-    ['generate', { kind: 'shot_list', target: { scope: 'project' } }],
+    ['estimate', { kind: 'shot_list', episode: 1, target: { scope: 'project' } }],
+    ['generate', { kind: 'shot_list', episode: 1, target: { scope: 'project' } }],
     ['actions/shot-list', {}],
   ])('rejects an impossible stored target through %s before provider construction or spend', async (route, body) => {
     const { db, constructProvider, url } = await infeasibleShotListApp();
@@ -912,7 +912,7 @@ describe('paid writing regressions', () => {
     const docs = createDocumentRepository(db);
     const source = docs.create(project.id, { kind: 'bible', content: firstScript.request.input.bible });
     docs.setStatus(source.id, 'approved');
-    const enqueue = () => enqueuePipelinePlan(db, project.id, 'script', planPipelineAction(db, deps, project.id, 'script')!, 'default');
+    const enqueue = () => enqueuePipelinePlan(db, project.id, 'script', planPipelineAction(db, deps, project.id, 'script', 1)!, 'default');
     const registry = new JobRegistry();
     registerPipelineHandler(registry, deps);
     const worker = new JobWorker(db, registry);
@@ -925,7 +925,7 @@ describe('paid writing regressions', () => {
     await worker.runOnce();
     expect(getJob(db, job.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'truncated' } });
     expect(submit.mock.calls.map(([, { input }]) => input.max_tokens)).toEqual([2200, 4400]);
-    expect(docs.list(project.id, 'script')).toEqual([]);
+    expect(docs.list(project.id, project.latestEpisode.id, 'script')).toEqual([]);
     expect(db.prepare('SELECT state, actual_usd_micros FROM spend_entries WHERE job_id = ? AND repair = 1 AND state = ?').get(job.id, 'settled'))
       .toEqual({ state: 'settled', actual_usd_micros: 20_000 });
     await worker.runOnce();
@@ -937,7 +937,7 @@ describe('paid writing regressions', () => {
     await worker.runOnce();
     expect(getJob(db, warnedJob.id)?.status).toBe('complete');
     expect(submit).toHaveBeenCalledTimes(3);
-    expect(docs.list(project.id, 'script')).toMatchObject([{ status: 'draft', storyWarnings: ['Check that the final beat leaves the cliffhanger unresolved.'] }]);
+    expect(docs.list(project.id, project.latestEpisode.id, 'script')).toMatchObject([{ status: 'draft', storyWarnings: ['Check that the final beat leaves the cliffhanger unresolved.'] }]);
   });
 
   it.each([{ finish_reason: 'length' }, { stop_reason: 'MAX_TOKENS' }])('recognizes an explicit cutoff with %j', async (reason) => {
