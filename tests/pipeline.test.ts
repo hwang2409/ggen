@@ -18,6 +18,7 @@ import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, setDocum
 import { MockProvider } from '../src/server/providers/mock';
 import type { CostEstimate, GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
 import { LlmSchemaError } from '../src/server/providers/fal/llm';
+import { buildPrompt } from '../src/server/providers/fal/prompts';
 import { createApp } from '../src/server';
 
 vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
@@ -111,6 +112,37 @@ describe('style references', () => {
     expect(style).toMatchObject({ mode: 'anime', status: 'resolved', brief: { linework: expect.any(String) } });
     expect(JSON.stringify({ ...content, visualRules: { ...content.visualRules, style } })).not.toMatch(/cowboy|bebop/i);
     expect(style.brief).not.toEqual((await draft('Samurai Champloo')).visualRules.style?.brief);
+  });
+  it('regenerates an approved anime bible from the current logline and saved style brief', async () => {
+    const context = setup('mock', undefined, undefined, 'Cowboy Bebop');
+    const { db, project, worker } = context;
+    const documents = createDocumentRepository(db);
+    const style = { ...styleFromSeed(project.styleSeed), status: 'resolved' as const };
+    const approved = documents.create(project.id, { kind: 'bible', content: {
+      ...sampleBible,
+      characters: [{ ...sampleBible.characters[0], name: 'Walter Greenwood' }],
+      visualRules: { ...sampleBible.visualRules, style },
+    } });
+    setDocumentStatus(db, approved.id, 'approved');
+    const logline = 'A gardener discovers a radio that predicts the rain.';
+    createProjectRepository(db).update(project.id, { logline });
+
+    const job = await run(worker, db, enqueuePipelineAction(context, 'bible').id);
+    const regenerated = documents.list(project.id, 'bible').at(-1)!;
+    if (regenerated.kind !== 'bible') throw new Error('expected bible');
+    expect(regenerated).toMatchObject({ status: 'draft', version: approved.version + 1 });
+    expect(regenerated.content.characters[0].name).toMatch(/^(Aoi|Mei|Yuki|Sora)$/);
+    expect(regenerated.content.locations[0].description).toContain('a Japanese town');
+    expect(regenerated.content.premise).toBe(logline);
+    expect(regenerated.content.visualRules.style).toEqual(style);
+
+    const [request] = (job.input as { requests: GenerationRequest[] }).requests;
+    expect(request.input).not.toHaveProperty('approvedBible');
+    const { prompt } = buildPrompt('bible', request.input);
+    expect(prompt).toContain(`Logline: ${logline}`);
+    expect(prompt).not.toContain('Walter Greenwood');
+    expect(prompt).not.toContain('Approved story facts');
+    expect(prompt).not.toContain('Preserve approved story facts');
   });
   it('allows ordinary title words but identifies franchise terms', () => {
     const style = { ...styleFromSeed({ mode: 'anime', reference: 'One Piece' }), avoidTerms: ['Spike Spiegel'] };

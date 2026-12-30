@@ -11,6 +11,14 @@ describe('shared schemas', () => {
     expect(minimumCreateProjectRequest).toEqual({ logline: 'x' });
   });
 
+  it('reads a stored anime brief without cast or world conventions', () => {
+    const style = { mode: 'anime', status: 'resolved', reference: 'Cowboy Bebop', brief: {
+      linework: 'Ink contours', shading: 'Flat cel fills', characterDesign: 'Mature proportions', framing: 'Intimate close-ups',
+    } };
+    const legacy = { ...sampleBible, visualRules: { ...sampleBible.visualRules, style } };
+    expect(Bible.parse(legacy).visualRules.style).toEqual(style);
+  });
+
   it('accepts the reusable microdrama fixtures', () => {
     expect(Bible.parse(sampleBible)).toEqual(sampleBible);
     expect(Script.parse(sampleScript)).toEqual(sampleScript);

@@ -10,8 +10,25 @@ const animeBrief = {
   framing: 'Clear silhouettes and uncluttered vertical staging; hold room for reaction poses and visible identity anchors.',
 };
 
+const animeStoryDefaults = {
+  namingConventions: 'Use original Japanese names and Japanese-language naming patterns.',
+  worldConventions: 'Choose a Japan-based or anime-typical locale and an era that fits the premise: contemporary neighborhoods, rural towns, or a coherent imagined world.',
+  castConventions: 'Draw on mainstream Japanese anime archetypes that suit the conflict, such as a quietly determined lead, guarded rival, or perceptive confidant.',
+  characterDesign: 'Expressive eyes, simplified but distinct faces, readable hair silhouettes, genre-appropriate proportions, and everyday or genre-specific wardrobe. Preserve original identities.',
+};
+
+export function animeStoryBrief(style: BibleStyle) {
+  const brief = style.brief;
+  return {
+    namingConventions: brief?.namingConventions ?? animeStoryDefaults.namingConventions,
+    worldConventions: brief?.worldConventions ?? animeStoryDefaults.worldConventions,
+    castConventions: brief?.castConventions ?? animeStoryDefaults.castConventions,
+    characterDesign: brief?.characterDesign ?? animeStoryDefaults.characterDesign,
+  };
+}
+
 export function styleFromSeed(seed: Project['styleSeed']): BibleStyle {
-  return seed.mode === 'anime' ? { ...seed, brief: { ...animeBrief } } : { ...seed };
+  return seed.mode === 'anime' ? { ...seed, brief: { ...animeBrief, ...animeStoryDefaults } } : { ...seed };
 }
 
 export function effectiveStyle({ style, palette, lensLighting }: VisualRules) {

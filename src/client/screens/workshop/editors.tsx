@@ -83,7 +83,8 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
     (d.props ??= []).push({ name: '', slug: `prop-${n}`, description: '' });
   });
   const style = bible.visualRules.style;
-  const { mode, brief } = effectiveStyle(bible.visualRules);
+  const { mode, brief: renderBrief } = effectiveStyle(bible.visualRules);
+  const brief: NonNullable<typeof style>['brief'] = mode === 'anime' ? style?.brief ?? renderBrief : undefined;
   return (
     <>
       <div className="flex flex-col gap-2">
@@ -99,11 +100,15 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
         {brief && <div className="grid grid-cols-2 gap-x-5 gap-y-3 max-[699px]:grid-cols-1">
           {([
             ['linework', 'Linework'], ['shading', 'Shading'], ['characterDesign', 'Character design'], ['framing', 'Framing'],
-          ] as const).map(([key, caption]) => <div key={key} className="min-w-0">
-            {field(`visualRules.style.brief.${key}`, caption, brief[key], (d, v) => {
-              d.visualRules.style = { ...style, mode, brief: { ...brief, [key]: v } };
-            }, { showLabel: true, maxLength: 300, className: '[&_textarea]:max-[699px]:!text-16' })}
-          </div>)}
+            ['namingConventions', 'Naming and language'], ['worldConventions', 'Setting and era'], ['castConventions', 'Cast archetypes'],
+          ] as const).map(([key, caption]) => {
+            const value = brief[key];
+            return value === undefined ? null : <div key={key} className="min-w-0">
+              {field(`visualRules.style.brief.${key}`, caption, value, (d, v) => {
+                d.visualRules.style = { ...style, mode, brief: { ...brief, [key]: v } };
+              }, { showLabel: true, maxLength: 300, className: '[&_textarea]:max-[699px]:!text-16' })}
+            </div>;
+          })}
         </div>}
         {props.styleActions}
       </Section>

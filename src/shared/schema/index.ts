@@ -20,11 +20,15 @@ export const StyleBrief = z.object({
   shading: text(300),
   characterDesign: text(300),
   framing: text(300),
+  // Optional in stored briefs created before story conventions were captured.
+  namingConventions: text(300).optional(),
+  worldConventions: text(300).optional(),
+  castConventions: text(300).optional(),
 }).strict();
 const StyleStatus = z.enum(['resolved', 'unrecognized']);
 const StyleAvoidTerms = z.array(text(60)).max(30);
 export const StyleResolution = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('resolved'), brief: StyleBrief, avoidTerms: StyleAvoidTerms }).strict(),
+  z.object({ status: z.literal('resolved'), brief: StyleBrief.required(), avoidTerms: StyleAvoidTerms }).strict(),
   z.object({ status: z.literal('unrecognized'), brief: StyleBrief.optional(), avoidTerms: StyleAvoidTerms.optional() }).strict(),
 ]);
 const BibleStyle = StyleSeed.extend({

@@ -1,5 +1,5 @@
 import { applyStyleResolution, styleReferenceIssues } from '../../pipeline/style-reference.js';
-import { effectiveStyle } from '../../../shared/style.js';
+import { animeStoryBrief, effectiveStyle } from '../../../shared/style.js';
 import { Resvg } from '@resvg/resvg-js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -213,13 +213,25 @@ export function readLogline(logline: string) {
 const opponent = (story: ReturnType<typeof readLogline>, lead: string) =>
   story.foe?.replace(/^(?:her|his|their) /, `${lead}'s `) ?? null;
 
+function animeCast(logline: string, story: ReturnType<typeof readLogline>, seed: string) {
+  const locale = /^(?:In|Near|Outside) ([^,]+),/.exec(logline)?.[1]
+    ?? /\b(?:in|near|outside) ((?:[A-Z][\p{L}’'-]*)(?: [A-Z][\p{L}’'-]*)*)/u.exec(logline)?.[1];
+  const name = locale ? readLogline(logline.replace(locale, 'the area')).name : story.name;
+  const lead = name ?? word(seed, 0, ['Aoi', 'Mei', 'Yuki', 'Sora']);
+  const foeHead = story.foe?.split(' ').at(-1)?.toLowerCase() ?? '';
+  const rivalNames = FEMALE.test(foeHead) ? ['Mio', 'Rin'] : MALE.test(foeHead) ? ['Ren', 'Riku'] : ['Kaoru', 'Haru', 'Ren', 'Rin'];
+  return { lead, rival: word(seed, 8, rivalNames.filter((n) => n !== lead)), locale: locale ?? 'a Japanese town' };
+}
+
 function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']) {
   const seed = hash(`${input.logline}|${input.genre ?? ''}|${(input.tropes ?? []).join(',')}`);
   const story = readLogline(input.logline);
-  const lead = story.name ?? word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
+  const cast = input.style?.mode === 'anime' ? animeCast(input.logline, story, seed) : undefined;
+  const lead = cast?.lead ?? story.name ?? word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
   const foeHead = story.foe?.split(' ').at(-1)?.toLowerCase() ?? '';
   // never the lead's own name: "Theo is up against Theo"
-  const rival = word(seed, 8, (!story.foe ? ['Vale', 'June', 'Theo', 'Ren'] : FEMALE.test(foeHead) ? ['June', 'Ada'] : MALE.test(foeHead) ? ['Theo', 'Cal'] : ['Vale', 'Ren']).filter((n) => n !== lead));
+  const rivalNames = !story.foe ? ['Vale', 'June', 'Theo', 'Ren'] : FEMALE.test(foeHead) ? ['June', 'Ada'] : MALE.test(foeHead) ? ['Theo', 'Cal'] : ['Vale', 'Ren'];
+  const rival = cast?.rival ?? word(seed, 8, rivalNames.filter((n) => n !== lead));
   const against = opponent(story, lead);
   // no known place: the lead's own corner keeps the logline's nouns on screen
   const place = story.place ?? (story.who ? `the ${story.who}'s corner` : word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']));
@@ -236,7 +248,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
     props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
     relationships: [story.relation ? `${rival} is ${against}, and both keep the secret in the premise.` : against ? `${lead} is up against ${rival}, ${against}.` : `${lead} and ${rival} share a promise neither will name.`],
     locations: [
-      { slug: 'primary', name: place, description: `${place.charAt(0).toUpperCase()}${place.slice(1)}: compact and cinematic, lit after dark.` },
+      { slug: 'primary', name: place, description: `${place.charAt(0).toUpperCase()}${place.slice(1)}${cast ? ` in ${cast.locale}` : ''}: compact and cinematic, lit after dark.` },
       { slug: 'threshold', name: 'the blue-lit doorway', description: 'A narrow threshold where choices become public.' },
     ],
     promises: ['the secret will surface before sunrise', 'one choice will change their relationship'],
@@ -254,7 +266,8 @@ function episodeTitle(logline: string, who: string | null) {
 
 function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input'], requestId: string) {
   const bible = input.styleOnly ?? makeBible(input);
-  const reference = input.style?.reference;
+  const style = input.style;
+  const reference = style?.reference;
   if (!reference || !input.resolveStyle) return bible;
   const seed = hash(reference.toLowerCase());
   // Use "unknown anime" to exercise fallback without making a paid request.
@@ -262,13 +275,14 @@ function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['
     status: 'resolved',
     avoidTerms: [`Mock franchise emblem ${seed.slice(48, 56)}`],
     brief: {
+      ...animeStoryBrief(style),
       linework: `${word(seed, 0, ['Tapered ink', 'Fine pen', 'Bold brush', 'Dry pencil', 'Variable-weight ink'])} contours with ${word(seed, 8, ['spare', 'crosshatched', 'delicate', 'broken'])} interior strokes.`,
       shading: `${word(seed, 16, ['Hard-edged two-tone', 'Directional cel', 'Soft feathered', 'Flat graphic', 'Broad brushed'])} shadows with ${word(seed, 24, ['narrow', 'broken', 'diffuse', 'sharp'])} highlights.`,
-      characterDesign: `Original faces with ${word(seed, 32, ['angular', 'rounded', 'blocky', 'tall', 'compact'])} silhouettes and distinct proportions.`,
+      characterDesign: `Original ${word(seed, 32, ['angular', 'rounded', 'square', 'long', 'compact'])} faces, expressive eyes, readable hair silhouettes, distinct proportions, and practical layered clothing.`,
       framing: `${word(seed, 40, ['Tight reaction close-ups', 'Layered depth', 'Balanced mid-shots', 'Centered silhouettes', 'Off-center close-ups'])} with room for gestures.`,
     },
   };
-  const { content, issues } = applyStyleResolution(bible, input.style!, resolution);
+  const { content, issues } = applyStyleResolution(bible, style, resolution);
   if (!content || issues.length) throw new GenerationOutputError(0, requestId, 'mock', { invalidOutput: JSON.stringify(resolution), issues, repairAllowed: !input.repair });
   return content;
 }
