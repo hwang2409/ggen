@@ -250,6 +250,7 @@ export const AssetKind = z.enum(['character_ref', 'keyframe', 'clip', 'episode',
 export type AssetKind = z.infer<typeof AssetKind>;
 const StalenessIds = z.object({ count: z.number().int().min(0), ids: z.array(Id) }).strict();
 export const StalenessImpact = z.object({
+  // only current items: a document's latest and approved versions, an asset at or above its slot's approved version (the newest cut)
   stale: z.object({
     documents: StalenessIds,
     characters: StalenessIds,
@@ -258,8 +259,12 @@ export const StalenessImpact = z.object({
   }).strict(),
   // rows whose slug or shot key leaves the approved document: kept as history, never generated or assembled
   retired: z.object({ characters: StalenessIds, shots: StalenessIds }).strict(),
-  // shots the approval adds to the episode (new, or back from history), by their position in the new list
+  // shots the approval adds to an episode that already has shots (new, or back from history), by their position in the new list
   added: z.object({ shots: z.array(z.number().int().positive()) }).strict(),
+  // listed shots whose line on screen (dialogue or subtitle) changes, by their position in the new list
+  lines: z.object({ shots: z.array(z.number().int().positive()) }).strict(),
+  // older versions the same write marks stale, so they cannot be approved again; history, so never counted or shown
+  history: z.object({ documents: z.array(Id), assets: z.array(Id) }).strict(),
   // what each character and shot id above is, so a sentence can say "the prop Amber scarf" or "shot 05", not "1 character"
   subjects: z.record(Id, z.discriminatedUnion('kind', [
     z.object({ kind: z.enum(['character', 'prop']), name: z.string() }).strict(),

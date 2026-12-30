@@ -444,13 +444,21 @@ function expectImpact(fixture: Fixture, before: ReturnType<typeof staleIds>, pre
     retired: { characters: newlyStale(before.retired.characters, after.retired.characters), shots: newlyStale(before.retired.shots, after.retired.shots) },
   };
   const sorted = ({ count, ids }: { count: number; ids: string[] }) => ({ count, ids: [...ids].sort() });
+  // the write also marks the older versions the preview lists as history; they are written, never counted
+  const withHistory = (current: { ids: string[] }, history: string[], among: string[]) => {
+    const ids = [...current.ids, ...history.filter((id) => among.includes(id))];
+    return { count: ids.length, ids: ids.sort() };
+  };
+  const allAssets = Object.values(actual.assets).flatMap(({ ids }) => ids);
   expect({
-    documents: sorted(preview.stale.documents),
+    documents: withHistory(preview.stale.documents, preview.history.documents, actual.documents.ids),
     characters: sorted(preview.stale.characters),
     shots: sorted(preview.stale.shots),
-    assets: Object.fromEntries(Object.entries(preview.stale.assets).map(([kind, value]) => [kind, sorted(value)])),
+    assets: Object.fromEntries(Object.entries(preview.stale.assets).map(([kind, value]) => [kind, withHistory(value, preview.history.assets, actual.assets[kind].ids)])),
     retired: { characters: sorted(preview.retired.characters), shots: sorted(preview.retired.shots) },
   }).toEqual(actual);
+  expect(new Set([...preview.history.documents, ...preview.history.assets]).size, 'every history id the preview lists is written stale')
+    .toBe([...preview.history.documents.filter((id) => actual.documents.ids.includes(id)), ...preview.history.assets.filter((id) => allAssets.includes(id))].length);
 }
 
 describe('staleness impact planning', () => {

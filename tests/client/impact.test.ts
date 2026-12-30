@@ -3,13 +3,15 @@ import type { StalenessImpact } from '../../src/shared';
 import { hasImpact, impactSentence } from '../../src/client/screens/workshop/impact';
 
 const ids = (...list: string[]) => ({ count: list.length, ids: list });
-const impact = (over: { shots?: string[]; characters?: string[]; keyframes?: string[]; retiredShots?: string[]; retiredCharacters?: string[]; addedShots?: number[]; episodes?: string[]; subjects?: StalenessImpact['subjects'] } = {}): StalenessImpact => ({
+const impact = (over: { shots?: string[]; characters?: string[]; keyframes?: string[]; retiredShots?: string[]; retiredCharacters?: string[]; addedShots?: number[]; lineShots?: number[]; subtitles?: string[]; documents?: string[]; episodes?: string[]; subjects?: StalenessImpact['subjects'] } = {}): StalenessImpact => ({
   stale: {
-    documents: ids(), characters: ids(...(over.characters ?? [])), shots: ids(...(over.shots ?? [])),
-    assets: { character_ref: ids(), keyframe: ids(...(over.keyframes ?? [])), clip: ids(), episode: ids(...(over.episodes ?? [])), subtitle: ids() },
+    documents: ids(...(over.documents ?? [])), characters: ids(...(over.characters ?? [])), shots: ids(...(over.shots ?? [])),
+    assets: { character_ref: ids(), keyframe: ids(...(over.keyframes ?? [])), clip: ids(), episode: ids(...(over.episodes ?? [])), subtitle: ids(...(over.subtitles ?? [])) },
   },
   retired: { characters: ids(...(over.retiredCharacters ?? [])), shots: ids(...(over.retiredShots ?? [])) },
   added: { shots: over.addedShots ?? [] },
+  lines: { shots: over.lineShots ?? [] },
+  history: { documents: [], assets: [] },
   subjects: over.subjects ?? {},
   episodeHasPath: false,
 });
