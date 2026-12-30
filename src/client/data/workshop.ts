@@ -35,11 +35,11 @@ export type WorkshopData = {
 
 type ListedShots = Extract<Document, { kind: 'shot_list' }>['content']['shots'];
 /**
- * The user's own edits in the newest shot list that a rewrite would replace: shots changed or added since the newest version a
+ * The user's own edits in the newest shot list that a rewrite would replace: shots changed and added since the newest version a
  * writer wrote (else v1), by their number now, and how many of that version's shots were taken out. Null when there are none.
  * A shot is the same shot by its key, else by identical content, else (without keys) by its action.
  */
-export function shotListEdits(documents: Document[], writerDocumentIds: string[]): { version: number; shots: number[]; removed: number } | null {
+export function shotListEdits(documents: Document[], writerDocumentIds: string[]): { version: number; changed: number[]; added: number[]; removed: number } | null {
   const lists = documents.filter((d): d is Extract<Document, { kind: 'shot_list' }> => d.kind === 'shot_list').sort((a, b) => b.version - a.version);
   const [newest] = lists;
   if (!newest || writerDocumentIds.includes(newest.id)) return null;
@@ -49,11 +49,14 @@ export function shotListEdits(documents: Document[], writerDocumentIds: string[]
   const take = (same: (old: ListedShots[number]) => boolean) => { const at = unmatched.findIndex(same); return at < 0 ? undefined : unmatched.splice(at, 1)[0]; };
   // by key, else identical content; then a shot left over with the same action is that shot with a new line or prompt
   const twins = newest.content.shots.map((shot) => take((old) => (shot.shotKey && old.shotKey ? old.shotKey === shot.shotKey : body(old) === body(shot))));
-  const shots = newest.content.shots.flatMap((shot, index) => {
+  const changed: number[] = [];
+  const added: number[] = [];
+  newest.content.shots.forEach((shot, index) => {
     const twin = twins[index] ?? (shot.shotKey ? undefined : take((old) => !old.shotKey && old.action === shot.action));
-    return twin && body(twin) === body(shot) ? [] : [index + 1];
+    if (!twin) added.push(index + 1);
+    else if (body(twin) !== body(shot)) changed.push(index + 1);
   });
-  return shots.length || unmatched.length ? { version: newest.version, shots, removed: unmatched.length } : null;
+  return changed.length || added.length || unmatched.length ? { version: newest.version, changed, added, removed: unmatched.length } : null;
 }
 
 export type ContentOf<K extends DocumentKind> = Extract<Document, { kind: K }>['content'];

@@ -82,15 +82,15 @@ export function impactSentence(subject: string, impact: StalenessImpact) {
 }
 
 /** The one confirmation before an approval with downstream impact. Esc or Cancel writes nothing; Confirm runs the caller's approval. */
-export function ImpactSheet({ impact, subject, writing, onCancel, onConfirm }: {
-  impact: StalenessImpact | null; subject: string; writing: boolean; onCancel: () => void; onConfirm: () => void;
+export function ImpactSheet({ impact, subject, after, writing, onCancel, onConfirm }: {
+  impact: StalenessImpact | null; subject: string; after?: string; writing: boolean; onCancel: () => void; onConfirm: () => void;
 }) {
   const confirm = useRef<HTMLButtonElement | null>(null);
   return (
     <SideSheet open={Boolean(impact)} title="Confirm approval impact" busy={writing} initialFocus={confirm} onClose={() => { if (!writing) onCancel(); }}>
       {impact && <div className="flex flex-col gap-5">
         <p className="text-14 text-fg-2">{impactSentence(subject, impact)}</p>
-        <p className="text-13 text-fg-3">Every version stays. Nothing regenerates on its own, and approving costs nothing.</p>
+        <p className="text-13 text-fg-3">Every version stays. {after ?? 'Nothing regenerates on its own, and approving costs nothing.'}</p>
         <div className="flex gap-2 justify-end">
           <Button variant="text" disabled={writing} onClick={onCancel}>Cancel</Button>
           <Button ref={confirm} variant="primary" busy={writing} disabled={writing} onClick={onConfirm}>Confirm approval</Button>

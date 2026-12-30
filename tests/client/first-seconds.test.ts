@@ -47,12 +47,12 @@ describe('first 3 seconds checkpoint', () => {
     {
       name: 'hook line taken out with its shot: the shot-list view says it is no longer on screen', view: 'shot_list',
       docs: { script: spokenHook, shotList: { shots: [shot(1, 3, 'You look pale.'), shot(2, 4), shot(3, 4)] } }, label: 'Conflict',
-      expected: { label: 'Conflict', text: 'Iris: Someone is here. · this hook line is no longer on screen: no shot in the first 3 s says it.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } },
+      expected: { label: 'Conflict', text: 'Iris: Someone is here. · no longer on screen in the first 3 s', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } },
     },
     {
       name: 'hook line taken out with its shot: the episode view says so too', view: 'script',
       docs: { script: spokenHook, shotList: { shots: [shot(1, 2), shot(2, 4, 'Someone is here, later.'), shot(3, 4, 'Someone is here.')] } }, label: 'Conflict',
-      expected: { label: 'Conflict', text: 'Iris: Someone is here. · this hook line is no longer on screen: no shot in the first 3 s says it.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } },
+      expected: { label: 'Conflict', text: 'Iris: Someone is here. · no longer on screen in the first 3 s', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } },
     },
     {
       name: 'hook line on screen, without its speaker label', view: 'shot_list',

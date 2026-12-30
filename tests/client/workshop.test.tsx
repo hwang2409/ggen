@@ -665,6 +665,20 @@ describe('after a guide change', () => {
     expect(await doc()).toHaveAccessibleName('Episode script v3');
   });
 
+  it('stops on the script approval when it stales more work, then goes on to the shot list once confirmed', async () => {
+    // a cast-only guide change leaves the shots without that cast current: approving the new script stales them, so it asks
+    const api = guideChanged(installFakeApi({ production: 'board' }));
+    api.projects[0] = { ...api.projects[0], providerMode: 'mock' };
+    await renderAt('/projects/ninety-days/story', api);
+    fireEvent.click(await chain());
+    const sheet = (await screen.findByText(/^Approving script v3 will/, {}, slow)).closest('dialog')!;
+    expect(sheet).toHaveTextContent('Then the rewrite you started goes on: the shot list is written from script v3.');
+    expect(jobsOf(api, 'shot_list'), 'nothing more runs before the confirm').toHaveLength(0);
+    fireEvent.click(within(sheet).getByText('Confirm approval'));
+    await waitFor(() => expect(jobsOf(api, 'shot_list')).toHaveLength(1), slow);
+    expect(await screen.findByText(/^Script v3 was written and approved on the way,/, {}, slow)).toBeInTheDocument();
+  });
+
   /** The user's own shot list on top of the writer's v1: shot 03's line changed and shot 05 taken out. */
   const handEdited = (api: FakeApi) => {
     const first = api.documents.find((d) => d.kind === 'shot_list')! as Extract<FakeApi['documents'][number], { kind: 'shot_list' }>;
@@ -680,7 +694,7 @@ describe('after a guide change', () => {
     fireEvent.click(await chain());
     const sheet = (await screen.findByText(/^Rewriting from guide v3 writes a new script/, {}, slow)).closest('dialog')!;
     expect(sheet, 'the confirmation sheet').toHaveAttribute('aria-label', 'Replace your shot list edits?');
-    expect(sheet).toHaveTextContent('Your edits will be replaced: shot 03 changed or added, 1 shot taken out.');
+    expect(sheet).toHaveTextContent('Your edits will be replaced: shot 03 changed, 1 shot taken out.');
     expect(sheet).toHaveTextContent('They stay in shot list v2, in its history.');
     expect(api.writes().filter((w) => w.endsWith('/generate')), 'nothing is queued before the choice').toEqual([]);
     fireEvent.click(within(sheet).getByRole('button', { name: priced('Rewrite anyway', mock), hidden: true }));

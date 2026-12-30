@@ -14,13 +14,13 @@ const fresh = (action: string) => ({ ...sampleShotList.shots[0], action, shotKey
 const rows: Array<{ name: string; documents: Document[]; writerIds: string[]; expected: ReturnType<typeof shotListEdits> }> = [
   {
     // pass 4 NM4: insert after 05, remove 01, add after the last, change the lines of 03 and 08
-    name: 'names every shot the user changed or added, by its number now, and counts the one taken out',
+    name: 'names every shot the user changed and added, by its number now, and counts the one taken out',
     documents: [list('w', 1, writer), list('u', 2, placed([
       ...writer.slice(1, 5).map((shot) => (shot.ordinal === 3 ? { ...shot, subtitle: 'You knew all along.' } : shot)),
       fresh('inserted'), ...writer.slice(5).map((shot) => (shot.ordinal === 8 ? { ...shot, subtitle: 'I never sent it.' } : shot)), fresh('added last'),
     ]))],
     writerIds: ['w'],
-    expected: { version: 2, shots: [2, 5, 8, 12], removed: 1 },
+    expected: { version: 2, changed: [2, 8], added: [5, 12], removed: 1 },
   },
   { name: 'nothing when the newest list is the writer\'s', documents: [list('u', 1, writer), list('w', 2, writer)], writerIds: ['w'], expected: null },
   { name: 'nothing for a seeded first version with no writer job', documents: [list('s', 1, writer)], writerIds: [], expected: null },
@@ -29,7 +29,7 @@ const rows: Array<{ name: string; documents: Document[]; writerIds: string[]; ex
     name: 'an unkeyed line edit is the same shot by its action, not a removal and an addition',
     documents: [list('w', 1, writer.map((shot) => ({ ...shot, shotKey: undefined }))), list('u', 2, writer.map((shot) => ({ ...shot, shotKey: undefined, ...(shot.ordinal === 4 && { subtitle: 'new line' }) })))],
     writerIds: ['w'],
-    expected: { version: 2, shots: [4], removed: 0 },
+    expected: { version: 2, changed: [4], added: [], removed: 0 },
   },
 ];
 

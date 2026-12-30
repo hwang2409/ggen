@@ -165,7 +165,7 @@ function shotListOpening(shotList: ShotListInput): CheckLine[] {
 function conflict(script: ScriptInput | undefined, shotList: ShotListInput | undefined): CheckLine {
   if (!script) return { label: 'Conflict', text: 'No episode script yet.', warning: true };
   const gone = shotList && hookLineOffScreen(scriptHookLine(script), hookWindow(shotList).onScreen);
-  if (gone) return { label: 'Conflict', text: `${gone} · this hook line is no longer on screen: no shot in the first 3 s says it.`, warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } };
+  if (gone) return { label: 'Conflict', text: `${gone} · no longer on screen in the first 3 s`, warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } };
   const jump: Jump = { kind: 'script', path: 'hook.text' };
   return has(script.hook.text) ? { label: 'Conflict', text: script.hook.text, jump } : { label: 'Conflict', text: 'The hook is empty.', warning: true, jump };
 }

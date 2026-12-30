@@ -87,7 +87,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   const chainStay = useRef<HTMLButtonElement | null>(null);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
-  const [impactPreview, setImpactPreview] = useState<{ document: Document; content: ContentOf<DocumentKind>; impact: StalenessImpact; expectedApprovedId: string | null } | null>(null);
+  const [impactPreview, setImpactPreview] = useState<{ document: Document; content: ContentOf<DocumentKind>; impact: StalenessImpact; expectedApprovedId: string | null; thenShots?: boolean } | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [jobState, setJobState] = useState<JobState>('queued');
   const [jobDocumentId, setJobDocumentId] = useState<string | null>(null);
@@ -296,10 +296,15 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   const cancelImpact = () => { setImpactPreview(null); endApproval(); };
   const confirmImpact = () => {
     if (!impactPreview) return;
-    const { document: target, content: candidate, expectedApprovedId } = impactPreview;
+    const { document: target, content: candidate, expectedApprovedId, thenShots } = impactPreview;
     return confirmApproval(async () => {
       try {
-        if (same(candidate, target.content)) { await approveVersion(target, false, expectedApprovedId); return; }
+        if (same(candidate, target.content)) {
+          const approved = await approveVersion(target, false, expectedApprovedId);
+          // a chained rewrite that stopped on this sheet goes on to the shot list once the script is approved
+          if (approved && thenShots) await rewriteShots(approved, target.version);
+          return;
+        }
         const saved = await saveAs(kind, target, candidate, 'approve');
         if (saved.status === 'failed') setFailure({ kind, title: `${names[kind].title} was not approved.`, detail: `${saved.error}.`, retry: () => void approve(), retryLabel: 'Try again' });
         if (saved.status === 'written') await approveVersion(saved.result, true, expectedApprovedId);
@@ -347,23 +352,27 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
     let approved: WorkshopData | null = null;
     try {
       const impact = await api.documentImpact(project.id, script.id);
-      // the guide's approval already marked the old work stale; anything more is shown and confirmed as usual, and the chain stops there
-      if (hasImpact(impact)) return setImpactPreview({ document: script, content: script.content, impact, expectedApprovedId });
+      // the guide's approval marked only the work it reached stale; the rest is shown and confirmed as usual, and the confirm goes on to the shots
+      if (hasImpact(impact)) return setImpactPreview({ document: script, content: script.content, impact, expectedApprovedId, thenShots: true });
       approved = (await approveVersion(script, false, expectedApprovedId)) || null;
       endApproval();
     } catch (error) {
       endApproval();
       return setFailure({ kind: 'script', title: `Script v${script.version} was written but not approved: its impact could not be checked.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read'}. The shot list was not rewritten.`, retry: () => void approveLatest.current(), retryLabel: 'Approve script' });
     }
-    if (!approved) return;
+    if (approved) await rewriteShots(approved, script.version);
+  };
+
+  /** The chain's second half, after the new script is approved: the shot list, priced again by the server. */
+  const rewriteShots = async (approved: WorkshopData, scriptVersion: number) => {
     const price = approved.estimates.documents.shot_list;
     select('shot_list');
     const refusal = blockedBy(price);
     if (refusal) {
-      return setFailure({ kind: 'shot_list', title: 'The shot list was not rewritten.', detail: `Script v${script.version} is written and approved. The shot list was priced again and refused: ${refusal}. Nothing was queued or charged.`,
+      return setFailure({ kind: 'shot_list', title: 'The shot list was not rewritten.', detail: `Script v${scriptVersion} is written and approved. The shot list was priced again and refused: ${refusal}. Nothing was queued or charged.`,
         retry: () => void generate('shot_list'), retryLabel: 'Try again', estimate: estimateLabel(price) });
     }
-    setChained(script.version);
+    setChained(scriptVersion);
     await generate('shot_list', price);
   };
 
@@ -686,7 +695,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
       <SideSheet open={confirmChain && Boolean(edits && chain)} title="Replace your shot list edits?" initialFocus={chainStay} onClose={() => setConfirmChain(false)}>
         {edits && chain && upstream && <div className="flex flex-col gap-5">
           <p className="text-14 text-fg-2">Rewriting from guide v{upstream.version} writes a new script, approves it, and writes a new shot list from it.
-            {' '}Your edits will be replaced: {[edits.shots.length > 0 && `${shotNames(edits.shots)} changed or added`, edits.removed > 0 && `${edits.removed} ${edits.removed === 1 ? 'shot' : 'shots'} taken out`].filter(Boolean).join(', ')}.</p>
+            {' '}Your edits will be replaced: {[edits.changed.length > 0 && `${shotNames(edits.changed)} changed`, edits.added.length > 0 && `${shotNames(edits.added)} added`, edits.removed > 0 && `${edits.removed} ${edits.removed === 1 ? 'shot' : 'shots'} taken out`].filter(Boolean).join(', ')}.</p>
           <p className="text-13 text-fg-3">They stay in shot list v{edits.version}, in its history. Script only rewrites the script and leaves the shot list as it is.</p>
           <div className="flex gap-2 justify-end flex-wrap">
             <Button ref={chainStay} variant="text" onClick={() => { setConfirmChain(false); void generate('script'); }} disabled={Boolean(busy) || approvalLocked || Boolean(lock)} estimate={priceLabel}>Script only</Button>
@@ -694,7 +703,8 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
           </div>
         </div>}
       </SideSheet>
-      <ImpactSheet impact={impactPreview?.impact ?? null} subject="This approval" writing={busy !== null} onCancel={cancelImpact} onConfirm={() => void confirmImpact()} />
+      <ImpactSheet impact={impactPreview?.impact ?? null} subject={impactPreview?.thenShots ? `Approving script v${impactPreview.document.version}` : 'This approval'}
+        after={impactPreview?.thenShots ? `Then the rewrite you started goes on: the shot list is written from script v${impactPreview.document.version}${free ? '' : ', priced again first'}.` : undefined} writing={busy !== null} onCancel={cancelImpact} onConfirm={() => void confirmImpact()} />
     </div>
   );
 }
