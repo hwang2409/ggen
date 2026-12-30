@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 
 const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), status: vi.fn(), result: vi.fn(), config: vi.fn() }));
+vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
 import { FalLlmProvider, LlmSchemaError } from '../src/server/providers/fal/llm.js';
@@ -20,7 +21,9 @@ import { FalKeyMissingError, resetFalClientForTests } from '../src/server/provid
 import { createAssetStorage } from '../src/server/assets/storage.js';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
+import { createEpisodeRepository } from '../src/server/db/repositories/episodes.js';
 import { createJob, getJob } from '../src/server/jobs/store.js';
+import { ensureAttempts } from '../src/server/jobs/attempts.js';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
@@ -877,50 +880,98 @@ describe('fal llm behavior table', () => {
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));
 
-  it('leaves headroom for the paid anime bible replay and reserves for one larger retry', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-anime-bible-'));
+  it.each([
+    ['script', 'identical input'],
+    ['script', 'retry also truncated'],
+    ['script', 'changed input'],
+    ['script', 'different episode'],
+    ['script', 'reserved at the old cap'],
+    ['bible', 'identical input'],
+    ['bible', 'retry also truncated'],
+    ['bible', 'changed input'],
+    ['shot-list', 'identical input'],
+    ['shot-list', 'retry also truncated'],
+    ['shot-list', 'changed input'],
+  ] as const)('handles fal writing truncation for %s: %s', async (action, scenario) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-writing-truncation-'));
     temporaryDirectories.push(directory);
     const db = openDatabase(':memory:');
     databases.push(db);
     migrate(db);
     const provider = new FalLlmProvider();
     const deps = { providers: { fal: provider, mock: provider }, storage: createAssetStorage(db, directory) };
-    const project = createProjectRepository(db).create({
+    const projects = createProjectRepository(db);
+    const project = projects.create({
       logline: 'A young courier discovers that a small vermilion bell rings on its own. The bell goes quiet when she grips it, then the clapper starts to rise straight up. End on the floating clapper. One original protagonist and one hero prop: a red handbell with a white cord and no markings. Include one empty establishing shot, simple motion, and short readable captions. No spoken dialogue, music or sound.',
       genre: 'quiet magical realism', targetSeconds: 12, providerMode: 'fal', styleReference: 'Your Name',
     });
-    const plan = () => planPipelineAction(db, deps, project.id, 'bible', undefined)!;
-    const enqueue = (value = plan()) => enqueuePipelinePlan(db, project.id, 'bible', value, 'default');
+    const documents = createDocumentRepository(db);
+    if (action !== 'bible') {
+      const approved = documents.create(project.id, { kind: 'bible', content: bible });
+      documents.setStatus(approved.id, 'approved');
+      if (action === 'shot-list') {
+        const source = documents.create(project.id, { kind: 'script', episodeId: project.latestEpisode.id, content: { ...script, targetSeconds: 12 } });
+        documents.setStatus(source.id, 'approved');
+      }
+    }
+    const plan = () => planPipelineAction(db, deps, project.id, action, action === 'bible' ? undefined : 1)!;
+    const enqueue = (value = plan()) => enqueuePipelinePlan(db, project.id, action, value, 'default');
     const registry = new JobRegistry();
     registerPipelineHandler(registry, deps);
     const worker = new JobWorker(db, registry);
-    submit.mockResolvedValueOnce({ request_id: 'anime-cutoff' }).mockResolvedValueOnce({ request_id: 'anime-retry-cutoff' });
+    submit.mockResolvedValueOnce({ request_id: 'initial-cutoff' }).mockResolvedValueOnce({ request_id: 'retry-cutoff' });
     status.mockResolvedValue({ status: 'COMPLETED' });
-    result.mockResolvedValue({ data: { output: '{"premise":"', finish_reason: 'length', usage: { cost: 0.02 } } });
+    result.mockResolvedValue({ data: { output: '{"title":"', finish_reason: 'length', usage: { cost: 0.02 } } });
 
-    const first = enqueue();
+    const planBefore = plan();
+    const [estimate] = planBefore.estimates;
+    // Model a queued job persisted before deployment, when scripts used a 2,600-token cap.
+    const oldEstimate = { ...estimate, usdMicros: estimate.usdMicros - (6000 - 2600) * 7.5 };
+    const first = enqueue(action === 'script' ? { ...planBefore, estimates: [oldEstimate] } : planBefore);
+    if (scenario === 'reserved at the old cap') {
+      ensureAttempts(db, first.id, provider.name, [{ itemKey: 'document:script:initial', estimate: oldEstimate }]);
+      await worker.runOnce();
+      expect(getJob(db, first.id)).toMatchObject({ status: 'failed', error: { message: expect.stringContaining('script budget changed') } });
+      expect(submit).not.toHaveBeenCalled();
+      return;
+    }
     await worker.runOnce();
     expect(getJob(db, first.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'truncated' } });
-    const retryPlan = plan();
-    const retry = enqueue(retryPlan);
+    if (scenario === 'changed input') {
+      projects.update(project.id, action === 'bible' ? { logline: 'A watch disappears.' } : { targetSeconds: 15 });
+    }
+    if (scenario === 'different episode') {
+      // Keep the request identical to isolate the job's episode scope from its request body.
+      const other = createEpisodeRepository(db).createNext(project.id);
+      db.prepare('UPDATE jobs SET episode_id = ? WHERE id = ?').run(other.id, first.id);
+    }
+    const next = plan();
+    if (scenario === 'changed input' || scenario === 'different episode') {
+      if (scenario === 'changed input') expect(next.requests[0]).not.toEqual(planBefore.requests[0]);
+      expect(next.requests[0].input).not.toHaveProperty('afterTruncation');
+      return;
+    }
+    expect(next.requests[0].input).toHaveProperty('afterTruncation', true);
+    const retry = enqueue(next);
     expect(enqueue().id).toBe(retry.id);
     await worker.runOnce();
     expect(submit).toHaveBeenCalledTimes(2);
     const [initial, retried] = submit.mock.calls.map(([, { input }]) => input);
-    expect(retried.max_tokens).toBeGreaterThan(initial.max_tokens);
-    // The exact live replay completed at 2,559 tokens, but another call hit 4,496
-    // at a 4,500 cap. Keep 30% headroom even over that observed cutoff.
-    expect(initial.max_tokens).toBeGreaterThanOrEqual(Math.ceil(4_496 * 1.3));
-    expect(initial.prompt).toContain('<style_reference>"Your Name"</style_reference>');
+    expect(initial.max_tokens).toBe({ bible: 7000, script: 6000, 'shot-list': 8000 }[action]);
+    if (action === 'bible') expect(initial.prompt).toContain('<style_reference>"Your Name"</style_reference>');
     expect(retried).toEqual({ ...initial, max_tokens: 10_000 });
     const bytes = Buffer.byteLength(retried.prompt, 'utf8') + Buffer.byteLength(retried.system_prompt, 'utf8');
     const expectedReservation = Math.ceil((bytes + 512) * 1.5 + retried.max_tokens * 7.5);
-    expect(retryPlan.estimates[0].usdMicros).toBe(expectedReservation);
+    expect(next.estimates[0].usdMicros).toBe(expectedReservation);
     expect(db.prepare("SELECT estimated_usd_micros FROM spend_entries WHERE job_id = ? AND state = 'reserved'").get(retry.id))
       .toEqual({ estimated_usd_micros: expectedReservation });
     expect(getJob(db, retry.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'truncated' } });
-    expect(plan).toThrow(/simplify the logline/i);
-    expect(await worker.runOnce()).toBe(false);
+    if (scenario === 'retry also truncated') {
+      const guidance = { bible: /simplify the logline in a new project/i, script: /larger script retry also hit its length limit/i, 'shot-list': /larger shot list retry also hit its length limit/i };
+      expect(() => enqueue()).toThrow(guidance[action]);
+      expect(await worker.runOnce()).toBe(false);
+      expect(submit).toHaveBeenCalledTimes(2);
+    }
   });
 
   const scriptRequest = { kind: 'script' as const, input: { bible, targetSeconds: 48 } };
@@ -928,13 +979,13 @@ describe('fal llm behavior table', () => {
   const repair = { invalidOutput: 'x'.repeat(30_000), issues: ['y'.repeat(15_000)] };
   const initialCases = [
     ['bible', smokeRequest, 2800, 50_000],
-    ['script', scriptRequest, 2600, 50_000],
+    ['script', scriptRequest, 6000, 80_000],
     ['shot list', shotListRequest, 8000, 100_000],
     ['captions', run5CaptionRequest, 4000, 65_000],
   ] as const;
   const repairCases = [
     ['bible repair', { ...smokeRequest, input: { ...smokeRequest.input, repair } }, 5600, 120_000],
-    ['script repair', { ...scriptRequest, input: { ...scriptRequest.input, repair } }, 5200, 120_000],
+    ['script repair', { ...scriptRequest, input: { ...scriptRequest.input, repair } }, 12000, 160_000],
     ['shot list repair', { ...shotListRequest, input: { ...shotListRequest.input, repair } }, 16000, 200_000],
   ] as const;
   it.each([...initialCases, ...repairCases])('reserves from the exact %s request sent to fal', async (_stage, value, limit, ceiling) => {
@@ -1018,10 +1069,10 @@ describe('paid writing regressions', () => {
     status.mockResolvedValue({ status: 'COMPLETED' });
     const { output } = fixtures('truncated-repair');
     result.mockResolvedValueOnce({ data: { output: '{}', usage: { cost: 0.001 } } })
-      .mockResolvedValueOnce({ data: { output, usage: { cost: 0.02, completion_tokens: 5200 } } });
+      .mockResolvedValueOnce({ data: { output, usage: { cost: 0.02, completion_tokens: 12000 } } });
     await worker.runOnce();
     expect(getJob(db, job.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'truncated' } });
-    expect(submit.mock.calls.map(([, { input }]) => input.max_tokens)).toEqual([2600, 5200]);
+    expect(submit.mock.calls.map(([, { input }]) => input.max_tokens)).toEqual([6000, 12000]);
     expect(docs.list(project.id, project.latestEpisode.id, 'script')).toEqual([]);
     expect(db.prepare('SELECT state, actual_usd_micros FROM spend_entries WHERE job_id = ? AND repair = 1 AND state = ?').get(job.id, 'settled'))
       .toEqual({ state: 'settled', actual_usd_micros: 20_000 });

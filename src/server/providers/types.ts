@@ -64,11 +64,11 @@ export type GenerationRequest =
   | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; style?: BibleStyle; resolveStyle?: boolean; styleOnly?: BibleInput; afterTruncation?: true; repair?: { invalidOutput: string; issues: string[] } } }
   | {
       kind: 'script';
-      input: { bible: BibleInput; targetSeconds: number; series?: SeriesContext; repair?: { invalidOutput: string; issues: string[] } };
+      input: { bible: BibleInput; targetSeconds: number; series?: SeriesContext; afterTruncation?: true; repair?: { invalidOutput: string; issues: string[] } };
     }
   | {
       kind: 'shotList';
-      input: { bible: BibleInput; script: ScriptInput; targetSeconds: number; series?: SeriesContext; repair?: { invalidOutput: string; issues: string[] } };
+      input: { bible: BibleInput; script: ScriptInput; targetSeconds: number; series?: SeriesContext; afterTruncation?: true; repair?: { invalidOutput: string; issues: string[] } };
     }
   | {
       kind: 'captions';
