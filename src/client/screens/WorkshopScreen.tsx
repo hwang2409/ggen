@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { BibleInput, Document, DocumentKind, EstimateResponse, Project, StalenessImpact } from '../../shared';
 import {
-  approvedOf, downstreamOf, latest, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
+  approvedOf, downstreamOf, latest, shotListEdits, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
 } from '../data/workshop';
 import { Link, replaceUrl, stagePath, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';
@@ -81,6 +81,10 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   const [attempted, setAttempted] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [confirmRegen, setConfirmRegen] = useState(false);
+  const [confirmChain, setConfirmChain] = useState(false);
+  // the script a chained rewrite approved on the way, named on the shot list it went on to write
+  const [chained, setChained] = useState<number | null>(null);
+  const chainStay = useRef<HTMLButtonElement | null>(null);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [continuityOpen, setContinuityOpen] = useState(false);
   const [impactPreview, setImpactPreview] = useState<{ document: Document; content: ContentOf<DocumentKind>; impact: StalenessImpact; expectedApprovedId: string | null } | null>(null);
@@ -152,6 +156,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
     if (focusShot) replaceUrl(stagePath(project.id, 'story'));
     setKind(k);
     setConfirmRegen(false);
+    setChained(null);
     setAttempted(false);
     setTouched(new Set());
     if (section) setScrollTarget(sectionId(section));
@@ -333,6 +338,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
    * that estimate is refused or would pass the cap; the server still checks the cap and reserves when it queues.
    */
   const rewriteScriptAndShots = async () => {
+    setConfirmChain(false);
     const written = await generate('script');
     if (written.status !== 'written' || !written.data) return;
     const script = latest(written.data.documents, 'script');
@@ -357,6 +363,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
       return setFailure({ kind: 'shot_list', title: 'The shot list was not rewritten.', detail: `Script v${script.version} is written and approved. The shot list was priced again and refused: ${refusal}. Nothing was queued or charged.`,
         retry: () => void generate('shot_list'), retryLabel: 'Try again', estimate: estimateLabel(price) });
     }
+    setChained(script.version);
     await generate('shot_list', price);
   };
 
@@ -370,6 +377,8 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   const chainable = kind === 'script' && Boolean(latest(data.documents, 'shot_list'));
   const shotListPart = data.estimates.writing?.byKind.shot_list;
   const chainPaid = estimate.provider === 'fal' && estimate.calls > 0 && shotListPart !== undefined ? usd(estimate.maxReservationUsdMicros + shotListPart) : null;
+  // the user's own shot list edits the chain would replace: it asks first, and runs in one click when there are none
+  const edits = chainable ? shotListEdits(data.documents, data.writerDocumentIds) : null;
   const chain = !chainable ? null : repricing ? { price: undefined, paid: null } : estimate.provider === 'mock' ? { price: '$0 · free', paid: null } : { price: chainPaid ? `about ${chainPaid}` : undefined, paid: chainPaid };
   // a paid project keeps the label on each document the free preview wrote, until AI rewrites that kind
   const placeholder = Boolean(doc && !viewingOld && (free || data.writtenBy[kind] === 'mock'));
@@ -585,13 +594,20 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
           </div>
         )}
 
+        {chained !== null && kind === 'shot_list' && (
+          <div className="banner w-[720px] max-w-full max-[699px]:flex-wrap max-[699px]:gap-y-3" role="status">
+            <p className="flex-1 text-13 text-fg-2"><span className="what">Script v{chained} was written and approved on the way,</span> so these shots are written from it.</p>
+            <Button size="sm" onClick={() => select('script')}>Open script v{chained}</Button>
+          </div>
+        )}
+
         {staleBanner && doc && upstream && (
           <div className="banner w-[720px] max-w-full max-[699px]:flex-wrap max-[699px]:gap-y-3" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
             <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {cause ? `${names[cause.kind].title} v${cause.version} was approved after this version was written.` : `The ${names[upKind!].noun} changed after this version was written.`} v{doc.version} stays as it is; nothing regenerates on its own.{!upstreamReady && ` Approve ${names[upKind!].noun} v${upstream.version} to rewrite from it.`}</p>
             {chain ? (
               <div className="flex flex-col items-end gap-1 max-[699px]:items-start max-[699px]:basis-full">
-                <Button size="sm" onClick={() => void rewriteScriptAndShots()} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock) || !chain.price} estimate={chain.price}
+                <Button size="sm" onClick={() => (edits ? setConfirmChain(true) : void rewriteScriptAndShots())} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock) || !chain.price} estimate={chain.price}
                   title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite script and shots from guide v{upstream.version}</Button>
                 <Button variant="text" size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={priceLabel}>Script only</Button>
               </div>
@@ -667,9 +683,26 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
         <aside className="rail-sticky w-[var(--rail-context)] p-6 flex flex-col gap-6" aria-label="Continuity">{continuity}</aside>
       </div>
       <SideSheet open={continuityOpen} title="Continuity" onClose={() => setContinuityOpen(false)}><div className="flex flex-col gap-6">{continuity}</div></SideSheet>
+      <SideSheet open={confirmChain && Boolean(edits && chain)} title="Replace your shot list edits?" initialFocus={chainStay} onClose={() => setConfirmChain(false)}>
+        {edits && chain && upstream && <div className="flex flex-col gap-5">
+          <p className="text-14 text-fg-2">Rewriting from guide v{upstream.version} writes a new script, approves it, and writes a new shot list from it.
+            {' '}Your edits will be replaced: {[edits.shots.length > 0 && `${shotNames(edits.shots)} changed or added`, edits.removed > 0 && `${edits.removed} ${edits.removed === 1 ? 'shot' : 'shots'} taken out`].filter(Boolean).join(', ')}.</p>
+          <p className="text-13 text-fg-3">They stay in shot list v{edits.version}, in its history. Script only rewrites the script and leaves the shot list as it is.</p>
+          <div className="flex gap-2 justify-end flex-wrap">
+            <Button ref={chainStay} variant="text" onClick={() => { setConfirmChain(false); void generate('script'); }} disabled={Boolean(busy) || approvalLocked || Boolean(lock)} estimate={priceLabel}>Script only</Button>
+            <Button variant="primary" onClick={() => void rewriteScriptAndShots()} disabled={Boolean(busy) || approvalLocked || Boolean(lock) || !chain.price} estimate={chain.price}>Rewrite anyway</Button>
+          </div>
+        </div>}
+      </SideSheet>
       <ImpactSheet impact={impactPreview?.impact ?? null} subject="This approval" writing={busy !== null} onCancel={cancelImpact} onConfirm={() => void confirmImpact()} />
     </div>
   );
+}
+
+/** "shot 03", "shots 02, 05, 08 and 12": every number, so the user can find each edit. */
+function shotNames(ordinals: number[]) {
+  const names = ordinals.map((n) => String(n).padStart(2, '0'));
+  return ordinals.length === 1 ? `shot ${names[0]}` : `shots ${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
 function subItems(kind: DocumentKind, content: ContentOf<DocumentKind>) {

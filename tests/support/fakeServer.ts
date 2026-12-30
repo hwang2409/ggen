@@ -234,7 +234,10 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     const content = kind === 'bible' ? mockBible(project) : kind === 'script' ? mockScript(bible!.content as BibleInput, project.targetSeconds) : mockShotList(bible!.content as BibleInput, script!.content as ScriptInput);
     const version = Math.max(0, ...api.documents.filter((d) => d.projectId === project.id && d.kind === kind).map((d) => d.version)) + 1;
     const source = kind === 'script' ? bible : kind === 'shot_list' ? script : undefined;
-    api.documents.push({ id: id(), projectId: project.id, version, status: 'draft', sourceDocumentId: source?.id ?? null, approvedAt: null, createdAt: at, updatedAt: at, kind, content } as Document);
+    const documentId = id();
+    // as the server's job result names the version it wrote: the client tells a writer's version from the user's own by it
+    job.result = { documentId };
+    api.documents.push({ id: documentId, projectId: project.id, version, status: 'draft', sourceDocumentId: source?.id ?? null, approvedAt: null, createdAt: at, updatedAt: at, kind, content } as Document);
   };
   const startJob = (job: Job) => {
     Object.assign(job, { status: 'running', phase: 'generating', updatedAt: now() });

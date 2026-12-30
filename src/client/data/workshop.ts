@@ -29,7 +29,32 @@ export type WorkshopData = {
   estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse>; missingReferences: EstimateResponse; writing: WritingEstimateResponse | null };
   jobs: RunningJob[];  /** The provider of the newest finished job that wrote each document kind: a paid project still shows a free placeholder until AI rewrites it. */
   writtenBy: Partial<Record<DocumentKind, string>>;
+  /** Documents a finished writer job wrote; every other version is the user's own (an edit, a restore, a seeded sample). */
+  writerDocumentIds: string[];
 };
+
+type ListedShots = Extract<Document, { kind: 'shot_list' }>['content']['shots'];
+/**
+ * The user's own edits in the newest shot list that a rewrite would replace: shots changed or added since the newest version a
+ * writer wrote (else v1), by their number now, and how many of that version's shots were taken out. Null when there are none.
+ * A shot is the same shot by its key, else by identical content, else (without keys) by its action.
+ */
+export function shotListEdits(documents: Document[], writerDocumentIds: string[]): { version: number; shots: number[]; removed: number } | null {
+  const lists = documents.filter((d): d is Extract<Document, { kind: 'shot_list' }> => d.kind === 'shot_list').sort((a, b) => b.version - a.version);
+  const [newest] = lists;
+  if (!newest || writerDocumentIds.includes(newest.id)) return null;
+  const base = lists.find((d) => writerDocumentIds.includes(d.id)) ?? lists.at(-1)!;
+  const body = (shot: ListedShots[number]) => JSON.stringify({ ...shot, ordinal: undefined, shotKey: undefined });
+  const unmatched = [...base.content.shots];
+  const take = (same: (old: ListedShots[number]) => boolean) => { const at = unmatched.findIndex(same); return at < 0 ? undefined : unmatched.splice(at, 1)[0]; };
+  // by key, else identical content; then a shot left over with the same action is that shot with a new line or prompt
+  const twins = newest.content.shots.map((shot) => take((old) => (shot.shotKey && old.shotKey ? old.shotKey === shot.shotKey : body(old) === body(shot))));
+  const shots = newest.content.shots.flatMap((shot, index) => {
+    const twin = twins[index] ?? (shot.shotKey ? undefined : take((old) => !old.shotKey && old.action === shot.action));
+    return twin && body(twin) === body(shot) ? [] : [index + 1];
+  });
+  return shots.length || unmatched.length ? { version: newest.version, shots, removed: unmatched.length } : null;
+}
 
 export type ContentOf<K extends DocumentKind> = Extract<Document, { kind: K }>['content'];
 export type NewDocument = { [K in DocumentKind]: { kind: K; content: ContentOf<K>; sourceDocumentId: string | null } }[DocumentKind];
@@ -112,6 +137,7 @@ export function createWorkshopApi(): WorkshopApi {
         jobs: jobs.map(asRunning).filter((j): j is RunningJob => j !== null),
         writtenBy: Object.fromEntries([...jobs].filter((j) => j.status === 'complete' && kinds.includes(generationJobKind(j) as DocumentKind))
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((j) => [generationJobKind(j), j.provider])),
+        writerDocumentIds: jobs.filter((j) => j.status === 'complete').map(documentIdOf).filter((documentId): documentId is string => documentId !== null),
       };
     },
     generate: async (projectId, request) => (await generate(projectId, request)).jobId,

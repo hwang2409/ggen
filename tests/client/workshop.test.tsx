@@ -660,6 +660,45 @@ describe('after a guide change', () => {
     expect(jobsOf(api, 'script')).toHaveLength(1);
     await waitFor(async () => expect(await doc()).toHaveAccessibleName('Shot list v2'), slow);
     expect(api.documents.find((d) => d.kind === 'script' && d.version === 3)?.status, 'the new script is approved so the shots can be written from it').toBe('approved');
+    expect(screen.getByText(/^Script v3 was written and approved on the way,/), 'the shot list says the script was approved on the way').toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open script v3' }));
+    expect(await doc()).toHaveAccessibleName('Episode script v3');
+  });
+
+  /** The user's own shot list on top of the writer's v1: shot 03's line changed and shot 05 taken out. */
+  const handEdited = (api: FakeApi) => {
+    const first = api.documents.find((d) => d.kind === 'shot_list')! as Extract<FakeApi['documents'][number], { kind: 'shot_list' }>;
+    const shots = first.content.shots.filter((_, index) => index !== 4).map((shot, index) => ({ ...(index === 2 ? { ...shot, subtitle: 'You knew all along.' } : shot), ordinal: index + 1 }));
+    api.documents.push({ ...first, id: '00000000-0000-4000-8000-00000000e002', version: first.version + 1, content: { shots } });
+    return api;
+  };
+
+  it('asks before it replaces hand edits to the shot list, names them, and sends nothing until a choice', async () => {
+    const api = guideChanged(handEdited(installFakeApi()));
+    api.projects[0] = { ...api.projects[0], providerMode: 'mock' };
+    await renderAt('/projects/ninety-days/story', api);
+    fireEvent.click(await chain());
+    const sheet = (await screen.findByText(/^Rewriting from guide v3 writes a new script/, {}, slow)).closest('dialog')!;
+    expect(sheet, 'the confirmation sheet').toHaveAttribute('aria-label', 'Replace your shot list edits?');
+    expect(sheet).toHaveTextContent('Your edits will be replaced: shot 03 changed or added, 1 shot taken out.');
+    expect(sheet).toHaveTextContent('They stay in shot list v2, in its history.');
+    expect(api.writes().filter((w) => w.endsWith('/generate')), 'nothing is queued before the choice').toEqual([]);
+    fireEvent.click(within(sheet).getByRole('button', { name: priced('Rewrite anyway', mock), hidden: true }));
+    await waitFor(() => expect(jobsOf(api, 'shot_list')).toHaveLength(1), slow);
+    expect(jobsOf(api, 'script')).toHaveLength(1);
+    expect(await screen.findByText(/^Script v3 was written and approved on the way,/, {}, slow)).toBeInTheDocument();
+  });
+
+  it('rewrites only the script from the same sheet, and the shot list keeps the edits', async () => {
+    const api = guideChanged(handEdited(installFakeApi()));
+    await renderAt('/projects/ninety-days/story', api);
+    fireEvent.click(await chain());
+    const sheet = (await screen.findByText(/^Rewriting from guide v3 writes a new script/, {}, slow)).closest('dialog')!;
+    expect(sheet, 'the confirmation sheet').toHaveAttribute('aria-label', 'Replace your shot list edits?');
+    expect(within(sheet).getByRole('button', { name: /^Rewrite anyway\s*about \$0\.05$/, hidden: true }), 'the paid chain shows its price in the sheet').toBeInTheDocument();
+    fireEvent.click(within(sheet).getByRole('button', { name: priced('Script only', fal), hidden: true }));
+    await waitFor(() => expect(jobsOf(api, 'script')).toHaveLength(1), slow);
+    expect(jobsOf(api, 'shot_list'), 'the edited shot list is not rewritten').toHaveLength(0);
   });
 
   it('prices the paid chain as one estimate, and refuses the shot list when its new estimate would pass the cap: nothing is sent for it', async () => {
