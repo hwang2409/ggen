@@ -353,6 +353,14 @@ export const StalenessImpact = z.object({
 }).strict();
 export type StalenessImpact = z.infer<typeof StalenessImpact>;
 
+/** Shot-asset approval only stales assets. Keep visible and historical sets distinct, regardless of ordering. */
+export function shotAssetImpactFingerprint(impact: StalenessImpact): string {
+  return JSON.stringify([
+    [...AssetKind.options].sort().map((kind) => [kind, [...impact.stale.assets[kind].ids].sort()]),
+    [...impact.history.assets].sort(),
+  ]);
+}
+
 export const Asset = z.object({
   episodeId: Id.nullable(),
   id: Id,

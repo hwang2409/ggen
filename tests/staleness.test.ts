@@ -906,6 +906,44 @@ describe('staleness impact planning', () => {
     }
   });
 
+  it.each(['keyframe', 'clip'] as const)('refuses a %s approval if an additional cut appeared after the preview', async (kind) => {
+    const fixture = await createFixture();
+    try {
+      const { project, shots, storage, keyframes, clips, request, json } = fixture;
+      const shot = shots[0];
+      const previous = (kind === 'keyframe' ? keyframes : clips).get(shot.ordinal)!;
+      const candidate = await storage.put(Buffer.from('replacement'), {
+        kind, projectId: project.id, shotId: shot.id, provider: 'mock', mime: previous.mime, metadata: previous.metadata,
+      });
+      const preview = () => json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ shotId: shot.id, assetId: candidate.id }));
+      const fingerprint = (impact: StalenessImpact) => JSON.stringify([
+        Object.entries(impact.stale.assets).sort(([a], [b]) => a.localeCompare(b)).map(([assetKind, { ids }]) => [assetKind, [...ids].sort()]),
+        [...impact.history.assets].sort(),
+      ]);
+      const approve = (impact: StalenessImpact) => request(`/shots/${shot.id}/approved-${kind}`, {
+        method: 'PATCH', body: JSON.stringify({ assetId: candidate.id, expectedApprovedId: previous.id, expectedImpact: fingerprint(impact) }),
+      });
+      const original = await preview();
+      const cut = await storage.put(Buffer.from('cut assembled after the preview'), {
+        kind: 'episode', projectId: project.id, episodeId: project.latestEpisode.id, provider: 'local', mime: 'video/mp4',
+      });
+      const before = staleIds(fixture);
+      const conflict = await approve(original);
+      expect(conflict.status, 'a changed plan refuses approval').toBe(409);
+      expect(await conflict.json()).toEqual({ error: 'impact changed' });
+      expect(staleIds(fixture)).toEqual(before);
+      const reloaded = (await json<Shot[]>(`/projects/${project.id}/shots?episode=1`)).find(({ id }) => id === shot.id)!;
+      expect(kind === 'keyframe' ? reloaded.approvedKeyframeAssetId : reloaded.approvedClipAssetId).toBe(previous.id);
+
+      const updated = await preview();
+      expect(updated.stale.assets.episode.ids).toContain(cut.id);
+      expect((await approve(updated)).status).toBe(200);
+      expectImpact(fixture, before, updated);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('refuses to preview approval of a clip from an older keyframe', async () => {
     const fixture = await createFixture();
     try {

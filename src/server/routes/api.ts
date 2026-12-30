@@ -189,13 +189,14 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const shotProject = db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;
     if (!shotProject) return notFound(response);
     if (rejectProjectWrite(shotProject.project_id, response)) return;
-    const {assetId, expectedApprovedId}=parse(request.body,z.object({
-      assetId:z.string().uuid(), expectedApprovedId:z.string().uuid().nullable().optional(),
+    const {assetId, expectedApprovedId, expectedImpact}=parse(request.body,z.object({
+      assetId:z.string().uuid(), expectedApprovedId:z.string().uuid().nullable().optional(), expectedImpact:z.string().optional(),
     }).strict());
-    const result=approveShotAsset(db,request.params.id,assetId,kind,expectedApprovedId);
+    const result=approveShotAsset(db,request.params.id,assetId,kind,expectedApprovedId,expectedImpact);
     if (result === 'not_found') return notFound(response);
     if (result === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
     if (result === 'stale_source') return staleSource(response);
+    if (result === 'impact_changed') return response.status(409).json({error:'impact changed'});
     if (typeof result === 'object') return response.status(409).json({error:'approval changed', currentApprovedId:result.currentApprovedId});
     const shot=db.prepare('SELECT project_id, episode_id FROM shots WHERE id = ?').get(request.params.id) as {project_id:string; episode_id:string};
     return response.json(shots.list(shot.project_id, shot.episode_id).find((entry) => entry.id === request.params.id));

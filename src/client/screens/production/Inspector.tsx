@@ -29,6 +29,7 @@ type Props = {
   waits: Record<'keyframe' | 'clip', string | null>;
   busy: boolean;
   approvalError?: string;
+  previewingApproval: boolean;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
   storyHref: string;
   onClose: () => void;
@@ -38,8 +39,16 @@ type Props = {
 /** micro-dollar costs under a cent keep three places: a keyframe is $0.009, not $0.01 */
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
+/** Keep stale versions in history without offering them for approval. */
+function canUseVersion(asset: Asset, view: ShotView) {
+  if (asset.staleAt !== null) return false;
+  if (asset.kind !== 'clip') return true;
+  const source = (asset.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
+  return source === undefined || view.keyframes.some((keyframe) => keyframe.id === source && keyframe.id === view.shot.approvedKeyframeAssetId && keyframe.staleAt === null);
+}
+
 /** Shot inspector: the one place to read a shot's state, pick its versions, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, bible, references, waits, busy, approvalError, storyHref, onClose, actions }: Props) {
+export function Inspector({ view, index, total, provider, spend, bible, references, waits, busy, approvalError, previewingApproval, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
   // a layout effect, so focus is on the heading in the same commit the inspector shows
@@ -75,8 +84,11 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
       </div>
 
       <div className="inspector-b">
+        <p aria-live="polite" role={previewingApproval ? 'status' : undefined} className={previewingApproval ? 'text-13 text-fg-2' : 'sr-only'}>
+          {previewingApproval && 'Checking approval impact…'}
+        </p>
         {approvalError && <div className="err-block" role="alert">
-          <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />That did not start.</p>
+          <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />That approval was not applied.</p>
           <p className="text-13 text-fg-2">{approvalError}</p>
         </div>}
         {error && (
@@ -137,7 +149,9 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
                 <span className="text-fg-3 ellip">{modelLabel(asset.model)}{asset.seed !== null && ` · seed ${asset.seed}`}</span>
                 <span className="text-fg-3">{cost(asset.costUsdMicros)}</span>
                 {inUse ? <StatusMarker tone="approved">in use</StatusMarker>
-                  : <Button variant="text" size="sm" className="-mr-2" disabled={busy} onClick={() => actions.useVersion(asset)} aria-label={`Use ${asset.kind} v${asset.version}`}>Use this version</Button>}
+                  : canUseVersion(asset, view)
+                    ? <Button variant="text" size="sm" className="-mr-2" disabled={busy} onClick={() => actions.useVersion(asset)} aria-label={`Use ${asset.kind} v${asset.version}`}>Use this version</Button>
+                    : <StatusMarker tone="stale">source changed</StatusMarker>}
               </div>
             );
           })}
@@ -166,14 +180,14 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view: ShotView; provider: ProviderMode; estimate: EstimateResponse | null; lock: string | null; busy: boolean; actions: InspectorActions }) {
   const { keyframe, clip, pendingClip, failure, active, shot } = view;
   if (active) return <Button variant="primary" busy>{active.item.status === 'queued' ? 'In queue' : active.job.type === 'clip' ? 'Animating' : 'Drawing'}</Button>;
-  if (keyframe && !view.keyframeApproved) {
+  if (keyframe && !view.keyframeApproved && canUseVersion(keyframe, view)) {
     return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(keyframe)}>Approve keyframe v{keyframe.version}</Button>;
   }
-  if (pendingClip) return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(pendingClip)}>Approve clip v{pendingClip.version}</Button>;
+  if (pendingClip && canUseVersion(pendingClip, view)) return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(pendingClip)}>Approve clip v{pendingClip.version}</Button>;
   // a click before the estimate answers would start an unpriced call, so the action waits for it
   const price = estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider);
   const off = busy || !estimate || Boolean(lock);
-  if (!keyframe) return <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('keyframe')}>{lock && <LockIcon />}Draw keyframe</Button>;
+  if (!view.keyframeApproved) return <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('keyframe')}>{lock && <LockIcon />}Draw keyframe</Button>;
   const retry = failure?.job.type === 'clip';
   const label = retry ? 'Retry clip' : clip ? `New clip ${seconds(shot.durationSeconds)}` : `Animate ${seconds(shot.durationSeconds)}`;
   // a done shot whose clip is in the cut has no next step: another clip is an option, not the thing to do (and in paid mode it spends)
