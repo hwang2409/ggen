@@ -94,6 +94,12 @@ export function jobAttempts(db: Database.Database, jobId: string): GenerationAtt
  */
 export const isAdvisoryItem = (itemKey: string): boolean => itemKey.endsWith(':check');
 
+/** Progress counts the work a job makes. Advisory checks count only in a job that runs checks alone. */
+export function progressCount(itemKeys: Iterable<string>): number {
+  const keys = new Set(itemKeys);
+  return [...keys].filter((key) => !isAdvisoryItem(key)).length || keys.size;
+}
+
 export type JobOutcome = {
   status: 'queued' | 'recovering' | 'cancel_requested' | 'cancelled' | 'complete' | 'failed';
   phase: 'queued' | 'recovering' | 'complete' | 'failed';
@@ -192,7 +198,7 @@ export function finalizeJob(db: Database.Database, jobId: string, options: Final
     }
 
     const attempts = jobAttempts(db, jobId);
-    const progress = new Set(attempts.filter((attempt) => attempt.state === 'settled').map((attempt) => attempt.itemKey)).size;
+    const progress = progressCount(attempts.filter((attempt) => attempt.state === 'settled').map((attempt) => attempt.itemKey));
     const reserved = activeReservationsForJob(db, jobId).reduce((sum, reservation) => sum + reservation.estimateUsdMicros, 0);
     const progressCurrent = outcome.status === 'complete' ? job.progress_total : Math.max(job.progress_current, progress);
     const nextAttemptAt = outcome.status === 'recovering' || outcome.status === 'cancel_requested'
@@ -499,7 +505,7 @@ export function reconcileAttempt(
 
 export function projectJob(db: Database.Database, jobId: string, error?: unknown): void {
   const attempts = jobAttempts(db, jobId);
-  const progress = new Set(attempts.filter((attempt) => attempt.state === 'settled').map((attempt) => attempt.itemKey)).size;
+  const progress = progressCount(attempts.filter((attempt) => attempt.state === 'settled').map((attempt) => attempt.itemKey));
   const reserved = activeReservationsForJob(db, jobId).reduce((sum, reservation) => sum + reservation.estimateUsdMicros, 0);
   db.prepare('UPDATE jobs SET progress_current = ?, reserved_usd_micros = ?, error_json = ?, updated_at = ? WHERE id = ?')
     .run(progress, reserved, error === undefined ? null : JSON.stringify(error), now(), jobId);

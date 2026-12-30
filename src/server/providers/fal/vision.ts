@@ -3,7 +3,7 @@ import { GenerationOutputError, ProviderTerminalError } from '../types.js';
 import { ClipCheckOutput, clipCheckShotData } from '../../pipeline/clip-check.js';
 import { buildCheckStrip } from '../../media/strip.js';
 import { falCall, getFalClient } from './client.js';
-import { FalEnvelopeError, hitOutputLimit, ROUTER_MODEL, routerData, routerMaximumUsdMicros, routerStatus, stripFence, type FalResult, type FalStatus } from './router.js';
+import { FalEnvelopeError, FalUsageCostError, hitOutputLimit, readUsage, ROUTER_MODEL, routerData, routerMaximumUsdMicros, routerStatus, stripFence, type FalResult, type FalStatus } from './router.js';
 
 const ENDPOINT = 'openrouter/router/vision';
 // Probes billed about 1,070 prompt tokens for the one 1080x480 strip; the bound keeps ~70% headroom.
@@ -30,6 +30,22 @@ function checkRequest(request: GenerationRequest): CheckRequest {
 }
 
 const checkPrompt = (request: CheckRequest) => `Written shot (data):\n${JSON.stringify(clipCheckShotData(request.input.shot, request.input.subjects))}`;
+
+/**
+ * A completed check whose envelope fal marked as an error, or whose cost fal did not report, is a failed check:
+ * the same request gives the same answer, so it is settled now (at its usage, or at the reserve) and never retried.
+ */
+function checkData(result: FalResult, providerRequestId: string): ReturnType<typeof routerData> {
+  try {
+    return routerData(result);
+  } catch (error) {
+    if (!(error instanceof FalEnvelopeError) && !(error instanceof FalUsageCostError)) throw error;
+    let usage: ReturnType<typeof readUsage> | undefined;
+    try { usage = readUsage(result.data?.usage); } catch { /* no billed usage: settle at the reserve */ }
+    if (usage) throw new GenerationOutputError(Math.ceil(usage.costUsd * 1_000_000), providerRequestId, ROUTER_MODEL, undefined, usage);
+    throw new ProviderTerminalError(error.message, false);
+  }
+}
 
 export class FalVisionProvider implements GenerationProvider {
   readonly name = 'fal' as const;
@@ -75,8 +91,8 @@ export class FalVisionProvider implements GenerationProvider {
     if (status.state !== 'completed') throw new Error(status.error ?? 'fal generation is not complete');
     checkRequest(submitted.request);
     const result = await falCall('result', () => getFalClient().queue.result(ENDPOINT, { requestId: submitted.requestId })) as unknown as FalResult;
-    const { data, usage, actualUsdMicros } = routerData(result);
     const providerRequestId = result.requestId ?? submitted.requestId;
+    const { data, usage, actualUsdMicros } = checkData(result, providerRequestId);
     if (hitOutputLimit(data, usage, submitted.maxCompletionTokens ?? CHECK_MAX_TOKENS) || data.partial === true) {
       throw new GenerationOutputError(actualUsdMicros, providerRequestId, ROUTER_MODEL, undefined, usage, 'truncated');
     }

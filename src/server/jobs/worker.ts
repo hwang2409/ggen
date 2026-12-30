@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
 import { claimNextJob, getJob, recoverStaleJobs, updateJob, type Job, type JobPhase } from './store.js';
 import { runGeneration } from './generation.js';
-import { finalizeJob } from './attempts.js';
+import { finalizeJob, progressCount } from './attempts.js';
 
 export type JobContext = {
   db: Database.Database;
@@ -58,7 +58,7 @@ function createContext(db: Database.Database, job: Job): JobContext {
       const stored = itemResults(current);
       stored.items[itemId] = result;
       stored.savedItemIds = [...new Set([...stored.savedItemIds, itemId])];
-      updateJob(db, job.id, { result: stored, progressCurrent: stored.savedItemIds.length });
+      updateJob(db, job.id, { result: stored, progressCurrent: progressCount(stored.savedItemIds) });
     },
     completedItemIds: () => new Set(itemResults(getJob(db, job.id) ?? job).savedItemIds),
     isCancellationRequested: () => getJob(db, job.id)?.cancelRequestedAt !== null,

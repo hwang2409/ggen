@@ -63,39 +63,62 @@ const withArticle = (noun: string) => {
 const PERSON = /\b(?:person|people|man|men|woman|women|boy|girl|child|children|kid|passer-?by|pedestrian|figure|stranger|someone)\b/i;
 const WHEN = { start: 'at the start of the clip', middle: 'in the middle of the clip', end: 'at the end of the clip' } as const;
 
+type Name = (slug: string) => string;
+const withNote = (text: string) => text ? `: ${text}` : '';
+
+function unexpectedFindings(output: ClipCheckOutput, shot: ShotListShot): Finding[] {
+  const castFree = shot.castSlugs.length === 0 && !shot.extras?.length;
+  return output.unexpected.map((item) => {
+    const what = withArticle(item.what);
+    if (item.first === 'keyframe') return { kind: 'unexpected', source: 'keyframe', text: `${sentence(`${what} is in the keyframe`)} The shot does not name it.` };
+    const tail = castFree && PERSON.test(item.what) ? 'This shot has no people.' : 'The shot does not name it.';
+    return { kind: 'unexpected', source: 'clip', text: `${sentence(`${what} appears ${WHEN[item.first]}`)} ${tail}` };
+  });
+}
+
+const CAST_TEXT: Partial<Record<ClipCheckOutput['cast'][number]['verdict'], (name: string, text: string) => string>> = {
+  missing: (name) => `${name} is not visible`,
+  changed: (name, text) => `${name} looks different${withNote(text)}`,
+};
+
+function castFindings(output: ClipCheckOutput, name: Name): Finding[] {
+  return output.cast.flatMap((item) => {
+    const text = CAST_TEXT[item.verdict];
+    return text ? [{ kind: 'cast' as const, source: 'clip' as const, text: sentence(text(name(item.slug), item.note)) }] : [];
+  });
+}
+
+function propFindings(output: ClipCheckOutput, shot: ShotListShot, name: Name): Finding[] {
+  const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
+  const wrongState = (slug: string, text: string) => {
+    const state = states.get(slug);
+    const written = state ? `${stripTrailingPeriod(state.state)}${state.endState ? `, then ${stripTrailingPeriod(state.endState)}` : ''}` : text;
+    return `${name(slug)}: ${written ? `the shot says ${written}` : 'the state does not match the shot'}`;
+  };
+  const propText: Partial<Record<ClipCheckOutput['props'][number]['verdict'], (slug: string, text: string) => string>> = {
+    missing: (slug) => `${name(slug)} is not visible`,
+    changed: (slug, text) => `${name(slug)} changes during the clip${withNote(text)}`,
+    wrong_state: wrongState,
+  };
+  return output.props.flatMap((item) => {
+    const text = propText[item.verdict];
+    return text ? [{ kind: 'prop' as const, source: 'clip' as const, text: sentence(text(item.slug, item.note)) }] : [];
+  });
+}
+
+function actionFinding({ action }: ClipCheckOutput): Finding | undefined {
+  if (action.verdict === 'not_shown' || action.verdict === 'partly') {
+    return { kind: 'action', source: 'clip', text: action.missing ? sentence(`Not visible: ${action.missing}`) : 'Part of the written action is not visible.' };
+  }
+  return action.verdict === 'unclear' ? { kind: 'action', source: 'clip', text: 'The action is not clear in these frames.' } : undefined;
+}
+
 /** Verdict and finding text from validated output. App code decides; the model only reports what it sees. */
 export function judgeClipCheck(output: ClipCheckOutput, shot: ShotListShot, subjects: ClipCheckSubjects = { characters: [], props: [] }): ClipCheckJudgement {
-  const name = (slug: string) => subjects.characters.find((item) => item.slug === slug)?.name
+  const name: Name = (slug) => subjects.characters.find((item) => item.slug === slug)?.name
     ?? subjects.props?.find((item) => item.slug === slug)?.name ?? slug;
-  const castFree = shot.castSlugs.length === 0 && !shot.extras?.length;
-  const differs: Finding[] = [];
-  for (const item of output.unexpected) {
-    const what = withArticle(item.what);
-    if (item.first === 'keyframe') {
-      differs.push({ kind: 'unexpected', source: 'keyframe', text: `${sentence(`${what} is in the keyframe`)} The shot does not name it.` });
-    } else {
-      const tail = castFree && PERSON.test(item.what) ? 'This shot has no people.' : 'The shot does not name it.';
-      differs.push({ kind: 'unexpected', source: 'clip', text: `${sentence(`${what} appears ${WHEN[item.first]}`)} ${tail}` });
-    }
-  }
-  for (const item of output.cast) {
-    if (item.verdict === 'missing') differs.push({ kind: 'cast', source: 'clip', text: sentence(`${name(item.slug)} is not visible`) });
-    if (item.verdict === 'changed') differs.push({ kind: 'cast', source: 'clip', text: sentence(`${name(item.slug)} looks different${item.note ? `: ${item.note}` : ''}`) });
-  }
-  const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
-  for (const item of output.props) {
-    const state = states.get(item.slug);
-    if (item.verdict === 'missing') differs.push({ kind: 'prop', source: 'clip', text: sentence(`${name(item.slug)} is not visible`) });
-    if (item.verdict === 'changed') differs.push({ kind: 'prop', source: 'clip', text: sentence(`${name(item.slug)} changes during the clip${item.note ? `: ${item.note}` : ''}`) });
-    if (item.verdict === 'wrong_state') {
-      const written = state ? `${stripTrailingPeriod(state.state)}${state.endState ? `, then ${stripTrailingPeriod(state.endState)}` : ''}` : item.note;
-      differs.push({ kind: 'prop', source: 'clip', text: sentence(`${name(item.slug)}: ${written ? `the shot says ${written}` : 'the state does not match the shot'}`) });
-    }
-  }
-  const missing = output.action.missing ? sentence(`Not visible: ${output.action.missing}`) : 'Part of the written action is not visible.';
-  const action: Finding | undefined = output.action.verdict === 'not_shown' || output.action.verdict === 'partly'
-    ? { kind: 'action', source: 'clip', text: missing }
-    : output.action.verdict === 'unclear' ? { kind: 'action', source: 'clip', text: 'The action is not clear in these frames.' } : undefined;
+  const differs = [...unexpectedFindings(output, shot), ...castFindings(output, name), ...propFindings(output, shot, name)];
+  const action = actionFinding(output);
   const verdict = differs.length || output.action.verdict === 'not_shown' ? 'differs' : action ? 'review' : 'matches';
   const findings = [...differs, ...(action ? [action] : [])].slice(0, FINDINGS_MAX)
     .map((finding) => ({ ...finding, text: shortAnchor(finding.text, FINDING_MAX) }));

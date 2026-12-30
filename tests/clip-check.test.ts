@@ -12,7 +12,7 @@ import type { ShotListShot } from '../src/shared/schema';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { JobRegistry, JobWorker, getJob, requestCancellation } from '../src/server/jobs';
+import { JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { judgeClipCheck, type ClipCheckSubjects } from '../src/server/pipeline/clip-check';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
@@ -170,6 +170,70 @@ describe('automatic clip check', () => {
     expect(ledger).toContainEqual(expect.objectContaining({ state: 'settled', operation: 'clipCheck', actual: cost }));
     const clips = getProjectSpend(context.db, context.project.id).buckets.filter(({ stage }) => stage === 'clips');
     expect(clips.reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(cost);
+  });
+
+  it('ends a check that fal answers with an error as failed, settled at its usage, and completes the job', async () => {
+    falReplies({ error: 'upstream model error', usage: { cost: 0.0042, completion_tokens: 300 } });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    const { job, clip, ledger } = await runClip(context, shotId);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    expect(job.nextAttemptAt).toBeNull();
+    expect([job.progressCurrent, job.progressTotal]).toEqual([1, 1]);
+    expect(clip?.driftCheck).toMatchObject({ state: 'failed', costUsdMicros: 4_200 });
+    expect(ledger).toContainEqual(expect.objectContaining({ state: 'settled', operation: 'clipCheck', actual: 4_200 }));
+    expect(result).toHaveBeenCalledTimes(1);
+  });
+
+  it('backs off when the check result cannot be read yet', async () => {
+    submit.mockResolvedValue({ request_id: 'check-1' });
+    status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockRejectedValue(new TypeError('fetch failed'));
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    const { job, clip } = await runClip(context, shotId);
+
+    expect(job.status).toBe('recovering');
+    expect(job.nextAttemptAt).not.toBeNull();
+    expect(Date.parse(job.nextAttemptAt!)).toBeGreaterThan(Date.now());
+    expect(clip?.driftCheck).toBeNull();
+    expect(job.progressCurrent).toBe(1);
+  });
+
+  it('runs a check once when the worker stopped after the clip settled and before the check was sent', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    // The database as a crash leaves it: the clip saved, its check reserved, the job still running.
+    const root = path.dirname(context.db.name);
+    const crashed = path.join(root, 'crashed.sqlite');
+    const pathFor = context.storage.pathForTrustedAsset;
+    vi.spyOn(context.storage, 'pathForTrustedAsset').mockImplementation((id) => {
+      if (!fs.existsSync(crashed) && createAssetRepository(context.db).get(id)?.kind === 'clip') fs.writeFileSync(crashed, context.db.serialize());
+      return pathFor(id);
+    });
+    const { job } = await runClip(context, shotId);
+    expect(fs.existsSync(crashed)).toBe(true);
+
+    const db = openDatabase(crashed);
+    databases.push(db);
+    const checkLedger = () => db.prepare("SELECT state FROM spend_entries WHERE job_id = ? AND operation = 'clipCheck' ORDER BY rowid").all(job.id).map((row) => (row as { state: string }).state);
+    expect(getJob(db, job.id)?.status).toBe('running');
+    expect(checkLedger()).toEqual(['reserved']);
+    const registry = new JobRegistry();
+    registerPipelineHandler(registry, { providers: { mock: new MockProvider(), fal: paidClips() }, storage: createAssetStorage(db, path.join(root, 'assets')) });
+    recoverStaleJobs(db, new Date(Date.now() + 1_000));
+    expect(checkLedger()).toEqual(['reserved', 'released']);
+    submit.mockClear();
+    expect(await new JobWorker(db, registry).runOnce()).toBe(true);
+
+    expect(getJob(db, job.id)?.status).toBe('complete');
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(checkLedger()).toEqual(['reserved', 'released', 'reserved', 'submitted', 'settled']);
+    const clips = createAssetRepository(db).list(context.project.id, context.project.latestEpisode.id, 'clip');
+    expect(clips).toHaveLength(1);
+    expect(clips[0].driftCheck).toMatchObject({ state: 'done', verdict: recorded[0].verdict, costUsdMicros: Math.ceil(recorded[0].usage.cost * 1_000_000) });
   });
 
   it('releases the check reservation when the job is cancelled after the clip settles', async () => {
