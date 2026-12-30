@@ -1,3 +1,4 @@
+import { NEUTRAL_PROP_REFERENCE_RULE } from '../../../shared/prop-reference.js';
 import { effectiveStyle } from '../../../shared/style.js';
 import { referenceSlugs, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
@@ -49,7 +50,7 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
 }
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
-  const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
+  const state = NEUTRAL_PROP_REFERENCE_RULE;
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
     return `Canonical reference of the original prop ${prop.name}. ${prop.description}. ${state} One object only, isolated, centered, full object visible with its original markings. Vertical 9:16 with safe margins, neutral flat backdrop, no decorative border, hands, people, added text, logo, collage, or duplicates.\n\n${animeStyleBlock(style)}`;

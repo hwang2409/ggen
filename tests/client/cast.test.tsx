@@ -41,6 +41,31 @@ describe('cast & look', () => {
     expect(screen.queryByRole('button', { name: /mock/ })).not.toBeInTheDocument();
   });
 
+  it.each([
+    { name: 'older prompt and a shot override', prompt: 'Canonical product reference of Lantern. One object only.', hasOverride: true, hint: true },
+    { name: 'neutral prompt and a shot override', prompt: 'Canonical product reference of Lantern. Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit). One object only.', hasOverride: true, hint: false },
+    { name: 'missing prompt and a shot override', prompt: null, hasOverride: true, hint: false },
+    { name: 'older prompt without a shot override', prompt: 'Canonical product reference of Lantern. One object only.', hasOverride: false, hint: false },
+  ])('shows a prop reference regeneration hint only when needed ($name)', async ({ prompt, hasOverride, hint }) => {
+    const api = installFakeApi({ production: 'board' });
+    const prop = { slug: 'lantern', name: 'Lantern', description: 'Amber paper with a diagonal tear.' };
+    const bible = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved');
+    const list = api.documents.find((d) => d.kind === 'shot_list' && d.status === 'approved');
+    if (bible?.kind !== 'bible' || list?.kind !== 'shot_list') throw new Error('Expected approved story documents');
+    bible.content.props = [prop];
+    list.content.shots[0].propSlugs = [prop.slug];
+    if (hasOverride) list.content.shots[0].propStates = [{ slug: prop.slug, state: 'lit' }];
+    const row = { ...api.characters[0], ...prop, description: prop, kind: 'prop' as const, id: uid(593), approvedAssetId: uid(594) };
+    api.characters.push(row);
+    api.assets.push({ ...api.assets[0], id: row.approvedAssetId, characterId: row.id, version: 1, provider: 'fal', prompt });
+
+    await renderAt('/projects/ninety-days/cast', api);
+    const lantern = within(await screen.findByRole('article', { name: prop.name }, slow));
+    const advice = lantern.queryByText('Generate a new reference for consistent prop states across shots.');
+    if (hint) expect(advice).toBeInTheDocument();
+    else expect(advice).not.toBeInTheDocument();
+  });
+
   it('replaces an approved reference only on request and keeps every version', async () => {
     const api = installFakeApi({ production: 'board' });
     await renderAt('/projects/ninety-days/cast', api);

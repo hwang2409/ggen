@@ -230,9 +230,9 @@ export const ShotListShot = z.object({
   propStates: z.array(z.object({ slug: text(100), state: text(PROP_STATE_MAX) }).strict()).max(5).optional(),
 }).strict().superRefine(({ propSlugs, propStates }, ctx) => {
   const seen = new Set<string>();
-  propStates?.forEach(({ slug }, index) => {
+  propStates?.forEach(({ slug }) => {
     const message = !propSlugs.includes(slug) ? 'Prop state requires a prop in frame' : seen.has(slug) ? 'Set only one state per prop' : null;
-    if (message) ctx.addIssue({ code: 'custom', path: ['propStates', index, 'slug'], message });
+    if (message) ctx.addIssue({ code: 'custom', path: ['propStates', slug], message });
     seen.add(slug);
   });
 });
