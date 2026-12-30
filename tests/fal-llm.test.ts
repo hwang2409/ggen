@@ -23,10 +23,12 @@ import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
 import { createEpisodeRepository } from '../src/server/db/repositories/episodes.js';
 import { createJob, getJob } from '../src/server/jobs/store.js';
-import { ensureAttempts } from '../src/server/jobs/attempts.js';
+import { ensureAttempts, jobAttempts } from '../src/server/jobs/attempts.js';
+import { getSpendSummary } from '../src/server/spend/index.js';
+import { FalProvider } from '../src/server/providers/fal/index.js';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
-import { createApp, createGenerationRuntime } from '../src/server/index.js';
+import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server/index.js';
 import { READING_CHARS_PER_SECOND_MAX } from '../src/shared/captions.js';
 
 const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], props: [], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
@@ -62,18 +64,17 @@ async function infeasibleShotListApp() {
 
 beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
 
+const neutralRequest = { kind: 'neutralAppearance', input: { name: 'Lamp', description: 'A steel case with brilliant emerald green luminescence.' } } as const;
+
 it('derives one short neutral description through the billed writer, with no schema repair', async () => {
   const provider = new FalLlmProvider();
-  const request = { kind: 'neutralAppearance', input: { name: 'Lamp', description: 'A steel case with brilliant emerald green luminescence.' } } as const;
+  const request = neutralRequest;
   submit.mockResolvedValue({ request_id: 'neutral-lamp' });
   result.mockResolvedValue({ data: { output: ' Dented red steel case with a clear glass lens. ', usage: { cost: 0.001 } } });
-  const estimate = provider.estimate(request);
-  expect(estimate).toMatchObject({ operation: 'neutralAppearance', repair: false });
-  expect(estimate.usdMicros).toBeGreaterThan(1000);
-  expect(estimate.usdMicros).toBeLessThan(20_000);
+  expect(provider.estimate(request)).toMatchObject({ operation: 'neutralAppearance', repair: false });
   const submitted = await provider.submit(request, { reservationId: 'r' });
   expect(submit).toHaveBeenCalledExactlyOnceWith('openrouter/router', { input: expect.objectContaining({
-    prompt: JSON.stringify(request.input), system_prompt: expect.stringContaining('Remove light, motion, glow'), max_tokens: 512, reasoning: false,
+    prompt: JSON.stringify(request.input), system_prompt: expect.stringContaining('Remove light, motion, glow'),
   }) });
   await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({
     kind: 'neutralAppearance', neutralAppearance: 'Dented red steel case with a clear glass lens.', actualUsdMicros: 1000,
@@ -81,6 +82,53 @@ it('derives one short neutral description through the billed writer, with no sch
   result.mockResolvedValue({ data: { output: '   ', usage: { cost: 0.001 } } });
   await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ actualUsdMicros: 1000, repair: undefined });
 });
+it.each(['partial output', 'old reservation'] as const)('does not submit a prop image after a neutral writer %s', async (scenario) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-fal-neutral-'));
+  temporaryDirectories.push(directory);
+  const db = openDatabase(':memory:');
+  databases.push(db);
+  const storage = createAssetStorage(db, directory);
+  const generation = createGenerationRuntime(storage, { fal: new FalProvider(storage) });
+  const server = await serve(createApp({ db, generation }));
+  servers.push(server);
+  const api = (route: string, method = 'GET', body?: object) => fetch(`${server.url}/api${route}`, {
+    method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const { id: projectId } = await (await api('/projects', 'POST', { logline: 'A keeper hides a lamp.', providerMode: 'fal' })).json() as { id: string };
+  const base = `/projects/${projectId}`;
+  const guide = await (await api(`${base}/documents`, 'POST', {
+    kind: 'bible', content: { ...bible, props: [{ slug: 'lamp', ...neutralRequest.input }] },
+  })).json() as { id: string };
+  expect((await api(`/documents/${guide.id}/status`, 'PATCH', { status: 'approved' })).status).toBe(200);
+  const subjects = await (await api(`${base}/characters`)).json() as Array<{ id: string; slug: string }>;
+  const lamp = subjects.find(({ slug }) => slug === 'lamp')!;
+  const response = await api(`${base}/generate`, 'POST', { kind: 'character_ref', target: { scope: 'character', characterId: lamp.id } });
+  expect(response.status).toBe(202);
+  const { jobId } = await response.json() as { jobId: string };
+
+  submit.mockReset().mockResolvedValueOnce({ request_id: 'neutral-lamp' });
+  status.mockResolvedValue({ status: 'COMPLETED' });
+  result.mockResolvedValue({ data: { output: 'A steel case with a clear lens.', partial: true, usage: { cost: 0.001, completion_tokens: 480 } } });
+  if (scenario === 'old reservation') {
+    const estimate = new FalLlmProvider().estimate(neutralRequest);
+    // The old cap reserved 512 completion tokens instead of 1,200.
+    ensureAttempts(db, jobId, 'fal', [{ itemKey: `character:${lamp.id}:reference:neutral`, estimate: { ...estimate, usdMicros: 5_253 } }]);
+  }
+
+  expect(await createDefaultWorker(db, generation).runOnce()).toBe(true);
+  expect(getJob(db, jobId)?.status).toBe('failed');
+  if (scenario === 'partial output') {
+    expect(submit.mock.calls.map(([endpoint]) => endpoint)).toEqual(['openrouter/router']);
+    expect(jobAttempts(db, jobId)).toContainEqual(expect.objectContaining({ state: 'settled', error: expect.objectContaining({
+      code: 'generation_output_error', outputErrorKind: 'truncated', actualUsdMicros: 1000,
+    }) }));
+  } else {
+    expect(submit).not.toHaveBeenCalled();
+    expect(getJob(db, jobId)?.error).toMatchObject({ message: expect.stringContaining('neutral appearance budget changed') });
+  }
+  expect(getSpendSummary(db)).toMatchObject({ reservedUsdMicros: 0, settledUsdMicros: scenario === 'partial output' ? 1000 : 0 });
+});
+
 afterEach(async () => {
   while (servers.length) await servers.pop()!.close();
   while (databases.length) databases.pop()!.close();
@@ -1023,6 +1071,7 @@ describe('fal llm behavior table', () => {
     ['script', scriptRequest, 6000, 80_000],
     ['shot list', shotListRequest, 8000, 100_000],
     ['captions', run5CaptionRequest, 4000, 65_000],
+    ['neutral appearance', neutralRequest, 1200, 20_000],
   ] as const;
   const repairCases = [
     ['bible repair', { ...smokeRequest, input: { ...smokeRequest.input, repair } }, 5600, 120_000],
@@ -1036,7 +1085,7 @@ describe('fal llm behavior table', () => {
     expect(estimate.usdMicros).toBeLessThan(ceiling);
     await provider.submit(value, { reservationId: 'r' });
     expect(submit).toHaveBeenLastCalledWith('openrouter/router', { input: expect.objectContaining({
-      max_tokens: limit, reasoning: true, enable_web_search: false,
+      reasoning: true, max_tokens: limit, enable_web_search: false,
     }) });
     const { prompt, system_prompt } = submit.mock.lastCall![1].input as { prompt: string; system_prompt: string };
     const sentBytes = Buffer.byteLength(prompt, 'utf8') + Buffer.byteLength(system_prompt, 'utf8');

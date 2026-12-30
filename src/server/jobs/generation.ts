@@ -99,10 +99,10 @@ async function submitAttempt(
     // A pre-upgrade reservation can survive a cap increase. Do not submit a
     // more expensive writing request against the old amount.
     const animeBible = request.kind === 'bible' && request.input.style?.mode === 'anime' && !request.input.styleOnly;
-    if (provider.name === 'fal' && (animeBible || request.kind === 'script')
-        && provider.estimate(request).usdMicros > reservation.estimateUsdMicros) {
-      const document = animeBible ? 'anime bible' : 'script';
-      throw new ProviderTerminalError(`The ${document} budget changed after this attempt was reserved. Start a new generation.`, true);
+    const writingStage = animeBible ? 'anime bible' : request.kind === 'script' ? 'script'
+      : request.kind === 'neutralAppearance' ? 'neutral appearance' : undefined;
+    if (provider.name === 'fal' && writingStage && provider.estimate(request).usdMicros > reservation.estimateUsdMicros) {
+      throw new ProviderTerminalError(`The ${writingStage} budget changed after this attempt was reserved. Start a new generation.`, true);
     }
     submitted = await provider.submit(request, { reservationId: attempt.reservationId });
   } catch (error) {
