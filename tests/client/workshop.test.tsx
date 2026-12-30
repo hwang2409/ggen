@@ -94,9 +94,11 @@ describe('story workshop', () => {
     const changes = within(panel).getByRole('list', { name: 'Changes from v1 to v2' });
     expect(within(changes).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Beat 03']);
     expect(changes).toHaveTextContent('Girls like her never do, darling');
-    // both sides name their version, status, source and time
-    expect(changes).toHaveTextContent(/v1 · approved · from series guide v3 · \d\d:\d\d/);
-    expect(changes).toHaveTextContent(/v2 latest · draft · from series guide v\d · \d\d:\d\d/);
+    // each column names its version, status, source and time once, above the rows; a cell keeps only the short name
+    expect(within(panel).getAllByText(/^v1 · approved · from series guide v3 · \d\d:\d\d$/)).toHaveLength(1);
+    expect(within(panel).getAllByText(/^v2 latest · draft · from series guide v\d · \d\d:\d\d$/)).toHaveLength(1);
+    expect(changes, 'no cell repeats the version line').not.toHaveTextContent('from series guide');
+    expect(within(changes).getByText('v2 latest')).toBeInTheDocument();
     expect(within(panel).getByText(/^\d+ unchanged fields$/)).toBeInTheDocument();
     expect(api.writes(before)).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));

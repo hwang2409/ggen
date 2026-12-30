@@ -49,14 +49,42 @@ describe('versionDiff', () => {
     const v2 = [shot(1), shot(2), { ...shot(4), ordinal: 3 }, added, { ...shot(5), ordinal: 5, durationSeconds: 4, propSlugs: ['amber-scarf'] }];
     const { changed, unchanged } = versionDiff({ shots: v1 } as never, { shots: v2 } as never);
     expect(changed).toEqual([
-      { label: 'Shot 04 added', before: '—', after: 'Ordinal: 4\nDuration: 2\nCast: maya\nProps: —\nAction: a new shot' },
-      { label: 'Shot 05', before: 'Duration: 3\nProps: —', after: 'Duration: 4\nProps: amber-scarf' },
-      { label: 'Shot 03 removed', before: 'Duration: 3\nCast: maya\nProps: —\nAction: action 3', after: '—' },
+      { label: 'Shot 04 added', before: '—', after: 'Duration: 2 s\nCast: maya\nProps: —\nAction: a new shot' },
+      { label: 'Shot 05', before: 'Duration: 3 s\nProps: —', after: 'Duration: 4 s\nProps: amber-scarf' },
+      { label: 'Shot 03 removed', before: 'Duration: 3 s\nCast: maya\nProps: —\nAction: action 3', after: '—' },
     ]);
     expect(unchanged.map((row) => row.label), 'shot 04 only moved to 03').toEqual(['Shot 01', 'Shot 02', 'Shot 03']);
     // an older version saved before keys: its shots match the keyed ones by content
     const legacy = v1.map((item) => ({ ...item, shotKey: undefined }));
     expect(versionDiff({ shots: legacy } as never, { shots: v2 } as never).changed.map((row) => row.label)).toEqual(['Shot 04 added', 'Shot 05', 'Shot 03 removed']);
+  });
+
+  it('names cast, props, and location as the guide does, and calls dialogue and subtitle one "Line on screen"', () => {
+    const bible = {
+      characters: [{ slug: 'lead', name: 'Sora' }, { slug: 'rival', name: 'Ada' }], props: [{ slug: 'amber-scarf', name: 'Amber scarf' }], locations: [{ slug: 'primary', name: 'Hotel corridor' }],
+    } as never;
+    const shot = { shotKey: '00000000-0000-4000-8000-000000000001', ordinal: 1, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', propSlugs: [], action: 'waits', subtitle: 'Smile. Not yet.' };
+    const added = { shotKey: '00000000-0000-4000-8000-000000000002', ordinal: 2, durationSeconds: 2, castSlugs: ['lead', 'rival'], locationSlug: 'primary', propSlugs: ['amber-scarf'], action: 'Ada slips the bracelet', dialogue: 'Ada: Keep it.' };
+    const { changed } = versionDiff({ shots: [shot] } as never, { shots: [{ ...shot, subtitle: undefined, dialogue: 'Sora: Smile.' }, added] } as never, bible);
+    expect(changed).toEqual([
+      { label: 'Shot 01', before: 'Line on screen: Smile. Not yet.', after: 'Line on screen: Sora: Smile.' },
+      { label: 'Shot 02 added', before: '—', after: 'Duration: 2 s\nCast: Sora, Ada\nLocation: Hotel corridor\nProps: Amber scarf\nAction: Ada slips the bracelet\nLine on screen: Ada: Keep it.' },
+    ]);
+  });
+
+  it('pairs a version saved before keys with the keyed shots by likeness, not by number, after a removal, an insert, and an edit', () => {
+    // the migrated Fired Maid: v1 had no keys; later shot 03 was removed, shot 05 was reframed (now 04), and a shot was added after it
+    const shot = (n: number, extra: object = {}) => ({ ordinal: n, durationSeconds: 4, castSlugs: ['lead'], locationSlug: 'primary', framing: 'close-up', action: `action ${n}`, continuityNotes: 'scarf', imagePrompt: `action ${n}`, motionPrompt: 'push-in', propSlugs: [], ...extra });
+    const key = (n: number) => ({ shotKey: `00000000-0000-4000-8000-00000000000${n}` });
+    const v1 = [1, 2, 3, 4, 5, 6].map((n) => shot(n));
+    const v4 = [shot(1, key(1)), shot(2, key(2)), shot(3, { ...key(4), action: 'action 4', imagePrompt: 'action 4' }), shot(4, { ...key(5), action: 'action 5', imagePrompt: 'action 5', framing: 'wide' }),
+      shot(5, { ...key(7), action: 'a stolen bracelet', imagePrompt: 'a stolen bracelet', castSlugs: ['rival'], framing: 'insert' }), shot(6, { ...key(6), action: 'action 6', imagePrompt: 'action 6' })];
+    const { changed } = versionDiff({ shots: v1 } as never, { shots: v4 } as never);
+    expect(changed.map(({ label, before, after }) => ({ label, before, after })), 'v1 shot 05 is v4 shot 04, reframed').toEqual([
+      { label: 'Shot 04', before: 'Framing: close-up', after: 'Framing: wide' },
+      { label: 'Shot 05 added', before: '—', after: expect.stringContaining('Action: a stolen bracelet') },
+      { label: 'Shot 03 removed', before: expect.stringContaining('Action: action 3'), after: '—' },
+    ]);
   });
 
   it('returns no changed rows when versions have the same content', () => {
