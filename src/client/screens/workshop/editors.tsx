@@ -176,6 +176,15 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
 export function ScriptDoc(props: Props<ScriptInput>) {
   const { content: script, saved, label } = props;
   const { edit, field } = useEditor(props);
+  const memory = script.memory;
+  const stateChanges = memory?.stateChanges ?? [];
+  const editMemory = (d: ScriptInput, change: (next: NonNullable<ScriptInput['memory']>) => void) => {
+    const next = d.memory ?? { happened: [], openThreads: [], stateChanges: [] };
+    change(next);
+    if (next.happened.some(Boolean) || next.openThreads.some(Boolean) || next.stateChanges.length > 0) d.memory = next;
+    else delete d.memory;
+  };
+  const addStateChange = () => edit((d) => editMemory(d, (m) => { m.stateChanges.push({ slug: '', state: '' }); }));
   const addBeat = (i: number) => {
     flushSync(() => edit((d) => { d.beats.splice(i + 1, 0, { visual: '' }); }));
     focusField(`beats.${i + 1}.visual`);
@@ -190,6 +199,19 @@ export function ScriptDoc(props: Props<ScriptInput>) {
       <div className="flex flex-col gap-2">
         <span className="doc-label">{label}</span>
         {field('title', 'Episode title', script.title, (d, v) => { d.title = v; }, { look: 'title' })}
+        <div className="grid grid-cols-2 gap-x-6 gap-y-2 max-[699px]:grid-cols-1 [&_textarea]:max-[699px]:!text-16">
+          {field('question', 'Episode question', script.question ?? '', (d, v) => {
+            if (v) d.question = v;
+            else delete d.question;
+          }, { showLabel: true, look: 'small', maxLength: 300, placeholder: 'What question does this episode answer?' })}
+          <div className="flex items-start min-w-0">
+            {field('payoff.text', 'Payoff', script.payoff?.text ?? '', (d, v) => {
+              if (v) d.payoff = { text: v, tag: d.payoff?.tag ?? 'payoff' };
+              else delete d.payoff;
+            }, { showLabel: true, look: 'small', className: 'flex-1', placeholder: 'How does this episode answer it?' })}
+            {edited(script.payoff, saved.payoff)}
+          </div>
+        </div>
       </div>
       <section id={sectionId('hook')} className="flex flex-col gap-4 scroll-mt-[96px]" aria-label="Hook">
         <div className="flex items-center gap-3"><Tag kind="hook" /><span className="text-13 text-on-paper-2">{tagNote(script.hook.tag, 'first conflict in frame one')}</span></div>
@@ -232,6 +254,37 @@ export function ScriptDoc(props: Props<ScriptInput>) {
           {edited(script.cliffhanger, saved.cliffhanger)}
         </div>
       </Section>
+      <details className="prompts border-t border-paper-line pt-2">
+        <summary className="max-w-full min-h-[var(--target)] content-center">
+          <strong className="font-semibold text-on-paper">Series memory</strong>
+          <span className="ml-2">Events {memory?.happened.filter((line) => line.trim()).length ?? 0} · Threads {memory?.openThreads.filter((line) => line.trim()).length ?? 0} · State changes {stateChanges.length}</span>
+        </summary>
+        <div className="flex flex-col gap-4 pt-2 [&_textarea]:max-[699px]:!text-16">
+          {field('memory.happened', 'What happened, one per line', lines(memory?.happened ?? []), (d, v) => {
+            editMemory(d, (m) => { m.happened = fromLines(v); });
+          }, { showLabel: true, look: 'small', placeholder: 'One settled event per line (1–3 lines)' })}
+          {field('memory.openThreads', 'Open threads, one per line', lines(memory?.openThreads ?? []), (d, v) => {
+            editMemory(d, (m) => { m.openThreads = fromLines(v); });
+          }, { showLabel: true, look: 'small', placeholder: 'Unresolved questions after this episode (up to 6 lines)' })}
+          <div className="flex flex-col gap-2 min-w-0">
+            <span className="doc-label">Character state changes · {stateChanges.length}</span>
+            {props.issues['memory.stateChanges'] && <div id={`${fieldId('memory.stateChanges')}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues['memory.stateChanges']}</span></div>}
+            {stateChanges.map((change, i) => (
+              <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] max-[699px]:grid-cols-1 gap-2 items-start min-w-0">
+                {field(`memory.stateChanges.${i}.slug`, `State change ${i + 1} character slug`, change.slug, (d, v) => {
+                  editMemory(d, (m) => { m.stateChanges[i].slug = v; });
+                }, { showLabel: true, caption: 'Character slug', look: 'small', maxLength: 100, placeholder: 'character-slug' })}
+                {field(`memory.stateChanges.${i}.state`, `State change ${i + 1} state`, change.state, (d, v) => {
+                  editMemory(d, (m) => { m.stateChanges[i].state = v; });
+                }, { showLabel: true, caption: 'State', look: 'small', maxLength: 200, placeholder: 'New state after this episode' })}
+                {!props.readOnly && <button type="button" className={`${paperButton} self-end`} aria-label={`Remove state change ${i + 1}`}
+                  disabled={props.disabled} onClick={() => edit((d) => editMemory(d, (m) => { m.stateChanges.splice(i, 1); }))}>Remove</button>}
+              </div>
+            ))}
+            {!props.readOnly && <button type="button" className={`${paperButton} self-start`} disabled={props.disabled || stateChanges.length >= 10} onClick={addStateChange}>Add state change</button>}
+          </div>
+        </div>
+      </details>
     </>
   );
 }

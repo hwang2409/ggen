@@ -2,8 +2,8 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  AssembleRequest, CreateConceptsRequest, CreateDocument, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
-  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
+  AssembleRequest, CreateConceptsRequest, CreateDocument, EpisodeNumber, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
+  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type Episode, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
 import { loglineTitle, scriptTitleOf, thumbnailOf } from '../../src/shared/progress';
@@ -11,7 +11,7 @@ import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 import { assembleJob, ninetyDaysProduction, ninetyDaysProjectSpend, ninetyDaysSpend, noProjectSpend, type ProductionVariant, type ProjectSpendReads, type SpendVariant } from './ninetyDaysProduction';
 
-type Store = { concepts: Concept[]; projects: Project[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse;
+type Store = { concepts: Concept[]; projects: Project[]; episodes: Pick<Episode, 'id' | 'number' | 'projectId'>[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse;
   /** Each project's spend reads by project id; a project without an entry has spent nothing and misses nothing. */
   projectSpend: Record<string, ProjectSpendReads> };
 export type FakeApi = Store & {
@@ -54,6 +54,9 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
   const api: FakeApi = {
     concepts: concepts ? sampleConcepts() : [],
     projects: seed ? [sample.project] : [],
+    episodes: seed ? [{
+      id: sample.project.latestEpisode.id, projectId: sample.project.id, number: sample.project.latestEpisode.number,
+    }] : [],
     documents: !seed ? [] : made ? made.documents : sample.documents,
     characters: seed ? sample.characters : [],
     assets: seed ? [...sample.references, ...(made?.assets ?? [])] : [],
@@ -149,13 +152,19 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
 
   const approved = (projectId: string, kind: DocumentKind, episodeId: string | null = null) => api.documents.filter((d) => d.projectId === projectId && d.kind === kind && d.episodeId === (kind === 'bible' ? null : episodeId) && d.status === 'approved').sort((a, b) => b.version - a.version)[0];
 
+  const parseEpNum = (value: string) => {
+    const parsed = EpisodeNumber.safeParse(/^[1-9]\d*$/.test(value) ? Number(value) : value);
+    return parsed.success ? parsed.data : null;
+  };
+
   /** src/server/generation/enqueue.ts buildPlan and the stage prerequisites: one item per shot, character, or document. */
   const plan = (project: Project, body: unknown): { error: Response } | { estimate: EstimateResponse; itemKeys: string[]; episodeId: string | null } => {
     const input = GenerateRequest.safeParse(body);
     if (!input.success) return { error: json(400, { error: 'validation failed', issues: input.error.issues }) };
     const { kind, target, episode } = input.data;
-    if (episode !== undefined && episode !== project.latestEpisode.number) return { error: json(400, { error: 'unknown episode' }) };
-    const episodeId = episode === undefined ? null : project.latestEpisode.id;
+    const resolvedEpisode = episode === undefined ? undefined : api.episodes.find((e) => e.projectId === project.id && e.number === episode);
+    if (episode !== undefined && !resolvedEpisode) return { error: json(400, { error: 'unknown episode' }) };
+    const episodeId = resolvedEpisode?.id ?? null;
     const fal = project.providerMode === 'fal';
     const has = (k: DocumentKind) => Boolean(approved(project.id, k, episodeId));
     let items: { key: string; usd: number }[];
@@ -275,8 +284,10 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     const params = new URLSearchParams(query);
     const path = pathname.startsWith('/api/projects/') && method === 'GET' ? pathname : url;
     const matchesEpisode = (projectId: string) => {
-      const project = api.projects.find((p) => p.id === projectId);
-      return project && params.getAll('episode').length === 1 && params.get('episode') === String(project.latestEpisode.number) ? project.latestEpisode.id : null;
+      if (params.getAll('episode').length !== 1) return null;
+      const number = parseEpNum(params.get('episode') ?? '');
+      if (number === null) return null;
+      return api.episodes.find((e) => e.projectId === projectId && e.number === number)?.id ?? null;
     };
     let m: RegExpExecArray | null;
     if (path === '/api/health' && method === 'GET') return json(200, { ok: true, falKeyPresent: Boolean(api.falKeyPresent), media: { ready: !mediaError, error: mediaError ?? null } });
@@ -319,6 +330,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         targetSeconds: concept.targetSeconds, status: 'active', createdAt: at, updatedAt: at,
       };
       api.projects.push(project);
+      api.episodes.push({ id: project.latestEpisode.id, projectId: project.id, number: 1 });
       Object.assign(concept, { status: 'promoted', promotedProjectId: project.id, updatedAt: at });
       return json(201, { concept, project });
     }
@@ -330,6 +342,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const { visualStyle, styleReference, ...fields } = input.data;
       const project: Project = { id: id(), latestEpisode: { id: id(), number: 1 }, title: fields.logline, status: 'active', createdAt: at, updatedAt: at, ...fields, tropes: fields.tropes ?? [], styleSeed: { mode: visualStyle, ...(styleReference ? { reference: styleReference } : {}) } };
       api.projects.push(project);
+      api.episodes.push({ id: project.latestEpisode.id, projectId: project.id, number: 1 });
       return json(201, project);
     }
     if (path === '/api/projects/summaries' && method === 'GET') return json(200, api.projects.map((p) => summary(p.id)));
@@ -436,10 +449,10 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       // src/server/routes/assemble.ts: 409 names the shots without an approved clip; a running assembly is returned, not doubled
       const projectId = m[1];
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'project not found' });
-      const project = api.projects.find((p) => p.id === projectId)!;
       const input = AssembleRequest.safeParse(body);
-      if (!input.success || input.data.episode !== project.latestEpisode.number) return json(400, { error: 'invalid assembly request' });
-      const { id: episodeId } = project.latestEpisode;
+      const targetEpisode = input.success ? api.episodes.find((e) => e.projectId === projectId && e.number === input.data.episode) : undefined;
+      if (!input.success || !targetEpisode) return json(400, { error: 'invalid assembly request' });
+      const { id: episodeId } = targetEpisode;
       const subtitleMode = input.data.subtitleMode ?? 'required';
       const shots = api.shots.filter((x) => x.projectId === projectId && x.episodeId === episodeId);
       const missing = shots.filter((x) => !x.approvedClipAssetId).map((x) => x.ordinal).sort((a, b) => a - b);
@@ -575,7 +588,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         const input = CreateDocument.safeParse(body);
         if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
         const episodeId = input.data.kind === 'bible' ? null : input.data.episodeId;
-        if (episodeId !== null && !api.projects.some((p) => p.id === projectId && p.latestEpisode.id === episodeId)) return json(400, { error: 'invalid episodeId' });
+        if (episodeId !== null && !api.episodes.some((e) => e.projectId === projectId && e.id === episodeId)) return json(400, { error: 'invalid episodeId' });
         const version = Math.max(0, ...api.documents.filter((d) => d.projectId === projectId && d.kind === input.data.kind).map((d) => d.version)) + 1;
         const at = now();
         const document = { id: id(), projectId, episodeId, version, status: 'draft', sourceDocumentId: input.data.sourceDocumentId ?? null, approvedAt: null, createdAt: at, updatedAt: at, kind: input.data.kind, content: input.data.content } as Document;

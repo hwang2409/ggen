@@ -1,14 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
+import type { Episode } from '../../../shared/schema';
 
-export type Episode = {
-  id: string;
-  projectId: string;
-  number: number;
-  memoryDigest: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
+export type { Episode };
 
 export type EpisodeRow = {
   id: string;
@@ -49,7 +43,23 @@ export function createEpisodeRepository(db: Database.Database) {
       .run(id, projectId, number, timestamp, timestamp);
     return byId(id)!;
   });
-  return { list, get, createNext };
+  const createNextIfReady = db.transaction((projectId: string): { episode: Episode } | { blocked: true; number: number } => {
+    const latest = db.prepare('SELECT id, number FROM episodes WHERE project_id = ? ORDER BY number DESC LIMIT 1')
+      .get(projectId) as { id: string; number: number } | undefined;
+    if (latest) {
+      const approved = db.prepare("SELECT 1 FROM documents WHERE project_id = ? AND episode_id = ? AND kind = 'script' AND status = 'approved' LIMIT 1")
+        .get(projectId, latest.id);
+      if (!approved) return { blocked: true as const, number: latest.number };
+    }
+    return { episode: createNext(projectId) };
+  });
+  const setMemoryDigest = (id: string, memoryDigest: string): Episode | undefined => {
+    const timestamp = new Date().toISOString();
+    const result = db.prepare('UPDATE episodes SET memory_digest = ?, updated_at = ? WHERE id = ?')
+      .run(memoryDigest, timestamp, id);
+    return result.changes ? byId(id) : undefined;
+  };
+  return { list, get, createNext, createNextIfReady, setMemoryDigest };
 }
 
 export class EpisodeScopeError extends Error {

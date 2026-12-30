@@ -394,8 +394,9 @@ describe('spend meter', () => {
       const twoProjects = () => {
         const api = installFakeApi();
         const first = api.projects[0];
-        const second: Project = { ...first, id: 'project-two', title: 'Second project' };
+        const second: Project = { ...first, id: 'project-two', title: 'Second project', latestEpisode: { id: crypto.randomUUID(), number: 1 } };
         api.projects.push(second);
+        api.episodes.push({ ...second.latestEpisode, projectId: second.id });
         const reads = noProjectSpend(second.id);
         reads.spent.settledUsdMicros = 7_770_000;
         api.projectSpend[second.id] = reads;
