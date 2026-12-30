@@ -15,7 +15,7 @@ const readable = (value: unknown, inline = false): string => {
   return String(value);
 };
 // slugs are internal keys; the name next to them is what a writer reads
-const fields = (item: Item, keys: string[]) => keys.filter((key) => !['slug', 'shotKey', 'ordinal'].includes(key) && item[key] !== undefined).map((key) => `${label(key)}: ${readable(item[key], true)}`).join('\n') || '—';
+const fields = (item: Item, keys: string[]) => keys.filter((key) => !['slug', 'shotKey'].includes(key) && (key !== 'ordinal' || item.shotKey === undefined) && item[key] !== undefined).map((key) => `${label(key)}: ${readable(item[key], true)}`).join('\n') || '—';
 /** Both sides of one list item; an item on both sides shows only the fields that differ. */
 const itemSides = (before: Item | undefined, after: Item | undefined) => {
   if (!before || !after) return { before: readable(before), after: readable(after) };
