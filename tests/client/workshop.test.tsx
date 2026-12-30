@@ -683,6 +683,23 @@ describe('after a guide change', () => {
     expect(api.requests.filter((r) => r.endsWith('/generate')), 'one generate request: the script').toHaveLength(1);
   });
 
+  it('never starts the paid chain without its price: when the shot list part does not load, only "Script only" runs', async () => {
+    const api = guideChanged(installFakeApi());
+    api.failNext(/writing-estimate$/);
+    await renderAt('/projects/ninety-days/story', api);
+    const button = await chain();
+    expect(button, 'no price, no paid chain').toBeDisabled();
+    expect(button).toHaveAccessibleName(/^Rewrite script and shots from guide v3$/);
+    expect(screen.getByText('The shot list price did not load, so script and shots cannot be rewritten in one click. Script only is priced on its own.')).toBeInTheDocument();
+    fireEvent.click(button);
+    expect(api.writes().filter((w) => w.endsWith('/generate'))).toEqual([]);
+    const scriptOnly = screen.getByRole('button', { name: priced('Script only', fal) });
+    expect(scriptOnly).toBeEnabled();
+    fireEvent.click(scriptOnly);
+    await waitFor(() => expect(jobsOf(api, 'script')).toHaveLength(1), slow);
+    expect(jobsOf(api, 'shot_list')).toHaveLength(0);
+  });
+
   it('opens the board, not cast, after the shot list is approved when every reference is approved and current', async () => {
     const api = installFakeApi({ production: 'board' });
     const reference = api.assets.find((a) => a.kind === 'character_ref')!;
@@ -795,6 +812,19 @@ describe('approval impact', () => {
     expect(alert).toHaveTextContent('The impact you confirmed is out of date. Approve again to see the new impact.');
     expect(api.documents.find((d) => d.kind === 'script' && d.version === 3)?.status).toBe('draft');
     expect(api.documents.find((d) => d.kind === 'script' && d.version === 2)?.status).toBe('approved');
+  });
+});
+
+describe('a new paid project', () => {
+  it('does not start its guide on its own', async () => {
+    const api = installFakeApi();
+    api.documents.length = 0;
+    api.jobs.length = 0;
+    await renderAt('/projects/ninety-days/story', api);
+    await screen.findByRole('navigation', { name: 'Story outline' }, slow);
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    expect(api.writes().filter((r) => r.endsWith('/generate')), 'a paid guide waits for its priced click').toEqual([]);
+    expect(screen.getByRole('button', { name: priced('Write series guide', fal) })).toBeEnabled();
   });
 });
 

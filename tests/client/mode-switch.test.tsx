@@ -95,6 +95,62 @@ describe('switch a project to AI writing', () => {
     expect(inSheet(ask, 'Use paid AI (fal.ai)')).toBeDisabled();
   });
 
+  it('keeps generate off after a switch until the prices of the new mode arrive: no paid job from a "$0 · free" label', async () => {
+    const api = freeProject();
+    // every estimate after the switch waits here, as a slow reload would
+    let switched = false;
+    let release = () => {};
+    const held = new Promise<void>((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error('the held estimates were never released within 20 s')), 20_000);
+      release = () => { clearTimeout(deadline); resolve(); };
+    });
+    const handle = api.handle;
+    api.handle = ((method: string, path: string, body: unknown) => {
+      if (method === 'PATCH') switched = true;
+      return switched && path.endsWith('/estimate') ? held.then(() => handle(method, path, body)) : handle(method, path, body);
+    }) as typeof api.handle;
+    try {
+      await renderAt('/projects/ninety-days/story', api);
+      fireEvent.click(within(await label()).getByRole('button', { name: /^Switch to AI writing/ }));
+      const confirm = inSheet(await sheet('Switch to AI writing'), 'Use paid AI (fal.ai)');
+      await waitFor(() => expect(confirm).toBeEnabled(), slow);
+      const before = api.requests.length;
+      fireEvent.click(confirm);
+      fireEvent.click(inSheet(await sheet('This project now uses paid AI'), 'Back to the story'));
+      const rewrite = await within(await label()).findByRole('button', { name: /^Rewrite with AI/ }, slow);
+      expect(rewrite, 'the free prices are still on screen: a click here would queue a paid job').toBeDisabled();
+      expect(screen.getByText('Reading the paid AI prices. Generate opens when they arrive.')).toBeInTheDocument();
+      fireEvent.click(rewrite);
+      expect(api.writes(before).filter((w) => w.endsWith('/generate'))).toEqual([]);
+      release();
+      await waitFor(() => expect(rewrite).toHaveAccessibleName(/^Rewrite with AI\s*up to \$0\.01$/), slow);
+      expect(rewrite).toBeEnabled();
+      expect(screen.queryByText(/^Reading the paid AI prices/)).toBeNull();
+    } finally {
+      release();
+      await held.catch(() => undefined);
+    }
+  });
+
+  it('says a paid job already running finishes and is charged when the project switches back to free', async () => {
+    const api = installFakeApi();
+    api.queueJob('character_ref', ['sora']);
+    await renderAt('/projects/ninety-days/review', api);
+    fireEvent.click(await screen.findByRole('button', { name: 'Paid AI (fal.ai). Change how this project generates' }, slow));
+    const ask = await sheet('Switch to the free local preview');
+    await waitFor(() => expect(ask).toHaveTextContent('nothing is regenerated. The paid job already running finishes on paid AI and is still charged.'), slow);
+    cleanup();
+    // with nothing paid running, the sheet does not mention it
+    const idle = installFakeApi();
+    await renderAt('/projects/ninety-days/review', idle);
+    const chip = await screen.findByRole('button', { name: 'Paid AI (fal.ai). Change how this project generates' }, slow);
+    const before = idle.requests.length;
+    fireEvent.click(chip);
+    const quiet = await sheet('Switch to the free local preview');
+    await waitFor(() => expect(idle.requests.slice(before).filter((r) => r.endsWith('/jobs')), 'the sheet reads the project\'s jobs').toHaveLength(1), slow);
+    expect(quiet).not.toHaveTextContent('already running');
+  });
+
   it('switches a paid project back to free from the header chip', async () => {
     const api = installFakeApi();
     await renderAt('/projects/ninety-days/story', api);

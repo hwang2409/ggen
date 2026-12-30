@@ -28,12 +28,19 @@ export function useWorkshopData(api: WorkshopApi, project: Project) {
   }, [fetch]);
   // a switch between the free preview and paid AI changes every price: read them again, keeping unsaved edits on screen
   const mode = useRef(project.providerMode);
+  const [repriceFailed, setRepriceFailed] = useState(false);
   useEffect(() => {
     if (mode.current === project.providerMode) return;
     mode.current = project.providerMode;
-    refresh().catch(() => undefined);
+    setRepriceFailed(false);
+    refresh().catch(() => setRepriceFailed(true));
   }, [project.providerMode, refresh]);
-  return { load, retry, refresh };
+  // until then the prices on screen are the other mode's (a "$0 · free" button would queue a paid job): generate waits, with this reason
+  const now = project.providerMode === 'fal' ? 'paid AI' : 'free preview';
+  const repricing = load.status === 'ready' && load.data.estimates.documents.bible.provider !== project.providerMode
+    ? (repriceFailed ? `The ${now} prices did not load, so generate stays off. Reload the page to try again.` : `Reading the ${now} prices. Generate opens when they arrive.`)
+    : null;
+  return { load, retry, refresh, repricing };
 }
 
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
