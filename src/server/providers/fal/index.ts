@@ -9,7 +9,7 @@ import type {
   SubmittedGeneration,
 } from '../types.js';
 import { FalImageProvider } from './images.js';
-import { FAL_LLM_INPUT_USD_MICROS_PER_TOKEN, FalLlmProvider } from './llm.js';
+import { FalLlmProvider } from './llm.js';
 import { FalClipProvider } from './video.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
@@ -77,8 +77,6 @@ type WritingInput = {
   bible?: BibleInput;
   script?: ScriptInput;
   includeBible?: boolean;
-  /** Extra input tokens billed on the script call (e.g. series memory once wired); defaults to 0. */
-  extraScriptInputTokens?: number;
 };
 
 type WritingByKind = { bible?: number; script: number; shot_list: number };
@@ -98,20 +96,18 @@ export function estimateFalWritingPass(
   provider: FalEstimator,
   input: WritingInput,
 ): { usdMicros: number; model: string; byKind: WritingByKind } {
-  const { includeBible = true, extraScriptInputTokens = 0 } = input;
+  const { includeBible = true } = input;
   const estimates = writingRequests({ ...input, includeBible }).map((request) => provider.estimate(request));
   const bible = includeBible ? estimates[0] : undefined;
   const script = estimates[includeBible ? 1 : 0];
   const shotList = estimates[includeBible ? 2 : 1];
-  const extraMicros = extraScriptInputTokens > 0 ? Math.ceil(extraScriptInputTokens * FAL_LLM_INPUT_USD_MICROS_PER_TOKEN) : 0;
-  const scriptUsdMicros = script.usdMicros + extraMicros;
   const byKind: WritingByKind = {
     ...(bible ? { bible: bible.usdMicros } : {}),
-    script: scriptUsdMicros,
+    script: script.usdMicros,
     shot_list: shotList.usdMicros,
   };
   return {
-    usdMicros: (bible?.usdMicros ?? 0) + scriptUsdMicros + shotList.usdMicros,
+    usdMicros: (bible?.usdMicros ?? 0) + script.usdMicros + shotList.usdMicros,
     model: bible?.model ?? script.model,
     byKind,
   };

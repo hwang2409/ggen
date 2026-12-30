@@ -90,7 +90,7 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
     const complete = stages.every((stage) => stage.maxReservationUsdMicros !== null);
     return response.json({ projectId: request.params.id, maxReservationUsdMicros: stages.reduce((sum, stage) => sum + (stage.maxReservationUsdMicros ?? 0), 0), complete, stages });
   });
-  // the price a free project shows for switching to AI writing; priced from this episode's latest script and the series guide (bible omitted once approved)
+  // the price a free project shows for switching to AI writing; priced from this episode's latest script and the series guide (episode 2+ omits an approved bible)
   router.get('/projects/:id/writing-estimate', (request, response) => {
     const project = projects.get(request.params.id);
     if (!project) return response.status(404).json({ error: 'not found' });
@@ -104,8 +104,7 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
       targetSeconds: project.targetSeconds,
       bible: latestBible,
       script: latestScript,
-      includeBible: !hasApprovedBible,
-      extraScriptInputTokens: 0,
+      includeBible: episode.number === 1 || !hasApprovedBible,
     });
     return response.json(WritingEstimateResponse.parse({ projectId: project.id, maxReservationUsdMicros: estimate.usdMicros, model: estimate.model, byKind: estimate.byKind }));
   });

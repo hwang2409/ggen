@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
 import { createAssetStorage } from '../src/server/assets/storage.js';
-import { estimateFalWritingPass, FalLlmProvider, FalProvider } from '../src/server/providers/fal/index.js';
+import { FalProvider } from '../src/server/providers/fal/index.js';
 import { markSubmitted, reserve, settle } from '../src/server/spend/index.js';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
 import { createDocumentRepository, createEpisodeRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
@@ -234,11 +234,8 @@ describe('writing estimate', () => {
     expect(writing.byKind.shot_list).toBeGreaterThan(0);
     expect(writing.maxReservationUsdMicros, 'bible contributes $0 once approved').toBe(writing.byKind.script + writing.byKind.shot_list);
 
-    const llm = new FalLlmProvider();
-    const base = estimateFalWritingPass(llm, { logline: project.logline, targetSeconds: project.targetSeconds, bible: sampleBible, script: sampleScript, includeBible: false });
-    const withMemory = estimateFalWritingPass(llm, { logline: project.logline, targetSeconds: project.targetSeconds, bible: sampleBible, script: sampleScript, includeBible: false, extraScriptInputTokens: 1_000 });
-    expect(withMemory.byKind.script - base.byKind.script, 'extra script input tokens price at the input token rate').toBe(1_500);
-    expect(withMemory.usdMicros - base.usdMicros).toBe(1_500);
+    const episode1 = await (await fetch(`${server.url}/api/projects/${project.id}/writing-estimate?episode=1`)).json() as { byKind: { bible?: number } };
+    expect(episode1.byKind.bible, 'episode 1 still prices the bible pass').toBeGreaterThan(0);
 
     const finishRes = await fetch(`${server.url}/api/projects/${project.id}/finish-estimate?episode=2`);
     expect(finishRes.status).toBe(200);
