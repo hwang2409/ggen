@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { hasReadableCaption, type Asset, type EstimateResponse, type Project, type ProviderMode, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { isActive, type Job, type Production, type ProductionApi, type ShotGenerateRequest } from '../../data/production';
-import { Link, stagePath } from '../../route';
+import { Link, stagePath, useSearchParam, useStagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
@@ -19,12 +19,13 @@ import { approveEach, approveLabel, BATCH, plural, useFastReview, useWrites, typ
 
 type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
-/** `?shot=<id>` opens that shot's inspector: the review strip links here. */
-const shotFromUrl = () => new URLSearchParams(window.location.search).get('shot');
-
 export function BoardScreen({ project, api, spend, onSpend }: Props) {
   const { load, reload, retry } = useProduction(api, spend, onSpend);
-  const [selected, setSelected] = useState<string | null>(shotFromUrl);
+  const shot = useSearchParam('shot');
+  const [picker, setPicker] = useState({ shot, selected: shot });
+  if (picker.shot !== shot) setPicker({ shot, selected: shot });
+  const selected = picker.shot === shot ? picker.selected : shot;
+  const setSelected = useCallback((selected: string | null) => setPicker({ shot, selected }), [shot]);
   const writes = useWrites(reload);
 
   // focus returns to the shot's card once the inspector is gone, in the same commit (no frame callback to outlive the screen)
@@ -32,7 +33,7 @@ export function BoardScreen({ project, api, spend, onSpend }: Props) {
   const close = useCallback(() => {
     returnTo.current = selected;
     setSelected(null);
-  }, [selected]);
+  }, [selected, setSelected]);
   useEffect(() => {
     if (selected !== null || !returnTo.current) return;
     document.querySelector<HTMLElement>(`[data-shot="${returnTo.current}"]`)?.focus();
@@ -212,6 +213,7 @@ const subscribeOverlay = (change: () => void) => {
 const isOverlaid = () => window.matchMedia?.(overlayQuery).matches ?? false;
 
 function Board({ project, data, api, selected, onSelect, onClose, writes }: BoardProps) {
+  const href = useStagePath(project.id);
   const overlaid = useSyncExternalStore(subscribeOverlay, isOverlaid);
   // why the server refuses the missing-keyframes batch (no approved cast reference): the board says it and points at cast
   const [keyframesBlocked, setKeyframesBlocked] = useState<string | null>(null);
@@ -247,7 +249,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               {list && ` Your shot list is ${list.status === 'draft' ? 'drafted' : list.status} (${list.content.shots.length} shots, ${seconds(list.content.shots.reduce((sum, s) => sum + s.durationSeconds, 0))}) but not approved yet.`}
             </p>
             <div className="flex items-center gap-4">
-              <Link href={stagePath(project.id, 'story')} className="btn primary no-underline">Review shot list<ArrowRightIcon /></Link>
+              <Link href={href('story')} className="btn primary no-underline">Review shot list<ArrowRightIcon /></Link>
               <StatusMarker tone={list?.status === 'stale' ? 'stale' : 'draft'}>{list ? `shot list v${list.version} ${list.status}` : 'shot list not written'}</StatusMarker>
             </div>
           </EmptyState>
@@ -368,7 +370,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           )}
           <ReviewActions ready={ready} offered={review} primary={primary === 'review'} reviewing={reviewing?.noun ?? null} disabled={busy}
             onToggle={(noun) => (reviewing?.noun === noun ? endReview() : startReview(noun))} />
-          {watchable && <Link href={stagePath(project.id, 'review')} className={`btn ${primary === 'watch' ? 'primary' : 'secondary'} no-underline`}>Watch episode<ArrowRightIcon /></Link>}
+          {watchable && <Link href={href('review')} className={`btn ${primary === 'watch' ? 'primary' : 'secondary'} no-underline`}>Watch episode<ArrowRightIcon /></Link>}
           {missing === 0 && !captionReady ? (
             <>
               <CaptionAction variant={primary === 'captions' ? 'primary' : 'secondary'} provider={provider} spend={data.spend} busy={busy || Boolean(batch) || Boolean(captioning)} api={api} onStart={start} />
@@ -394,7 +396,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
                 <span className="what">Keyframes wait on the cast.</span>
                 <span className="text-13 text-fg-2">{keyframesBlocked}. No keyframes in this batch were started.</span>
               </div>
-              <Link href={stagePath(project.id, 'cast')} className={`btn ${primary === 'cast' ? 'primary' : 'secondary'} no-underline`}>Open cast & look<ArrowRightIcon /></Link>
+              <Link href={href('cast')} className={`btn ${primary === 'cast' ? 'primary' : 'secondary'} no-underline`}>Open cast & look<ArrowRightIcon /></Link>
             </div>
           )}
           {writes.latest === BATCH && fast.banner(offeredReady, busy)}
@@ -502,7 +504,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       {open && (
         <>
           <button type="button" className="scrim" data-backdrop aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
-          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} waits={{ keyframe: jobLock(views, open.shot, 'keyframe', castChips(data.bible!)), clip: jobLock(views, open.shot, 'clip', castChips(data.bible!)) }} busy={busy} storyHref={stagePath(project.id, 'story')} onClose={onClose} actions={actions(open)} />
+          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} waits={{ keyframe: jobLock(views, open.shot, 'keyframe', castChips(data.bible!)), clip: jobLock(views, open.shot, 'clip', castChips(data.bible!)) }} busy={busy} storyHref={href('story', open.shot.id)} onClose={onClose} actions={actions(open)} />
         </>
       )}
     </div>

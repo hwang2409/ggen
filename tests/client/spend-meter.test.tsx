@@ -387,7 +387,7 @@ describe('spend meter', () => {
       // the popover text at every commit of the meter's props, read before effects run: a frame the user could see
       const frames: string[] = [];
       const Frames = () => { useLayoutEffect(() => { frames.push(document.getElementById(ledgerPopoverId)?.textContent ?? ''); }); return null; };
-      const meterFor = (project: Project) => <><SpendMeter spend={tonight} project={project} onSpend={() => undefined} /><Frames /></>;
+      const meterFor = (project: Project) => <><SpendMeter spend={tonight} project={project} episode={1} onSpend={() => undefined} /><Frames /></>;
       const ninetyDaysMoney = '$3.42';
 
       /** A second project whose own server total is $7.77 settled. */
@@ -396,7 +396,7 @@ describe('spend meter', () => {
         const first = api.projects[0];
         const second: Project = { ...first, id: 'project-two', title: 'Second project', latestEpisode: { id: crypto.randomUUID(), number: 1 } };
         api.projects.push(second);
-        api.episodes.push({ ...second.latestEpisode, projectId: second.id });
+        api.episodes.push({ ...api.episodes[0], ...second.latestEpisode, projectId: second.id });
         const reads = noProjectSpend(second.id);
         reads.spent.settledUsdMicros = 7_770_000;
         api.projectSpend[second.id] = reads;

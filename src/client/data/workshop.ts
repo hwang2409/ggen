@@ -1,6 +1,6 @@
 // Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam the screens use; every call goes
 // to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
-import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot, StalenessImpact, WritingEstimateResponse } from '../../shared';
+import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, EpisodeSummary, GenerateRequest, Shot, StalenessImpact, WritingEstimateResponse } from '../../shared';
 import {
   approveCharacterAsset, characterReferenceImpact, createDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
   setDocumentStatus, writingEstimate, type Job,
@@ -64,14 +64,14 @@ export type NewDocument = { [K in DocumentKind]: { kind: K; content: ContentOf<K
 
 /** Every mutation is one server write; the screen then reloads to show what the server wrote and marked stale. */
 export type WorkshopApi = {
-  load(project: Project): Promise<WorkshopData>;
+  load(projectId: string, episode: number): Promise<WorkshopData>;
   /** Queues one generation job and returns its id. The server writes the new version when the job completes. */
   generate(projectId: string, request: GenerateRequest): Promise<string>;
   /** Polls a job until it ends: resolves with its generated document id, if any; throws on failed or cancelled. Writes nothing. */
   waitForJob(jobId: string, onState?: (state: JobState, documentId: string | null) => void): Promise<WrittenDocument | null>;
   /** Saves edits as a new draft version and returns it; versions never overwrite. */
   createStyleDraft: typeof createStyleDraft;
-  saveDocument(project: Project, input: NewDocument): Promise<Document>;
+  saveDocument(projectId: string, input: NewDocument, episodeId: EpisodeSummary['id']): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
   setDocumentStatus(documentId: string, status: DocumentStatus, expectedApprovedId?: string | null): Promise<void>;
   documentImpact(projectId: string, documentId: string, candidate?: ContentOf<DocumentKind>): Promise<StalenessImpact>;
@@ -123,18 +123,17 @@ const sleep = () => new Promise((resolve) => setTimeout(resolve, 1000));
 
 export function createWorkshopApi(): WorkshopApi {
   return {
-    async load(project) {
-      const episode = project.latestEpisode.number;
+    async load(projectId, episode) {
       const [documents, characters, references, jobs, shots] = await Promise.all([
-        listDocuments(project.id, episode), listCharacters(project.id), listAssets(project.id, episode, 'character_ref'), listJobs(project.id, episode), listShots(project.id, episode),
+        listDocuments(projectId, episode), listCharacters(projectId), listAssets(projectId, episode, 'character_ref'), listJobs(projectId, episode), listShots(projectId, episode),
       ]);
       const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
       const [documentPrices, referencePrices, missingReferences, writing] = await Promise.all([
-        Promise.all(kinds.map((kind) => estimateGeneration(project.id, documentGenerationRequest(kind, episode)))),
-        Promise.all(characters.map((c) => estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
-        estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'missing' } }),
+        Promise.all(kinds.map((kind) => estimateGeneration(projectId, documentGenerationRequest(kind, episode)))),
+        Promise.all(characters.map((c) => estimateGeneration(projectId, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
+        estimateGeneration(projectId, { kind: 'character_ref', target: { scope: 'missing' } }),
         // only a price in a label: the story still loads without it
-        writingEstimate(project.id, episode).catch(() => null),
+        writingEstimate(projectId, episode).catch(() => null),
       ]);
       return {
         documents, characters, references, shots,
@@ -172,7 +171,7 @@ export function createWorkshopApi(): WorkshopApi {
       }
     },
     createStyleDraft,
-    saveDocument: (project, input) => createDocument(project.id, input.kind === 'bible' ? input : { ...input, episodeId: project.latestEpisode.id }),
+    saveDocument: (projectId, input, episodeId) => createDocument(projectId, input.kind === 'bible' ? input : { ...input, episodeId }),
     async setDocumentStatus(documentId, status, expectedApprovedId) {
       await setDocumentStatus(documentId, status, expectedApprovedId);
     },

@@ -3,11 +3,11 @@ import { styleFingerprint } from '../../shared/style';
 import { StyleActions } from './workshop/StyleActions';
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { BibleInput, Document, DocumentKind, EstimateResponse, Project, StalenessImpact } from '../../shared';
+import type { BibleInput, Document, DocumentKind, EpisodeSummary, EstimateResponse, Project, StalenessImpact } from '../../shared';
 import {
   approvedOf, downstreamOf, latest, shotListEdits, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
 } from '../data/workshop';
-import { Link, replaceUrl, stagePath, useLeaveGuard } from '../route';
+import { Link, replaceUrl, useStagePath, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
@@ -22,6 +22,8 @@ import { versionDiff } from './workshop/versionDiff';
 import { hasImpact, ImpactSheet } from './workshop/impact';
 import { usd } from '../ui/SpendMeter';
 import { useOpenModeSwitch } from '../shell/ModeSwitch';
+import { acceptEpisodeMemory } from '../data/api';
+import { Previously } from './workshop/Previously';
 import { clock } from '../ui/clock';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
@@ -38,11 +40,11 @@ const reveal = (field: HTMLElement) => {
   field.focus({ preventScroll: true });
 };
 
-type Props = { project: Project; api: WorkshopApi };
+type Props = { project: Project; episode: EpisodeSummary; episodeCount: number; api: WorkshopApi };
 
 /** Story workshop: stage rail (bible, episode, shots), the selected paper document, continuity rail. */
-export function WorkshopScreen({ project, api }: Props) {
-  const { load, retry, refresh, repricing } = useWorkshopData(api, project);
+export function WorkshopScreen({ project, api, episode, episodeCount }: Props) {
+  const { load, retry, refresh, repricing } = useWorkshopData(api, project, episode.number);
   if (load.status === 'loading') {
     return <main className="flex-1 px-16 py-14"><p role="status" className="text-fg-3 inline-flex items-center gap-2"><span className="spin" aria-hidden="true" />Loading the story…</p></main>;
   }
@@ -60,13 +62,25 @@ export function WorkshopScreen({ project, api }: Props) {
       </main>
     );
   }
-  return <Workshop project={project} api={api} data={load.data} refresh={refresh} repricing={repricing} />;
+  return <Workshop project={project} episode={episode} episodeCount={episodeCount} api={api} data={load.data} refresh={refresh} repricing={repricing} />;
 }
 
 type Busy = { action: 'generate' | 'save' | 'approve' | 'style'; kind: DocumentKind; startedAt: number };
 type Failure = { kind: DocumentKind; title: string; detail: string; retry: () => void; retryLabel: string; estimate?: string };
 
-function Workshop({ project, api, data, refresh, repricing }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData>; repricing: string | null }) {
+function Workshop({ project, api, episode, episodeCount, data, refresh, repricing }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData>; repricing: string | null }) {
+  const href = useStagePath(project.id);
+  const railName = (k: DocumentKind) => episodeCount < 2 ? names[k].rail
+    : k === 'bible' ? 'Series guide' : `Episode ${episode.number} ${k === 'script' ? 'script' : 'shots'}`;
+  const [acceptingMemory, setAcceptingMemory] = useState(false);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const acceptMemory = async () => {
+    setAcceptingMemory(true);
+    setMemoryError(null);
+    try { await acceptEpisodeMemory(project.id, episode.number); }
+    catch (error) { setMemoryError(error instanceof Error ? error.message : String(error)); }
+    finally { setAcceptingMemory(false); }
+  };
   const focusShot = useFocusedShot(data);
   const [showAll, setShowAll] = useState(false);
   // otherwise open on the first document still waiting for approval
@@ -154,7 +168,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
 
   const select = (k: DocumentKind, section?: string) => {
     // the outline leaves the one-shot view for the whole document
-    if (focusShot) replaceUrl(stagePath(project.id, 'story'));
+    if (focusShot) replaceUrl(href('story'));
     setKind(k);
     setConfirmRegen(false);
     setChained(null);
@@ -182,7 +196,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
     const ordinal = k === kind && focusShot && !showAll ? (content as ContentOf<'shot_list'>).shots[Number(path.split('.')[1])]?.ordinal : undefined;
     if (ordinal !== undefined && ordinal !== focusShot?.ordinal) {
       const shot = data.shots.find((s) => s.ordinal === ordinal);
-      if (shot) replaceUrl(`${stagePath(project.id, 'story')}?shot=${encodeURIComponent(shot.id)}`);
+      if (shot) replaceUrl(href('story', shot.id));
       else setShowAll(true);
     }
     setScrollTarget(fieldId(path));
@@ -211,7 +225,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
     setJobDocumentId(job?.documentId ?? null);
     const out = await write({ action: 'generate', kind: k }, {
       write: async () => {
-        const jobId = job?.id ?? await api.generate(project.id, documentGenerationRequest(k, project.latestEpisode.number));
+        const jobId = job?.id ?? await api.generate(project.id, documentGenerationRequest(k, episode.number));
         queued = true;
         const written = await api.waitForJob(jobId, (state, outputId) => {
           setJobState(state);
@@ -258,7 +272,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   };
 
   const saveAs = (k: DocumentKind, from: Document, edited: ContentOf<DocumentKind>, action: Busy['action']) => write({ action, kind: k }, {
-    write: () => api.saveDocument(project, { kind: k, content: clean(k, edited), sourceDocumentId: k === 'bible' ? from.id : from.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1]),
+    write: () => api.saveDocument(project.id, { kind: k, content: clean(k, edited), sourceDocumentId: k === 'bible' ? from.id : from.sourceDocumentId } as Parameters<WorkshopApi['saveDocument']>[1], episode.id),
     committed: () => resetEdits(k, from.id),
     written: (saved) => `Saved as v${saved.version}`,
   });
@@ -410,8 +424,8 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
       // with every reference approved and current there is nothing to do on cast: the next step is the board
       const castReady = data.characters.length > 0 && data.characters.every((c) => c.approvedAssetId !== null && c.staleAt === null
         && data.references.find((r) => r.id === c.approvedAssetId)?.staleAt === null);
-      return castReady ? <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Production board<ArrowRightIcon /></Link>
-        : <Link href={stagePath(project.id, 'cast')} className="btn primary no-underline">Cast references<ArrowRightIcon /></Link>;
+      return castReady ? <Link href={href('board')} className="btn primary no-underline">Production board<ArrowRightIcon /></Link>
+        : <Link href={href('cast')} className="btn primary no-underline">Cast references<ArrowRightIcon /></Link>;
     }
     const nextPrice = next ? data.estimates.documents[next] : undefined;
     const writes = nextMissing && nextPrice?.provider === 'mock' && !repricing;
@@ -451,14 +465,17 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   };
   const cause = doc?.status === 'stale' ? staleCause(doc) : null;
 
-  const continuity = <Continuity bible={bible?.content} />;
+  const continuity = <>
+    {episode.number > 1 && <Previously projectId={project.id} episode={episode.number} bible={bible?.content} />}
+    <Continuity bible={bible?.content} />
+  </>;
 
   return (
     <div className="workshop flex flex-1 min-h-0 items-stretch">
       <div className="workshop-mobile-nav">
         <label htmlFor="workshop-document">Document</label>
         <select id="workshop-document" value={kind} onChange={(event) => select(event.target.value as DocumentKind)}>
-          {kinds.map((k) => <option key={k} value={k}>{names[k].title}</option>)}
+          {kinds.map((k) => <option key={k} value={k}>{episodeCount >= 2 ? railName(k) : names[k].title}</option>)}
         </select>
       </div>
       <div className="flex-none bg-ink-1 border-r border-line">
@@ -470,7 +487,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
           return (
             <div key={k} className="flex flex-col gap-1">
               <button type="button" className="rail-item" aria-current={k === kind} onClick={() => select(k)}>
-                <span>{names[k].rail}</span>
+                <span>{railName(k)}</span>
                 <span className="max-[1279px]:[&_.st]:text-[0px] max-[1279px]:[&_.st]:gap-0">{status(d)}</span>
               </button>
               {d?.status === 'stale' && up && (() => {
@@ -485,7 +502,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
         })}
         {docsOf(kind).length > 0 && (
           <div className="mt-auto pt-4 border-t border-line flex flex-col gap-1 max-[1279px]:hidden">
-            <h2 className="text-12 text-fg-3 font-medium">{names[kind].rail} versions</h2>
+            <h2 className="text-12 text-fg-3 font-medium">{railName(kind)} versions</h2>
             {docsOf(kind).map((d) => (
               <button key={d.id} type="button" className="rail-sub !px-0 !text-12" aria-current={d.version === doc?.version}
                 ref={d.version === doc?.version && d.version !== latestDoc?.version ? (element) => { if (element) restoreFocus.current = element; } : undefined}
@@ -525,6 +542,21 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
             )}
           </div>
         </div>
+
+        {kind === 'bible' && episodeCount >= 2 && <p className="w-[720px] max-w-full text-13 text-fg-2">Editing the series guide affects all {episodeCount} episodes.</p>}
+        {episode.continuityChanged && <div className="banner w-[720px] max-w-full flex-wrap" role="note" aria-label="Continuity changed">
+          <p className="basis-full text-13 text-fg-2">This script was written before an earlier episode changed.</p>
+          <Button size="sm" estimate={estimateLabel(data.estimates.documents.script)} disabled={Boolean(busy || approvalLocked || acceptingMemory || repricing || !approvedBible || blockedBy(data.estimates.documents.script))}
+            onClick={() => {
+              const script = latest(data.documents, 'script');
+              select('script');
+              setViewing((values) => ({ ...values, script: undefined }));
+              if (script && drafts[script.id] && !same(drafts[script.id], script.content)) setConfirmRegen(true);
+              else void generate('script');
+            }}>Rewrite script</Button>
+          <Button size="sm" busy={acceptingMemory} disabled={Boolean(busy || approvalLocked)} onClick={() => void acceptMemory()}>Keep as is</Button>
+          {memoryError && <p className="basis-full text-13 text-red-text" role="alert">Could not accept continuity. {memoryError}</p>}
+        </div>}
 
         {placeholder && (
           <div className="banner w-[720px] max-w-full max-[699px]:flex-wrap max-[699px]:gap-y-3" role="note" aria-label="Placeholder story">
@@ -650,7 +682,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
         {kind === 'shot_list' && focusShot && doc && (
           // sticky under the top bar, so the way back stays in reach while the shot is edited further down
           <div className="sticky top-[var(--topbar-h)] z-[5] self-stretch -mx-8 px-8 max-[699px]:-mx-3 max-[699px]:px-3 py-1.5 -my-3 bg-ink flex justify-center"><div className="w-[720px] max-w-full flex items-center gap-2">
-            <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(focusShot.id)}`} className="btn text sm -ml-2 no-underline">
+            <Link href={href('board', focusShot.id)} className="btn text sm -ml-2 no-underline">
               <ArrowRightIcon className="i rotate-180" />Back to shot {String(focusShot.ordinal).padStart(2, '0')}
             </Link>
             <Button variant="text" size="sm" className="ml-auto -mr-2" onClick={() => setShowAll((all) => !all)}>
@@ -666,10 +698,10 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
                 disabled={Boolean(busy) || dirty} pending={busy?.action === 'style'} create={(seed) => void restyle(seed)} />}
               disabled={approvalLocked} readOnly={viewingOld} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'script' && <ScriptDoc content={content as ContentOf<'script'>} saved={doc.content as ContentOf<'script'>} issues={shown}
-              label={`Episode 1 · ${(content as ContentOf<'script'>).targetSeconds} s target · from series guide v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
+              label={`Episode ${episode.number} · ${(content as ContentOf<'script'>).targetSeconds} s target · from series guide v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
               disabled={approvalLocked} readOnly={viewingOld} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
             {kind === 'shot_list' && <ShotListDoc content={content as ContentOf<'shot_list'>} saved={doc.content as ContentOf<'shot_list'>} issues={shown}
-              label={`Episode 1 · from episode v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
+              label={`Episode ${episode.number} · from episode v${data.documents.find((d) => d.id === doc.sourceDocumentId)?.version ?? '?'}`}
               cast={bible?.content.characters ?? []} propsList={bible?.content.props ?? []} locations={bible?.content.locations ?? []} focus={showAll ? null : focusShot?.ordinal ?? null} targetSeconds={project.targetSeconds}
               disabled={approvalLocked} readOnly={viewingOld} onChange={(c) => setDrafts((d) => ({ ...d, [doc.id]: c }))} onTouch={(p) => setTouched((t) => new Set(t).add(p))} />}
           </article>

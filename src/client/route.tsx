@@ -1,6 +1,7 @@
+import type { EpisodeSummary } from '../shared';
 import { useLayoutEffect, useSyncExternalStore, type AnchorHTMLAttributes } from 'react';
 
-// Five screens, path-based: `/` and `/projects/:id/<stage>`. The Express server serves the SPA for any path.
+// The Express server serves the SPA for all stage and series paths.
 export const stages = [
   { key: 'story', label: 'story' },
   { key: 'cast', label: 'cast' },
@@ -8,19 +9,37 @@ export const stages = [
   { key: 'review', label: 'review' },
 ] as const;
 
-export type StageKey = (typeof stages)[number]['key'];
-export type Route = { screen: 'start' } | { screen: StageKey; projectId: string } | { screen: 'not-found'; path: string };
+export const episodeStage = (episode: EpisodeSummary) => episode.episodeReady ? 'cut ready' : stages.find((stage) => stage.key === episode.stage)!.label;
 
-export function parseRoute(path: string): Route {
+export type StageKey = (typeof stages)[number]['key'];
+export type Route = { screen: 'start' } | { screen: StageKey | 'episodes'; projectId: string; episode: number | null } | { screen: 'not-found'; path: string };
+
+export function parseRoute(path: string, search = ''): Route {
   if (path === '/' || path === '') return { screen: 'start' };
   const match = /^\/projects\/([^/]+)\/([^/]+)\/?$/.exec(path);
   // the board's tab reads "production", so that path opens it too; useRoute then moves the URL to the board's own path
   const stage = stages.find((s) => s.key === match?.[2] || s.label === match?.[2]);
-  if (match && stage) return { screen: stage.key, projectId: decodeURIComponent(match[1]) };
+  if (match && (stage || match[2] === 'episodes')) {
+    const raw = new URLSearchParams(search).get('episode');
+    const episode = raw === null ? null : Number(raw);
+    if (raw !== null && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(episode))) return { screen: 'not-found', path };
+    return { screen: stage?.key ?? 'episodes', projectId: decodeURIComponent(match[1]), episode };
+  }
   return { screen: 'not-found', path };
 }
 
-export const stagePath = (projectId: string, stage: StageKey) => `/projects/${encodeURIComponent(projectId)}/${stage}`;
+export function stagePath(projectId: string, stage: StageKey | 'episodes', episode?: number | null, shot?: string) {
+  const query = new URLSearchParams();
+  if (episode != null) query.set('episode', String(episode));
+  if (shot) query.set('shot', shot);
+  return `/projects/${encodeURIComponent(projectId)}/${stage}${query.size ? `?${query}` : ''}`;
+}
+
+/** Links within a stage flow keep the URL's episode selection (including the latest-episode default). */
+export function useStagePath(projectId: string) {
+  const raw = useSearchParam('episode');
+  return (stage: StageKey, shot?: string) => stagePath(projectId, stage, raw === null ? null : Number(raw), shot);
+}
 
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listener) => listener());
@@ -30,8 +49,10 @@ const pathOf = (url: string) => url.split('?')[0];
 // the URL the screens show, query (`?shot=`) included; back/forward has already moved the URL when `popstate` fires,
 // so a cancel restores this one whole. Routes match its pathname.
 let shownUrl = here();
+const episodeOf = (url: string) => new URLSearchParams(url.split('?')[1] ?? '').get('episode');
+const changesScreen = (from: string, to: string) => pathOf(from) !== pathOf(to) || episodeOf(from) !== episodeOf(to);
 const onPopState = () => {
-  if (leaveWarning && window.location.pathname !== pathOf(shownUrl) && !window.confirm(leaveWarning)) {
+  if (leaveWarning && changesScreen(shownUrl, here()) && !window.confirm(leaveWarning)) {
     window.history.pushState(null, '', shownUrl);
     return;
   }
@@ -66,8 +87,8 @@ export function useLeaveGuard(warning: string | null): void {
 }
 
 export function navigate(path: string): void {
-  if (path === window.location.pathname) return;
-  if (leaveWarning && !window.confirm(leaveWarning)) return;
+  if (path === here()) return;
+  if (leaveWarning && changesScreen(here(), path) && !window.confirm(leaveWarning)) return;
   window.history.pushState(null, '', path);
   shownUrl = here();
   notify();
@@ -87,7 +108,7 @@ export function useSearchParam(name: string): string | null {
 
 export function useRoute(): Route {
   const url = useSyncExternalStore(subscribe, () => shownUrl);
-  const route = parseRoute(pathOf(url));
+  const route = parseRoute(pathOf(url), url.slice(pathOf(url).length));
   const canonical = route.screen === 'start' || route.screen === 'not-found' ? null : stagePath(route.projectId, route.screen);
   useLayoutEffect(() => {
     if (canonical && canonical !== pathOf(url)) replaceUrl(canonical + url.slice(pathOf(url).length));

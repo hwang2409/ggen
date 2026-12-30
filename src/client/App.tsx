@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Project, UpdateProjectRequest } from '../shared';
-import { createProject, listProjects, listProjectSummaries, loadHealth, onPatch, updateProject } from './data/api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Episode, EpisodeSummary, Project, ProjectSummary, UpdateProjectRequest } from '../shared';
+import { createProject, listEpisodes, listProjects, listProjectSummaries, loadHealth, onPatch, updateProject } from './data/api';
 import type { NewProjectInput, SpendSummary } from './data/fixtures';
-import { createProductionApi, loadSpend, type ProductionApi } from './data/production';
-import { Link, navigate, stagePath, useRoute } from './route';
+import { createProductionApi, loadSpend } from './data/production';
+import { Link, navigate, stagePath, useRoute, type Route } from './route';
 import { useHoldShortcuts } from './shortcuts';
 import { BoardScreen } from './screens/production/BoardScreen';
 import { ReviewScreen } from './screens/production/ReviewScreen';
+import { SeriesScreen } from './screens/SeriesScreen';
 import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
@@ -29,12 +30,6 @@ export default function App() {
     loadSpend().then(setSpend, () => undefined);
     loadHealth().then(({ media, falKeyPresent }) => { setMediaError(media.ready ? null : media.error); setFalReady(falKeyPresent); }, () => undefined);
   }, []);
-  // keep one stable data module per selected episode
-  const [productions] = useState(() => new Map<string, ProductionApi>());
-  const productionFor = (project: Project) => {
-    const key = project.latestEpisode.id;
-    return productions.get(key) ?? productions.set(key, createProductionApi(project.id, project.latestEpisode.number)).get(key)!;
-  };
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 
@@ -70,8 +65,7 @@ export default function App() {
     setLoad((current) => current.status === 'ready' ? { ...current, projects: current.projects.map((p) => p.id === project.id ? project : p) } : current);
   };
 
-  // a project screen's keys pressed while its project loads wait for that screen
-  useHoldShortcuts('projectId' in route && load.status === 'loading' ? stagePath(route.projectId, route.screen) : null);
+  useHoldShortcuts('projectId' in route && route.screen !== 'episodes' && load.status === 'loading' ? stagePath(route.projectId, route.screen) : null);
 
   if (route.screen === 'start') {
     return (
@@ -82,15 +76,12 @@ export default function App() {
   }
   const project = route.screen !== 'not-found' && load.status === 'ready' ? load.projects.find((p) => p.id === route.projectId) : undefined;
   if (route.screen !== 'not-found' && project) {
-    const stage = project.isSample ? 'review' : route.screen;
-    const screen = stage === 'board' ? <BoardScreen key={project.id} project={project} api={productionFor(project)} spend={spend} onSpend={setSpend} />
-      : stage === 'review' ? <ReviewScreen project={project} api={productionFor(project)} spend={spend} onSpend={setSpend} />
-      : <StageScreen project={project} stage={stage} />;
     const summary = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id) : undefined;
-    // the start list's name for the project: the title the user gave it, else its script's title, else its logline
-    const title = projectTitle(project, summary?.scriptTitle);
-    return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, title, stage, reached: summary?.reached ?? null }}
-      falReady={falReady} onSwitchMode={(providerMode) => update(project.id, { providerMode })}>{screen}</Shell>;
+    return <ProjectWorkspace key={project.id} route={route} project={project} summary={summary} spend={spend} onSpend={setSpend}
+      mediaError={mediaError} falReady={falReady} onSwitchMode={(providerMode) => update(project.id, { providerMode })}
+      onEpisodesChanged={() => {
+        listProjectSummaries().then((summaries) => setLoad((current) => current.status === 'ready' ? { ...current, summaries } : current), () => undefined);
+      }} />;
   }
   return (
     <Shell spend={spend} onSpend={setSpend} mediaError={mediaError}>
@@ -105,4 +96,69 @@ export default function App() {
       </main>
     </Shell>
   );
+}
+
+function ProjectWorkspace({ route, project, summary, spend, onSpend, mediaError, falReady, onSwitchMode, onEpisodesChanged }: {
+  route: Extract<Route, { projectId: string }>;
+  project: Project;
+  summary?: ProjectSummary;
+  spend: SpendSummary | null;
+  onSpend: (spend: SpendSummary) => void;
+  mediaError: string | null;
+  falReady: boolean | null;
+  onSwitchMode: (mode: Project['providerMode']) => Promise<void>;
+  onEpisodesChanged: () => void;
+}) {
+  const [episodes, setEpisodes] = useState<EpisodeSummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const request = useRef(0);
+  const projectId = project.id;
+  const refreshEpisodes = useCallback(async () => {
+    const revision = ++request.current;
+    setError(null);
+    try {
+      const items = await listEpisodes(projectId);
+      if (revision === request.current) setEpisodes(items);
+    } catch (failure) {
+      if (revision === request.current) setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }, [projectId]);
+  useEffect(() => {
+    void refreshEpisodes();
+    const unsubscribe = onPatch(() => void refreshEpisodes());
+    return () => { ++request.current; unsubscribe(); };
+  }, [refreshEpisodes, route.screen]);
+
+  const latest = episodes?.at(-1);
+  const selected = route.episode === null ? latest : episodes?.find((item) => item.number === route.episode);
+  const number = selected?.number;
+  const stage = project.isSample ? 'review' : route.screen;
+  useHoldShortcuts(!episodes && !error && stage !== 'episodes' ? stagePath(projectId, stage) : null);
+  const production = useMemo(() => number === undefined ? null : createProductionApi(projectId, number), [projectId, number]);
+  if (!episodes || !selected || !latest || !production) return (
+    <Shell spend={spend} onSpend={onSpend} mediaError={mediaError}>
+      <main className="flex-1 p-6">
+        {error ? <div role="alert" className="flex items-center gap-3"><p>Episodes did not load. {error}</p><button type="button" className="btn secondary" onClick={() => void refreshEpisodes()}>Try again</button></div>
+          : !episodes ? <p role="status" className="text-fg-3">Loading…</p>
+            : <><h1 className="serif text-32">Episode not found</h1><Link className="btn secondary" href={stagePath(projectId, latest?.stage ?? 'story')}>Open latest episode</Link></>}
+      </main>
+    </Shell>
+  );
+
+  const onCreated = (episode: Episode) => {
+    // POST already committed the new episode. Let story open even if the follow-up progress read fails.
+    setEpisodes((items) => items?.some((item) => item.id === episode.id) ? items : [...(items ?? []), {
+      id: episode.id, number: episode.number, stage: 'story', reached: 'story', episodeReady: false,
+      scriptApproved: false, continuityChanged: false, castReady: false,
+    }]);
+    void refreshEpisodes();
+    onEpisodesChanged();
+  };
+  const screen = stage === 'episodes' ? <SeriesScreen project={project} episodes={episodes} onCreated={onCreated} />
+    : stage === 'board' ? <BoardScreen key={selected.id} project={project} api={production} spend={spend} onSpend={onSpend} />
+      : stage === 'review' ? <ReviewScreen key={selected.id} project={project} selection={selected} onCreated={onCreated} api={production} spend={spend} onSpend={onSpend} />
+        : <StageScreen key={selected.id} project={project} episode={selected} episodeCount={episodes.length} stage={stage} />;
+  const title = projectTitle(project, latest.scriptTitle ?? summary?.scriptTitle);
+  return <Shell spend={spend} onSpend={onSpend} mediaError={mediaError} project={{ project, title, stage, episode: selected, episodes, refreshEpisodes }}
+    falReady={falReady} onSwitchMode={onSwitchMode}>{screen}</Shell>;
 }

@@ -3,6 +3,7 @@ import type { Project } from '../../shared';
 // fails here with a named error instead of somewhere in a screen.
 import { z, type ZodType } from 'zod';
 import {
+  CreateEpisodeResponse, GetEpisodeMemoryResponse, ListEpisodesResponse, UpdateEpisodeResponse,
   Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, FinishEstimateResponse, WritingEstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
   ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, StalenessImpactResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest, type UpdateProjectRequest,
@@ -42,6 +43,12 @@ export const episodeQuery = (episode: number) => `?episode=${episode}`;
 
 const HealthResponse = z.object({ falKeyPresent: z.boolean(), media: z.object({ ready: z.boolean(), error: z.string().nullable() }) });
 export const loadHealth = () => call('/health', HealthResponse);
+
+const episodesPath = (projectId: string) => `/projects/${id(projectId)}/episodes`;
+export const listEpisodes = (projectId: string) => call(episodesPath(projectId), ListEpisodesResponse);
+export const createEpisode = (projectId: string) => call(episodesPath(projectId), CreateEpisodeResponse, { method: 'POST', body: {} });
+export const loadEpisodeMemory = (projectId: string, episode: number) => call(`${episodesPath(projectId)}/${episode}/memory`, GetEpisodeMemoryResponse);
+export const acceptEpisodeMemory = (projectId: string, episode: number) => call(`${episodesPath(projectId)}/${episode}`, UpdateEpisodeResponse, { method: 'PATCH', body: { acceptMemory: true } });
 
 export const listProjects = () => call('/projects', ListProjectsResponse);
 export const listProjectSummaries = () => call('/projects/summaries', ListProjectSummariesResponse);

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, Character, EstimateResponse, Project, StalenessImpact } from '../../shared';
 import { assetUrl } from '../data/api';
 import { approvedOf, castCards, latest, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
-import { Link, stagePath } from '../route';
+import { Link, useStagePath } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { Frame } from '../ui/Frame';
@@ -20,12 +20,13 @@ const without = <T,>(record: Record<string, T>, key: string) => Object.fromEntri
 const readyRefsOf = (cards: ReturnType<typeof castCards>, project: Project, api: WorkshopApi): Approval[] => project.providerMode !== 'mock' ? [] : cards.flatMap(({ character, shown }) =>
   shown && !character.approvedAssetId ? [{ id: character.id, label: character.name, assetId: shown.id, approve: () => api.approveReference(character.id, shown.id, null) }] : []);
 
-type Props = { project: Project; api: WorkshopApi };
+type Props = { project: Project; episode: { number: number }; api: WorkshopApi };
 type CastCardData = ReturnType<typeof castCards>[number];
 
 /** Cast & look: the look strip from the approved bible, then one contact-sheet card per character reference. */
-export function CastScreen({ project, api }: Props) {
-  const { load, retry, refresh, repricing } = useWorkshopData(api, project);
+export function CastScreen({ project, episode, api }: Props) {
+  const { load, retry, refresh, repricing } = useWorkshopData(api, project, episode.number);
+  const href = useStagePath(project.id);
   // per character: start time while generating, -1 while approving
   const { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval, confirmApproval } = useMutations<number>(refresh);
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
@@ -149,7 +150,7 @@ export function CastScreen({ project, api }: Props) {
       <main className="cast-screen flex-1 px-8 py-8 max-[699px]:px-4">
         <EmptyState title="No cast yet">
           <p className="text-fg-3 max-w-[460px] -mt-4">Characters come from the approved series guide. {bibleDoc ? `Series guide v${bibleDoc.version} is ${bibleDoc.status}; approve it in the story workshop.` : 'Write the series guide in the story workshop first.'}</p>
-          <Link href={stagePath(project.id, 'story')} className="btn secondary no-underline">Open story workshop</Link>
+          <Link href={href('story')} className="btn secondary no-underline">Open story workshop</Link>
         </EmptyState>
       </main>
     );
@@ -197,13 +198,14 @@ export function CastScreen({ project, api }: Props) {
         <LookItem label="Locations" className="max-[1279px]:hidden">
           <span className="flex gap-3 flex-wrap">{bible.locations.map((l, i) => <span key={l.slug} className="inline-flex items-center gap-1.5 text-13 text-fg-2"><Chip label={`L${i + 1}`} />{l.name}</span>)}</span>
         </LookItem>
-        <Link href={stagePath(project.id, 'story')} className="btn text ml-auto no-underline">Edit look</Link>
+        <Link href={href('story')} className="btn text ml-auto no-underline">Edit look</Link>
       </section>
 
       <main className="flex-1 p-8 max-[699px]:p-4 flex flex-col gap-6">
         <div className="flex items-end gap-6 max-[699px]:flex-wrap max-[699px]:gap-3">
           <div className="flex flex-col gap-1 mr-auto">
             <h1 className="text-20 font-semibold">Cast references</h1>
+            {episode.number > 1 && allApproved && <p className="text-13 text-fg-2">Reusing approved references · $0</p>}
             <p className="text-13 text-fg-3">{props.length ? 'Approve one 9:16 reference per character and prop. Each keyframe uses the references for its shot.' : 'One approved 9:16 reference per character. Every keyframe is generated from these.'}</p>
           </div>
           <span className="text-13 text-fg-3 num whitespace-nowrap">{approvedCount} of {cards.length} approved</span>
@@ -214,7 +216,7 @@ export function CastScreen({ project, api }: Props) {
             </Button>
           )}
           {readyRefs.length > 0 && <Button variant="primary" busy={review.busy} disabled={approvalLocked} onClick={() => void review.approve('reference', readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
-          {allApproved && <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Production board<ArrowRightIcon /></Link>}
+          {allApproved && <Link href={href('board')} className="btn primary no-underline">Production board<ArrowRightIcon /></Link>}
         </div>
         {(repricing || (missing.length > 1 && missingLock)) && <p className="text-12 text-fg-3 -mt-4 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />{repricing ?? `The server will not queue the references: ${missingLock}.`}</p>}
 
@@ -224,7 +226,7 @@ export function CastScreen({ project, api }: Props) {
           <div className="banner" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
             <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Newer series guide draft.</span> Series guide v{bibleDoc.version} is {bibleDoc.status}; this cast follows approved v{approvedBible.version} until you approve the newer one.</p>
-            <Link href={stagePath(project.id, 'story')} className="btn text no-underline">Open series guide v{bibleDoc.version}</Link>
+            <Link href={href('story')} className="btn text no-underline">Open series guide v{bibleDoc.version}</Link>
           </div>
         )}
 
@@ -236,7 +238,7 @@ export function CastScreen({ project, api }: Props) {
         <div className="banner">
           <AlertIcon className="i size-[18px] text-fg-3" />
           <p className="flex-1 text-13 text-fg-2">Approving a different version keeps every old one. Shots that used the old reference are marked <span className="text-amber">stale</span>; nothing is regenerated until you ask.</p>
-          {!allApproved && <Link href={stagePath(project.id, 'board')} className="btn text no-underline">Production board<ArrowRightIcon /></Link>}
+          {!allApproved && <Link href={href('board')} className="btn text no-underline">Production board<ArrowRightIcon /></Link>}
         </div>
       </main>
       <ImpactSheet impact={impactPreview?.impact ?? null} subject={`${impactPreview?.character.name}’s reference change`} writing={impactPreview ? pending[impactPreview.character.id] !== undefined : false}

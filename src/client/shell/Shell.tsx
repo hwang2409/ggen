@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { Project } from '../../shared';
+import type { EpisodeSummary, Project } from '../../shared';
 import type { SpendSummary } from '../data/fixtures';
 import type { ProviderMode } from '../../shared';
-import { Link, stagePath, stages, type StageKey } from '../route';
+import { Link, useStagePath, stages, type StageKey } from '../route';
 
 const prerequisite: Partial<Record<StageKey, string>> = {
   cast: 'after the series guide is approved',
@@ -12,7 +12,8 @@ const prerequisite: Partial<Record<StageKey, string>> = {
 import { ModeBadge } from '../ui/ModeBadge';
 import { ModeSwitch } from './ModeSwitch';
 import { SpendMeter } from '../ui/SpendMeter';
-import { CrossIcon } from '../ui/icons';
+import { EpisodeSwitcher } from './EpisodeSwitcher';
+import { CheckIcon, CrossIcon } from '../ui/icons';
 
 type Props = {
   /** Null until the ledger answers. */
@@ -21,8 +22,8 @@ type Props = {
   onSpend: (spend: SpendSummary) => void;
   /** Actionable startup failure for local media assembly. */
   mediaError?: string | null;
-  /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. `reached` is the furthest stage with work to show (null: unknown, all open). */
-  project?: { project: Project; title: string; stage: StageKey; reached: StageKey | null };
+  /** Adds the project crumb, episode navigation, stage tabs, and mode badge. */
+  project?: { project: Project; title: string; stage: StageKey | 'episodes'; episode: EpisodeSummary; episodes: EpisodeSummary[]; refreshEpisodes: () => void };
   /** From /api/health: whether paid AI can run on this machine (null until it answers). */
   falReady?: boolean | null;
   /** Switches the open project between the free local preview and paid AI; rejects with a readable message. */
@@ -32,6 +33,7 @@ type Props = {
 
 /** Top bar on every screen: product mark, project crumb and stages when inside a project, persistent spend meter. */
 export function Shell({ spend, onSpend, mediaError, project, falReady = null, onSwitchMode, children }: Props) {
+  const href = useStagePath(project?.project.id ?? '');
   // the sample is read-only, so its mode stays a plain label
   const switchable = project && !project.project.isSample && onSwitchMode;
   const page = (right: ReactNode, body: ReactNode) => (
@@ -44,12 +46,13 @@ export function Shell({ spend, onSpend, mediaError, project, falReady = null, on
         {project && (
           <>
             <Crumb title={project.title} logline={project.project.logline} targetSeconds={project.project.targetSeconds} />
+            {project.episodes.length >= 2 && <EpisodeSwitcher projectId={project.project.id} episode={project.episode} episodes={project.episodes} onSeries={project.stage === 'episodes'} onOpen={project.refreshEpisodes} />}
             {!project.project.isSample && <nav className="stages" aria-label="Stages">
               {stages.map((stage, index) => {
-                const inner = <><span className="n" aria-hidden="true">{index + 1}</span><span className="label">{stage.label}</span></>;
-                const reached = project.reached === null || index <= stages.findIndex((s) => s.key === project.reached);
+                const inner = <><span className="n" aria-hidden="true">{index + 1}</span><span className="label">{stage.label}</span>{stage.key === 'cast' && project.episode.number > 1 && project.episode.castReady && <CheckIcon className="i size-3.5 text-lime" />}</>;
+                const reached = index <= stages.findIndex((s) => s.key === project.episode.reached);
                 if (reached || stage.key === project.stage) {
-                  return <Link key={stage.key} className="stage" href={stagePath(project.project.id, stage.key)} aria-current={stage.key === project.stage ? 'page' : undefined}>{inner}</Link>;
+                  return <Link key={stage.key} className="stage" href={href(stage.key)} aria-current={stage.key === project.stage ? 'page' : undefined}>{inner}</Link>;
                 }
                 // focusable, so keyboard and touch users can read why it is closed
                 return (
@@ -63,7 +66,7 @@ export function Shell({ spend, onSpend, mediaError, project, falReady = null, on
         )}
         <div className="right">
           {right}
-          {spend ? <SpendMeter spend={spend} project={project?.project} onSpend={onSpend} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
+          {spend ? <SpendMeter spend={spend} project={project?.project} episode={project?.episode.number} onSpend={onSpend} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
         </div>
       </header>
       {mediaError && (
@@ -80,7 +83,7 @@ export function Shell({ spend, onSpend, mediaError, project, falReady = null, on
   );
   if (!switchable) return page(project && <ModeBadge mode={project.project.providerMode} />, children);
   // the chip sits in the bar and the page below can open the same sheet, so the switch wraps both
-  return <ModeSwitch project={project.project} spend={spend} falReady={falReady} onSwitch={onSwitchMode}>{(chip) => page(chip, children)}</ModeSwitch>;
+  return <ModeSwitch key={project.episode.id} project={project.project} episode={project.episode.number} spend={spend} falReady={falReady} onSwitch={onSwitchMode}>{(chip) => page(chip, children)}</ModeSwitch>;
 }
 
 /** The project title, cut to fit the bar. `title` shows all of it and the logline on hover; the button is a disclosure that shows

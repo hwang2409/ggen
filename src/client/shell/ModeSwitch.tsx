@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import type { Project, ProviderMode } from '../../shared';
 import { listSeriesJobs, writingEstimate } from '../data/api';
 import type { SpendSummary } from '../data/fixtures';
-import { navigate, stagePath, useRoute } from '../route';
+import { navigate, useStagePath, useRoute } from '../route';
 import { Button } from '../ui/Button';
 import { ChevronDownIcon, LockIcon } from '../ui/icons';
 import { ModeBadge } from '../ui/ModeBadge';
@@ -20,6 +20,7 @@ export const useOpenModeSwitch = () => useContext(OpenModeSwitch);
 
 type Props = {
   project: Project;
+  episode: number;
   spend: SpendSummary | null;
   /** From /api/health: whether this machine has a fal.ai key. Null until it answers. */
   falReady: boolean | null;
@@ -41,13 +42,14 @@ function switchBlock(spend: SpendSummary | null, falReady: boolean | null, writi
 }
 
 /** The header's mode chip as a button, and the sheet it opens: free to paid behind one confirmation, paid back to free at once. */
-export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Props) {
+export function ModeSwitch({ project, episode, spend, falReady, onSwitch, children }: Props) {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<'ask' | 'switching' | 'done'>('ask');
   const [error, setError] = useState<string | null>(null);
   const [writing, setWriting] = useState<{ projectId: string; usd: number | null } | null>(null);
   const [paidRunning, setPaidRunning] = useState<{ projectId: string; count: number } | null>(null);
   const route = useRoute();
+  const href = useStagePath(project.id);
   const confirm = useRef<HTMLButtonElement>(null);
   // the direction is fixed when the sheet opens, so the switch does not swap its content while it closes
   const [toPaid, setToPaid] = useState(project.providerMode === 'mock');
@@ -58,9 +60,9 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
   useEffect(() => {
     if (!open || !toPaid) return;
     let current = true;
-    writingEstimate(project.id, project.latestEpisode.number).then((e) => current && setWriting({ projectId: project.id, usd: e.maxReservationUsdMicros }), () => current && setWriting({ projectId: project.id, usd: null }));
+    writingEstimate(project.id, episode).then((e) => current && setWriting({ projectId: project.id, usd: e.maxReservationUsdMicros }), () => current && setWriting({ projectId: project.id, usd: null }));
     return () => { current = false; };
-  }, [open, toPaid, project.id, project.latestEpisode.number]);
+  }, [open, toPaid, project.id, episode]);
   const price = writing?.projectId === project.id ? writing.usd : null;
   // back to free: a paid job already running keeps its provider, so it finishes and is charged; the sheet says so
   useEffect(() => {
@@ -101,7 +103,7 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
           <div className="flex flex-col gap-5">
             <p className="text-14 text-fg-2">Nothing was rewritten and nothing was charged. Your story is still the placeholder. Rewrite it with AI from the story page: each rewrite shows its price and waits for your click.</p>
             <div className="flex gap-2 justify-end">
-              <Button ref={confirm} variant="primary" onClick={() => { setOpen(false); if (!onStory) navigate(stagePath(project.id, 'story')); }}>{onStory ? 'Back to the story' : 'Open the story'}</Button>
+              <Button ref={confirm} variant="primary" onClick={() => { setOpen(false); if (!onStory) navigate(href('story')); }}>{onStory ? 'Back to the story' : 'Open the story'}</Button>
             </div>
           </div>
         ) : toPaid ? (

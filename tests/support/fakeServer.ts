@@ -2,16 +2,17 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  AssembleRequest, CreateConceptsRequest, CreateDocument, EpisodeNumber, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
-  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type Episode, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
+  AssembleRequest, CreateConceptsRequest, CreateDocument, EpisodeNumber, UpdateEpisode, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
+  type Asset, type BibleInput, type Character, type Document, type DocumentKind, type Episode, type EpisodeSummary, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
-import { loglineTitle, scriptTitleOf, thumbnailOf } from '../../src/shared/progress';
+import { loglineTitle, scriptTitleOf, stageFromCounts, thumbnailOf } from '../../src/shared/progress';
+import { foldSeriesMemory, memoryDigest } from '../../src/server/pipeline/series-memory';
 import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 import { assembleJob, ninetyDaysProduction, ninetyDaysProjectSpend, ninetyDaysSpend, noProjectSpend, type ProductionVariant, type ProjectSpendReads, type SpendVariant } from './ninetyDaysProduction';
 
-type Store = { concepts: Concept[]; projects: Project[]; episodes: Pick<Episode, 'id' | 'number' | 'projectId'>[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse;
+type Store = { concepts: Concept[]; projects: Project[]; episodes: Episode[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse;
   /** Each project's spend reads by project id; a project without an entry has spent nothing and misses nothing. */
   projectSpend: Record<string, ProjectSpendReads> };
 export type FakeApi = Store & {
@@ -45,18 +46,18 @@ export type FakeApi = Store & {
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 /** `now`: the server's clock, for jobs and assets it creates (the e2e pins it to the page's clock). */
-export type Options = { seed?: boolean; /** Put three sample loglines on the concept bench. */ concepts?: boolean; production?: ProductionVariant; spend?: SpendVariant; mediaError?: string; now?: () => Date };
+export type Options = { seed?: boolean; /** Put three sample loglines on the concept bench. */ concepts?: boolean; production?: ProductionVariant; series?: boolean; spend?: SpendVariant; mediaError?: string; now?: () => Date };
 
 /** The fake server's store and its request handler, without any test runner: the e2e route mocks use it too. */
-export function createFakeServer({ seed = true, concepts = false, production, spend = 'normal', mediaError, now: clock = () => new Date() }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
+export function createFakeServer({ seed = true, concepts = false, production, series = false, spend = 'normal', mediaError, now: clock = () => new Date() }: Options = {}): FakeApi & { handle: (method: string, path: string, body: unknown) => Response } {
   const sample = ninetyDays();
   const made = production && ninetyDaysProduction(production);
+  const first = { ...sample.project.latestEpisode, projectId: sample.project.id, memoryDigest: null, createdAt: sample.project.createdAt, updatedAt: sample.project.updatedAt };
+  const second: Episode = { ...first, id: '22222222-0000-4000-8000-000000000002', number: 2 };
   const api: FakeApi = {
     concepts: concepts ? sampleConcepts() : [],
-    projects: seed ? [sample.project] : [],
-    episodes: seed ? [{
-      id: sample.project.latestEpisode.id, projectId: sample.project.id, number: sample.project.latestEpisode.number,
-    }] : [],
+    projects: seed ? [series ? { ...sample.project, latestEpisode: { id: second.id, number: second.number } } : sample.project] : [],
+    episodes: seed ? (series ? [first, second] : [first]) : [],
     documents: !seed ? [] : made ? made.documents : sample.documents,
     characters: seed ? sample.characters : [],
     assets: seed ? [...sample.references, ...(made?.assets ?? [])] : [],
@@ -265,8 +266,40 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     settleJob(job);
   };
 
+  const ownEpisodes = (projectId: string) => api.episodes.filter((episode) => episode.projectId === projectId);
+  const memory = (projectId: string, number: number) => foldSeriesMemory(ownEpisodes(projectId).filter((episode) => episode.number < number).flatMap((episode) => {
+    const script = approved(projectId, 'script', episode.id);
+    return script?.kind === 'script' ? [{ number: episode.number, script: script.content }] : [];
+  }));
+  const episodeProgress = (episode: Episode) => {
+    const { id, number, projectId } = episode;
+    const documents = api.documents.filter((doc) => doc.projectId === projectId && (doc.episodeId === id || doc.kind === 'bible'));
+    const characters = api.characters.filter((character) => character.projectId === projectId);
+    const shots = api.shots.filter((shot) => shot.episodeId === id);
+    const shotIds = new Set(shots.map((shot) => shot.id));
+    const assets = api.assets.filter((asset) => asset.episodeId === id || (asset.shotId && shotIds.has(asset.shotId)));
+    const episodeReady = assets.some((asset) => asset.kind === 'episode');
+    const scriptApproved = Boolean(approved(projectId, 'script', id));
+    const clipsApproved = shots.filter((shot) => shot.approvedClipAssetId).length;
+    const keyframesApproved = shots.filter((shot) => shot.approvedKeyframeAssetId).length;
+    const charactersApproved = characters.filter((character) => character.approvedAssetId).length;
+    const progress = stageFromCounts({ episodeReady, shots: shots.length, clipsApproved, keyframesApproved,
+      bibleApproved: Boolean(approved(projectId, 'bible')), scriptApproved, shotListApproved: Boolean(approved(projectId, 'shot_list', id)),
+      characters: characters.length, charactersApproved, documents: documents.length });
+    const summary: EpisodeSummary = { id, number, stage: progress.stage, reached: progress.reached, episodeReady, scriptApproved,
+      scriptTitle: scriptTitleOf(documents), thumbnailAssetId: thumbnailOf(shots, assets), castReady: characters.length > 0 && charactersApproved === characters.length,
+      continuityChanged: number > 1 && scriptApproved && episode.memoryDigest !== memoryDigest(memory(projectId, number)) };
+    return { summary, stageLabel: progress.stageLabel, clipsApproved, keyframesApproved, shots: shots.length };
+  };
+
   // Start-screen progress is a fixed fixture. Repository SQL rules are covered by project-summaries.test.ts.
   const summary = (projectId: string): ProjectSummary => {
+    const episodes = ownEpisodes(projectId);
+    if (episodes.length > 1) {
+      const { summary: latest, ...counts } = episodeProgress(episodes.at(-1)!);
+      return { projectId, episodes: episodes.length, ...counts, stage: latest.stage, reached: latest.reached, episodeReady: latest.episodeReady,
+        scriptTitle: latest.scriptTitle, thumbnailAssetId: latest.thumbnailAssetId, needsReview: 0, stale: 0 };
+    }
     const fixture = production === 'board'
       ? { stage: 'board' as const, reached: 'board' as const, stageLabel: '5/10 clips', needsReview: 3, stale: 1, shots: 10, keyframesApproved: 9, clipsApproved: 5, episodeReady: false }
       : production === 'ready'
@@ -330,7 +363,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         targetSeconds: concept.targetSeconds, status: 'active', createdAt: at, updatedAt: at,
       };
       api.projects.push(project);
-      api.episodes.push({ id: project.latestEpisode.id, projectId: project.id, number: 1 });
+      api.episodes.push({ ...project.latestEpisode, projectId: project.id, memoryDigest: null, createdAt: project.createdAt, updatedAt: project.updatedAt });
       Object.assign(concept, { status: 'promoted', promotedProjectId: project.id, updatedAt: at });
       return json(201, { concept, project });
     }
@@ -342,8 +375,35 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       const { visualStyle, styleReference, ...fields } = input.data;
       const project: Project = { id: id(), latestEpisode: { id: id(), number: 1 }, title: fields.logline, status: 'active', createdAt: at, updatedAt: at, ...fields, tropes: fields.tropes ?? [], styleSeed: { mode: visualStyle, ...(styleReference ? { reference: styleReference } : {}) } };
       api.projects.push(project);
-      api.episodes.push({ id: project.latestEpisode.id, projectId: project.id, number: 1 });
+      api.episodes.push({ ...project.latestEpisode, projectId: project.id, memoryDigest: null, createdAt: project.createdAt, updatedAt: project.updatedAt });
       return json(201, project);
+    }
+    if ((m = /^\/api\/projects\/([^/]+)\/episodes(?:\/([^/]+)(\/memory)?)?$/.exec(path))) {
+      const [, projectId, rawNumber, memoryPath] = m;
+      const project = api.projects.find((item) => item.id === projectId);
+      if (!project) return json(404, { error: 'not found' });
+      const episodes = ownEpisodes(projectId);
+      if (!rawNumber && method === 'GET') return json(200, episodes.map((episode) => episodeProgress(episode).summary));
+      if (!rawNumber && method === 'POST') {
+        if (project.isSample || project.status === 'archived') return json(409, { error: 'this project is read only' });
+        const latest = episodes.at(-1)!;
+        if (!approved(projectId, 'script', latest.id)) return json(409, { error: `approve episode ${latest.number}'s script first` });
+        const episode: Episode = { id: id(), projectId, number: latest.number + 1, memoryDigest: null, createdAt: now(), updatedAt: now() };
+        api.episodes.push(episode);
+        api.projects = api.projects.map((item) => item.id === projectId ? { ...item, latestEpisode: { id: episode.id, number: episode.number } } : item);
+        return json(201, episode);
+      }
+      const number = parseEpNum(rawNumber ?? '');
+      if (number === null) return json(400, { error: 'invalid episode' });
+      const episode = episodes.find((item) => item.number === number);
+      if (!episode) return json(404, { error: 'not found' });
+      if (memoryPath && method === 'GET') return json(200, memory(projectId, number));
+      if (!memoryPath && method === 'PATCH') {
+        if (project.isSample || project.status === 'archived') return json(409, { error: 'this project is read only' });
+        if (!UpdateEpisode.safeParse(body).success) return json(400, { error: 'validation failed' });
+        Object.assign(episode, { memoryDigest: memoryDigest(memory(projectId, number)), updatedAt: now() });
+        return json(200, episode);
+      }
     }
     if (path === '/api/projects/summaries' && method === 'GET') return json(200, api.projects.map((p) => summary(p.id)));
     if ((m = /^\/api\/projects\/([^/]+)$/.exec(path)) && method === 'PATCH') {
@@ -627,7 +687,11 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       }
       document.status = input.data.status;
       document.updatedAt = at;
-      if (input.data.status === 'approved') document.approvedAt = at;
+      if (input.data.status === 'approved') {
+        document.approvedAt = at;
+        const episode = document.kind === 'script' && api.episodes.find((item) => item.id === document.episodeId);
+        if (episode) episode.memoryDigest = memoryDigest(memory(episode.projectId, episode.number));
+      }
       return json(200, document);
     }
     if ((m = /^\/api\/characters\/([^/]+)\/approved-asset$/.exec(path)) && method === 'PATCH') {

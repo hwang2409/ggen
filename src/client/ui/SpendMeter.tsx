@@ -41,7 +41,7 @@ export const ledgerPopoverId = 'spend-ledger';
 const popoverId = ledgerPopoverId;
 
 /** Persistent top-right meter. The button opens a native popover with the ledger breakdown; there is never a bypass. */
-export function SpendMeter({ spend, project, onSpend }: { spend: SpendSummary; project?: Project; onSpend: (spend: SpendSummary) => void }) {
+export function SpendMeter({ spend, project, episode, onSpend }: { spend: SpendSummary; project?: Project; episode?: number; onSpend: (spend: SpendSummary) => void }) {
   // the meter shows the total across projects, so the popover opens on it; inside a project it can switch to that project
   const [view, setView] = useState<'all' | 'project'>('all');
   // counts popover openings, so the project view reads the ledger again each time it is shown
@@ -80,7 +80,7 @@ export function SpendMeter({ spend, project, onSpend }: { spend: SpendSummary; p
             ))}
           </div>
         )}
-        {view === 'project' && project ? <ProjectPanel key={project.id} project={project} reload={opened} /> : <TotalPanel spend={spend} onSpend={onSpend} />}
+        {view === 'project' && project && episode !== undefined ? <ProjectPanel key={`${project.id}:${episode}`} project={project} episode={episode} reload={opened} /> : <TotalPanel spend={spend} onSpend={onSpend} />}
       </div>
     </>
   );
@@ -290,7 +290,7 @@ const title = (stage: ProjectSpendStage) => stage[0].toUpperCase() + stage.slice
 type Load = { projectId: string } & ({ status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: ProjectSpend });
 
 /** One project's spend by stage and the most its missing work could reserve. Every amount is the server's; nothing is priced here. */
-function ProjectPanel({ project, reload }: { project: Project; reload: number }) {
+function ProjectPanel({ project, episode, reload }: { project: Project; episode: number; reload: number }) {
   const [stored, setLoad] = useState<Load>({ projectId: project.id, status: 'loading' });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -298,12 +298,12 @@ function ProjectPanel({ project, reload }: { project: Project; reload: number })
     const projectId = project.id;
     // a reopen keeps this project's table while it reads again; anything else shows loading
     setLoad((was) => (was.status === 'ready' && was.projectId === projectId ? was : { projectId, status: 'loading' }));
-    loadProjectSpend(projectId, project.latestEpisode.number).then(
+    loadProjectSpend(projectId, episode).then(
       (data) => { if (current) setLoad({ projectId, status: 'ready', data }); },
       (error: unknown) => { if (current) setLoad({ projectId, status: 'error', message: error instanceof Error ? error.message : String(error) }); },
     );
     return () => { current = false; };
-  }, [project.id, project.latestEpisode.number, reload, retry]);
+  }, [project.id, episode, reload, retry]);
   // the render before the effect above still holds the last project's state: never show its amounts
   const load: Load = stored.projectId === project.id ? stored : { projectId: project.id, status: 'loading' };
 

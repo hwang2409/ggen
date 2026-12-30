@@ -296,11 +296,11 @@ describe('episodes API, approval digests, and continuityChanged', () => {
       expect(initialList).toEqual([
         {
           id: ep1.id, number: 1, scriptTitle: 'First Vow', stage: 'review', reached: 'review',
-          episodeReady: true, thumbnailAssetId: kf1.id, continuityChanged: false,
+          episodeReady: true, thumbnailAssetId: kf1.id, continuityChanged: false, scriptApproved: true, castReady: false,
         },
         {
           id: ep2.id, number: 2, stage: 'story', reached: 'cast',
-          episodeReady: false, continuityChanged: false,
+          episodeReady: false, continuityChanged: false, scriptApproved: false, castReady: false,
         },
       ]);
 

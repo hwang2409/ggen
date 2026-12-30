@@ -7,9 +7,9 @@ import { usd } from '../../ui/SpendMeter';
 export type WorkshopLoad = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: WorkshopData };
 
 /** Loads a project's story and cast data once per mount; `refresh` reloads after a mutation without a loading flash. */
-export function useWorkshopData(api: WorkshopApi, project: Project) {
+export function useWorkshopData(api: WorkshopApi, project: Project, episode: number) {
   const [load, setLoad] = useState<WorkshopLoad>({ status: 'loading' });
-  const fetch = useCallback(() => api.load(project), [api, project]);
+  const fetch = useCallback(() => api.load(project.id, episode), [api, project.id, episode]);
   const retry = useCallback(() => {
     setLoad({ status: 'loading' });
     fetch().then((data) => setLoad({ status: 'ready', data }), (error: unknown) => setLoad({ status: 'error', message: messageOf(error) }));
@@ -87,7 +87,11 @@ export function useFocusedShot(data: WorkshopData): Shot | null {
   const shot = focusedShot(id, data);
   const stale = id !== null && !shot;
   useEffect(() => {
-    if (stale) replaceUrl(window.location.pathname);
+    if (stale) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('shot');
+      replaceUrl(url.pathname + url.search);
+    }
   }, [stale]);
   return shot;
 }

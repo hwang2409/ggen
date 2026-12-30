@@ -113,7 +113,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
         <section aria-labelledby={`${shot.id}-text`} className="flex flex-col gap-3">
           <div className="flex items-center justify-between pb-2 border-b border-line">
             <h3 id={`${shot.id}-text`} className="text-12 text-fg-3 font-normal">Subtitle and prompts</h3>
-            <Link href={`${storyHref}?shot=${encodeURIComponent(shot.id)}`} className="btn text sm -mr-2 no-underline">Edit in shot list</Link>
+            <Link href={storyHref} className="btn text sm -mr-2 no-underline">Edit in shot list</Link>
           </div>
           <dl className="inspector-facts inspector-text">
             <div><dt>Line on screen</dt><dd className="serif text-16">{onScreenCaption(shot.content) ?? <span className="text-fg-3">none</span>}</dd></div>
