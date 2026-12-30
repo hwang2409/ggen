@@ -28,8 +28,9 @@ const MAX_CLIP_PROMPT = 5_000;
 
 function shortAnchor(text: string, limit: number): string {
   const compact = text.replace(/\s+/g, ' ').trim();
-  if (compact.length <= limit) return compact;
-  const excerpt = compact.slice(0, limit - 1);
+  const points = Array.from(compact);
+  if (points.length <= limit) return compact;
+  const excerpt = points.slice(0, limit - 1).join('');
   return `${excerpt.replace(/\s+\S*$/, '')}…`;
 }
 
@@ -48,13 +49,13 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: 
   const inFrame = 'In frame (cast and props): ';
   const separator = '; ';
   const rosterOverhead = slugs.length ? inFrame.length + separator.length * (slugs.length - 1) + 1 : 0;
-  const detailBudget = MAX_CLIP_PROMPT - action.length - constraints.length - cameraMotion.length - 2 - rosterOverhead;
+  const detailBudget = MAX_CLIP_PROMPT - Array.from(action).length - constraints.length - cameraMotion.length - 2 - rosterOverhead;
   // Leave room for each anchor's name (up to 40 characters) and some detail.
   const motion = shortAnchor(shot.motionPrompt, detailBudget - 50 * slugs.length);
   const opening = `${action}\n${cameraMotion}${motion}`;
   if (!slugs.length) return `${opening}\n${constraints}`;
 
-  const perSubject = Math.min(160, Math.floor((detailBudget - motion.length) / slugs.length));
+  const perSubject = Math.min(160, Math.floor((detailBudget - Array.from(motion).length) / slugs.length));
   const characters = new Map(subjects?.characters.map((character) => [character.slug, character]));
   const props = new Map(subjects?.props.map((prop) => [prop.slug, prop]));
   const anchors = slugs.map((slug) => {
@@ -62,7 +63,7 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: 
     const prop = props.get(slug);
     const name = shortAnchor(character?.name ?? prop?.name ?? slug, Math.min(40, perSubject));
     const detail = character ? `${character.identityRules[0]}; ${character.wardrobe}` : prop?.description;
-    return detail ? `${name} (${shortAnchor(detail, perSubject - name.length - 3)})` : name;
+    return detail ? `${name} (${shortAnchor(detail, perSubject - Array.from(name).length - 3)})` : name;
   });
   return `${opening}\n${inFrame}${anchors.join(separator)}\n${constraints}`;
 }

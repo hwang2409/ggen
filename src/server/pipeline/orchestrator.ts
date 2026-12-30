@@ -255,7 +255,7 @@ function mediaPrompt(request: GenerationRequest): string {
       : characterPrompt(request.input.character, request.input.visualRules);
   }
   if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
-  if (request.kind === 'clip') return motionPrompt(request.input).slice(0, 2_000); // Asset.prompt is a preview; the full fal payload is in metadata.media.
+  if (request.kind === 'clip') return motionPrompt(request.input);
   throw new Error('document requests do not have media prompts');
 }
 
