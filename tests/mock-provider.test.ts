@@ -10,7 +10,7 @@ import { Bible, Script, ShotList } from '../src/shared/schema/index';
 import type { GenerationRequest } from '../src/server/providers/types';
 import { MockProvider, generate, readLogline } from '../src/server/providers/mock/index';
 import { validateAndNormalizeShotList } from '../src/server/providers/fal/llm';
-import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/providers/fal/story-warnings';
+import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/pipeline/story-warnings';
 import { assemble } from '../src/server/media/assembly';
 import { requiredShotCount } from '../src/server/pipeline/shot-list';
 import { READING_CHARS_PER_SECOND_MAX, readableCaption } from '../src/shared/captions';
@@ -124,7 +124,7 @@ describe('mock provider', { timeout: 30_000 }, () => {
       const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds: 45 } });
       if (scriptResult.kind !== 'script') throw new Error('expected script result');
       const script = Script.parse(scriptResult.content);
-      expect(scriptStoryWarnings(script, bible)).toEqual([]);
+      expect(scriptStoryWarnings({ question: 'Will the truth come out?', payoff: { text: 'The truth comes out.', tag: 'payoff' }, ...script }, bible)).toEqual([]);
       const shotsResult = await generate(provider, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } });
       if (shotsResult.kind !== 'shotList') throw new Error('expected shot list result');
       const shots = validateAndNormalizeShotList(ShotList.parse(shotsResult.content), JSON.stringify(shotsResult.content), false, { kind: 'shotList', input: { bible, script, targetSeconds: 45 } }, { actualUsdMicros: 0, providerRequestId: 'test', model: 'mock', usage: { costUsd: 0 } }).shots;
@@ -555,7 +555,7 @@ describe('mock provider', { timeout: 30_000 }, () => {
         const scriptResult = await generate(provider, { kind: 'script', input: { bible, targetSeconds } });
         if (scriptResult.kind !== 'script') throw new Error('expected script result');
         const script = Script.parse(scriptResult.content);
-        expect(scriptStoryWarnings(script, bible), label).toEqual([]);
+        expect(scriptStoryWarnings({ question: 'Will the truth come out?', payoff: { text: 'The truth comes out.', tag: 'payoff' }, ...script }, bible), label).toEqual([]);
         const lines = (beat: { visual: string; dialogue?: string; caption?: string }) => [beat.visual, beat.dialogue, beat.caption].map(normalize);
         // the beat before the cliffhanger sets it up; it never says the cliffhanger line itself
         expect(lines(script.beats.at(-2)!), label).not.toContain(normalize(script.cliffhanger.text));

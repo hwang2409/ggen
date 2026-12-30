@@ -138,10 +138,10 @@ export type ResultMeta = {
   usage?: LlmUsage;
 };
 
-type DocumentResult = { storyWarnings?: string[] } & (
+type DocumentResult =
   | ({ kind: 'bible'; content: BibleInput } & ResultMeta)
   | ({ kind: 'script'; content: ScriptInput } & ResultMeta)
-  | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta));
+  | ({ kind: 'shotList'; content: ShotListInput } & ResultMeta);
 
 export type MediaFile = {
   path: string;

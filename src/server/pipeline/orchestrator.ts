@@ -468,7 +468,7 @@ async function runDocument(
       ? Bible.parse({ ...documentResult.content, visualRules: { ...documentResult.content.visualRules, style: request.input.style } })
       : documentResult.kind === 'shotList' && request.kind === 'shotList' ? withNamedCast(documentResult.content, request.input.bible)
       : documentResult.content;
-    const document = documents.create(job.projectId, { kind, content, sourceDocumentId, ...(kind === 'bible' ? {} : { episodeId: requireEpisodeId(job.episodeId) }) } as never, documentResult.storyWarnings);
+    const document = documents.create(job.projectId, { kind, content, sourceDocumentId, ...(kind === 'bible' ? {} : { episodeId: requireEpisodeId(job.episodeId) }) } as never);
     const saved = { documentId: document.id, version: document.version };
     context.saveItemResult(initialItemKey, saved);
     if (repairItemKey) context.saveItemResult(repairItemKey, saved);

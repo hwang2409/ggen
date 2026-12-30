@@ -10,7 +10,6 @@ import type { GenerationProvider, GenerationRequest, GenerationResult, Generatio
 import { falCall, getFalClient } from './client.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
 import { buildPrompt, initialWritingCap } from './prompts.js';
-import { scriptStoryWarnings, shotStoryWarnings } from './story-warnings.js';
 
 const ENDPOINT = 'openrouter/router';
 const WRITING_MODEL = 'google/gemini-3.8-flash';
@@ -192,14 +191,14 @@ function parseDocument(request: DocumentLlmRequest, output: string, context: Sch
   const parsed = parseJsonDocument(request.kind, output, repairAllowed, context);
   if (request.kind === 'shotList') {
     const content = validateAndNormalizeShotList(parsed as ShotListInput, output, repairAllowed, request, context);
-    return { kind: request.kind, content, storyWarnings: shotStoryWarnings(content, request.input.bible, request.input.script) };
+    return { kind: request.kind, content };
   }
   if (request.kind === 'script') {
     const content = parsed as ScriptInput;
     if (content.targetSeconds !== request.input.targetSeconds) {
       throw new LlmSchemaError({ invalidOutput: output, issues: ['/targetSeconds: must equal requested targetSeconds'], repairAllowed }, context);
     }
-    return { kind: request.kind, content, storyWarnings: scriptStoryWarnings(content, request.input.bible) };
+    return { kind: request.kind, content };
   }
   const content = parsed as BibleInput;
   const issues = styleReferenceIssues(request.input.style, content);
