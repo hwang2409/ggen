@@ -481,12 +481,9 @@ describe('fal image provider', () => {
     expect(prompt).toMatch(/isolated/i);
     expect(prompt).toMatch(/centered/i);
     expect(prompt).toMatch(/full object visible/i);
-    expect(prompt).toMatch(/markings legible/i);
-    expect(prompt).toMatch(/neutral seamless background/i);
     expect(prompt).toMatch(/even soft light/i);
     expect(prompt).toMatch(/no hands/i);
     expect(prompt).toMatch(/no person/i);
-    expect(prompt).toMatch(/no added text/i);
     expect(prompt).not.toMatch(/one person|portrait|wardrobe|facial/i);
     db.close();
   });
@@ -499,23 +496,34 @@ const imagePromptsFor = (rules: Parameters<typeof characterPrompt>[1]) => [
 ];
 
 it('uses the same photoreal prompts for explicit and implicit photoreal style', () => {
-  const expected = [
-    `Canonical character reference for Maya, detective. One person only. sharp eyes. Stable facial geometry and visible identity. Distinctive identity anchors: short hair. Exact canonical wardrobe: blue coat. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette blue, lens and lighting guidance soft light. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`,
-    `Canonical product reference of Watch. brass case. Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit). One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette blue, lens and lighting guidance soft light. No hands, no person, no added text, no logo, no collage, no duplicate object.`,
-    `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n- the first image is the canonical identity and wardrobe reference for maya; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.\n\nTarget frame: close-up. waits. Shot image direction: unused. Location: roof. Continuity: keep the coat. Preserve screen direction and eyelines. Palette blue; lens and lighting guidance soft light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.`,
-  ];
-  expect(imagePromptsFor(visualRules)).toEqual(expected);
-  expect(imagePromptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } })).toEqual(expected);
+  expect(imagePromptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } }))
+    .toEqual(imagePromptsFor(visualRules));
+});
+
+it.each(['anime', 'photoreal'] as const)('keeps the series palette in %s keyframes, not character or prop references', (mode) => {
+  const palette = ['mustard yellow', 'teal blue', 'phosphorescent emerald green'];
+  const [cast, prop, keyframe] = imagePromptsFor({ ...visualRules, palette, style: styleFromSeed({ mode }) });
+  for (const ref of [cast, prop]) {
+    for (const color of palette) expect(ref).not.toContain(color);
+    expect(ref).toContain('plain, light neutral gray backdrop with no color swatches, stripes, or panels');
+  }
+  expect(prop).toContain('No text, labels, numbers, or measurements on the object.');
+  expect(keyframe).toContain(`Palette${mode === 'anime' ? ':' : ''} ${palette.join(', ')}`);
 });
 
 it('renders anime guidance after keyframe bindings and blocking, without leaking the title', () => {
   const reference = 'Provenance only';
-  const [cast, prop, keyframe] = imagePromptsFor({ ...visualRules, style: styleFromSeed({ mode: 'anime', reference }) });
+  const style = styleFromSeed({ mode: 'anime', reference });
+  const [cast, prop, keyframe] = imagePromptsFor({ ...visualRules, style });
   const clip = motionPrompt({ shot, durationSeconds: 3, mediaProfile: 'anime' });
   expect(keyframe).toMatch(/Reference binding:\n- the first image[\s\S]+Target frame: close-up[\s\S]+Anime rendering style:/);
   expect(keyframe.match(/Anime rendering style:/g)).toHaveLength(1);
   expect(keyframe).toContain('Never recolor established wardrobe or props.');
-  for (const ref of [cast, prop]) expect(ref).toContain('neutral flat backdrop, no decorative border');
+  for (const ref of [cast, prop]) {
+    expect(ref).toContain(style.brief!.linework);
+    expect(ref).toContain(style.brief!.shading);
+    expect(ref).toContain(style.brief!.characterDesign);
+  }
   for (const prompt of [cast, prop, keyframe, clip]) {
     expect(prompt).not.toContain(reference);
     expect(prompt).not.toMatch(/true-to-life skin|cinematic|lens and lighting guidance/i);

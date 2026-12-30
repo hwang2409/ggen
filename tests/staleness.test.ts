@@ -1,5 +1,5 @@
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { isAssetSourceCurrent, shotFingerprint } from '../src/server/pipeline/staleness';
+import { finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from '../src/server/pipeline/staleness';
 import fs from 'node:fs';
 import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
@@ -536,6 +536,26 @@ describe('staleness impact planning', () => {
       expect(impact.stale.shots.ids).toEqual(castChanged ? fixture.shots.filter(({ ordinal }) => ordinal !== 2).map(({ id }) => id) : []);
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, impact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('keeps approved references current when their stored prompts still include the series palette', async () => {
+    const visualRules = { aspect: '9:16' as const, palette: ['mustard yellow'], lensLighting: ['soft light'] };
+    const lamp = { slug: 'lamp', name: 'Lamp', description: 'A brass lantern', neutralAppearance: 'A compact brass case' };
+    const fixture = await createFixture({ ...bible, visualRules, props: [lamp] });
+    try {
+      // Use the fingerprint persisted before the prompt change, not a fresh fingerprint from the code under test.
+      const legacyFingerprint = '{"mode":"photoreal","palette":["mustard yellow"],"lensLighting":["soft light"]}';
+      for (const slug of ['ava', 'lamp']) {
+        const asset = fixture.characterRefs.get(slug)!;
+        fixture.db.prepare(`UPDATE assets SET prompt = ?, metadata_json = json_set(metadata_json, '$.styleFingerprint', ?) WHERE id = ?`)
+          .run('Canonical reference. Palette mustard yellow; soft light.', legacyFingerprint, asset.id);
+        expect(finalizeAssetSourceCurrency(fixture.db, asset.id), slug).toBe(true);
+        const subject = fixture.db.prepare('SELECT approved_asset_id FROM characters WHERE id = ?').get(asset.characterId);
+        expect(subject).toEqual({ approved_asset_id: asset.id });
+      }
     } finally {
       await fixture.close();
     }
