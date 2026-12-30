@@ -426,9 +426,14 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   /** The newer version whose approval replaced this approved one, if one did. */
   const replacedBy = (d: Document) => (d.status === 'approved' || !d.approvedAt ? undefined
     : docsOf(d.kind).filter((o) => o.approvedAt && o.approvedAt > d.approvedAt!).sort((a, b) => a.approvedAt!.localeCompare(b.approvedAt!))[0]);
-  /** "approved, replaced by v2" for an old approved version, else its status; the time is when it was approved, if it was. */
+  /** "approved, replaced by v2" for an old approved version, else its status. */
   const statusText = (d: Document) => { const next = replacedBy(d); return next ? `approved, replaced by v${next.version}` : d.status; };
-  const statusTime = (d: Document) => clock(d.approvedAt && (d.status === 'approved' || replacedBy(d)) ? d.approvedAt : d.updatedAt);
+  /** When the version was written, which never moves, then when its status changed ("approved 03:05", "stale since 03:09") if that was later. */
+  const statusTime = (d: Document) => {
+    const written = `written ${clock(d.createdAt)}`;
+    const change = d.approvedAt && (d.status === 'approved' || replacedBy(d)) ? `approved ${clock(d.approvedAt)}` : d.status === 'stale' ? `stale since ${clock(d.updatedAt)}` : null;
+    return change && !change.endsWith(clock(d.createdAt)) ? `${written} · ${change}` : written;
+  };
   const status = (d: Document | undefined) => {
     if (!d) return <StatusMarker tone="draft">not written</StatusMarker>;
     return <StatusMarker tone={d.status}>{d.status === 'approved' ? `v${d.version} approved` : `v${d.version} ${d.status}`}</StatusMarker>;
@@ -488,7 +493,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
               <button key={d.id} type="button" className="rail-sub !px-0 !text-12" aria-current={d.version === doc?.version}
                 ref={d.version === doc?.version && d.version !== latestDoc?.version ? (element) => { if (element) restoreFocus.current = element; } : undefined}
                 onClick={() => view(d.version)}>
-                <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {statusText(d)}</span><span className="num">{statusTime(d)}</span>
+                <span className={d.version === doc?.version ? 'text-fg' : undefined}>v{d.version} · {statusText(d)}</span><span className="num">written {clock(d.createdAt)}</span>
               </button>
             ))}
           </div>

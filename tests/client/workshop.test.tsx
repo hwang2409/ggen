@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { clock } from '../../src/client/ui/clock';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
@@ -62,6 +63,19 @@ describe('story workshop', () => {
     expect(within(outline).getByText('source changed', { exact: true })).toBeInTheDocument();
   });
 
+  it('lists each version at the time it was written, which a later status change does not move', async () => {
+    const api = installFakeApi();
+    const list = api.documents.find((d) => d.kind === 'shot_list')!;
+    // written at 22:24, made stale 40 minutes later
+    Object.assign(list, { status: 'stale', updatedAt: new Date(Date.parse(list.createdAt) + 40 * 60_000).toISOString() });
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Story outline' })).getByRole('button', { name: /^Shots/ }));
+    const row = await within(versions('Shots')).findByRole('button', { name: /v1 · stale/ }, slow);
+    expect(row).toHaveTextContent(`v1 · stalewritten ${clock(list.createdAt)}`);
+    expect(row).not.toHaveTextContent(clock(list.updatedAt));
+  });
+
   it('saves edits as a new version that survives leaving the screen, and keeps the old version', async () => {
     const api = await renderAt('/projects/ninety-days/story');
     await doc();
@@ -88,15 +102,15 @@ describe('story workshop', () => {
     const episodeVersions = versions('Episode');
     fireEvent.click(within(episodeVersions).getByRole('button', { name: /v1 · approved/ }));
     const panel = await screen.findByRole('region', { name: 'Version v1' }, slow);
-    expect(panel).toHaveTextContent(/approved · from series guide v3 · \d\d:\d\d/);
+    expect(panel).toHaveTextContent(/approved · from series guide v3 · written \d\d:\d\d/);
     const before = api.requests.length;
     fireEvent.click(within(panel).getByRole('button', { name: 'Compare with latest' }));
     const changes = within(panel).getByRole('list', { name: 'Changes from v1 to v2' });
     expect(within(changes).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Beat 03']);
     expect(changes).toHaveTextContent('Girls like her never do, darling');
     // each column names its version, status, source and time once, above the rows; a cell keeps only the short name
-    expect(within(panel).getAllByText(/^v1 · approved · from series guide v3 · \d\d:\d\d$/)).toHaveLength(1);
-    expect(within(panel).getAllByText(/^v2 latest · draft · from series guide v\d · \d\d:\d\d$/)).toHaveLength(1);
+    expect(within(panel).getAllByText(/^v1 · approved · from series guide v3 · written \d\d:\d\d$/)).toHaveLength(1);
+    expect(within(panel).getAllByText(/^v2 latest · draft · from series guide v\d · written \d\d:\d\d$/)).toHaveLength(1);
     expect(changes, 'no cell repeats the version line').not.toHaveTextContent('from series guide');
     expect(within(changes).getByText('v2 latest')).toBeInTheDocument();
     expect(within(panel).getByText(/^\d+ unchanged fields$/)).toBeInTheDocument();
@@ -625,17 +639,15 @@ describe('story structure edits', { timeout: 20_000 }, () => {
     const kindOf = (kind: string, version: number) => api.documents.find((d) => d.kind === kind && d.version === version)!;
     const shotList = kindOf('shot_list', 1);
     const guideApprovedAt = new Date(Date.parse(shotList.createdAt) + 60 * 60_000).toISOString();
-    const v3ApprovedAt = kindOf('bible', 3).approvedAt!;
     // the server's rules after guide v4 is approved: v3 goes back to draft, every script and shot list goes stale
     kindOf('bible', 3).status = 'draft';
     api.documents.push({ ...kindOf('bible', 3), id: '00000000-0000-4000-8000-0000000000f4', version: 4, status: 'approved', approvedAt: guideApprovedAt, createdAt: guideApprovedAt, updatedAt: guideApprovedAt });
     for (const d of api.documents) if (d.kind !== 'bible') d.status = 'stale';
     await renderAt('/projects/ninety-days/story', api);
     await doc();
-    const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
     fireEvent.click(screen.getByRole('button', { name: /^Guide/ }));
-    expect(within(versions('Guide')).getByRole('button', { name: /^v3 · approved, replaced by v4/ }), 'v3 keeps its own approval time')
-      .toHaveTextContent(`v3 · approved, replaced by v4${clock(v3ApprovedAt)}`);
+    expect(within(versions('Guide')).getByRole('button', { name: /^v3 · approved, replaced by v4/ }), 'v3 keeps the time it was written')
+      .toHaveTextContent(`v3 · approved, replaced by v4written ${clock(kindOf('bible', 3).createdAt)}`);
     const outline = screen.getByRole('navigation', { name: 'Story outline' });
     expect(within(outline).getAllByText('source changed — guide v4 approved')).toHaveLength(2);
 
