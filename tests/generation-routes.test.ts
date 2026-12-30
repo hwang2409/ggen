@@ -436,6 +436,35 @@ describe('generic generation routes',() => {
     } finally { await app.close(); }
   });
 
+  it('uses a legacy prop description edit in the regenerated fal reference prompt', async () => {
+    const app = await setup();
+    try {
+      const prop = { slug: 'lamp', name: 'Lamp', description: 'A dented steel case.' };
+      const project = await (await post(app.request, '/projects', { logline: 'A keeper hides a lamp.' })).json() as { id: string };
+      const save = async (description: string, sourceDocumentId?: string) => {
+        const response = await post(app.request, `/projects/${project.id}/documents`, {
+          kind: 'bible', sourceDocumentId, content: { ...sampleBible, props: [{ ...prop, description }] },
+        });
+        expect(response.status).toBe(201);
+        const draft = await response.json() as { id: string };
+        expect((await patch(app.request, `/documents/${draft.id}/status`, { status: 'approved' })).status).toBe(200);
+        return draft.id;
+      };
+      const original = await save(prop.description);
+      const subjects = await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{ id: string; slug: string }>;
+      const { id } = subjects.find(({ slug }) => slug === prop.slug)!;
+      const regenerate = () => generate(app, project.id, { kind: 'character_ref', target: { scope: 'character', characterId: id } });
+      await regenerate();
+      const revised = 'A ribbed copper case and smoked glass.';
+      await save(revised, original);
+      await regenerate();
+      const references = Asset.array().parse(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json());
+      const prompts = references.filter((asset) => asset.characterId === id).sort((a, b) => a.version - b.version).map((asset) => asset.prompt);
+      expect(prompts).toEqual([expect.stringContaining(prop.description), expect.stringContaining(revised)]);
+      expect(prompts[1]).not.toContain(prop.description);
+    } finally { await app.close(); }
+  });
+
   it('blocks keyframe estimate and generate with prop wording until the prop reference is approved', async () => {
     const app = await setup();
     try {
@@ -490,7 +519,7 @@ describe('generic generation routes',() => {
       const watchRef = Asset.array().parse(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json())
         .find((asset) => asset.characterId === watch.id)!;
       expect(watchRef.provider).toBe('mock');
-      expect(watchRef.metadata).toHaveProperty('propReferenceRule', 1);
+      expect(watchRef.metadata).toHaveProperty('propReferenceRule', 2);
       expect((await patch(app.request, `/characters/${watch.id}/approved-asset`, { assetId: watchRef.id })).status).toBe(200);
 
       const readyEstimate = EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, {

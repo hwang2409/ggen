@@ -355,7 +355,7 @@ function CastCard({ character, info, propDescription, hasPropOverride, usedIn, s
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>
-          ) : <><span className="text-12 text-fg-3">{character.kind === 'prop' ? (approved ? 'In use for every keyframe that shows it' : 'Written from the series guide’s prop description') : approved ? 'In use for every keyframe that shows them' : 'Written from the series guide’s identity rules'}</span>{generateButton('secondary')}</>}
+          ) : <><span className="text-12 text-fg-3">{character.kind === 'prop' ? (approved ? 'In use for every keyframe that shows it' : 'Uses the guide’s neutral appearance, or its description if not set') : approved ? 'In use for every keyframe that shows them' : 'Written from the series guide’s identity rules'}</span>{generateButton('secondary')}</>}
       </div>
     </article>
   );

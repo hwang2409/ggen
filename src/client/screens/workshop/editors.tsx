@@ -1,7 +1,7 @@
 import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { captionField, PROP_STATE_MAX, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
+import { captionField, DOCUMENT_TEXT_MAX, PROP_STATE_MAX, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
 import { DEFAULT_MOTION_PROMPT, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX } from '../../../shared/shot-limits';
 import { DocField } from '../../ui/DocField';
 import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
@@ -80,7 +80,7 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
     const used = new Set([...d.characters, ...(d.props ?? [])].map((subject) => subject.slug));
     let n = 1;
     while (used.has(`prop-${n}`)) n += 1;
-    (d.props ??= []).push({ name: '', slug: `prop-${n}`, description: '' });
+    (d.props ??= []).push({ name: '', slug: `prop-${n}`, description: '', neutralAppearance: undefined });
   });
   const style = bible.visualRules.style;
   const { mode, brief: renderBrief } = effectiveStyle(bible.visualRules);
@@ -142,6 +142,10 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
             </div>
             <div className="pl-8 flex flex-col gap-1">
               {field(`props.${i}.description`, `Prop ${i + 1} description`, prop.description, (d, v) => { d.props![i].description = v; }, { caption: 'Description', look: 'small' })}
+              {field(`props.${i}.neutralAppearance`, `Prop ${i + 1} neutral appearance`, prop.neutralAppearance ?? '', (d, v) => {
+                if (v.trim()) d.props[i].neutralAppearance = v;
+                else delete d.props[i].neutralAppearance;
+              }, { caption: 'Neutral appearance', look: 'small', placeholder: 'Shape, materials, colors and markings before any change', maxLength: DOCUMENT_TEXT_MAX })}
             </div>
           </div>
         ))}
@@ -313,7 +317,7 @@ export function addShotAfter(shots: ShotListInput['shots'], i: number): ShotList
   const lengths = shots.map((shot) => shot.durationSeconds).sort((a, b) => a - b);
   next.splice(i + 1, 0, {
     ordinal, durationSeconds: lengths[Math.floor(lengths.length / 2)] ?? 4, castSlugs: [...before.castSlugs], propSlugs: [...(before.propSlugs ?? [])], locationSlug: before.locationSlug,
-    ...(before.propStates?.length ? { propStates: structuredClone(before.propStates) } : {}),
+    ...(before.propStates?.length ? { propStates: before.propStates.map(({ slug, state, endState }) => ({ slug, state: endState ?? state })) } : {}),
     framing: before.framing, action: '', continuityNotes: 'Continues from the previous shot.', imagePrompt: '', motionPrompt: DEFAULT_MOTION_PROMPT,
   });
   next.forEach((shot, index) => { shot.ordinal = index + 1; });
@@ -443,13 +447,20 @@ export function ShotListDoc(props: ShotListProps) {
                     })}
                   </div>
                 )}
-                {propsList.filter(({ slug }) => shot.propSlugs?.includes(slug)).map(({ slug, name }) => (
-                  <div key={slug}>
-                    {field(`shots.${i}.propStates.${slug}`, `Shot ${n}: ${name} state`, shot.propStates?.find((entry) => entry.slug === slug)?.state ?? '',
+                {propsList.filter(({ slug }) => shot.propSlugs?.includes(slug)).map(({ slug, name }) => {
+                  const current = shot.propStates?.find((entry) => entry.slug === slug);
+                  const path = `shots.${i}.propStates.${slug}`;
+                  return <div key={slug} className="flex flex-col gap-1">
+                    {field(path, `Shot ${n}: ${name} state`, current?.state ?? '',
                       (d, v) => setPropState(d.shots[i], slug, v),
-                      { look: 'small', caption: `${name} state`, placeholder: 'Optional · e.g. unlit', maxLength: PROP_STATE_MAX })}
-                  </div>
-                ))}
+                      { look: 'small', caption: `${name} before`, placeholder: 'Optional · e.g. unlit', maxLength: PROP_STATE_MAX })}
+                    {current && (!props.readOnly || current.endState) && field(`${path}.endState`, `Shot ${n}: ${name} end state`, current.endState ?? '', (d, v) => {
+                      const entry = d.shots[i].propStates!.find((state) => state.slug === slug)!;
+                      if (v.trim()) entry.endState = v;
+                      else delete entry.endState;
+                    }, { look: 'small', caption: `${name} after`, placeholder: 'Only if it changes during the shot', maxLength: PROP_STATE_MAX })}
+                  </div>;
+                })}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
                 {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { if (d.shots[i].imagePrompt === d.shots[i].action) d.shots[i].imagePrompt = v; d.shots[i].action = v; }, { placeholder: 'Describe what happens in this shot' })}
                 {/* the one line burned in for this shot (subtitle, else dialogue); clearing it leaves the shot silent */}

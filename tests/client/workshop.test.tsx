@@ -190,14 +190,18 @@ describe('story workshop', () => {
     expect(description).toHaveFocus();
     expect(description).toHaveAccessibleDescription(/The prop description is empty/);
     fireEvent.change(description, { target: { value: 'Cream dial on a steel case.' } });
+    const appearance = screen.getByRole('textbox', { name: 'Prop 1 neutral appearance' });
+    expect(appearance).toHaveValue('');
+    fireEvent.change(appearance, { target: { value: 'Cream dial, steel case, stopped hands.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add prop' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove prop 2' }));
     expect(screen.queryByRole('textbox', { name: 'Prop 2 name' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save v4' }));
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(api.documents.find((d) => d.kind === 'bible' && d.version === 4)?.content).toMatchObject({
-      props: [{ name: 'Watch', slug: 'prop-1', description: 'Cream dial on a steel case.' }],
+      props: [{ name: 'Watch', slug: 'prop-1', description: 'Cream dial on a steel case.', neutralAppearance: 'Cream dial, steel case, stopped hands.' }],
     });
+    expect(screen.getByRole('textbox', { name: 'Prop 1 neutral appearance' })).toHaveValue('Cream dial, steel case, stopped hands.');
     // the slug is an internal id: generated on add, never shown as a field
     expect(screen.queryByRole('textbox', { name: /slug/i })).not.toBeInTheDocument();
   }, 20_000);
@@ -252,6 +256,30 @@ describe('story workshop', () => {
     const saved = api.documents.find((d) => d.kind === 'shot_list' && d.version === 2);
     if (saved?.kind !== 'shot_list') throw new Error('Missing saved shot list');
     expect(saved.content.shots.map((shot) => shot.propSlugs)).toEqual(saved.content.shots.map((_, i) => i === 1 ? ['watch'] : []));
+  });
+
+  it('shows the before and after for a changing prop and saves edits to both', async () => {
+    const api = installFakeApi();
+    const bible = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved');
+    const list = api.documents.find((d) => d.kind === 'shot_list');
+    if (bible?.kind !== 'bible' || list?.kind !== 'shot_list') throw new Error('Missing story documents');
+    bible.content.props = [{ slug: 'lamp', name: 'Lamp', description: 'A brass lantern.' }];
+    Object.assign(list.content.shots[0], { propSlugs: ['lamp'], propStates: [{ slug: 'lamp', state: 'off', endState: 'on' }] });
+    await renderAt('/projects/ninety-days/story', api);
+    await doc();
+    fireEvent.click(screen.getByRole('button', { name: /^Shots/ }));
+    const row = within(screen.getByRole('group', { name: 'Shot 01' }));
+    const before = row.getByRole('textbox', { name: 'Shot 01: Lamp state' });
+    const after = row.getByRole('textbox', { name: 'Shot 01: Lamp end state' });
+    expect(before).toHaveValue('off');
+    expect(after).toHaveValue('on');
+    fireEvent.change(before, { target: { value: 'unlit' } });
+    fireEvent.change(after, { target: { value: 'glowing amber' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(await toolbarState('v2 · draft')).toBeInTheDocument();
+    const saved = api.documents.find((d) => d.kind === 'shot_list' && d.version === 2);
+    if (saved?.kind !== 'shot_list') throw new Error('Missing saved shot list');
+    expect(saved.content.shots[0].propStates).toEqual([{ slug: 'lamp', state: 'unlit', endState: 'glowing amber' }]);
   });
 
   it('points a too-long or fractional clip at its duration field', async () => {

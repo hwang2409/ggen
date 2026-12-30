@@ -469,14 +469,14 @@ describe('fal image provider', () => {
   it('builds a product-style prop reference prompt with no person at 720x1280', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, storage } = setup();
-    const watch = { slug: 'watch', name: 'Watch', description: '38 mm brushed steel case, cream dial with black arabic numerals, brown leather strap' };
+    const watch = { slug: 'watch', name: 'Watch', description: 'A watch that hides a message', neutralAppearance: '38 mm brushed steel case, cream dial with black arabic numerals, brown leather strap' };
     const prompt = propPrompt(watch, visualRules);
     await new FalImageProvider(storage).submit({ kind: 'characterReference', input: { prop: watch, visualRules } }, { reservationId: 'reservation-1' });
     expect(fal.queue.submit).toHaveBeenCalledWith('blackforestlabs/flux-3/klein/text-to-image', {
       input: expect.objectContaining({ prompt, image_size: { width: 720, height: 1280 } }),
     });
     expect(prompt).toContain('Watch');
-    expect(prompt).toContain(watch.description);
+    expect(prompt).toContain(watch.neutralAppearance);
     expect(prompt).toMatch(/product reference/i);
     expect(prompt).toMatch(/isolated/i);
     expect(prompt).toMatch(/centered/i);
@@ -494,18 +494,18 @@ describe('fal image provider', () => {
 
 const imagePromptsFor = (rules: Parameters<typeof characterPrompt>[1]) => [
   characterPrompt(character, rules),
-  propPrompt({ slug: 'watch', name: 'Watch', description: 'brass case' }, rules),
+  propPrompt({ slug: 'watch', name: 'Watch', description: 'a hidden message', neutralAppearance: 'brass case' }, rules),
   keyframePrompt(shot, rules),
 ];
 
-it('retains the exact legacy image prompts in photoreal mode', () => {
-  const legacy = [
+it('uses the same photoreal prompts for explicit and implicit photoreal style', () => {
+  const expected = [
     `Canonical character reference for Maya, detective. One person only. sharp eyes. Stable facial geometry and visible identity. Distinctive identity anchors: short hair. Exact canonical wardrobe: blue coat. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette blue, lens and lighting guidance soft light. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`,
     `Canonical product reference of Watch. brass case. Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit). One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette blue, lens and lighting guidance soft light. No hands, no person, no added text, no logo, no collage, no duplicate object.`,
-    `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n- the first image is the canonical identity and wardrobe reference for maya; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.\n\nTarget frame: close-up. waits. Shot image direction: unused. Location: roof. Continuity: keep the coat. Preserve screen direction and eyelines. Palette blue; lens and lighting guidance soft light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`,
+    `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n- the first image is the canonical identity and wardrobe reference for maya; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.\n\nTarget frame: close-up. waits. Shot image direction: unused. Location: roof. Continuity: keep the coat. Preserve screen direction and eyelines. Palette blue; lens and lighting guidance soft light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.`,
   ];
-  expect(imagePromptsFor(visualRules)).toEqual(legacy);
-  expect(imagePromptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } })).toEqual(legacy);
+  expect(imagePromptsFor(visualRules)).toEqual(expected);
+  expect(imagePromptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } })).toEqual(expected);
 });
 
 it('renders anime guidance after keyframe bindings and blocking, without leaking the title', () => {

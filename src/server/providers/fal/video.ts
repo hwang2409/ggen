@@ -11,7 +11,7 @@ import type { createAssetStorage } from '../../assets/storage.js';
 import { falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalVideo, downloadTurboVideo, FalMediaContentError, uploadTrustedAsset } from './media.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propStateBlock, shortAnchor } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type ClipRequest = Extract<GenerationRequest, { kind: 'clip' }>;
@@ -32,9 +32,9 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: 
   const constraints = [
     `Animate the keyframe as one continuous ${durationSeconds}-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move.`,
     'No new people or objects enter the frame.',
-    ...(shot.castSlugs.length ? [] : ['The frame stays empty of people.']),
+    shotComposition(shot),
     ...(shot.castSlugs.length >= 2 ? [distinctCastRule] : []),
-    propStateBlock(shot, subjects?.props),
+    propStateBlock(shot, 'clip', subjects?.props),
     'Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.',
     ...(mediaProfile === 'anime' ? ['Keep clean line art and flat cel shading stable.'] : []),
   ].filter(Boolean).join(' ');
@@ -57,7 +57,7 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: 
     const character = characters.get(slug);
     const prop = props.get(slug);
     const name = shortAnchor(character?.name ?? prop?.name ?? slug, Math.min(40, perSubject));
-    const detail = character ? characterAnchors(character, perSubject - Array.from(name).length - 3) : prop?.description;
+    const detail = character ? characterAnchors(character, perSubject - Array.from(name).length - 3) : propDesign(prop, shot);
     return detail ? `${name} (${shortAnchor(detail, perSubject - Array.from(name).length - 3)})` : name;
   });
   return `${opening}\n${inFrame}${anchors.join(separator)}\n${constraints}`;

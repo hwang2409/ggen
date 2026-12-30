@@ -42,8 +42,8 @@ describe('cast & look', () => {
   });
 
   it.each([
-    { name: 'current rule with the original wording', rule: 1, prompt: 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).', hint: false },
-    { name: 'current rule with revised wording', rule: 1, prompt: 'Depict the lantern before it is lit.', hint: false },
+    { name: 'old rule even with neutral wording', rule: 1, prompt: 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).', hint: true },
+    { name: 'current rule with revised wording', rule: 2, prompt: 'Depict the lantern before it is lit.', hint: false },
     { name: 'missing marker despite neutral wording', prompt: 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).', hint: true },
     { name: 'missing marker and missing prompt', hint: true },
     { name: 'mock reference without a marker', provider: 'mock' as const, hint: false },
