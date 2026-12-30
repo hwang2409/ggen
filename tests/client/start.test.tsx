@@ -192,8 +192,12 @@ describe('start screen', () => {
     expect(await screen.findByRole('heading', { name: 'No active projects' })).toBeInTheDocument();
     expect(api.projects[0].status).toBe('archived');
     expect(screen.getByRole('button', { name: /Archived 1/ })).toBeInTheDocument();
-    const undo = screen.getByRole('button', { name: 'Undo' });
-    expect(undo).toHaveFocus();
+    // The heading can render before the effect that moves focus to Undo.
+    const undo = await waitFor(() => {
+      const button = screen.getByRole('button', { name: 'Undo' });
+      expect(button).toHaveFocus();
+      return button;
+    });
     fireEvent.click(undo);
     expect(await screen.findByRole('link', { name: /Ninety Days a Wife/ })).toBeInTheDocument();
     expect(api.projects[0].status).toBe('active');
