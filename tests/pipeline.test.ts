@@ -16,7 +16,7 @@ import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registe
 import { styleReferenceIssues } from '../src/server/pipeline/style-reference';
 import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { MockProvider } from '../src/server/providers/mock';
-import type { CostEstimate, GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
+import { ProviderTerminalError, type CostEstimate, type GenerationProvider, type GenerationRequest, type SubmittedGeneration } from '../src/server/providers/types';
 import { LlmSchemaError } from '../src/server/providers/fal/llm';
 import { buildPrompt } from '../src/server/providers/fal/prompts';
 import { createApp } from '../src/server';
@@ -820,6 +820,58 @@ describe('microdrama pipeline', () => {
     expect(JSON.parse(after[0].content_json)).not.toHaveProperty('subtitle');
     expect(JSON.parse(after[0].content_json)).not.toHaveProperty('dialogue');
     expect(JSON.parse(after[0].content_json)).toHaveProperty('framing', 'changed during await');
+  });
+
+  it.each(['clips', 'keyframes', 'character-references'] as const)('blocks an unchanged rejected %s request before spending, then allows an input edit', async (action) => {
+    const mock = new MockProvider();
+    let serial = 0;
+    const submit = vi.fn<GenerationProvider['submit']>(async (request, { reservationId }) => ({
+      provider: 'fal', requestId: `rejection-${++serial}`, kind: request.kind, reservationId, request,
+    }));
+    const provider: GenerationProvider = {
+      name: 'fal', submit,
+      estimate: (request) => ({ usdMicros: 100_000, model: 'test-fal', operation: request.kind, repair: false }),
+      async poll() { return { state: 'completed' }; },
+      async collect() { throw new ProviderTerminalError('Rejected by the provider’s content check.', false, 'content_rejected'); },
+    };
+    const context = setup('mock', provider, () => mock);
+    const { db, project, worker } = context;
+    await prepareThroughShots(context);
+    if (action !== 'character-references') await approveGeneratedAssets(context, 'character-references');
+    if (action === 'clips') await approveGeneratedAssets(context, 'keyframes');
+    createProjectRepository(db).update(project.id, { providerMode: 'fal' });
+    const table = action === 'character-references' ? 'characters' : 'shots';
+    const { id } = db.prepare(`SELECT id FROM ${table} WHERE project_id = ? LIMIT 1`).get(project.id) as { id: string };
+    const rejected = enqueuePipelineAction(context, action, [id]);
+    await worker.runOnce();
+    expect(getJob(db, rejected.id)).toMatchObject({ status: 'failed', error: { code: 'content_rejected', action: 'settle', actualUsdMicros: 100_000 } });
+    expect(() => enqueuePipelineAction(context, action, [id])).toThrow(/content check.*edit/i);
+    expect(submit).toHaveBeenCalledTimes(1);
+    if (action === 'clips') {
+      // The original run saved the flattened message only. A caption edit still cannot resend this clip.
+      db.prepare(`UPDATE generation_attempts SET error_json = ? WHERE job_id = ?`).run(JSON.stringify({
+        code: 'reconciled', message: 'fal rejected the request: The content could not be processed because it contained material flagged by a content checker.',
+      }), rejected.id);
+      db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.subtitle', 'A new caption') WHERE id = ?").run(id);
+      expect(() => enqueuePipelineAction(context, action, [id])).toThrow(/content check/i);
+    }
+    if (action === 'character-references') {
+      db.prepare("UPDATE characters SET description_json = json_set(description_json, '$.description', 'A new description') WHERE id = ?").run(id);
+    } else {
+      db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.action', 'Looks out across the water.') WHERE id = ?").run(id);
+    }
+    if (action === 'clips') {
+      // A visual edit also invalidates the old source frame. Draw and approve the edited shot first.
+      createProjectRepository(db).update(project.id, { providerMode: 'mock' });
+      const frame = enqueuePipelineAction(context, 'keyframes', [id]);
+      await run(worker, db, frame.id);
+      const versions = createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe');
+      approveShotAsset(db, id, versions.filter((asset) => asset.shotId === id).at(-1)!.id, 'keyframe');
+      createProjectRepository(db).update(project.id, { providerMode: 'fal' });
+    }
+    enqueuePipelineAction(context, action, [id]);
+    await worker.runOnce();
+    expect(submit).toHaveBeenCalledTimes(2);
   });
 
   it('registers collected fal provenance only after an active reservation', async () => {

@@ -1,3 +1,4 @@
+import { CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors';
 import { useId } from 'react';
 import { onScreenCaption, referenceSlugs, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
@@ -131,6 +132,7 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   }
   if (failure) {
     const { error } = failure.item;
+    if (error?.contentRejected) return { left: { tone: 'failed', text: CONTENT_REJECTION_TITLE }, right: { text: 'open to edit shot' } };
     return {
       left: { tone: 'failed', text: `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed` },
       right: { text: error?.mayHaveBeenCharged ? 'reservation held' : `attempt ${failure.job.attempt} · not charged` },

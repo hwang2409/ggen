@@ -1,3 +1,4 @@
+import { CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { onScreenCaption, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
@@ -71,6 +72,10 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   const next = animatable ? current?.clip ?? null : keyframeEstimate;
   const lock = lockOf(next);
   const error = failure?.item.error ?? null;
+  const contentRejected = error?.contentRejected || lock?.startsWith(CONTENT_REJECTION_TITLE);
+  const editHint = failure?.job.type === 'clip' || (!failure && animatable)
+    ? 'Edit the shot action or motion prompt, or use a different keyframe.'
+    : 'Edit the shot action or image prompt.';
 
   return (
     <aside className="inspector" aria-labelledby={`${shot.id}-h`}>
@@ -91,16 +96,19 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />That approval was not applied.</p>
           <p className="text-13 text-fg-2">{approvalError}</p>
         </div>}
-        {error && (
+        {(error || contentRejected) && (
           <div className="err-block" role="alert">
-            <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{error.title}</p>
-            <p className="text-13 text-fg-2">
+            <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{contentRejected ? CONTENT_REJECTION_TITLE : error?.title}</p>
+            {contentRejected ? <>
+              <p className="text-13 text-fg-2">{editHint} The call was settled at the reserved amount because the provider did not confirm the charge.</p>
+              <Link href={storyHref} className="btn text sm no-underline">Edit shot</Link>
+            </> : error && <><p className="text-13 text-fg-2">
               {error.cause}{error.requestId && <> Request <span className="font-mono text-12">{error.requestId}</span>.</>}{' '}
               {error.mayHaveBeenCharged
                 ? <><strong className="text-fg">It may have been charged.</strong> Its reservation stays held until the call is reconciled, then it settles or is released.</>
                 : <>It was not charged; its reservation was released.</>}
             </p>
-            <p className="text-12 text-fg-3">{keyframe ? `Keyframe v${keyframe.version} and your prompts are unchanged.` : 'Your prompts are unchanged.'}</p>
+            <p className="text-12 text-fg-3">{keyframe ? `Keyframe v${keyframe.version} and your prompts are unchanged.` : 'Your prompts are unchanged.'}</p></>}
           </div>
         )}
 
@@ -111,7 +119,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
               ? <StatusMarker tone={view.keyframeApproved ? 'approved' : 'draft'}>{`v${keyframe.version} ${view.keyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
               : <StatusMarker tone="draft">none yet</StatusMarker>}</dd></div>
             <div><dt>Clip</dt><dd>{active ? <StatusMarker tone={active.item.status === 'queued' ? 'queued' : active.item.status === 'downloading' ? 'downloading' : 'generating'}>{active.item.status}</StatusMarker>
-              : error ? <StatusMarker tone="failed">{`${error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
+              : error ? <StatusMarker tone="failed">{`${error.contentRejected ? 'content rejected' : error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
               : clip ? <StatusMarker tone={view.clipCurrent ? 'complete' : 'stale'}>{`v${clip.version} ${view.clipCurrent ? 'in use' : 'stale'}`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
             <div><dt>{references.length === 0 ? 'Keyframe source' : shot.content.propSlugs?.length ? 'Cast and prop references' : 'Cast references'}</dt><dd className="flex flex-col gap-2">
@@ -159,7 +167,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
       </div>
 
       <div className="inspector-f">
-        {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
+        {lock && !contentRejected && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
         {/* a shot inside the running job already says so on its primary ("In queue", "Drawing") */}
         {!active && waits.keyframe && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.keyframe}</p>}
         {!active && animatable && waits.clip && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.clip}</p>}
@@ -170,7 +178,9 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
             <Button variant="text" estimate={estimateLabel(keyframeEstimate?.maxReservationUsdMicros ?? null, provider)} onClick={() => actions.generate('keyframe')}
               disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(waits.keyframe)}>New keyframe</Button>
           )}
-          <PrimaryAction view={view} provider={provider} estimate={next} lock={lock ?? (animatable ? waits.clip : waits.keyframe)} busy={busy} actions={actions} />
+          {contentRejected && ((animatable && failure?.job.type !== 'keyframe') || (!animatable && failure?.job.type !== 'clip'))
+            ? <Link href={storyHref} className="btn primary no-underline">Edit shot before regenerating</Link>
+            : <PrimaryAction view={view} provider={provider} estimate={next} lock={lock ?? (animatable ? waits.clip : waits.keyframe)} busy={busy} actions={actions} />}
         </div>
       </div>
     </aside>
@@ -277,6 +287,7 @@ function ClipPlayer({ clip, poster, label, onError }: { clip: Asset; poster: Ass
 /** Why a shot has no clip to play, in the order its steps run. */
 function missingClip({ active, failure, keyframe, keyframeApproved }: ShotView): string {
   if (active?.job.type === 'clip') return `Clip ${active.item.status}. The keyframe shows until it lands.`;
+  if (failure?.job.type === 'clip' && failure.item.error?.contentRejected) return 'The clip was rejected by the provider’s content check.';
   if (failure?.job.type === 'clip') return 'The clip failed, so the keyframe shows. Retry it below.';
   if (!keyframe) return 'No clip yet. Draw a keyframe first.';
   if (!keyframeApproved) return 'No clip yet. Approve the keyframe, then animate it.';

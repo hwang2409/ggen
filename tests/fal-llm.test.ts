@@ -888,6 +888,7 @@ describe('fal llm behavior table', () => {
     ['script', 'reserved at the old cap'],
     ['bible', 'identical input'],
     ['bible', 'retry also truncated'],
+    ['bible', 'retry needs repair'],
     ['bible', 'changed input'],
     ['shot-list', 'identical input'],
     ['shot-list', 'retry also truncated'],
@@ -954,10 +955,16 @@ describe('fal llm behavior table', () => {
     expect(next.requests[0].input).toHaveProperty('afterTruncation', true);
     const retry = enqueue(next);
     expect(enqueue().id).toBe(retry.id);
+    if (scenario === 'retry needs repair') {
+      submit.mockResolvedValueOnce({ request_id: 'schema-repair' });
+      result.mockResolvedValue({ data: { output: '{"shots":[]}', usage: { cost: 0.02 } } });
+    }
     await worker.runOnce();
     expect(submit).toHaveBeenCalledTimes(2);
     const [initial, retried] = submit.mock.calls.map(([, { input }]) => input);
-    expect(initial.max_tokens).toBe({ bible: 7000, script: 6000, 'shot-list': 8000 }[action]);
+    if (scenario !== 'retry needs repair') expect(initial.max_tokens).toBe({ bible: 9000, script: 6000, 'shot-list': 8000 }[action]);
+    const initialBytes = Buffer.byteLength(initial.prompt, 'utf8') + Buffer.byteLength(initial.system_prompt, 'utf8');
+    expect(estimate.usdMicros).toBe(Math.ceil((initialBytes + 512) * 1.5 + initial.max_tokens * 7.5));
     if (action === 'bible') expect(initial.prompt).toContain('<style_reference>"Your Name"</style_reference>');
     expect(retried).toEqual({ ...initial, max_tokens: 10_000 });
     const bytes = Buffer.byteLength(retried.prompt, 'utf8') + Buffer.byteLength(retried.system_prompt, 'utf8');
@@ -965,6 +972,19 @@ describe('fal llm behavior table', () => {
     expect(next.estimates[0].usdMicros).toBe(expectedReservation);
     expect(db.prepare("SELECT estimated_usd_micros FROM spend_entries WHERE job_id = ? AND state = 'reserved'").get(retry.id))
       .toEqual({ estimated_usd_micros: expectedReservation });
+    if (scenario === 'retry needs repair') {
+      expect(getJob(db, retry.id)).toMatchObject({ status: 'failed', error: { code: 'repair_needed' } });
+      const repair = plan();
+      expect(repair.requests[0].input).toHaveProperty('repair');
+      expect(repair.estimates[0]).toMatchObject({ repair: true });
+      expect(() => enqueue(repair)).toThrow(/explicit.*repair/i);
+      enqueuePipelinePlan(db, project.id, action, repair, 'default', true);
+      await worker.runOnce();
+      expect(submit).toHaveBeenCalledTimes(3);
+      expect(submit.mock.calls[2][1].input).toMatchObject({ temperature: 0, max_tokens: 14_000 });
+      expect(() => enqueue()).toThrow(/repair.*failed/i);
+      return;
+    }
     expect(getJob(db, retry.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'truncated' } });
     if (scenario === 'retry also truncated') {
       const guidance = { bible: /simplify the logline in a new project/i, script: /larger script retry also hit its length limit/i, 'shot-list': /larger shot list retry also hit its length limit/i };

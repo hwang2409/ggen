@@ -275,20 +275,20 @@ describe('fal clip provider', () => {
     expect(db.prepare('SELECT state, estimated_usd_micros, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', estimated_usd_micros: 100_000, actual_usd_micros: 100_000 });
   });
 
-  it('settles a terminal video result failure at the reserve through the job and spend api', async () => {
+  it.each(['terminal', 'content_rejected'])('settles a %s video result failure at the reserve through the job and spend api', async (kind) => {
     const { storage, request } = await setup();
     const project = db!.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string };
     const job = createJob(db!, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', new FalClipProvider(storage));
-    fal.queue.result.mockRejectedValueOnce(Object.assign(new Error('Unprocessable Entity'), { status: 422 }));
+    fal.queue.result.mockRejectedValueOnce(Object.assign(new Error('Unprocessable Entity'), { status: 422, ...(kind === 'content_rejected' ? { body: { detail: [{ type: 'content_policy_violation', msg: 'The content could not be processed because it contained material flagged by a content checker.' }] } } : {}) }));
     const server = await serve(createApp({ db, assetsRoot: path.join(directory, 'api-assets') }));
 
     try {
       await new JobWorker(db!, registry).runOnce();
       const url = server.url;
       expect(await nativeFetch(`${url}/api/jobs/${job.id}`).then((response) => response.json())).toMatchObject({
-        status: 'failed', reservedUsdMicros: 0, items: [{ state: 'failed' }],
+        status: 'failed', reservedUsdMicros: 0, items: [{ state: 'failed', error: { code: kind === 'content_rejected' ? kind : 'reconciled' } }],
       });
       expect(await nativeFetch(`${url}/api/spend`).then((response) => response.json())).toMatchObject({
         settledUsdMicros: 200_000,

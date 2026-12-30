@@ -7,6 +7,7 @@ export class ProviderTerminalError extends Error {
   constructor(
     message: string,
     public readonly confirmedNoCharge: boolean,
+    public readonly code?: 'content_rejected',
   ) {
     super(message);
     this.name = 'ProviderTerminalError';
@@ -37,6 +38,12 @@ export class GenerationOutputError extends Error {
   ) {
     super(outputErrorKind === 'truncated' ? 'generation output was cut off at the token limit' : 'generation output was invalid');
     this.name = 'GenerationOutputError';
+  }
+}
+
+export class WritingRepairNeededError extends Error {
+  constructor() {
+    super('The retry returned invalid JSON. Run a separately priced schema repair to recover this draft.');
   }
 }
 

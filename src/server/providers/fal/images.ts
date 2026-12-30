@@ -1,7 +1,7 @@
 import { effectiveStyle } from '../../../shared/style.js';
 import { referenceSlugs, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
-import { falCall, getFalClient } from './client.js';
+import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
@@ -133,6 +133,9 @@ export class FalImageProvider implements GenerationProvider {
     const endpoint = submitted.media?.endpoint ?? imageRoute(imageRequest(submitted.request)).endpoint;
     const status = await falCall('status', () => getFalClient().queue.status(endpoint, { requestId: submitted.requestId, logs: true }));
     const state = String((status as { status?: string }).status ?? '').toUpperCase();
+    const error = (status as { error?: unknown }).error;
+    assertFalContentAllowed(error ?? status);
+    if (state === 'COMPLETED' && error) return { state: 'failed', error: JSON.stringify(error) };
     if (state === 'COMPLETED') return { state: 'completed', logs: (status as { logs?: Array<{ message?: string }> }).logs?.map((entry) => entry.message ?? '') };
     if (state === 'FAILED' || state === 'ERROR') return { state: 'failed', error: JSON.stringify(status) };
     return { state: state === 'IN_PROGRESS' || state === 'RUNNING' ? 'running' : 'queued' };

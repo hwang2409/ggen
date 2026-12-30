@@ -144,6 +144,7 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
   const estimate = data.estimates.documents[kind];
   // the server's refusal, shown when the upstream hint below does not already explain it; prices from before a mode switch lock too
   const lock = repricing ?? (upstreamReady ? blockedBy(estimate) : null);
+  const repairNeeded = estimate.repairNeeded === true;
   const priceLabel = repricing ? undefined : estimateLabel(estimate);
   const approvedBible = approvedOf(data.documents, 'bible');
   const bible = approvedBible ?? (latest(data.documents, 'bible') as Extract<Document, { kind: 'bible' }> | undefined);
@@ -219,14 +220,15 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
   };
 
   /** Queues one job (or follows `job`, already running after a reload) and waits for the server to write the version. */
-  const generate = async (k: DocumentKind, price: EstimateResponse = data.estimates.documents[k], job?: RunningJob) => {
+  const generate = async (k: DocumentKind, price: EstimateResponse = data.estimates.documents[k], job?: RunningJob, repair = false) => {
+    if (!job && Boolean(price.repairNeeded) !== repair) return { status: 'busy' } as const;
     const current = latest(data.documents, k);
     let queued = Boolean(job);
     setJobState(job?.state ?? 'queued');
     setJobDocumentId(job?.documentId ?? null);
     const out = await write({ action: 'generate', kind: k }, {
       write: async () => {
-        const jobId = job?.id ?? await api.generate(project.id, documentGenerationRequest(k, episode.number));
+        const jobId = job?.id ?? await api.generate(project.id, { ...documentGenerationRequest(k, episode.number), ...(repair ? { repair: true } : {}) });
         queued = true;
         const written = await api.waitForJob(jobId, (state, outputId) => {
           setJobState(state);
@@ -239,6 +241,7 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
       written: (saved) => `${names[k].title}${saved?.version === undefined ? '' : ` v${saved.version}`} was written`,
     }, job?.startedAt);
     if (out.status === 'failed') {
+      if (queued && price.provider === 'fal') await refresh().catch(() => undefined);
       setFailure({ kind: k, title: `The ${names[k].noun} was not written.`, detail: `${out.error}. ${chargeNote(queued ? price.maxReservationUsdMicros : 0)}`,
         retry: () => void generate(k), retryLabel: 'Try again', estimate: estimateLabel(price) });
     }
@@ -413,7 +416,7 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
   const lockReason = <p className="text-12 text-fg-3 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />{repricing ?? `The server will not queue this: ${lock}.`}</p>;
   const busyHere = busy?.kind === kind ? busy : null;
   const generationReady = busyHere?.action === 'generate' && doc?.id === jobDocumentId;
-  const failureHere = failure?.kind === kind ? failure : null;
+  const failureHere = !repairNeeded && failure?.kind === kind ? failure : null;
   const next = downstreamOf[kind];
   const nextMissing = next && !latest(data.documents, next);
 
@@ -537,7 +540,7 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
             {doc && !viewingOld && (
               <>
                 <Button onClick={() => void save()} disabled={!dirty || Boolean(busy) || approvalLocked} busy={busyHere?.action === 'save'}>Save v{latestDoc!.version + 1}</Button>
-                {!staleBanner && !(placeholder && !free) && <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={priceLabel}
+                {!repairNeeded && !staleBanner && !(placeholder && !free) && <Button variant="text" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={priceLabel}
                   title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Regenerate</Button>}
               </>
             )}
@@ -563,7 +566,7 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
           <div className="banner w-[720px] max-w-full max-[699px]:flex-wrap max-[699px]:gap-y-3" role="note" aria-label="Placeholder story">
             <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-full"><span className="what">Placeholder story,</span> written without AI, for trying the workflow. {free ? 'Use AI writing for a real script.' : 'This project now uses paid AI: rewrite it for a real script.'}</p>
             {free ? <Button size="sm" onClick={openModeSwitch} estimate={data.estimates.writing ? `about ${usd(data.estimates.writing.maxReservationUsdMicros)} per episode` : undefined}>Switch to AI writing</Button>
-              : !staleBanner && <Button size="sm" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={priceLabel}
+              : !repairNeeded && !staleBanner && <Button size="sm" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={priceLabel}
                 title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Rewrite with AI</Button>}
           </div>
         )}
@@ -631,6 +634,17 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
         )}
 
         {mutation.refreshAlert('w-[720px] max-w-full')}
+
+        {repairNeeded && (
+          <div className="banner err w-[720px] max-w-full" role="alert">
+            <CrossIcon className="i size-[18px] text-red-text" />
+            <div className="flex-1 flex flex-col gap-0.5">
+              <span className="what">Schema repair needed</span>
+              <span className="text-12 text-fg-3">The retry returned invalid JSON. Repair that output in one separately priced call.</span>
+            </div>
+            <Button size="sm" disabled={Boolean(busy) || approvalLocked || Boolean(lock)} onClick={() => void generate(kind, estimate, undefined, true)} estimate={priceLabel}>Run schema repair</Button>
+          </div>
+        )}
 
         {failureHere && (
           <div className="banner err w-[720px] max-w-full" role="alert">
@@ -713,7 +727,7 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
                 <>
                   <p className="text-fg-3 max-w-[460px] -mt-4">{kind === 'bible' ? <>The series guide is written from your logline: <span className="serif text-fg-2">“{project.logline}”</span></> : `It is written from ${names[upKind!].noun} v${upstream!.version}, approved. You can edit every line before you approve it.`}</p>
                   <div className="flex flex-col gap-2 items-start">
-                    <Button variant="primary" disabled={Boolean(busy) || approvalLocked || Boolean(lock)} onClick={() => void generate(kind)} estimate={priceLabel}>{lock && <LockIcon />}Write {names[kind].noun}</Button>
+                    {!repairNeeded && <Button variant="primary" disabled={Boolean(busy) || approvalLocked || Boolean(lock)} onClick={() => void generate(kind)} estimate={priceLabel}>{lock && <LockIcon />}Write {names[kind].noun}</Button>}
                     {lock && lockReason}
                   </div>
                 </>
