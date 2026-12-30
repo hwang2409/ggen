@@ -49,7 +49,7 @@ export class FalProvider implements GenerationProvider {
   private child(request: GenerationRequest): GenerationProvider {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions' || request.kind === 'neutralAppearance') return this.children.llm;
     if (request.kind === 'characterReference' || request.kind === 'keyframe') return this.children.image;
-    if (request.kind === 'clipCheck') return this.children.vision;
+    if (request.kind === 'clipCheck' || request.kind === 'keyframeCheck') return this.children.vision;
     return this.children.clip;
   }
 
@@ -132,8 +132,9 @@ export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeco
     ...Array.from({ length: castCount }, () => ({ kind: 'characterReference', input: { mediaProfile, character: bible.characters[0], visualRules: bible.visualRules } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, () => ({ kind: 'keyframe', input: { mediaProfile, shot: { castSlugs: ['lead'] } as ShotListInput['shots'][number], referenceAssets: [{ assetId: 'estimate', localPath: 'estimate' }], visualRules: bible.visualRules } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'clip', input: { mediaProfile, shot: {} as ShotListInput['shots'][number], keyframe: { assetId: 'estimate', localPath: 'estimate' }, durationSeconds: Math.floor(targetSeconds / maxShots) + (index < targetSeconds % maxShots ? 1 : 0) } } as GenerationRequest)),
-    // every paid clip is checked once in the same job
+    // every paid clip and every paid shot keyframe is checked once in the same job
     ...Array.from({ length: maxShots }, () => ({ kind: 'clipCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, keyframe: { assetId: 'estimate', localPath: 'estimate' }, clip: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
+    ...Array.from({ length: maxShots }, () => ({ kind: 'keyframeCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, keyframe: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
   ];
   return requests.reduce((sum, request) => sum + provider.estimate(request).usdMicros, 0);
 }

@@ -33,3 +33,22 @@ export async function buildCheckStrip(keyframePath: string, clipPath: string): P
   if (!stdout.length) throw new Error('the check strip is empty');
   return stdout;
 }
+
+const STILL = { width: 432, height: 768 } as const;
+
+/**
+ * One 432x768 JPEG of a published keyframe. Probes billed about 1,060 prompt tokens per 432x768 image, the same as the
+ * 1080x480 strip: the route bills a near-fixed budget per image, so a smaller still saves little, and 432 px keeps
+ * a hand on a toggle readable.
+ */
+export async function buildCheckStill(keyframePath: string): Promise<Buffer> {
+  const tools = getMediaTools();
+  requireMediaTools(tools);
+  const { stdout } = await run(tools.ffmpeg, [
+    '-hide_banner', '-loglevel', 'error', '-i', keyframePath,
+    '-vf', `scale=${STILL.width}:${STILL.height}:force_original_aspect_ratio=decrease,pad=${STILL.width}:${STILL.height}:-1:-1,setsar=1`,
+    '-frames:v', '1', '-q:v', '3', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1',
+  ], { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 });
+  if (!stdout.length) throw new Error('the check image is empty');
+  return stdout;
+}
