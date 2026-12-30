@@ -3,7 +3,8 @@ import { TARGET_SECONDS_MIN, TARGET_SECONDS_MAX, SHOT_COUNT_FLOOR, SHOT_COUNT_MA
 
 import { EpisodeNumber } from './episode.js';
 
-const text = (max = 2_000) => z.string().trim().min(1).max(max);
+export const DOCUMENT_TEXT_MAX = 2_000;
+const text = (max = DOCUMENT_TEXT_MAX) => z.string().trim().min(1).max(max);
 const optionalText = (max = 2_000) => text(max).optional();
 const nullableText = (max = 2_000) => text(max).nullable();
 const timestamp = z.string().datetime();
@@ -262,6 +263,7 @@ export const Document = z.discriminatedUnion('kind', [
 ]);
 export type Document = z.infer<typeof Document>;
 
+// Generation and edits share these content schemas so a stored draft can be re-submitted.
 export const CreateDocument = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('bible'), content: Bible, sourceDocumentId: Id.nullable().optional() }).strict(),
   z.object({ kind: z.literal('script'), episodeId: Id, content: Script, sourceDocumentId: Id.nullable().optional() }).strict(),
@@ -350,7 +352,8 @@ export const Asset = z.object({
   width: z.number().int().positive().nullable(),
   height: z.number().int().positive().nullable(),
   durationSeconds: z.number().positive().nullable(),
-  prompt: nullableText(),
+  // Exact server-built provenance, not a user-editable prompt.
+  prompt: z.string().nullable(),
   seed: z.number().int().nullable(),
   costUsdMicros: z.number().int(),
   metadata: z.unknown(),

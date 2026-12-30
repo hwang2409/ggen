@@ -254,7 +254,7 @@ function mediaPrompt(request: GenerationRequest): string {
       : characterPrompt(request.input.character, request.input.visualRules);
   }
   if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
-  if (request.kind === 'clip') return motionPrompt(request.input.shot, request.input.durationSeconds, request.input.visualRules);
+  if (request.kind === 'clip') return motionPrompt(request.input).slice(0, 2_000); // Asset.prompt is a preview; the full fal payload is in metadata.media.
   throw new Error('document requests do not have media prompts');
 }
 
@@ -526,16 +526,21 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
   };
 }
 
-function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], visualRules: BibleInput['visualRules']): MediaWork {
+function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
+  const slugs = new Set(referenceSlugs(content));
   return {
     itemKey: `shot:${id}:clip`,
     request: { kind: 'clip', input: {
       shot: content,
       keyframe: { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) },
       durationSeconds: row.duration_seconds,
-      visualRules,
+      visualRules: bible.visualRules,
+      subjects: {
+        characters: bible.characters.filter(({ slug }) => slugs.has(slug)),
+        props: (bible.props ?? []).filter(({ slug }) => slugs.has(slug)),
+      },
     } },
     identity: { shotId: id },
   };
@@ -553,7 +558,7 @@ function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDe
   if (issues.length) throw new MediaStyleConflict(issues.join('; '));
   const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
     : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows)
-    : action === 'clips' ? clipWork(id, deps, shotRows, bible.visualRules) : undefined;
+    : action === 'clips' ? clipWork(id, deps, shotRows, bible) : undefined;
   if (!work) throw new Error(`action ${action} does not generate media`);
   work.request.input.mediaProfile = effectiveStyle(bible.visualRules).mode;
   return work;

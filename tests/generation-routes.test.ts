@@ -1,3 +1,4 @@
+import type { Document } from '../src/shared/schema/index.js';
 import fs from 'node:fs';
 import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
@@ -93,6 +94,44 @@ async function approveLatestDocument(app:Awaited<ReturnType<typeof setup>>,proje
 }
 
 describe('generic generation routes',() => {
+  it('round-trips mock documents with long inputs through impact preview and edit', async () => {
+    const app = await setup();
+    try {
+      const logline = `A detective discovers a ${'strange '.repeat(240)}letter.`;
+      const created = await post(app.request, '/projects', { logline, targetSeconds: 12, visualStyle: 'photoreal' });
+      expect(created.status).toBe(201);
+      const project = await created.json() as { id: string; latestEpisode: { id: string } };
+      const url = `/projects/${project.id}`;
+      const latest = async (kind: string) => {
+        const response = await app.request(`${url}/documents?episode=1&kind=${kind}`);
+        return (await response.json() as Document[]).at(-1)!;
+      };
+      for (const kind of ['bible', 'script', 'shot_list'] as const) {
+        await generate(app, project.id, { kind, ...(kind === 'bible' ? {} : { episode: 1 }), target: { scope: 'project' } });
+        const document = await latest(kind);
+        const impact = await post(app.request, `${url}/impact`, { documentId: document.id, content: document.content });
+        expect(impact.status, `${kind} impact preview`).toBe(200);
+        const input = { kind, content: document.content, sourceDocumentId: document.id, ...(kind === 'bible' ? {} : { episodeId: project.latestEpisode.id }) };
+        const edited = await post(app.request, `${url}/documents`, input);
+        expect(edited.status, `${kind} edit`).toBe(201);
+        expect(await edited.json()).toMatchObject({ content: document.content });
+
+        // Valid editor inputs that overflow only when the mock combines the palette and scene.
+        if (document.kind === 'bible') {
+          const palette = ['amber '.repeat(33).trim(), ...document.content.visualRules.palette];
+          const content = { ...document.content, visualRules: { ...document.content.visualRules, palette } };
+          expect((await post(app.request, `${url}/documents`, { ...input, content })).status).toBe(201);
+        }
+        if (document.kind === 'script') {
+          const visual = 'A detective opens the letter. '.repeat(65).trim();
+          const content = { ...document.content, beats: [{ ...document.content.beats[0], visual }, ...document.content.beats.slice(1)] };
+          expect((await post(app.request, `${url}/documents`, { ...input, content })).status).toBe(201);
+        }
+        await approveLatestDocument(app, project.id, kind);
+      }
+    } finally { await app.close(); }
+  });
+
   it('runs all six mock stages and persists draft documents and unapproved asset versions',async() => {
     const app=await setup();
     try {
