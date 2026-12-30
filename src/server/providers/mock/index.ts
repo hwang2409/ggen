@@ -247,8 +247,9 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
 /** "The Subway Violinist" from the lead's role, else the logline's first clause ("In a Small Town"): never one fixed title. */
 function episodeTitle(logline: string, who: string | null) {
   const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/);
-  return words.map((w, index) => index > 0 && /^(?:a|an|the|of|in|on|at|to|for|and|or|but|as|by|from|with|into|over)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ').slice(0, 120) || 'Episode 1';
+  const title = words.map((w, index) => index > 0 && /^(?:a|an|the|of|in|on|at|to|for|and|or|but|as|by|from|with|into|over)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+  // a long title ends at a whole word (and not on a dash), never inside one
+  return (title.length <= 120 ? title : title.slice(0, 121).replace(/\s+\S*$/, '').replace(/[\s—–-]+$/, '')) || 'Episode 1';
 }
 
 function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input'], requestId: string) {

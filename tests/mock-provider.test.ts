@@ -177,6 +177,18 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(Bible.parse(bible.content).characters[0]).toMatchObject({ name: 'Lena', role: 'the person who cannot leave' });
   });
 
+  it('cuts a long title fallback at a whole word, never inside one', async () => {
+    const provider = new MockProvider();
+    const logline = 'A broke pastry chef signs a 90-day marriage contract with the heir whose family ruined her father — and on the wedding night she finds her father’s ledger in his safe.';
+    const bibleResult = await generate(provider, bibleRequest(logline));
+    if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+    const scriptResult = await generate(provider, { kind: 'script', input: { bible: Bible.parse(bibleResult.content), targetSeconds: 45 } });
+    if (scriptResult.kind !== 'script') throw new Error('expected script result');
+    const { title } = Script.parse(scriptResult.content);
+    expect(title.length).toBeLessThanOrEqual(120);
+    expect(title, 'ends on a whole word of the logline').toBe('A Broke Pastry Chef Signs a 90-day Marriage Contract with the Heir Whose Family Ruined Her Father — and on the Wedding');
+  });
+
   it('reads the lead only from an article and a lowercase role, and otherwise keeps the generic lead, for every audited logline', async () => {
     const provider = new MockProvider();
     // [logline, role or null for the generic lead, title, first location or null for a seeded generic place, hook after the lead's name]
