@@ -36,10 +36,15 @@ export function createProjectRepository(db: Database.Database) {
       const input = NewProject.parse(command);
       const id = randomUUID();
       const timestamp = new Date().toISOString();
-      db.prepare(`INSERT INTO projects
-        (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at, style_mode, style_reference)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`)
-        .run(id, loglineTitle(input.logline), input.logline, input.genre ?? null, JSON.stringify(input.tropes ?? []), input.providerMode, input.targetSeconds, timestamp, timestamp, input.visualStyle, input.styleReference ?? null);
+      db.transaction(() => {
+        db.prepare(`INSERT INTO projects
+          (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at, style_mode, style_reference)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`)
+          .run(id, loglineTitle(input.logline), input.logline, input.genre ?? null, JSON.stringify(input.tropes ?? []), input.providerMode, input.targetSeconds, timestamp, timestamp, input.visualStyle, input.styleReference ?? null);
+        db.prepare(`INSERT INTO episodes (id, project_id, number, memory_digest, created_at, updated_at)
+          VALUES (?, ?, 1, NULL, ?, ?)`)
+          .run(randomUUID(), id, timestamp, timestamp);
+      })();
       return get(id)!;
     },
     get,

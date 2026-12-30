@@ -1,4 +1,5 @@
 export * from './projects';
+export * from './episodes';
 export * from './projectSummaries';
 export * from './documents';
 export * from './characters';
