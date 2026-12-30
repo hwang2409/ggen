@@ -25,7 +25,7 @@ type CastCardData = ReturnType<typeof castCards>[number];
 
 /** Cast & look: the look strip from the approved bible, then one contact-sheet card per character reference. */
 export function CastScreen({ project, api }: Props) {
-  const { load, retry, refresh } = useWorkshopData(api, project);
+  const { load, retry, refresh, repricing } = useWorkshopData(api, project);
   // per character: start time while generating, -1 while approving
   const { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval, confirmApproval } = useMutations<number>(refresh);
   const [failures, setFailures] = useState<Record<string, { title: string; detail: string }>>({});
@@ -169,7 +169,8 @@ export function CastScreen({ project, api }: Props) {
   const primaryId = readyRefs.length > 0 ? undefined : cards.find((c) => c.awaiting && !pending[c.character.id])?.character.id;
   const allApproved = approvedCount === cards.length;
   const missingPrice = data.estimates.missingReferences;
-  const missingLock = blockedBy(missingPrice);
+  // prices from before a mode switch lock every generate button until they are read again
+  const missingLock = repricing ?? blockedBy(missingPrice);
   // the server runs one reference job per project, so a running one holds every other Generate
   const running = cards.filter((c) => generating.includes(c.character.id));
   const waitingFor = running.length > 1 ? `the ${running.length} running references are` : running.length ? `${running[0].character.name}’s reference is` : undefined;
@@ -178,7 +179,7 @@ export function CastScreen({ project, api }: Props) {
     <CastCard key={character.id} character={character} info={character.kind === 'prop' ? undefined : bible.characters.find((c) => c.slug === character.slug)}
       propDescription={character.kind === 'prop' ? bible.props?.find((p) => p.slug === character.slug)?.description : undefined}
       shotCount={shots?.length ?? 0} usedIn={shots?.filter((shot) => (character.kind === 'prop' ? shot.propSlugs ?? [] : shot.castSlugs).includes(character.slug)).map((shot) => shot.ordinal)} versions={versions} shown={shown} awaiting={awaiting}
-      primary={primaryId === character.id} locked={review.busy || previewing || approvalLocked || Boolean(impactPreview)} startedAt={pending[character.id]} waitingFor={waitingFor} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
+      primary={primaryId === character.id} locked={review.busy || previewing || approvalLocked || Boolean(impactPreview) || Boolean(repricing)} startedAt={pending[character.id]} waitingFor={waitingFor} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
       estimate={data.estimates.references[character.id]}
       onSelect={(asset) => setSelected((s) => ({ ...s, [character.id]: asset.id }))}
       onGenerate={() => void generate(character, versions.length + 1, data.estimates.references[character.id])} onApprove={(asset) => void requestApproval(character, asset)} />
@@ -215,7 +216,7 @@ export function CastScreen({ project, api }: Props) {
           {readyRefs.length > 0 && <Button variant="primary" busy={review.busy} disabled={approvalLocked} onClick={() => void review.approve('reference', readyRefs)}>{approveLabel(readyRefs.length, 'reference')}</Button>}
           {allApproved && <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Production board<ArrowRightIcon /></Link>}
         </div>
-        {missing.length > 1 && missingLock && <p className="text-12 text-fg-3 -mt-4 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />The server will not queue the references: {missingLock}.</p>}
+        {(repricing || (missing.length > 1 && missingLock)) && <p className="text-12 text-fg-3 -mt-4 inline-flex items-center gap-1.5"><LockIcon className="i size-3.5" />{repricing ?? `The server will not queue the references: ${missingLock}.`}</p>}
 
         {review.banner({ reference: readyRefs })}
 
