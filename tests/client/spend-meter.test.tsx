@@ -275,15 +275,19 @@ describe('spend meter', () => {
 
   describe('inside a project', () => {
     // the popover opens on the view across projects, and switches to the open project's two reads; every amount is the server's
-    const projectPopover = async (edit?: (api: FakeApi) => void) => {
-      const api = installFakeApi();
-      edit?.(api);
+    const openProjectMeter = async () => {
       window.history.replaceState(null, '', `/projects/${ninetyDaysId}/story`);
       render(<App />);
       await screen.findByRole('navigation', { name: 'Stages' });
       const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));
       expect(popover).toHaveTextContent('Spend, all projects');
       fireEvent.click(within(popover).getByRole('radio', { name: 'This project', hidden: true }));
+      return popover;
+    };
+    const projectPopover = async (edit?: (api: FakeApi) => void) => {
+      const api = installFakeApi();
+      edit?.(api);
+      const popover = await openProjectMeter();
       await within(popover).findByRole('heading', { name: 'Spend on this project', hidden: true });
       return { api, popover };
     };
@@ -369,15 +373,9 @@ describe('spend meter', () => {
     });
 
     it('says when the project reads fail and reads them again on retry', async () => {
-      const { popover } = await (async () => {
-        const api = installFakeApi();
-        api.failNext(/finish-estimate\?episode=1$/);
-        window.history.replaceState(null, '', `/projects/${ninetyDaysId}/story`);
-        render(<App />);
-        const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));
-        fireEvent.click(within(popover).getByRole('radio', { name: 'This project', hidden: true }));
-        return { popover };
-      })();
+      const api = installFakeApi();
+      api.failNext(/finish-estimate\?episode=1$/);
+      const popover = await openProjectMeter();
       expect(await within(popover).findByRole('alert', { hidden: true })).toHaveTextContent('Project spend did not load. The local server did not answer.');
       fireEvent.click(within(popover).getByRole('button', { name: 'Try again', hidden: true }));
       expect(await within(popover).findByRole('table', { hidden: true })).toBeInTheDocument();
