@@ -260,7 +260,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const shotJobs = running.filter(shotJob);
   const batch = shotJobs[0];
   // what every running shot job still makes, by kind: one shot's request is its own job
-  const making = (type: Job['type']) => shotJobs.filter((j) => j.type === type).reduce((sum, j) => sum + j.progressTotal - j.progressCurrent, 0);
+  // the whole job's count, as its job row names it ("Generate 10 clips · done 2 of 10"): one number for one job
+  const making = (type: Job['type']) => shotJobs.filter((j) => j.type === type).reduce((sum, j) => sum + j.progressTotal, 0);
   const assembling = running.find((j) => j.type === 'assemble');
   const withClip = views.filter((v) => v.clipCurrent).length;
   const failed = views.filter((v) => v.failure);
