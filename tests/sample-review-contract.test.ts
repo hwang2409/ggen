@@ -18,6 +18,7 @@ const roots: string[] = [];
 const servers: Served[] = [];
 const sampleId = '00000000-0000-4000-8000-000000000001';
 const json = { 'content-type': 'application/json' };
+const mediaTools = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null };
 
 function temporaryRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-sample-review-'));
@@ -82,7 +83,7 @@ async function waitForChildren(children: ChildProcess[], timeoutMs: number): Pro
 async function setup() {
   const root = temporaryRoot();
   const db = openDatabase(path.join(root, 'ggen.sqlite'));
-  const server = await serve(createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools: { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', ready: true, error: null } }));
+  const server = await serve(createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools }));
   servers.push(server);
   const base = `${server.url}/api`;
   const request = (method: string, route: string, body?: unknown) => fetch(`${base}${route}`, {
@@ -118,13 +119,21 @@ describe('sample fixture', () => {
     }
   });
 
-  it('starts from an unrelated working directory', () => {
+  it('starts from an unrelated working directory', async () => {
     const root = temporaryRoot();
-    const index = fileURLToPath(new URL('../src/server/index.ts', import.meta.url));
-    const tsx = fileURLToPath(new URL('../node_modules/.bin/tsx', import.meta.url));
-    const script = `import { createApp } from ${JSON.stringify(index)}; const app = createApp({ assetsRoot: ${JSON.stringify(path.join(root, 'assets'))} }); const server = app.listen(0, () => server.close());`;
-    const result = spawnSync(tsx, ['--eval', script], { cwd: root, encoding: 'utf8', timeout: 10_000 });
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const originalCwd = process.cwd();
+    const db = openDatabase(':memory:');
+    try {
+      process.chdir(root);
+      // Re-evaluate the fixture path with this cwd, not the one at the top-level import.
+      vi.resetModules();
+      const { createApp } = await import('../src/server/index.js');
+      createApp({ db, assetsRoot: path.join(root, 'assets'), mediaTools });
+      expect(createProjectRepository(db).get(sampleId)?.isSample).toBe(true);
+    } finally {
+      process.chdir(originalCwd);
+      db.close();
+    }
   });
 
   it('serializes concurrent startup imports without deleting the winner', async () => {
