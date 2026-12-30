@@ -562,9 +562,9 @@ export class MockProvider implements GenerationProvider {
       const pngPath = path.join(root, `${fileKey}.png`);
       const svg = request.kind === 'characterReference'
         ? ('prop' in request.input
-          ? svgCard('mock · prop reference', request.input.prop.name, accent, 'name', anime)
-          : svgCard('mock · character reference', request.input.character.name, accent, 'name', anime))
-        : svgCard(`mock · shot ${String(request.input.shot.ordinal).padStart(2, '0')} · keyframe`, request.input.shot.action, accent, 'action', anime);
+          ? svgCard('free preview · prop reference', request.input.prop.name, accent, 'name', anime)
+          : svgCard('free preview · character reference', request.input.character.name, accent, 'name', anime))
+        : svgCard(`free preview · shot ${String(request.input.shot.ordinal).padStart(2, '0')} · keyframe`, request.input.shot.action, accent, 'action', anime);
       await writeFile(svgPath, svg);
       await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
       return { kind: request.kind, file: { path: pngPath, mime: 'image/png', width: WIDTH, height: HEIGHT }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };

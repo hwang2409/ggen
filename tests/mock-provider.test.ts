@@ -661,7 +661,7 @@ describe('mock provider', { timeout: 30_000 }, () => {
     const text = [...svg.matchAll(/<tspan[^>]*>([^<]*)<\/tspan>/g)].map((match) => match[1]).join('\n');
     expect(text, 'text contains a replacement character').not.toContain('\uFFFD');
     expect(text, 'text contains a partial emoji').not.toMatch(/\u200d|\p{Extended_Pictographic}/u);
-    expect(text).toBe('MOCK · SHOT 02 · KEYFRAME\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nshe reads the text and runs');
+    expect(text).toBe('FREE PREVIEW · SHOT 02 · KEYFRAME\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nshe reads the text and runs');
   });
 
   it('burns subtitles only where the mock keyframe has no ink, for latin, CJK, and emoji captions', async () => {
