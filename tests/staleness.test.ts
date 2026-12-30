@@ -12,6 +12,8 @@ import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
 import type { Asset, Character, Document, Shot, StalenessImpact } from '../src/shared/schema';
 import { styleFromSeed } from '../src/shared/style';
+import { shotViews } from '../src/shared/progress';
+import type { Production } from '../src/client/data/production';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
 const cleanup: string[] = [];
@@ -631,6 +633,44 @@ describe('staleness impact planning', () => {
       expect(shotImpact.subjects?.[third.id], 'the impact names the retired shot').toEqual({ kind: 'shot', ordinal: 3 });
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, shotImpact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('gives a new shot at a retired ordinal its own row, so the board shows no frame of the retired shot', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, json } = fixture;
+      const approveWithPreview = async (shots: typeof shotList.shots) => {
+        const candidate = await fixture.postDocument(project.id, 'shot_list', { shots });
+        const before = staleIds(fixture);
+        const impact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: candidate.id }));
+        await fixture.approveDocument(candidate.id);
+        expectImpact(fixture, before, impact);
+      };
+      const board = async () => shotViews({
+        shots: await json<Shot[]>(`/projects/${project.id}/shots`),
+        assets: await json<Asset[]>(`/projects/${project.id}/assets`),
+        jobs: [],
+      } as unknown as Production);
+      const retired = fixture.shots[2];
+      await approveWithPreview(shotList.shots.filter(({ ordinal }) => ordinal !== 3));
+      // "Add after" shot 02 takes the free ordinal 3 with new content
+      await approveWithPreview([...shotList.shots.slice(0, 2), { ...shotList.shots[2], action: 'a new shot' }, ...shotList.shots.slice(3)]);
+      const added = (await board()).find(({ shot }) => shot.ordinal === 3)!;
+      expect({ keyframe: added.keyframe?.id ?? null, clip: added.clip?.id ?? null, approvedKeyframe: added.shot.approvedKeyframeAssetId }, 'the board shows no frame or clip of the retired shot')
+        .toEqual({ keyframe: null, clip: null, approvedKeyframe: null });
+      expect(added.shot.id, 'the new shot does not take the retired row').not.toBe(retired.id);
+      expect((await board()).map(({ shot }) => shot.ordinal), 'one board card per ordinal').toEqual(shotList.shots.map(({ ordinal }) => ordinal));
+
+      // the same shot coming back reuses its retired row and frames, which stay stale until regenerated
+      const kept = fixture.shots[3];
+      await approveWithPreview(shotList.shots.filter(({ ordinal }) => ordinal !== 4));
+      await approveWithPreview(shotList.shots.slice(0, 2).concat({ ...shotList.shots[2], action: 'a new shot' }, shotList.shots.slice(3)));
+      const returned = (await board()).find(({ shot }) => shot.ordinal === 4)!;
+      expect({ id: returned.shot.id, keyframe: returned.keyframe?.id, stale: returned.stale }, 'a returning shot keeps its row and frame, marked stale')
+        .toEqual({ id: kept.id, keyframe: fixture.keyframes.get(4)!.id, stale: true });
     } finally {
       await fixture.close();
     }
