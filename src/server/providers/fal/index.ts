@@ -9,7 +9,7 @@ import type {
   SubmittedGeneration,
 } from '../types.js';
 import { FalImageProvider } from './images.js';
-import { FalLlmProvider } from './llm.js';
+import { FAL_LLM_INPUT_USD_MICROS_PER_TOKEN, FalLlmProvider } from './llm.js';
 import { FalClipProvider } from './video.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
@@ -71,22 +71,50 @@ const bibleFixture = (): BibleInput => ({
   relationships: [], locations: [{ slug: 'place', name: 'place', description: 'place' }], promises: [], continuityNotes: [],
 });
 
-type WritingInput = { logline: string; targetSeconds: number; bible?: BibleInput; script?: ScriptInput };
+type WritingInput = {
+  logline: string;
+  targetSeconds: number;
+  bible?: BibleInput;
+  script?: ScriptInput;
+  includeBible?: boolean;
+  /** Extra input tokens billed on the script call (e.g. series memory once wired); defaults to 0. */
+  extraScriptInputTokens?: number;
+};
 
-/** The three writing calls of one episode: series guide, script, shot list; priced from real documents when they exist. */
-function writingRequests({ logline, targetSeconds, bible = bibleFixture(), script }: WritingInput): GenerationRequest[] {
+type WritingByKind = { bible?: number; script: number; shot_list: number };
+
+/** The writing calls of one episode: optional series guide, script, shot list; priced from real documents when they exist. */
+function writingRequests({ logline, targetSeconds, bible = bibleFixture(), script, includeBible = true }: WritingInput): GenerationRequest[] {
   script ??= { title: 'concept estimate', targetSeconds, hook: { text: 'hook', tag: 'hook' }, beats: [{ visual: 'visual' }], cliffhanger: { text: 'cliffhanger', tag: 'cliffhanger' } };
   return [
-    { kind: 'bible', input: { logline, targetSeconds } },
+    ...(includeBible ? [{ kind: 'bible' as const, input: { logline, targetSeconds } }] : []),
     { kind: 'script', input: { bible, targetSeconds } },
     { kind: 'shotList', input: { bible, script, targetSeconds } },
   ];
 }
 
-/** Most a paid writing pass (series guide, script, shot list) reserves for one episode of this project. Read-only; calls nothing. */
-export function estimateFalWritingPass(provider: FalEstimator, input: WritingInput): { usdMicros: number; model: string; byKind: { bible: number; script: number; shot_list: number } } {
-  const [bible, script, shotList] = writingRequests(input).map((request) => provider.estimate(request));
-  return { usdMicros: bible.usdMicros + script.usdMicros + shotList.usdMicros, model: bible.model, byKind: { bible: bible.usdMicros, script: script.usdMicros, shot_list: shotList.usdMicros } };
+/** Most a paid writing pass (optional series guide, script, shot list) reserves for one episode of this project. Read-only; calls nothing. */
+export function estimateFalWritingPass(
+  provider: FalEstimator,
+  input: WritingInput,
+): { usdMicros: number; model: string; byKind: WritingByKind } {
+  const { includeBible = true, extraScriptInputTokens = 0 } = input;
+  const estimates = writingRequests({ ...input, includeBible }).map((request) => provider.estimate(request));
+  const bible = includeBible ? estimates[0] : undefined;
+  const script = estimates[includeBible ? 1 : 0];
+  const shotList = estimates[includeBible ? 2 : 1];
+  const extraMicros = extraScriptInputTokens > 0 ? Math.ceil(extraScriptInputTokens * FAL_LLM_INPUT_USD_MICROS_PER_TOKEN) : 0;
+  const scriptUsdMicros = script.usdMicros + extraMicros;
+  const byKind: WritingByKind = {
+    ...(bible ? { bible: bible.usdMicros } : {}),
+    script: scriptUsdMicros,
+    shot_list: shotList.usdMicros,
+  };
+  return {
+    usdMicros: (bible?.usdMicros ?? 0) + scriptUsdMicros + shotList.usdMicros,
+    model: bible?.model ?? script.model,
+    byKind,
+  };
 }
 
 export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeconds, castCount, maxShots }: FirstPassInput): number {

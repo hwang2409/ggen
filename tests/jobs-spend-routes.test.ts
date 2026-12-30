@@ -4,7 +4,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate, openDatabase } from '../src/server/db/index.js';
-import { createApp } from '../src/server/index.js';
+import { createApp, createGenerationRuntime } from '../src/server/index.js';
+import { createAssetStorage } from '../src/server/assets/storage.js';
+import { estimateFalWritingPass, FalLlmProvider, FalProvider } from '../src/server/providers/fal/index.js';
 import { markSubmitted, reserve, settle } from '../src/server/spend/index.js';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
 import { createDocumentRepository, createEpisodeRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
@@ -161,18 +163,93 @@ describe('writing estimate', () => {
     const price = async () => {
       const response = await fetch(`${server.url}/api/projects/${project.id}/writing-estimate?episode=1`);
       expect(response.status, 'GET /api/projects/:id/writing-estimate is a read-only estimate').toBe(200);
-      return await response.json() as { projectId: string; maxReservationUsdMicros: number; model: string; byKind: Record<'bible' | 'script' | 'shot_list', number> };
+      return await response.json() as { projectId: string; maxReservationUsdMicros: number; model: string; byKind: { bible?: number; script: number; shot_list: number } };
     };
     const empty = await price();
     expect(empty.projectId).toBe(project.id);
     expect(empty.maxReservationUsdMicros, 'a free project still gets the paid writing price').toBeGreaterThan(0);
     expect(empty.maxReservationUsdMicros, 'a writing pass costs cents, not dollars').toBeLessThan(1_000_000);
-    expect(empty.byKind.bible + empty.byKind.script + empty.byKind.shot_list, 'the parts add up to the pass').toBe(empty.maxReservationUsdMicros);
-    expect(Object.values(empty.byKind).every((part) => part > 0), 'each call is priced').toBe(true);
+    expect(empty.byKind.bible, 'unapproved series includes the bible pass').toBeGreaterThan(0);
+    expect((empty.byKind.bible ?? 0) + empty.byKind.script + empty.byKind.shot_list, 'the parts add up to the pass').toBe(empty.maxReservationUsdMicros);
+    expect(Object.values(empty.byKind).every((part) => (part ?? 0) > 0), 'each call is priced').toBe(true);
     createDocumentRepository(db).create(project.id, { kind: 'bible', content: { ...sampleBible, premise: 'A long premise. '.repeat(100) } });
     expect((await price()).maxReservationUsdMicros, 'priced from this project\'s own longer guide').toBeGreaterThan(empty.maxReservationUsdMicros);
     expect(db.prepare('SELECT count(*) AS n FROM spend_entries').get(), 'nothing is reserved').toEqual({ n: 0 });
     expect((await fetch(`${server.url}/api/projects/missing/writing-estimate?episode=1`)).status).toBe(404);
+  });
+
+  it('omits the bible line and prices approved series references at $0 on episode 2', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-series-estimate-'));
+    directories.push(directory);
+    const db = openDatabase(path.join(directory, 'test.sqlite'));
+    const assetsRoot = path.join(directory, 'assets');
+    fs.mkdirSync(path.join(assetsRoot, 'asset'), { recursive: true });
+    migrate(db);
+    const project = createProjectRepository(db).create({ logline: 'A courier gets a voicemail from her dead husband.', providerMode: 'fal', targetSeconds: 12 });
+    const documents = createDocumentRepository(db);
+    const episodes = createEpisodeRepository(db);
+    const ep1 = project.latestEpisode;
+    const ep2 = episodes.createNext(project.id);
+
+    const bible = documents.create(project.id, { kind: 'bible', content: sampleBible });
+    const ep1Script = documents.create(project.id, { kind: 'script', episodeId: ep1.id, content: sampleScript, sourceDocumentId: bible.id });
+    const ep1ShotList = documents.create(project.id, { kind: 'shot_list', episodeId: ep1.id, content: sampleShotList, sourceDocumentId: ep1Script.id });
+    const ep2Script = documents.create(project.id, { kind: 'script', episodeId: ep2.id, content: sampleScript, sourceDocumentId: bible.id });
+    const ep2ShotList = documents.create(project.id, { kind: 'shot_list', episodeId: ep2.id, content: sampleShotList, sourceDocumentId: ep2Script.id });
+    for (const doc of [bible, ep1Script, ep1ShotList, ep2Script, ep2ShotList]) documents.setStatus(doc.id, 'approved');
+
+    const now = new Date().toISOString();
+    const characterId = randomUUID();
+    const propId = randomUUID();
+    const charRefId = randomUUID();
+    const propRefId = randomUUID();
+    db.prepare("INSERT INTO characters (id,project_id,slug,name,kind,description_json,approved_asset_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(characterId, project.id, 'ava', 'Ava', 'character', JSON.stringify(sampleBible.characters[0]), charRefId, now, now);
+    db.prepare("INSERT INTO characters (id,project_id,slug,name,kind,description_json,approved_asset_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
+      .run(propId, project.id, 'locket', 'Locket', 'prop', JSON.stringify({ slug: 'locket', name: 'Locket', description: 'Silver locket' }), propRefId, now, now);
+    db.prepare("INSERT INTO assets (id,project_id,character_id,kind,version,provider,local_path,mime_type,cost_usd_micros,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(charRefId, project.id, characterId, 'character_ref', 1, 'fal', 'asset', 'image/png', 0, now);
+    db.prepare("INSERT INTO assets (id,project_id,character_id,kind,version,provider,local_path,mime_type,cost_usd_micros,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .run(propRefId, project.id, propId, 'character_ref', 1, 'fal', 'asset', 'image/png', 0, now);
+
+    const shotContent = JSON.stringify({ ...sampleShotList.shots[0], castSlugs: ['ava'], propSlugs: [] });
+    // Two shots in episode 1 without keyframes, one shot in episode 2 without a keyframe.
+    for (const ordinal of [1, 2]) {
+      db.prepare("INSERT INTO shots (id,project_id,episode_id,ordinal,duration_seconds,content_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+        .run(randomUUID(), project.id, ep1.id, ordinal, 3, shotContent, now, now);
+    }
+    db.prepare("INSERT INTO shots (id,project_id,episode_id,ordinal,duration_seconds,content_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+      .run(randomUUID(), project.id, ep2.id, 1, 3, shotContent, now, now);
+
+    const storage = createAssetStorage(db, assetsRoot);
+    const generation = createGenerationRuntime(storage, { fal: new FalProvider(storage) });
+    const server = await serve(createApp({ db, assetsRoot, generation }));
+    servers.push(server);
+
+    const writingRes = await fetch(`${server.url}/api/projects/${project.id}/writing-estimate?episode=2`);
+    expect(writingRes.status).toBe(200);
+    const writing = await writingRes.json() as { projectId: string; maxReservationUsdMicros: number; model: string; byKind: { bible?: number; script: number; shot_list: number } };
+    expect('bible' in writing.byKind, 'approved series bible is omitted from episode 2 writing estimate').toBe(false);
+    expect(writing.byKind.script).toBeGreaterThan(0);
+    expect(writing.byKind.shot_list).toBeGreaterThan(0);
+    expect(writing.maxReservationUsdMicros, 'bible contributes $0 once approved').toBe(writing.byKind.script + writing.byKind.shot_list);
+
+    const llm = new FalLlmProvider();
+    const base = estimateFalWritingPass(llm, { logline: project.logline, targetSeconds: project.targetSeconds, bible: sampleBible, script: sampleScript, includeBible: false });
+    const withMemory = estimateFalWritingPass(llm, { logline: project.logline, targetSeconds: project.targetSeconds, bible: sampleBible, script: sampleScript, includeBible: false, extraScriptInputTokens: 1_000 });
+    expect(withMemory.byKind.script - base.byKind.script, 'extra script input tokens price at the input token rate').toBe(1_500);
+    expect(withMemory.usdMicros - base.usdMicros).toBe(1_500);
+
+    const finishRes = await fetch(`${server.url}/api/projects/${project.id}/finish-estimate?episode=2`);
+    expect(finishRes.status).toBe(200);
+    const finish = await finishRes.json() as { stages: Array<{ stage: string; itemCount: number; maxReservationUsdMicros: number | null; unavailableReason: string | null }> };
+    const references = finish.stages.find((stage) => stage.stage === 'references')!;
+    const keyframes = finish.stages.find((stage) => stage.stage === 'keyframes')!;
+    const clips = finish.stages.find((stage) => stage.stage === 'clips')!;
+    expect(references, 'approved series references cost $0 on episode 2').toMatchObject({ itemCount: 0, maxReservationUsdMicros: 0, unavailableReason: null });
+    expect(keyframes.itemCount, 'keyframes count only episode 2 shots').toBe(1);
+    expect(keyframes.maxReservationUsdMicros).toBeGreaterThan(0);
+    expect(clips.itemCount, 'clips count only episode 2 shots').toBe(1);
   });
 });
 

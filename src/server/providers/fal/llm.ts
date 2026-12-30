@@ -18,6 +18,7 @@ const WRITING_MODEL = 'google/gemini-3.8-flash';
 // Live fal usage.cost: 594 input / 2270 completion = $0.017916;
 // 594 input / 28 completion = $0.001101. These are fal rates, not the upstream list price.
 const INPUT_USD_PER_MILLION = 1.50;
+export const FAL_LLM_INPUT_USD_MICROS_PER_TOKEN = INPUT_USD_PER_MILLION;
 const COMPLETION_USD_PER_MILLION = 7.50;
 // Both probes billed 594 prompt tokens for 2,634 app-sent UTF-8 bytes. Subtracting
 // the byte bound leaves no positive residual: max(594 - 2_634, 0) + 512 = 512.

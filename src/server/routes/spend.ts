@@ -90,14 +90,22 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
     const complete = stages.every((stage) => stage.maxReservationUsdMicros !== null);
     return response.json({ projectId: request.params.id, maxReservationUsdMicros: stages.reduce((sum, stage) => sum + (stage.maxReservationUsdMicros ?? 0), 0), complete, stages });
   });
-  // the price a free project shows for switching to AI writing; priced from this project's latest guide and script
+  // the price a free project shows for switching to AI writing; priced from this episode's latest script and the series guide (bible omitted once approved)
   router.get('/projects/:id/writing-estimate', (request, response) => {
     const project = projects.get(request.params.id);
     if (!project) return response.status(404).json({ error: 'not found' });
     const episode = queryEpisode(db, project.id, request.query.episode);
-    const latest = (kind: 'bible' | 'script') => documents.list(project.id, episode.id, kind).at(-1)?.content;
+    const bibles = documents.list(project.id, episode.id, 'bible');
+    const hasApprovedBible = bibles.some((doc) => doc.status === 'approved');
+    const latestBible = bibles.at(-1)?.content as BibleInput | undefined;
+    const latestScript = documents.list(project.id, episode.id, 'script').at(-1)?.content as ScriptInput | undefined;
     const estimate = estimateFalWritingPass(writingEstimator ??= new FalLlmProvider(), {
-      logline: project.logline, targetSeconds: project.targetSeconds, bible: latest('bible') as BibleInput | undefined, script: latest('script') as ScriptInput | undefined,
+      logline: project.logline,
+      targetSeconds: project.targetSeconds,
+      bible: latestBible,
+      script: latestScript,
+      includeBible: !hasApprovedBible,
+      extraScriptInputTokens: 0,
     });
     return response.json(WritingEstimateResponse.parse({ projectId: project.id, maxReservationUsdMicros: estimate.usdMicros, model: estimate.model, byKind: estimate.byKind }));
   });
