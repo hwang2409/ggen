@@ -289,7 +289,7 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .look { min-height: 88px; display: flex; align-items: center; gap: 32px; padding: 12px 32px; border-bottom: 1px solid var(--line); background: var(--ink-1); }
 .look > .sep { width: 1px; height: 40px; background: var(--line); flex: none; }
 /* columns of at least 400 px (three at 1440); auto-fill keeps a lone card (one prop) at one column's width */
-.cast-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 24px; }
+.cast-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 24px; }
 .cast-card { display: flex; flex-direction: column; background: var(--ink-1); border: 1px solid var(--line); border-radius: var(--r-2); }
 .cast-card[data-needs-action="true"] { border-color: var(--line-strong); }
 .cast-card .foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); min-height: 64px; }
@@ -301,6 +301,21 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .thumb[aria-pressed="true"] { color: var(--fg); }
 .thumb:focus-visible { box-shadow: none; } .thumb:focus-visible .frame { box-shadow: var(--focus); }
 .veil::before { content: ""; position: absolute; inset: 0; background: rgba(13,13,13,.45); z-index: 1; }
+
+@media (max-width: 699px) {
+  .cast-screen, .workshop { overflow-wrap: anywhere; }
+  .look { flex-wrap: wrap; gap: 12px 16px; padding: 16px; }
+  .look > .sep { display: none; }
+  .cast-look-preview { width: clamp(88px, 30vw, 150px); flex: none; }
+  .cast-look-preview > .frame { max-width: 100%; }
+  .cast-card .foot, .cast-screen .banner { flex-wrap: wrap; }
+  .cast-screen .banner:has(> p) { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .cast-screen .banner > svg { align-self: flex-start; }
+  .cast-screen .banner > p + .btn { grid-column: 2; }
+  .cast-card .foot .btn, .cast-screen .banner .btn { margin-left: auto; }
+  .shot-row .dfield { min-height: var(--target); font-size: 16px; width: 100%; margin-inline: 0; }
+  .shot-row .prompts > summary { min-height: var(--target); align-content: center; max-width: 100%; }
+}
 
 /* ---------- side sheet (native <dialog>) ---------- */
 .sheet { margin: 0 0 0 auto; height: 100dvh; max-height: none; width: var(--sheet-w); max-width: 100vw; padding: 0; border: 0; border-left: 1px solid var(--line-strong); background: var(--ink-1); color: var(--fg); display: flex; flex-direction: column;
@@ -341,7 +356,7 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
   .app[data-stage="story"] .workshop > .border-r { display: none; }
   .app[data-stage="story"] .workshop-mobile-nav { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--ink-1); }
   .app[data-stage="story"] .workshop-mobile-nav label { color: var(--fg-3); font-size: 12px; }
-  .app[data-stage="story"] .workshop-mobile-nav select { min-width: 0; flex: 1; height: 40px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-2); background: var(--ink-2); color: var(--fg); font: 16px/24px var(--font-sans); }
+  .app[data-stage="story"] .workshop-mobile-nav select { min-width: 0; flex: 1; height: var(--target); padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r-2); background: var(--ink-2); color: var(--fg); font: 16px/24px var(--font-sans); }
   .app[data-stage="story"] .workshop > main { padding: 16px 12px 40px; gap: 16px; }
   .app[data-stage="story"] .workshop-toolbar { align-items: flex-start; gap: 12px; }
   .app[data-stage="story"] .workshop-toolbar > .flex.flex-col { flex: 1 1 100%; }
