@@ -5,11 +5,13 @@ const logline = 'A broke pastry chef signs a 90-day marriage contract with the h
 const project = { title: loglineTitle(logline), logline };
 
 describe('projectTitle', () => {
-  it('ends an older free-preview script title, cut mid-word from the logline, at a whole word with an ellipsis', () => {
-    expect(projectTitle(project, 'A Broke Pastry Chef Signs a 90-day Marriage Contract with the Heir Whose Family Ruined Her Father — and on the Wedding N'))
-      .toBe('A Broke Pastry Chef Signs a 90-day Marriage Contract with the Heir Whose Family Ruined Her Father — and on the Wedding…');
-    expect(projectTitle(project, 'A Broke Pastry Chef Signs a 90-day Marriage Contract with the Heir Whose Family Ruined Her Father —'), 'never ends on a dash')
-      .toBe('A Broke Pastry Chef Signs a 90-day Marriage Contract with the Heir Whose Family Ruined Her Father…');
+  it('names the example project from its logline’s subject when its script title only repeats the logline (an older free-preview script)', () => {
+    // the example project's shape: the title is still the logline, and its approved script v1 is titled with the logline cut mid-word
+    expect(projectTitle(project, 'A Broke Pastry Chef Signs a 90-day Marriage Contract with the Heir Whose Family Ruined Her Father — and on the Wedding N')).toBe('The Broke Pastry Chef');
+    expect(projectTitle(project, 'A Broke Pastry Chef Signs a 90-day Marriage Contract with the Heir Whose Family Ruined Her Father —')).toBe('The Broke Pastry Chef');
+    const noSubject = 'Every night for ninety days she bakes the wedding cake for the family that ruined her father and burned down his bakery, then she finds the ledger.';
+    expect(projectTitle({ title: loglineTitle(noSubject), logline: noSubject }, 'Every Night for Ninety Days She Bakes the Wedding Cake for the Fa'), 'no subject: the first clause, cut at a whole word')
+      .toBe('Every Night for Ninety Days She Bakes the Wedding Cake for the Family That Ruined Her Father and Burned Down His Bakery');
   });
 
   it('keeps a whole script title, a first-clause title, and a title the user gave', () => {

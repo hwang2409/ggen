@@ -177,16 +177,19 @@ describe('mock provider', { timeout: 30_000 }, () => {
     expect(Bible.parse(bible.content).characters[0]).toMatchObject({ name: 'Lena', role: 'the person who cannot leave' });
   });
 
-  it('cuts a long title fallback at a whole word, never inside one', async () => {
+  it('titles a logline it cannot read a lead from by its subject, else its first clause cut at a whole word', async () => {
     const provider = new MockProvider();
-    const logline = 'A broke pastry chef signs a 90-day marriage contract with the heir whose family ruined her father — and on the wedding night she finds her father’s ledger in his safe.';
-    const bibleResult = await generate(provider, bibleRequest(logline));
-    if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
-    const scriptResult = await generate(provider, { kind: 'script', input: { bible: Bible.parse(bibleResult.content), targetSeconds: 45 } });
-    if (scriptResult.kind !== 'script') throw new Error('expected script result');
-    const { title } = Script.parse(scriptResult.content);
+    const titleOf = async (logline: string) => {
+      const bibleResult = await generate(provider, bibleRequest(logline));
+      if (bibleResult.kind !== 'bible') throw new Error('expected bible result');
+      const scriptResult = await generate(provider, { kind: 'script', input: { bible: Bible.parse(bibleResult.content), targetSeconds: 45 } });
+      if (scriptResult.kind !== 'script') throw new Error('expected script result');
+      return Script.parse(scriptResult.content).title;
+    };
+    expect(await titleOf('A broke pastry chef signs a 90-day marriage contract with the heir whose family ruined her father — and on the wedding night she finds her father’s ledger in his safe.'), 'the example logline: its subject, not the logline').toBe('The Broke Pastry Chef');
+    const title = await titleOf('Every night for ninety days she bakes the wedding cake for the family that ruined her father and burned down his bakery, then she finds the ledger.');
     expect(title.length).toBeLessThanOrEqual(120);
-    expect(title, 'ends on a whole word of the logline').toBe('A Broke Pastry Chef Signs a 90-day Marriage Contract with the Heir Whose Family Ruined Her Father — and on the Wedding');
+    expect(title, 'ends on a whole word of the logline').toBe('Every Night for Ninety Days She Bakes the Wedding Cake for the Family That Ruined Her Father and Burned Down His Bakery');
   });
 
   it('reads the lead only from an article and a lowercase role, and otherwise keeps the generic lead, for every audited logline', async () => {

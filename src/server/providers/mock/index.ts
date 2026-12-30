@@ -1,5 +1,6 @@
 import { applyStyleResolution, styleReferenceIssues } from '../../pipeline/style-reference.js';
 import { effectiveStyle } from '../../../shared/style.js';
+import { loglineEpisodeTitle } from '../../../shared/progress.js';
 import { Resvg } from '@resvg/resvg-js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -244,14 +245,6 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   });
 }
 
-/** "The Subway Violinist" from the lead's role, else the logline's first clause ("In a Small Town"): never one fixed title. */
-function episodeTitle(logline: string, who: string | null) {
-  const words = who ? ['the', ...who.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/);
-  const title = words.map((w, index) => index > 0 && /^(?:a|an|the|of|in|on|at|to|for|and|or|but|as|by|from|with|into|over)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-  // a long title ends at a whole word (and not on a dash), never inside one
-  return (title.length <= 120 ? title : title.slice(0, 121).replace(/\s+\S*$/, '').replace(/[\s—–-]+$/, '')) || 'Episode 1';
-}
-
 function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input'], requestId: string) {
   const bible = input.styleOnly ?? makeBible(input);
   const reference = input.style?.reference;
@@ -403,7 +396,7 @@ function arc(bible: MockBible) {
 function makeScript(bible: MockBible, targetSeconds: number) {
   const episode = arc(bible);
   return Script.parse({
-    title: episodeTitle(bible.premise, episode.story.who), targetSeconds,
+    title: loglineEpisodeTitle(bible.premise, episode.story.who), targetSeconds,
     hook: { text: episode.hook, tag: 'hook' },
     beats: [episode.opening, ...episode.interior(mockShotCount(targetSeconds) - 2), episode.closing],
     cliffhanger: { text: episode.cliffhanger, tag: 'cliffhanger' },
