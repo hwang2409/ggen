@@ -27,7 +27,7 @@ type QueueResult = { data: { images: FalImage[]; seed?: number; has_nsfw_concept
 const list = (items: string[]) => items.join(', ');
 function animeStyleBlock(style: ReturnType<typeof effectiveStyle>): string {
   const brief = style.brief!;
-  return `Anime rendering style:\nLinework: ${brief.linework}\nShading: ${brief.shading}\nCharacter design: ${brief.characterDesign}\nFraming: ${brief.framing}\nPalette: ${list(style.palette)}. Never recolor established wardrobe or props.`;
+  return `Anime rendering style:\nLinework: ${brief.linework}\nShading: ${brief.shading}\nCharacter design (apply without changing specified faces, hair, proportions, or wardrobe): ${brief.characterDesign}\nFraming: ${brief.framing}\nPalette: ${list(style.palette)}. Never recolor established wardrobe or props.`;
 }
 export function characterPrompt(character: BibleInput['characters'][number], visualRules: BibleInput['visualRules']): string {
   const style = effectiveStyle(visualRules);

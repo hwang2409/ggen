@@ -319,7 +319,7 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
     // The implicit photoreal snapshot also keeps pre-migration queued bible requests compatible.
     const style = approved ? approved.visualRules.style
       : project.styleSeed.mode === 'anime' ? styleFromSeed(project.styleSeed) : undefined;
-    return { kind: 'bible', input: { logline: project.logline, genre: project.genre, tropes: project.tropes, targetSeconds: project.targetSeconds, ...(style ? { style } : {}), ...(!approved && style?.reference ? { resolveStyle: true } : {}) } };
+    return { kind: 'bible', input: { logline: project.logline, genre: project.genre, tropes: project.tropes, targetSeconds: project.targetSeconds, ...(style ? { style } : {}), ...(!approved && style?.reference ? { resolveStyle: true } : {}), ...(approved && style?.mode === 'anime' ? { approvedBible: approved } : {}) } };
   }
   const bible = approvedDocument(db, projectId, 'bible').content;
   const visualRules = { ...bible.visualRules };

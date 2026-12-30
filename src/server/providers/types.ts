@@ -56,7 +56,7 @@ export type CharacterReferenceInput = { mediaProfile?: MediaProfile } & (
   | { prop: BibleProp; visualRules: BibleInput['visualRules']; seed?: number });
 
 export type GenerationRequest =
-  | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; style?: BibleStyle; resolveStyle?: boolean; styleOnly?: BibleInput; repair?: { invalidOutput: string; issues: string[] } } }
+  | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; style?: BibleStyle; resolveStyle?: boolean; styleOnly?: BibleInput; approvedBible?: BibleInput; repair?: { invalidOutput: string; issues: string[] } } }
   | {
       kind: 'script';
       input: { bible: BibleInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } };
