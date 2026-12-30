@@ -1,9 +1,8 @@
 import { z } from 'zod';
 import { TARGET_SECONDS_MIN, TARGET_SECONDS_MAX, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX } from '../shot-limits.js';
 
-// Generated prose can combine several input fields. Bound user input, not stored output.
-const prose = () => z.string().trim().min(1);
-const text = (max = 2_000) => prose().max(max);
+export const DOCUMENT_TEXT_MAX = 2_000;
+const text = (max = DOCUMENT_TEXT_MAX) => z.string().trim().min(1).max(max);
 const optionalText = (max = 2_000) => text(max).optional();
 const nullableText = (max = 2_000) => text(max).nullable();
 const timestamp = z.string().datetime();
@@ -18,25 +17,24 @@ export const StyleSeed = z.object({ mode: VisualStyleMode, reference: optionalTe
 export const StyleDraftRequest = StyleSeed.refine(({ mode, reference }) => mode === 'anime' || !reference, {
   message: 'style reference is only available for anime', path: ['reference'],
 });
-const styleBrief = (field: typeof text) => z.object({
-  linework: field(300),
-  shading: field(300),
-  characterDesign: field(300),
-  framing: field(300),
+export const StyleBrief = z.object({
+  linework: text(300),
+  shading: text(300),
+  characterDesign: text(300),
+  framing: text(300),
   // Optional in stored briefs created before story conventions were captured.
-  namingConventions: field(300).optional(),
-  worldConventions: field(300).optional(),
-  castConventions: field(300).optional(),
+  namingConventions: text(300).optional(),
+  worldConventions: text(300).optional(),
+  castConventions: text(300).optional(),
 }).strict();
-export const StyleBrief = styleBrief(prose);
 const StyleStatus = z.enum(['resolved', 'unrecognized']);
-const StyleAvoidTerms = z.array(prose()).max(30);
+const StyleAvoidTerms = z.array(text(60)).max(30);
 export const StyleResolution = z.discriminatedUnion('status', [
   z.object({ status: z.literal('resolved'), brief: StyleBrief.required(), avoidTerms: StyleAvoidTerms }).strict(),
   z.object({ status: z.literal('unrecognized'), brief: StyleBrief.optional(), avoidTerms: StyleAvoidTerms.optional() }).strict(),
 ]);
-const bibleStyle = (field: typeof text) => StyleSeed.extend({
-  brief: styleBrief(field).optional(),
+const BibleStyle = StyleSeed.extend({
+  brief: StyleBrief.optional(),
   status: StyleStatus.optional(),
   avoidTerms: StyleAvoidTerms.optional(),
 });
@@ -56,7 +54,7 @@ export const ProjectSummary = z.object({
   clipsApproved: z.number().int().min(0),
   episodeReady: z.boolean(),
   /** The approved script's title, else the newest draft's. */
-  scriptTitle: prose().optional(),
+  scriptTitle: text(200).optional(),
   /** The best still for the project: the episode's poster, else the first approved keyframe in shot order. */
   thumbnailAssetId: Id.optional(),
 }).strict();
@@ -102,89 +100,83 @@ export const UpdateProject = z.object({
 }).strict().refine((value) => Object.keys(value).length > 0, 'at least one field is required');
 export type UpdateProjectInput = z.infer<typeof UpdateProject>;
 
-const tagged = (field: typeof text) => z.object({ text: field(), tag: field(100) }).strict();
-const bibleCharacter = (field: typeof text) => z.object({
+const Tagged = z.object({ text: text(), tag: text(100) }).strict();
+export const BibleCharacter = z.object({
   slug: text(100),
-  name: field(200),
-  role: field(200),
-  description: field(),
-  wardrobe: field(),
-  identityRules: z.array(field()).min(1).max(30),
+  name: text(200),
+  role: text(200),
+  description: text(),
+  wardrobe: text(),
+  identityRules: z.array(text()).min(1).max(30),
 }).strict();
-export const BibleCharacter = bibleCharacter(prose);
 export type BibleCharacter = z.infer<typeof BibleCharacter>;
 
-const bibleProp = (field: typeof text) => z.object({
+export const BibleProp = z.object({
   slug: text(100),
-  name: field(200),
-  description: field(),
+  name: text(200),
+  description: text(),
 }).strict();
-export const BibleProp = bibleProp(prose);
 export type BibleProp = z.infer<typeof BibleProp>;
 
-const bible = (field: typeof text) => z.object({
-  premise: field(),
-  genre: field(200),
-  tropes: z.array(field(200)).max(50),
+export const Bible = z.object({
+  premise: text(),
+  genre: text(200),
+  tropes: z.array(text(200)).max(50),
   visualRules: z.object({
     aspect: z.literal('9:16'),
-    palette: z.array(field(200)).min(1).max(20),
-    lensLighting: z.array(field(200)).min(1).max(20),
-    style: bibleStyle(field).optional(),
+    palette: z.array(text(200)).min(1).max(20),
+    lensLighting: z.array(text(200)).min(1).max(20),
+    style: BibleStyle.optional(),
   }).strict(),
-  characters: z.array(bibleCharacter(field)).min(1).max(30),
-  props: z.array(bibleProp(field)).max(5).default([]),
-  relationships: z.array(field()).max(100),
-  locations: z.array(z.object({ slug: text(100), name: field(200), description: field() }).strict()).min(1).max(50),
-  promises: z.array(field()).max(100),
-  continuityNotes: z.array(field()).max(100),
+  characters: z.array(BibleCharacter).min(1).max(30),
+  props: z.array(BibleProp).max(5).default([]),
+  relationships: z.array(text()).max(100),
+  locations: z.array(z.object({ slug: text(100), name: text(200), description: text() }).strict()).min(1).max(50),
+  promises: z.array(text()).max(100),
+  continuityNotes: z.array(text()).max(100),
 }).strict().refine((value) => {
   const slugs = [...value.characters.map((character) => character.slug), ...value.props.map((prop) => prop.slug)];
   return new Set(slugs).size === slugs.length;
 }, 'character and prop slugs must be unique');
-export const Bible = bible(prose);
 export type BibleInput = z.infer<typeof Bible>;
 
-const script = (field: typeof text) => z.object({
-  title: field(200),
+export const Script = z.object({
+  title: text(200),
   targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX),
-  hook: tagged(field),
+  hook: Tagged,
   beats: z.array(z.object({
-    visual: field(),
-    dialogue: field().optional(),
-    caption: field().optional(),
+    visual: text(),
+    dialogue: optionalText(),
+    caption: optionalText(),
   }).strict()).min(1).max(100),
-  cliffhanger: tagged(field),
+  cliffhanger: Tagged,
 }).strict();
-export const Script = script(prose);
 export type ScriptInput = z.infer<typeof Script>;
 
-const shotListShot = (field: typeof text) => z.object({
+export const ShotListShot = z.object({
   /** Stable identity for this shot. Older documents omit it; the server assigns one on approval. */
   shotKey: z.string().uuid().optional(),
   ordinal: z.number().int().positive(),
   durationSeconds: z.number().int().min(SHOT_SECONDS_MIN).max(SHOT_SECONDS_MAX),
   castSlugs: z.array(text(100)).max(30),
   locationSlug: text(100),
-  framing: field(500),
-  action: field(),
-  dialogue: field().optional(),
-  subtitle: field().optional(),
-  continuityNotes: field(),
-  imagePrompt: field(),
-  motionPrompt: field(),
+  framing: text(500),
+  action: text(),
+  dialogue: optionalText(),
+  subtitle: optionalText(),
+  continuityNotes: text(),
+  imagePrompt: text(),
+  motionPrompt: text(),
   propSlugs: z.array(text(100)).max(5).default([]),
 }).strict();
-export const ShotListShot = shotListShot(prose);
 export type ShotListShot = z.infer<typeof ShotListShot>;
 
-const shotList = (field: typeof text) => z.object({
-  shots: z.array(shotListShot(field)).min(SHOT_COUNT_FLOOR).max(SHOT_COUNT_MAX),
+export const ShotList = z.object({
+  shots: z.array(ShotListShot).min(SHOT_COUNT_FLOOR).max(SHOT_COUNT_MAX),
 }).strict().refine((value) => {
   const keys = value.shots.flatMap((shot) => (shot.shotKey ? [shot.shotKey] : []));
   return new Set(keys).size === keys.length;
 }, 'shot keys must be unique');
-export const ShotList = shotList(prose);
 export type ShotListInput = z.infer<typeof ShotList>;
 
 /** Ordered reference subjects for one shot: cast members followed by props. */
@@ -217,10 +209,11 @@ export const Document = z.discriminatedUnion('kind', [
 ]);
 export type Document = z.infer<typeof Document>;
 
+// Generation and edits share these content schemas so a stored draft can be re-submitted.
 export const CreateDocument = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('bible'), content: bible(text), sourceDocumentId: Id.nullable().optional() }).strict(),
-  z.object({ kind: z.literal('script'), episodeId: Id, content: script(text), sourceDocumentId: Id.nullable().optional() }).strict(),
-  z.object({ kind: z.literal('shot_list'), episodeId: Id, content: shotList(text), sourceDocumentId: Id.nullable().optional() }).strict(),
+  z.object({ kind: z.literal('bible'), content: Bible, sourceDocumentId: Id.nullable().optional() }).strict(),
+  z.object({ kind: z.literal('script'), episodeId: Id, content: Script, sourceDocumentId: Id.nullable().optional() }).strict(),
+  z.object({ kind: z.literal('shot_list'), episodeId: Id, content: ShotList, sourceDocumentId: Id.nullable().optional() }).strict(),
 ]);
 export type CreateDocumentInput = z.infer<typeof CreateDocument>;
 /** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
@@ -234,7 +227,7 @@ export const Character = z.object({
   id: Id,
   projectId: Id,
   slug: text(100),
-  name: prose(),
+  name: text(200),
   kind: CharacterKind,
   description: z.unknown(),
   approvedAssetId: Id.nullable(),

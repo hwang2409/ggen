@@ -6,7 +6,8 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
+import type { ZodType } from 'zod';
+import { Bible, DOCUMENT_TEXT_MAX, Script, ShotList } from '../../../shared/schema/index.js';
 import { getMediaTools } from '../../media/tools.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
 import { DEFAULT_MOTION_PROMPT, HOOK_SECONDS_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits.js';
@@ -23,6 +24,21 @@ import type {
 const WIDTH = 720;
 const HEIGHT = 1280;
 const MODEL = 'mock';
+
+// Mock templates combine independently valid inputs. Shorten the composed text
+// before validation, not the final media prompt (which has no document limit).
+function fitText(value: string, max = DOCUMENT_TEXT_MAX): string {
+  if (value.length <= max) return value;
+  const prefix = value.slice(0, max - 1);
+  return `${(prefix.replace(/\s+\S*$/, '') || prefix).trimEnd().replace(/[\uD800-\uDBFF]$/, '')}…`;
+}
+
+function parseMockDocument<T>(schema: ZodType<T>, value: unknown, requestId: string, repairAllowed: boolean): T {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  const issues = result.error.issues.map(({ path, message }) => `/${path.join('/')}: ${message}`);
+  throw new GenerationOutputError(0, requestId, MODEL, { invalidOutput: JSON.stringify(value), issues, repairAllowed });
+}
 
 type Pending = { request: GenerationRequest; result?: GenerationResult };
 type InvalidOutput = { invalidOutput: string; issues: string[]; repairAllowed: boolean };
@@ -235,25 +251,25 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
   const against = opponent(story, lead);
   // no known place: the lead's own corner keeps the logline's nouns on screen
   const place = story.place ?? (story.who ? `the ${story.who}'s corner` : word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']));
-  return Bible.parse({
+  return {
     premise: input.logline,
     genre: input.genre ?? 'romantic suspense',
     tropes: input.tropes ?? ['secret promise', 'one last chance'],
     visualRules: { aspect: '9:16', palette: ['midnight blue', 'warm amber', 'soft rose'], lensLighting: ['50mm close-ups', 'neon edge light'], style: input.style },
     characters: [
-      { slug: 'lead', name: lead, role: story.who ? `the ${story.who}` : 'the person who cannot leave',
-        description: story.who && story.discovery ? `${lead}, ${article(story.who)} ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`, wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
-      { slug: 'rival', name: rival, role: against ?? 'the person holding the truth', description: against ? `${rival} is ${against}, and knows what the lead has been avoiding.` : `${rival} knows what the lead has been avoiding.`, wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
+      { slug: 'lead', name: fitText(lead, 200), role: story.who ? fitText(`the ${story.who}`, 200) : 'the person who cannot leave',
+        description: fitText(story.who && story.discovery ? `${lead}, ${article(story.who)} ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`), wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
+      { slug: 'rival', name: rival, role: against ? fitText(against, 200) : 'the person holding the truth', description: fitText(against ? `${rival} is ${against}, and knows what the lead has been avoiding.` : `${rival} knows what the lead has been avoiding.`), wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
     props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
-    relationships: [story.relation ? `${rival} is ${against}, and both keep the secret in the premise.` : against ? `${lead} is up against ${rival}, ${against}.` : `${lead} and ${rival} share a promise neither will name.`],
+    relationships: [fitText(story.relation ? `${rival} is ${against}, and both keep the secret in the premise.` : against ? `${lead} is up against ${rival}, ${against}.` : `${lead} and ${rival} share a promise neither will name.`)],
     locations: [
-      { slug: 'primary', name: place, description: `${place.charAt(0).toUpperCase()}${place.slice(1)}${cast ? ` in ${cast.locale}` : ''}: compact and cinematic, lit after dark.` },
+      { slug: 'primary', name: fitText(place, 200), description: fitText(`${place.charAt(0).toUpperCase()}${place.slice(1)}${cast ? ` in ${cast.locale}` : ''}: compact and cinematic, lit after dark.`) },
       { slug: 'threshold', name: 'the blue-lit doorway', description: 'A narrow threshold where choices become public.' },
     ],
     promises: ['the secret will surface before sunrise', 'one choice will change their relationship'],
     continuityNotes: ['keep the amber scarf and rose pin visible when characters face one another'],
-  });
+  };
 }
 
 /** "The Subway Violinist" from the lead's role, else the logline's first clause ("In a Small Town"): never one fixed title. */
@@ -265,7 +281,7 @@ function episodeTitle(logline: string, who: string | null) {
 }
 
 function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input'], requestId: string) {
-  const bible = input.styleOnly ?? makeBible(input);
+  const bible = input.styleOnly ?? parseMockDocument(Bible, makeBible(input), requestId, !input.repair);
   const style = input.style;
   const reference = style?.reference;
   if (!reference || !input.resolveStyle) return bible;
@@ -416,12 +432,13 @@ function arc(bible: MockBible) {
 
 function makeScript(bible: MockBible, targetSeconds: number) {
   const episode = arc(bible);
-  return Script.parse({
+  return {
     title: episodeTitle(bible.premise, episode.story.who), targetSeconds,
     hook: { text: episode.hook, tag: 'hook' },
-    beats: [episode.opening, ...episode.interior(mockShotCount(targetSeconds) - 2), episode.closing],
+    beats: [episode.opening, ...episode.interior(mockShotCount(targetSeconds) - 2), episode.closing]
+      .map((beat) => ({ ...beat, visual: fitText(beat.visual) })),
     cliffhanger: { text: episode.cliffhanger, tag: 'cliffhanger' },
-  });
+  };
 }
 
 function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['input']['bible'], script: Extract<GenerationRequest, { kind: 'shotList' }>['input']['script'], targetSeconds: number) {
@@ -440,18 +457,22 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
     ...interior,
     { visual: script.beats.length > 1 ? script.beats[script.beats.length - 1].visual : script.cliffhanger.text, caption: script.cliffhanger.text },
   ];
-  return ShotList.parse({ shots: durations.map((durationSeconds, index) => {
+  return { shots: durations.map((durationSeconds, index) => {
     const scene = scenes[index];
+    const action = fitText(scene.visual);
+    const palettePrompt = `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${action}`;
+    // Keep the entire action when the optional palette prefix would overflow.
+    const imagePrompt = bible.visualRules.style?.mode === 'anime' || palettePrompt.length > DOCUMENT_TEXT_MAX ? action : palettePrompt;
     // slugs come from the bible it is given: a fal-written or edited bible names its own people and places
     return { ordinal: index + 1, durationSeconds, castSlugs: bible.characters.slice(0, index % 3 === 0 ? 1 : 2).map((c) => c.slug),
       propSlugs: /amber scarf/i.test(scene.visual) ? bible.props.filter((prop) => prop.slug === 'amber-scarf').map((prop) => prop.slug) : [],
       locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
-      action: scene.visual, dialogue: scene.dialogue, subtitle: scene.caption,
+      action, dialogue: scene.dialogue, subtitle: scene.caption,
       continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
-      imagePrompt: bible.visualRules.style?.mode === 'anime' ? scene.visual : `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${scene.visual}`,
+      imagePrompt,
       motionPrompt: DEFAULT_MOTION_PROMPT,
     };
-  }) });
+  }) };
 }
 
 // the preview card keeps every word in a top band (y 64-272, 56 px side margins) and leaves the lower third empty: burned-in
@@ -542,9 +563,9 @@ export class MockProvider implements GenerationProvider {
 
   private async generate(request: GenerationRequest, providerRequestId: string): Promise<GenerationResult> {
     if (request.kind === 'bible') return { kind: 'bible', content: resolveMockBible(request.input, providerRequestId), actualUsdMicros: 0, model: 'mock', providerRequestId };
-    if (request.kind === 'script') return { kind: 'script', content: makeScript(request.input.bible, request.input.targetSeconds), actualUsdMicros: 0, model: 'mock', providerRequestId };
+    if (request.kind === 'script') return { kind: 'script', content: parseMockDocument(Script, makeScript(request.input.bible, request.input.targetSeconds), providerRequestId, !request.input.repair), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'shotList') {
-      const content = makeShotList(request.input.bible, request.input.script, request.input.targetSeconds);
+      const content = parseMockDocument(ShotList, makeShotList(request.input.bible, request.input.script, request.input.targetSeconds), providerRequestId, !request.input.repair);
       const issues = styleReferenceIssues(request.input.bible.visualRules.style, content);
       if (issues.length) throw new GenerationOutputError(0, providerRequestId, 'mock', { invalidOutput: JSON.stringify(content), issues, repairAllowed: !request.input.repair });
       return { kind: 'shotList', content, actualUsdMicros: 0, model: 'mock', providerRequestId };
