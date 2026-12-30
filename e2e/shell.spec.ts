@@ -83,7 +83,14 @@ for (const title of [
 test('spend meter popover', async ({ page }) => {
   await open(page, '/');
   await page.getByRole('button', { name: /^Spend / }).click();
-  await expect(page.getByRole('dialog', { name: 'Spend, all projects' })).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'Spend, all projects' });
+  await expect(dialog).toBeVisible();
+  const edit = dialog.getByRole('button', { name: 'Edit spend caps' });
+  expect((await edit.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await edit.click();
+  for (const control of [dialog.getByLabel('Planned cap (USD)'), dialog.getByLabel('Hard cap (USD)'), dialog.getByRole('button', { name: 'Save caps' })]) {
+    expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  }
   await expect(page).toHaveScreenshot('spend-popover.png');
 });
 
