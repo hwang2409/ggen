@@ -693,14 +693,15 @@ test.describe('drift checks', () => {
         await open(page, board, 'checked');
         await expect(page.getByRole('button', { name: /^Shot 02,.*Keyframe differs from the shot, Clip differs from the shot$/ })).toBeVisible();
         await expect(page.getByRole('button', { name: /^Shot 03,.*Check the action$/ })).toBeVisible();
-        await expect(page.locator('.shot-grid')).toHaveScreenshot(`drift-cards-${width}.png`);
+        await expect(page).toHaveScreenshot(`drift-cards-${width}.png`, { fullPage: true });
       });
       test('the inspector leads a keyframe defect with Redraw keyframe', async ({ page }) => {
         const sheet = await inspect(page, 2);
         const clip = sheet.getByRole('region', { name: 'Clip v2 check' });
         await expect(clip.getByRole('button')).toHaveText([/^Redraw keyframe/, /^New clip/]);
         await expect(clip).toContainText('Seen: Julian stands at the counter');
-        await clip.scrollIntoViewIfNeeded();
+        // the tall sheet shows the keyframe's own check below the clip's
+        await (width === 900 ? sheet.getByRole('region', { name: 'Keyframe v1 check' }) : clip).scrollIntoViewIfNeeded();
         await expect(sheet).toHaveScreenshot(`drift-inspector-differs-${width}.png`);
       });
     });

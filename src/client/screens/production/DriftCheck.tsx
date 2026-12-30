@@ -68,7 +68,7 @@ const footer: Record<DriftSubject, string> = {
 export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy }: Props) {
   const label = `${subjectName(subject)} v${asset.version} check`;
   if (check?.state === 'skipped') {
-    return <p className="drift-note" aria-label={label}>Not checked{asset.provider === 'mock' ? ': free preview.' : check.reason ? `: ${check.reason.replace(/\.?$/, '.')}` : '.'}</p>;
+    return <p className="drift-note">Not checked{asset.provider === 'mock' ? ': free preview.' : check.reason ? `: ${check.reason.replace(/\.?$/, '.')}` : '.'}</p>;
   }
   if (check === null && !recheck) return null;
   if (check === null || check.state === 'failed') {
