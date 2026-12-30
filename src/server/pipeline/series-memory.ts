@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { Episode, ScriptInput, SeriesMemory, SeriesMemoryEpisode } from '../../shared/schema';
+import type { ScriptInput, SeriesMemory, SeriesMemoryEpisode } from '../../shared/schema';
 
 export const MAX_MEMORY_HAPPENED_EPISODES = 8;
 
@@ -96,18 +96,4 @@ export function canonicalJson(value: unknown): string {
 
 export function memoryDigest(memory: SeriesMemory): string {
   return createHash('sha256').update(canonicalJson(memory)).digest('hex');
-}
-
-export function continuityChanged(
-  db: Database.Database,
-  episode: Pick<Episode, 'id' | 'projectId' | 'number' | 'memoryDigest'>,
-  hasApprovedScript?: boolean,
-): boolean {
-  if (episode.number <= 1) return false;
-  const approved = hasApprovedScript ?? Boolean(
-    db.prepare("SELECT 1 FROM documents WHERE project_id = ? AND episode_id = ? AND kind = 'script' AND status = 'approved' LIMIT 1")
-      .get(episode.projectId, episode.id),
-  );
-  if (!approved) return false;
-  return episode.memoryDigest !== memoryDigest(seriesMemory(db, episode.projectId, episode.number));
 }

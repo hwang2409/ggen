@@ -7,7 +7,7 @@ import { createApp } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
 import { createDocumentRepository, createEpisodeRepository, createProjectRepository, createShotRepository } from '../src/server/db/repositories';
-import { continuityChanged, foldSeriesMemory, memoryDigest, seriesMemory } from '../src/server/pipeline/series-memory';
+import { foldSeriesMemory, memoryDigest, seriesMemory } from '../src/server/pipeline/series-memory';
 import { approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import {
   CreateEpisodeResponse, GetEpisodeMemoryResponse, ListEpisodesResponse, Script, SeriesMemory, UpdateEpisodeResponse,
@@ -15,7 +15,6 @@ import {
 } from '../src/shared/schema';
 import { clean, validate } from '../src/client/screens/workshop/validate';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
-import { createFakeServer } from './support/fakeServer';
 import { serve } from './support/listen';
 
 const cleanup: string[] = [];
@@ -252,10 +251,13 @@ describe('episodes API, approval digests, and continuityChanged', () => {
       setDocumentStatus(app.db, s1v1.id, 'approved');
       const storedEp1 = episodes.get(project.id, 1)!;
       expect(storedEp1.memoryDigest).toBe(memoryDigest(seriesMemory(app.db, project.id, 1)));
-      expect(continuityChanged(app.db, storedEp1)).toBe(false);
-      // Even with a mismatched/null digest, episode 1 NEVER shows continuityChanged.
-      expect(continuityChanged(app.db, { ...storedEp1, memoryDigest: 'stale-digest' })).toBe(false);
-      expect(continuityChanged(app.db, { ...storedEp1, memoryDigest: null })).toBe(false);
+      // Even with a mismatched/null digest, episode 1 never reports changed continuity.
+      for (const digest of ['stale-digest', null]) {
+        app.db.prepare('UPDATE episodes SET memory_digest = ? WHERE id = ?').run(digest, ep1.id);
+        const listed = ListEpisodesResponse.parse(await (await app.request(`/projects/${project.id}/episodes`)).json());
+        expect(listed[0].continuityChanged).toBe(false);
+      }
+      app.db.prepare('UPDATE episodes SET memory_digest = ? WHERE id = ?').run(storedEp1.memoryDigest, ep1.id);
 
       // Add approved shot list + keyframe + cut to episode 1 to verify per-episode summary fields.
       const list1 = documents.create(project.id, {
@@ -407,50 +409,6 @@ describe('episodes API, approval digests, and continuityChanged', () => {
     } finally {
       await app.close();
     }
-  });
-
-  it('mirrors the four episode routes in fakeServer', async () => {
-    const server = createFakeServer({ seed: false });
-    const created = await (server.handle('POST', '/api/projects', { logline: 'Fake server series.' })).json() as { id: string; latestEpisode: { id: string } };
-    expect(server.handle('POST', `/api/projects/${created.id}/episodes`, {}).status).toBe(409);
-
-    const s1 = await server.handle('POST', `/api/projects/${created.id}/documents`, {
-      kind: 'script',
-      episodeId: created.latestEpisode.id,
-      content: scriptWith('Fake Ep 1', {
-        memory: { happened: ['Started.'], openThreads: ['Next?'], stateChanges: [{ slug: 'lead', state: 'Ready.' }] },
-      }),
-    }).json() as { id: string };
-    expect(server.handle('PATCH', `/api/documents/${s1.id}/status`, { status: 'approved' }).status).toBe(200);
-
-    const ep2Res = server.handle('POST', `/api/projects/${created.id}/episodes`, {});
-    expect(ep2Res.status).toBe(201);
-    const ep2 = CreateEpisodeResponse.parse(await ep2Res.json());
-    expect(ep2.number).toBe(2);
-
-    const mem2 = GetEpisodeMemoryResponse.parse(await server.handle('GET', `/api/projects/${created.id}/episodes/2/memory`, undefined).json());
-    expect(mem2.episodes).toEqual([{ number: 1, title: 'Fake Ep 1', happened: ['Started.'] }]);
-
-    const s2 = await server.handle('POST', `/api/projects/${created.id}/documents`, {
-      kind: 'script', episodeId: ep2.id, content: scriptWith('Fake Ep 2'),
-    }).json() as { id: string };
-    expect(server.handle('PATCH', `/api/documents/${s2.id}/status`, { status: 'approved' }).status).toBe(200);
-
-    const s1v2 = await server.handle('POST', `/api/projects/${created.id}/documents`, {
-      kind: 'script', episodeId: created.latestEpisode.id,
-      content: scriptWith('Fake Ep 1 v2', { memory: { happened: ['Changed.'], openThreads: ['Updated?'], stateChanges: [] } }),
-    }).json() as { id: string };
-    expect(server.handle('PATCH', `/api/documents/${s1v2.id}/status`, { status: 'approved' }).status).toBe(200);
-
-    const listed = ListEpisodesResponse.parse(await server.handle('GET', `/api/projects/${created.id}/episodes`, undefined).json());
-    expect(listed.map((e) => ({ number: e.number, continuityChanged: e.continuityChanged }))).toEqual([
-      { number: 1, continuityChanged: false },
-      { number: 2, continuityChanged: true },
-    ]);
-
-    expect(server.handle('PATCH', `/api/projects/${created.id}/episodes/2`, { acceptMemory: true }).status).toBe(200);
-    const afterAccept = ListEpisodesResponse.parse(await server.handle('GET', `/api/projects/${created.id}/episodes`, undefined).json());
-    expect(afterAccept[1].continuityChanged).toBe(false);
   });
 
   it('validates and cleans optional script question, payoff, and memory fields for the workshop editor', () => {
