@@ -16,7 +16,7 @@ const extension = (mime:string) => ({
 }[mime]);
 export type PutAssetMetadata = Omit<AssetInsert, 'kind'> & { kind: Asset['kind'] };
 
-function validateIdentity(meta:PutAssetMetadata) {
+function validateIdentity(db: Database.Database, meta:PutAssetMetadata) {
   AssetKind.parse(meta.kind);
   Id.parse(meta.projectId);
   if (meta.characterId) Id.parse(meta.characterId);
@@ -24,7 +24,10 @@ function validateIdentity(meta:PutAssetMetadata) {
   if (meta.episodeId) Id.parse(meta.episodeId);
   if (meta.kind === 'character_ref' && (!meta.characterId || meta.shotId || meta.episodeId)) throw new Error('character_ref requires only characterId');
   if ((meta.kind === 'keyframe' || meta.kind === 'clip') && (!meta.shotId || meta.characterId || meta.episodeId)) throw new Error(`${meta.kind} requires only shotId`);
-  if ((meta.kind === 'episode' || meta.kind === 'subtitle') && (meta.characterId || meta.shotId)) throw new Error(`${meta.kind} is project-scoped`);
+  if ((meta.kind === 'episode' || meta.kind === 'subtitle') && (!meta.episodeId || meta.characterId || meta.shotId)) throw new Error(`${meta.kind} requires only episodeId`);
+  if (meta.episodeId && !db.prepare('SELECT 1 FROM episodes WHERE project_id = ? AND id = ?').get(meta.projectId, meta.episodeId)) {
+    throw new Error('episodeId does not belong to this project');
+  }
 }
 
 export function createAssetStorage(db:Database.Database, root=process.env.GGEN_ASSETS_ROOT ?? 'assets', maxSize=100*1024*1024) {
@@ -41,7 +44,7 @@ export function createAssetStorage(db:Database.Database, root=process.env.GGEN_A
     try {
       for (const item of items) {
         if (!allowed.has(item.meta.mime)) throw new Error('unsupported mime type');
-        validateIdentity(item.meta);
+        validateIdentity(db, item.meta);
         const id=randomUUID();
         const directory=path.join(realRoot,item.meta.projectId,item.meta.kind,id);
         await fsp.mkdir(directory,{recursive:true});

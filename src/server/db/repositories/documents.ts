@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { CreateDocumentInput, Document, DocumentKind, DocumentStatus } from '../../../shared/schema';
-import { firstEpisodeId } from './episodes';
-
-export type CreateDocumentRecordInput = CreateDocumentInput & { episodeId?: string | null };
+import { EpisodeScopeError, episodeRows } from './episodes';
 
 export type DocumentRow = {
   id: string; project_id: string; episode_id: string | null; kind: DocumentKind; version: number; status: DocumentStatus;
@@ -13,6 +11,7 @@ export type DocumentRow = {
 export const mapDocument = (row: DocumentRow): Document => ({
   id: row.id,
   projectId: row.project_id,
+  episodeId: row.episode_id,
   kind: row.kind,
   version: row.version,
   status: row.status,
@@ -29,10 +28,11 @@ export function createDocumentRepository(db: Database.Database) {
     const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as DocumentRow | undefined;
     return row && mapDocument(row);
   };
-  const create = db.transaction((projectId: string, input: CreateDocumentRecordInput, storyWarnings?: string[]): Document => {
-    const episodeId = input.kind === 'bible'
-      ? null
-      : (input.episodeId ?? firstEpisodeId(db, projectId));
+  const create = db.transaction((projectId: string, input: CreateDocumentInput, storyWarnings?: string[]): Document => {
+    const episodeId = input.kind === 'bible' ? null : input.episodeId;
+    if (input.kind !== 'bible' && !db.prepare('SELECT 1 FROM episodes WHERE project_id = ? AND id = ?').get(projectId, episodeId)) {
+      throw new EpisodeScopeError('episodeId does not belong to this project');
+    }
     const { version } = db.prepare(`SELECT coalesce(max(version), 0) + 1 AS version
       FROM documents WHERE project_id = ? AND kind = ?`).get(projectId, input.kind) as { version: number };
     const id = randomUUID();
@@ -46,10 +46,9 @@ export function createDocumentRepository(db: Database.Database) {
   return {
     create,
     get,
-    list(projectId: string, kind?: DocumentKind): Document[] {
-      const rows = kind
-        ? db.prepare('SELECT * FROM documents WHERE project_id = ? AND kind = ? ORDER BY kind, version').all(projectId, kind)
-        : db.prepare('SELECT * FROM documents WHERE project_id = ? ORDER BY kind, version').all(projectId);
+    list(projectId: string, episodeId: string | null, kind?: DocumentKind): Document[] {
+      const rows = db.prepare(`SELECT * FROM documents WHERE project_id = @projectId AND ${episodeRows.documents}
+        ${kind ? 'AND kind = @kind' : ''} ORDER BY kind, version`).all({ projectId, episodeId, kind });
       return (rows as DocumentRow[]).map(mapDocument);
     },
     setStatus(id: string, status: DocumentStatus): Document | undefined {

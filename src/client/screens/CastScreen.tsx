@@ -299,7 +299,7 @@ function CastCard({ character, info, propDescription, usedIn, shotCount, version
             <Heading className="serif text-[22px] leading-7 font-normal">{character.name}</Heading>
             {character.kind === 'prop' && <span className="text-13 text-fg-3">prop</span>}
             {info && <span className="text-13 text-fg-3">{info.role}</span>}
-            {usedIn && <span className="text-13 text-fg-3">{usedIn.length === 0 ? 'not used in any approved shots' : usedIn.length === shotCount && shotCount > 1 ? `used in all ${shotCount} shots` : `used in shots ${usedIn.join(', ')}`}</span>}
+            {usedIn && <span className="text-13 text-fg-3">{usedIn.length === 0 ? 'not used in any approved shots in this episode' : usedIn.length === shotCount && shotCount > 1 ? `used in all ${shotCount} shots in this episode` : `used in shots ${usedIn.join(', ')} in this episode`}</span>}
           </div>
           {generating ? (
             <div className="flex flex-col gap-1" role="status">

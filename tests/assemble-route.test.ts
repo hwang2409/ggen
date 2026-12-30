@@ -21,10 +21,10 @@ const run = (command: string, args: string[]): Promise<void> => new Promise((res
   child.on('close', (code) => code === 0 ? resolve() : reject(new Error(`${command} exited ${code}: ${stderr.slice(-1000)}`)));
 });
 
-const post = (base: string, projectId: string, body: unknown = {}) => fetch(`${base}/api/projects/${projectId}/assemble`, {
+const post = (base: string, projectId: string, body: object = {}) => fetch(`${base}/api/projects/${projectId}/assemble`, {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify(body),
+  body: JSON.stringify({ episode: 1, ...body }),
 });
 
 describe('POST /api/projects/:id/assemble', () => {
@@ -38,9 +38,9 @@ describe('POST /api/projects/:id/assemble', () => {
     const shotIds = [crypto.randomUUID(), crypto.randomUUID()];
     for (const [index, shotId] of shotIds.entries()) {
       db.prepare(`INSERT INTO shots
-        (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
-        VALUES (?, ?, ?, 2, ?, NULL, NULL, NULL, ?, ?)`)
-        .run(shotId, project.id, index + 1, JSON.stringify({ subtitle: `shot ${index + 1}` }), timestamp, timestamp);
+        (id, project_id, episode_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 2, ?, NULL, NULL, NULL, ?, ?)`)
+        .run(shotId, project.id, project.latestEpisode.id, index + 1, JSON.stringify({ subtitle: `shot ${index + 1}` }), timestamp, timestamp);
     }
 
     const assetsRoot = join(directory, 'assets');

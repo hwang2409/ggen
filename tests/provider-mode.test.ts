@@ -52,11 +52,11 @@ describe('project provider mode', () => {
   it('completes a mock action without constructing fal or touching its client', async () => {
     const { db, project, runtime, worker } = await setup('mock');
     try {
-      const plan = planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, project.id, 'bible')!;
+      const plan = planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, project.id, 'bible', undefined)!;
       const job = enqueuePipelinePlan(db, project.id, 'bible', plan, 'default');
       expect(await worker.runOnce()).toBe(true);
       expect(getJob(db, job.id)).toMatchObject({ status: 'complete' });
-      expect(createDocumentRepository(db).list(project.id, 'bible')).toHaveLength(1);
+      expect(createDocumentRepository(db).list(project.id, project.latestEpisode.id, 'bible')).toHaveLength(1);
       expect(spies.falConstructor).not.toHaveBeenCalled();
       expect(spies.falConfig).not.toHaveBeenCalled();
       expect(spies.falSubmit).not.toHaveBeenCalled();
@@ -66,7 +66,7 @@ describe('project provider mode', () => {
   it('fails fal mode without a key before reservation with an actionable error', async () => {
     const { db, project, runtime } = await setup('fal');
     try {
-      expect(() => planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, project.id, 'bible'))
+      expect(() => planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, project.id, 'bible', undefined))
         .toThrow('fal is unavailable: set FAL_AI_KEY in .env');
       expect(db.prepare('SELECT count(*) AS count FROM jobs').get()).toEqual({ count: 0 });
       expect(db.prepare('SELECT count(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });

@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { NewProject, type CreateProjectRequest, type Project, type UpdateProjectInput } from '../../../shared/schema';
+import { latestEpisodeId } from './episodes';
 import { loglineTitle } from '../../../shared/progress';
 
 type ProjectRow = {
+  episode_id: string; episode_number: number;
   id: string; title: string; logline: string; genre: string | null; tropes_json: string;
   provider_mode: Project['providerMode']; target_seconds: number; status: string;
   style_mode: Project['styleSeed']['mode']; style_reference: string | null;
@@ -12,6 +14,7 @@ type ProjectRow = {
 
 const mapProject = (row: ProjectRow): Project => ({
   id: row.id,
+  latestEpisode: { id: row.episode_id, number: row.episode_number },
   title: row.title,
   logline: row.logline,
   ...(row.genre === null ? {} : { genre: row.genre }),
@@ -27,8 +30,10 @@ const mapProject = (row: ProjectRow): Project => ({
 });
 
 export function createProjectRepository(db: Database.Database) {
+  const withLatestEpisode = `SELECT p.*, e.id AS episode_id, e.number AS episode_number
+    FROM projects p JOIN episodes e ON e.id = ${latestEpisodeId('p.id')}`;
   const get = (id: string) => {
-    const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as ProjectRow | undefined;
+    const row = db.prepare(`${withLatestEpisode} WHERE p.id = ?`).get(id) as ProjectRow | undefined;
     return row && mapProject(row);
   };
   return {
@@ -49,7 +54,7 @@ export function createProjectRepository(db: Database.Database) {
     },
     get,
     exists: (id: string) => Boolean(db.prepare('SELECT 1 FROM projects WHERE id = ?').get(id)),
-    list: () => (db.prepare('SELECT * FROM projects ORDER BY created_at DESC').all() as ProjectRow[]).map(mapProject),
+    list: () => (db.prepare(`${withLatestEpisode} ORDER BY p.created_at DESC`).all() as ProjectRow[]).map(mapProject),
     update(id: string, input: UpdateProjectInput): Project | undefined {
       const current = get(id);
       if (!current) return undefined;

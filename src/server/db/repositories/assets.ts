@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { Asset, AssetKind } from '../../../shared/schema';
+import { episodeRows } from './episodes';
 
 export type AssetInsert = {
   projectId:string; characterId?:string; shotId?:string; episodeId?:string; kind:AssetKind; provider:string; model?:string;
@@ -7,7 +8,7 @@ export type AssetInsert = {
   seed?:number; costUsdMicros?:number; metadata?:unknown;
 };
 export type AssetRow = { id:string; project_id:string; character_id:string|null; shot_id:string|null; episode_id:string|null; kind:AssetKind; version:number; provider:string; model:string|null; local_path:string; source_url:string|null; mime_type:string; width:number|null; height:number|null; duration_seconds:number|null; prompt:string|null; seed:number|null; cost_usd_micros:number; metadata_json:string|null; stale_at:string|null; created_at:string };
-export const mapAsset = (row:AssetRow):Asset => ({ id:row.id, projectId:row.project_id, characterId:row.character_id, shotId:row.shot_id, kind:row.kind, version:row.version, provider:row.provider, model:row.model, sourceUrl:row.source_url, mime:row.mime_type, width:row.width, height:row.height, durationSeconds:row.duration_seconds, prompt:row.prompt, seed:row.seed, costUsdMicros:row.cost_usd_micros, metadata:row.metadata_json ? JSON.parse(row.metadata_json) : {}, staleAt:row.stale_at, createdAt:row.created_at });
+export const mapAsset = (row:AssetRow):Asset => ({ id:row.id, projectId:row.project_id, episodeId:row.episode_id, characterId:row.character_id, shotId:row.shot_id, kind:row.kind, version:row.version, provider:row.provider, model:row.model, sourceUrl:row.source_url, mime:row.mime_type, width:row.width, height:row.height, durationSeconds:row.duration_seconds, prompt:row.prompt, seed:row.seed, costUsdMicros:row.cost_usd_micros, metadata:row.metadata_json ? JSON.parse(row.metadata_json) : {}, staleAt:row.stale_at, createdAt:row.created_at });
 
 export function createAssetRepository(db:Database.Database) {
   const row = (id:string) => db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as AssetRow | undefined;
@@ -36,8 +37,9 @@ export function createAssetRepository(db:Database.Database) {
     get,
     insertNext,
     insertGroup,
-    list(projectId:string, kind?:AssetKind):Asset[] {
-      const rows=kind ? db.prepare('SELECT * FROM assets WHERE project_id = ? AND kind = ? ORDER BY created_at').all(projectId,kind) : db.prepare('SELECT * FROM assets WHERE project_id = ? ORDER BY created_at').all(projectId);
+    list(projectId: string, episodeId: string | null, kind?: AssetKind): Asset[] {
+      const rows = db.prepare(`SELECT * FROM assets WHERE project_id = @projectId AND ${episodeRows.assets}
+        ${kind ? 'AND kind = @kind' : ''} ORDER BY created_at`).all({ projectId, episodeId, kind });
       return (rows as AssetRow[]).map(mapAsset);
     },
   };

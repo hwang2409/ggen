@@ -45,7 +45,7 @@ describe('shared progress keeps dev client behavior', () => {
 
     const data = {
       characters: createCharacterRepository(db).list(project.id),
-      references: createAssetRepository(db).list(project.id),
+      references: createAssetRepository(db).list(project.id, project.latestEpisode.id),
     } as WorkshopData;
     const shared = castCards(data, {});
     const client = clientCastCards(data, {});
@@ -63,7 +63,7 @@ describe('shared progress keeps dev client behavior', () => {
       db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at)
         VALUES (?, ?, 'bible', ?, ?, '{}', ?, ?)`).run(id, project.id, version, status, `2026-01-0${version}T00:00:00.000Z`, `2026-01-0${version}T00:00:00.000Z`);
     }
-    const documents = createDocumentRepository(db).list(project.id);
+    const documents = createDocumentRepository(db).list(project.id, project.latestEpisode.id);
     expect(approvedOf(documents, 'bible')).toEqual(clientApprovedOf(documents, 'bible'));
     expect(clientApprovedOf(documents, 'bible')?.id).toBe(v1);
     expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ stage: 'story', reached: 'cast', needsReview: 0, stale: 1 });
@@ -76,16 +76,16 @@ describe('shared progress keeps dev client behavior', () => {
     const v1 = crypto.randomUUID();
     const v2 = crypto.randomUUID();
     db.prepare(`INSERT INTO shots
-      (id, project_id, ordinal, duration_seconds, content_json, stale_at, created_at, updated_at)
-      VALUES (?, ?, 1, 3, '{}', ?, ?, ?)`)
-      .run(shotId, project.id, '2026-01-02T12:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-02T12:00:00.000Z');
+      (id, project_id, episode_id, ordinal, duration_seconds, content_json, stale_at, created_at, updated_at)
+      VALUES (?, ?, ?, 1, 3, '{}', ?, ?, ?)`)
+      .run(shotId, project.id, project.latestEpisode.id, '2026-01-02T12:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-02T12:00:00.000Z');
     insertAsset(db, project.id, v1, 'keyframe', 1, { shotId }, '2026-01-02T00:00:00.000Z');
     insertAsset(db, project.id, v2, 'keyframe', 2, { shotId }, '2026-01-03T00:00:00.000Z');
     db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(v1, shotId);
 
     const production = {
-      shots: createShotRepository(db).list(project.id),
-      assets: createAssetRepository(db).list(project.id),
+      shots: createShotRepository(db).list(project.id, project.latestEpisode.id),
+      assets: createAssetRepository(db).list(project.id, project.latestEpisode.id),
       jobs: [],
     } as unknown as Production;
     const sharedViews = shotViews(production);

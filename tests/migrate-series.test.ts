@@ -11,7 +11,6 @@ import {
   createEpisodeRepository,
   createProjectRepository,
   createShotRepository,
-  firstEpisodeId,
 } from '../src/server/db/repositories';
 import { createJob } from '../src/server/jobs/store';
 import { assembleEpisode } from '../src/server/media/episode';
@@ -348,11 +347,10 @@ describe('0017_series_episodes migration', () => {
       const ep1 = episodes.get(project.id, 1);
       expect(ep1).toBeDefined();
       expect(Id.safeParse(ep1!.id).success).toBe(true);
-      expect(firstEpisodeId(db, project.id)).toBe(ep1!.id);
 
       const bible = documents.create(project.id, { kind: 'bible', content: sampleBible });
-      const script = documents.create(project.id, { kind: 'script', content: sampleScript, sourceDocumentId: bible.id });
-      const shotList = documents.create(project.id, { kind: 'shot_list', content: sampleShotList, sourceDocumentId: script.id });
+      const script = documents.create(project.id, { kind: 'script', episodeId: project.latestEpisode.id, content: sampleScript, sourceDocumentId: bible.id });
+      const shotList = documents.create(project.id, { kind: 'shot_list', episodeId: project.latestEpisode.id, content: sampleShotList, sourceDocumentId: script.id });
       expect((db.prepare('SELECT episode_id FROM documents WHERE id = ?').get(bible.id) as { episode_id: string | null }).episode_id).toBeNull();
       expect((db.prepare('SELECT episode_id FROM documents WHERE id = ?').get(script.id) as { episode_id: string | null }).episode_id).toBe(ep1!.id);
       expect((db.prepare('SELECT episode_id FROM documents WHERE id = ?').get(shotList.id) as { episode_id: string | null }).episode_id).toBe(ep1!.id);
@@ -388,14 +386,14 @@ describe('0017_series_episodes migration', () => {
             probe: { width: 720, height: 1280, duration: 9, formatDuration: 9, audioDuration: 9, codec: 'h264', hasAudio: true, audioCodec: 'aac' },
           };
         },
-      }, project.id, { episodeId: firstEpisodeId(db, project.id), subtitleMode: 'none' });
+      }, project.id, { episodeId: project.latestEpisode.id, subtitleMode: 'none' });
       expect((db.prepare('SELECT episode_id FROM assets WHERE id = ?').get(assembled.episodeAsset.id) as { episode_id: string | null }).episode_id).toBe(ep1!.id);
       expect((db.prepare('SELECT episode_id FROM assets WHERE id = ?').get(assembled.subtitleAsset.id) as { episode_id: string | null }).episode_id).toBe(ep1!.id);
 
-      const bibleJob = createJob(db, { type: 'pipeline', projectId: project.id, provider: 'mock', input: { action: 'bible' } });
-      const scriptJob = createJob(db, { type: 'pipeline', projectId: project.id, provider: 'mock', input: { action: 'script' } });
-      const assembleJob = createJob(db, { type: 'assemble', projectId: project.id, provider: 'local', input: { subtitleMode: 'required' } });
-      const otherJob = createJob(db, { type: 'maintenance', projectId: project.id, provider: 'local', input: { action: 'script' } });
+      const bibleJob = createJob(db, { episodeId: null, type: 'pipeline', projectId: project.id, provider: 'mock', input: { action: 'bible' } });
+      const scriptJob = createJob(db, { episodeId: project.latestEpisode.id, type: 'pipeline', projectId: project.id, provider: 'mock', input: { action: 'script' } });
+      const assembleJob = createJob(db, { episodeId: project.latestEpisode.id, type: 'assemble', projectId: project.id, provider: 'local', input: { subtitleMode: 'required' } });
+      const otherJob = createJob(db, { episodeId: null, type: 'maintenance', projectId: project.id, provider: 'local', input: { action: 'script' } });
       expect((db.prepare('SELECT episode_id, input_json FROM jobs WHERE id = ?').get(bibleJob.id) as { episode_id: string | null; input_json: string })).toEqual({
         episode_id: null, input_json: JSON.stringify({ action: 'bible' }),
       });

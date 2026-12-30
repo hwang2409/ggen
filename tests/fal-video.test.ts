@@ -60,7 +60,7 @@ async function setup() {
   const storage = createAssetStorage(db, path.join(directory, 'assets'));
   const png = path.join(directory, 'frame.png');
   await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=720x1280', '-frames:v', '1', png]);
-  const asset = await storage.put(await fsp.readFile(png), { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+  const asset = await storage.put(await fsp.readFile(png), { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
   const request = { kind: 'clip' as const, input: { shot, keyframe: { assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }, durationSeconds: 2 } };
   return { db, project, storage, request };
 }
@@ -133,7 +133,7 @@ describe('fal clip provider', () => {
     const provider = new FalClipProvider(storage);
     const estimate = provider.estimate(request);
     expect(estimate).toMatchObject({ usdMicros: 100_000, model: TURBO_ENDPOINT });
-    const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     const clip = path.join(directory, 'turbo.mp4');
     await ffmpeg(['-f', 'lavfi', '-i', 'color=c=blue:s=720x1280:r=32', '-f', 'lavfi', '-i', 'anullsrc', '-t', '5', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', clip]);
     const bytes = await fsp.readFile(clip);
@@ -169,7 +169,7 @@ describe('fal clip provider', () => {
     const { db, project, storage, request: base } = await setup();
     const request = { ...base, input: { ...base.input, mediaProfile: 'anime' as const } };
     const provider = new FalClipProvider(storage);
-    const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     const data = { video: { url: 'https://v3.fal.media/turbo.mp4' }, seed: 77 };
     fal.queue.result.mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data });
     const bytes = await videoFixture(2);
@@ -195,7 +195,7 @@ describe('fal clip provider', () => {
     const { db, project, storage, request: base } = await setup();
     const request = { ...base, input: { ...base.input, mediaProfile: 'anime' as const, durationSeconds: 5 } };
     const provider = new FalClipProvider(storage);
-    const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     fal.queue.result.mockResolvedValueOnce({ data: { video: { url: 'https://v3.fal.media/short.mp4' }, seed: 77 } });
     const bytes = await videoFixture(2);
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
@@ -206,7 +206,7 @@ describe('fal clip provider', () => {
   it('settles a terminal video result failure at the reserve through the job and spend api', async () => {
     const { storage, request } = await setup();
     const project = db!.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string };
-    const job = createJob(db!, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const job = createJob(db!, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', new FalClipProvider(storage));
     fal.queue.result.mockRejectedValueOnce(Object.assign(new Error('Unprocessable Entity'), { status: 422 }));
@@ -238,7 +238,7 @@ describe('fal clip provider', () => {
   ])('keeps a %s result failure recoverable without settling or resubmitting', async (_label, failure) => {
     const { storage, request } = await setup();
     const project = db!.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string };
-    const job = createJob(db!, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const job = createJob(db!, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', new FalClipProvider(storage));
     fal.queue.result.mockRejectedValueOnce(failure);

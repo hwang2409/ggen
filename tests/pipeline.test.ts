@@ -58,8 +58,8 @@ function enqueuePipelineAction(
   action: PipelineAction,
   itemIds?: string[],
 ) {
-  if (action === 'assembly') return enqueueAssemblyAction(context.db, context.project.id, itemIds);
-  const plan = planPipelineAction(context.db, context.pipeline, context.project.id, action, itemIds)!;
+  if (action === 'assembly') return enqueueAssemblyAction(context.db, context.project.id, 1, itemIds);
+  const plan = planPipelineAction(context.db, context.pipeline, context.project.id, action, action === 'bible' || action === 'character-references' ? undefined : 1, itemIds)!;
   return enqueuePipelinePlan(context.db, context.project.id, action, plan, itemIds === undefined ? 'default' : 'explicit');
 }
 
@@ -71,7 +71,7 @@ async function run(worker: JobWorker, db: ReturnType<typeof openDatabase>, jobId
 }
 
 function approveLatestDocument(db: ReturnType<typeof openDatabase>, projectId: string, kind: 'bible' | 'script' | 'shot_list') {
-  const document = createDocumentRepository(db).list(projectId, kind).at(-1)!;
+  const document = createDocumentRepository(db).list(projectId, createProjectRepository(db).get(projectId)!.latestEpisode.id, kind).at(-1)!;
   setDocumentStatus(db, document.id, 'approved');
   return document;
 }
@@ -87,7 +87,7 @@ async function prepareThroughShots(context: ReturnType<typeof setup>) {
 async function approveGeneratedAssets(context: ReturnType<typeof setup>, action: 'character-references' | 'keyframes' | 'clips') {
   const job = enqueuePipelineAction(context, action);
   await run(context.worker, context.db, job.id);
-  const assets = createAssetRepository(context.db).list(context.project.id, action === 'character-references' ? 'character_ref' : action === 'keyframes' ? 'keyframe' : 'clip');
+  const assets = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, action === 'character-references' ? 'character_ref' : action === 'keyframes' ? 'keyframe' : 'clip');
   for (const asset of assets) {
     if (action === 'character-references') approveCharacterAsset(context.db, asset.characterId!, asset.id);
     else approveShotAsset(context.db, asset.shotId!, asset.id, action === 'keyframes' ? 'keyframe' : 'clip');
@@ -100,7 +100,7 @@ describe('style references', () => {
     const ctx = setup('mock', undefined, undefined, reference);
     const job = enqueuePipelineAction(ctx, 'bible');
     await run(ctx.worker, ctx.db, job.id);
-    const doc = createDocumentRepository(ctx.db).list(ctx.project.id, 'bible').at(-1)!;
+    const doc = createDocumentRepository(ctx.db).list(ctx.project.id, ctx.project.latestEpisode.id, 'bible').at(-1)!;
     if (doc.kind !== 'bible') throw new Error('expected bible');
     return doc.content;
   }
@@ -128,7 +128,7 @@ describe('style references', () => {
     createProjectRepository(db).update(project.id, { logline });
 
     const job = await run(worker, db, enqueuePipelineAction(context, 'bible').id);
-    const regenerated = documents.list(project.id, 'bible').at(-1)!;
+    const regenerated = documents.list(project.id, project.latestEpisode.id, 'bible').at(-1)!;
     if (regenerated.kind !== 'bible') throw new Error('expected bible');
     expect(regenerated).toMatchObject({ status: 'draft', version: approved.version + 1 });
     expect(regenerated.content.characters[0].name).toMatch(/^(Aoi|Mei|Yuki|Sora)$/);
@@ -166,7 +166,7 @@ describe('microdrama pipeline', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network is forbidden in pipeline tests'); }));
     const context = setup();
     await prepareThroughShots(context);
-    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')[0]).toMatchObject({
+    expect(createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'bible')[0]).toMatchObject({
       content: { visualRules: { style: { mode: 'anime', brief: expect.objectContaining({ shading: expect.any(String) }) } } },
     });
     for (const action of ['character-references', 'keyframes', 'clips'] as const) {
@@ -178,7 +178,7 @@ describe('microdrama pipeline', () => {
     const assembly = enqueuePipelineAction(context, 'assembly');
     expect(assembly.type).toBe('assemble');
     await run(context.worker, context.db, assembly.id);
-    const assets = createAssetRepository(context.db).list(context.project.id);
+    const assets = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id);
     expect(assets.filter(({ kind }) => kind === 'episode')).toHaveLength(1);
     expect(assets.filter(({ kind }) => kind === 'subtitle')).toHaveLength(1);
     expect(globalThis.fetch).not.toHaveBeenCalled();
@@ -189,19 +189,19 @@ describe('microdrama pipeline', () => {
     name: 'a script change and a shorter shot list regenerate every listed shot and assemble only current shots',
     change: (context) => {
       const documents = createDocumentRepository(context.db);
-      const script = documents.list(context.project.id, 'script').at(-1)!;
+      const script = documents.list(context.project.id, context.project.latestEpisode.id, 'script').at(-1)!;
       if (script.kind !== 'script') throw new Error('expected script');
-      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'script', content: { ...script.content, title: 'script v2' } }).id, 'approved');
-      const shotList = documents.list(context.project.id, 'shot_list').at(-1)!;
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'script', episodeId: context.project.latestEpisode.id, content: { ...script.content, title: 'script v2' } }).id, 'approved');
+      const shotList = documents.list(context.project.id, context.project.latestEpisode.id, 'shot_list').at(-1)!;
       if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
-      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', content: { ...shotList.content, shots: shotList.content.shots.slice(0, -1) } }).id, 'approved');
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', episodeId: context.project.latestEpisode.id, content: { ...shotList.content, shots: shotList.content.shots.slice(0, -1) } }).id, 'approved');
       return { retiredOrdinal: shotList.content.shots.at(-1)!.ordinal, staleSlugs: [] };
     },
   }, {
     name: 'a bible change regenerates the stale character and prop references, then every keyframe follows them',
     change: (context) => {
       const documents = createDocumentRepository(context.db);
-      const bible = documents.list(context.project.id, 'bible').at(-1)!;
+      const bible = documents.list(context.project.id, context.project.latestEpisode.id, 'bible').at(-1)!;
       if (bible.kind !== 'bible') throw new Error('expected bible');
       const [lead, ...cast] = bible.content.characters;
       const [prop, ...props] = bible.content.props ?? [];
@@ -230,8 +230,8 @@ describe('microdrama pipeline', () => {
     // a restart reads the same state from the database
     const reopened = openDatabase(path.join(context.root, 'db.sqlite'));
     databases.push(reopened);
-    expect(missingApprovedClips(reopened, context.project.id).map(({ ordinal }) => ordinal), 'every current shot needs a new clip').toEqual(currentOrdinals);
-    expect([...planPipelineAction(reopened, context.pipeline, context.project.id, 'character-references')!.resolvedItemIds].sort(), 'stale references are regenerable')
+    expect(missingApprovedClips(reopened, context.project.id, context.project.latestEpisode.id).map(({ ordinal }) => ordinal), 'every current shot needs a new clip').toEqual(currentOrdinals);
+    expect([...planPipelineAction(reopened, context.pipeline, context.project.id, 'character-references', undefined)!.resolvedItemIds].sort(), 'stale references are regenerable')
       .toEqual(characterIds(reopened, staleSlugs));
     const refused = enqueuePipelineAction(context, 'assembly');
     expect(await context.worker.runOnce()).toBe(true);
@@ -239,16 +239,16 @@ describe('microdrama pipeline', () => {
       .toContain(`missing approved clips for shots: ${currentOrdinals.join(', ')}`);
 
     if (staleSlugs.length) {
-      const before = new Set(createAssetRepository(context.db).list(context.project.id, 'character_ref').map(({ id }) => id));
+      const before = new Set(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'character_ref').map(({ id }) => id));
       const first = enqueuePipelineAction(context, 'character-references');
       expect(enqueuePipelineAction(context, 'character-references').id, 'a duplicate request joins the running job').toBe(first.id);
       await run(context.worker, context.db, first.id);
-      const fresh = createAssetRepository(context.db).list(context.project.id, 'character_ref').filter(({ id }) => !before.has(id));
+      const fresh = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'character_ref').filter(({ id }) => !before.has(id));
       expect(fresh.map(({ characterId }) => characterId).sort(), 'one new reference per stale entity').toEqual(characterIds(context.db, staleSlugs));
       for (const asset of fresh) expect(approveCharacterAsset(context.db, asset.characterId!, asset.id)).toBe('updated');
       expect(context.db.prepare('SELECT count(*) AS count FROM characters WHERE project_id = ? AND stale_at IS NOT NULL').get(context.project.id), 'approval clears staleness').toEqual({ count: 0 });
     }
-    expect(planPipelineAction(context.db, context.pipeline, context.project.id, 'keyframes')!.resolvedItemIds, 'stale current shots are regenerable').toHaveLength(currentOrdinals.length);
+    expect(planPipelineAction(context.db, context.pipeline, context.project.id, 'keyframes', 1)!.resolvedItemIds, 'stale current shots are regenerable').toHaveLength(currentOrdinals.length);
     const { assets: keyframes } = await approveGeneratedAssets(context, 'keyframes');
     const approvedRefs = new Map((context.db.prepare('SELECT slug, approved_asset_id FROM characters WHERE project_id = ?').all(context.project.id) as Array<{ slug: string; approved_asset_id: string }>).map((row) => [row.slug, row.approved_asset_id]));
     for (const shot of shotRows().filter(({ ordinal }) => ordinal !== retiredOrdinal)) {
@@ -258,10 +258,10 @@ describe('microdrama pipeline', () => {
         .toEqual(expect.arrayContaining([...content.castSlugs, ...(content.propSlugs ?? [])].map((slug) => approvedRefs.get(slug))));
     }
     await approveGeneratedAssets(context, 'clips');
-    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal)).toEqual([]);
+    expect(missingApprovedClips(context.db, context.project.id, context.project.latestEpisode.id).map(({ ordinal }) => ordinal)).toEqual([]);
     const assembly = enqueuePipelineAction(context, 'assembly');
     await run(context.worker, context.db, assembly.id);
-    const episode = createAssetRepository(context.db).list(context.project.id, 'episode').at(-1)!;
+    const episode = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'episode').at(-1)!;
     expect((episode.metadata as { sourceClipAssetIds: string[] }).sourceClipAssetIds, 'the episode holds every current shot and no retired shot')
       .toEqual(shotRows().filter(({ ordinal }) => ordinal !== retiredOrdinal).map(({ approved_clip_asset_id }) => approved_clip_asset_id));
   }, 60_000);
@@ -271,19 +271,19 @@ describe('microdrama pipeline', () => {
     const { db, project, pipeline } = context;
     await prepareThroughShots(context);
     const documents = createDocumentRepository(db);
-    const shotList = documents.list(project.id, 'shot_list').at(-1)!;
+    const shotList = documents.list(project.id, project.latestEpisode.id, 'shot_list').at(-1)!;
     if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
     const [first, ...rest] = shotList.content.shots;
     const insert = { ...first, castSlugs: [], propSlugs: [], framing: 'macro', action: 'Water ripples.', continuityNotes: 'Same reflections.', imagePrompt: 'Still water catches the light.' };
     const saveShots = (shots: typeof rest) => setDocumentStatus(db, documents.create(project.id, {
-      kind: 'shot_list', content: { ...shotList.content, shots },
+      kind: 'shot_list', episodeId: project.latestEpisode.id, content: { ...shotList.content, shots },
     }).id, 'approved');
     saveShots([insert, ...rest]);
     const { id: insertId } = db.prepare('SELECT id FROM shots WHERE project_id = ? AND ordinal = ?').get(project.id, insert.ordinal) as { id: string };
-    const single = planPipelineAction(db, pipeline, project.id, 'keyframes', [insertId])!;
+    const single = planPipelineAction(db, pipeline, project.id, 'keyframes', 1, [insertId])!;
     expect(single.requests).toEqual([expect.objectContaining({ kind: 'keyframe', input: expect.objectContaining({ referenceAssets: [] }) })]);
     expect(single.estimates).toMatchObject([{ usdMicros: 0 }]);
-    expect(() => planPipelineAction(db, pipeline, project.id, 'keyframes')).toThrow(/needs an approved current (prop )?reference/);
+    expect(() => planPipelineAction(db, pipeline, project.id, 'keyframes', 1)).toThrow(/needs an approved current (prop )?reference/);
 
     await approveGeneratedAssets(context, 'character-references');
     const { job, assets } = await approveGeneratedAssets(context, 'keyframes');
@@ -293,7 +293,7 @@ describe('microdrama pipeline', () => {
     expect(keyframe).toMatchObject({ staleAt: null, metadata: { referenceAssetIds: [], shotFingerprint: expect.any(String), styleFingerprint: expect.any(String) } });
     expect(assets.some((asset) => (asset.metadata as { referenceAssetIds: string[] }).referenceAssetIds.length > 0)).toBe(true);
     expect(isAssetSourceCurrent(db, keyframe.id)).toBe(true);
-    expect(planPipelineAction(db, pipeline, project.id, 'clips', [insertId])!.resolvedItemIds).toEqual([insertId]);
+    expect(planPipelineAction(db, pipeline, project.id, 'clips', 1, [insertId])!.resolvedItemIds).toEqual([insertId]);
 
     saveShots([{ ...insert, imagePrompt: 'Moonlight on the water.' }, ...rest]);
     expect(isAssetSourceCurrent(db, keyframe.id)).toBe(false);
@@ -319,17 +319,17 @@ describe('microdrama pipeline', () => {
     await prepareThroughShots(context);
     await approveGeneratedAssets(context, 'character-references');
     const documents = createDocumentRepository(context.db);
-    const shotList = documents.list(context.project.id, 'shot_list').at(-1)!;
+    const shotList = documents.list(context.project.id, context.project.latestEpisode.id, 'shot_list').at(-1)!;
     if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
     const shot = context.db.prepare('SELECT id FROM shots WHERE project_id = ? AND ordinal = ?').get(context.project.id, shotList.content.shots[0].ordinal) as { id: string };
     changeShot = () => {
       changeShot = () => {};
       const shots = shotList.content.shots.map((entry, index) => index === 0 ? { ...entry, action: 'changed during the provider await' } : entry);
-      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', content: { ...shotList.content, shots } }).id, 'approved');
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', episodeId: context.project.latestEpisode.id, content: { ...shotList.content, shots } }).id, 'approved');
     };
     const job = enqueuePipelineAction(context, 'keyframes', [shot.id]);
     await run(context.worker, context.db, job.id);
-    const [keyframe] = createAssetRepository(context.db).list(context.project.id, 'keyframe');
+    const [keyframe] = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe');
     expect(approveShotAsset(context.db, shot.id, keyframe.id, 'keyframe'), 'a keyframe of the old shot content cannot be approved').toBe('stale_source');
     expect(keyframe.staleAt).not.toBeNull();
   }, 30_000);
@@ -356,14 +356,14 @@ describe('microdrama pipeline', () => {
 
     expect(submit).toHaveBeenCalledOnce();
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
-    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+    expect(createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'bible')).toHaveLength(1);
   });
 
   it('reuses identical explicit intent and rejects a different active item set', async () => {
     const context = await setup();
     const bible = enqueuePipelineAction(context, 'bible');
     await run(context.worker, context.db, bible.id);
-    const bibleId = createDocumentRepository(context.db).list(context.project.id, 'bible')[0].id;
+    const bibleId = createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'bible')[0].id;
     setDocumentStatus(context.db, bibleId, 'approved');
     const characterIds = (context.db.prepare('SELECT id FROM characters WHERE project_id = ? ORDER BY slug')
       .all(context.project.id) as Array<{ id: string }>).map(({ id }) => id);
@@ -446,24 +446,24 @@ describe('microdrama pipeline', () => {
     const job = enqueuePipelineAction(context, action, [shot.id]);
     await run(context.worker, context.db, job.id);
     const assetKind = kind === 'keyframe' ? 'keyframe' : 'clip';
-    const asset = createAssetRepository(context.db).list(context.project.id, assetKind)
+    const asset = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, assetKind)
       .find((candidate) => (candidate.metadata as { jobId?: string }).jobId === job.id)!;
     if (timing === 'after-publication') await replaceSource();
     const published = createAssetRepository(context.db).get(asset.id)!;
     expect(published.staleAt !== null).toBe(expectedStale);
     expect(approveShotAsset(context.db, shot.id, asset.id, assetKind)).toBe(expectedApproval);
     if (kind === 'keyframe' && expectedApproval === 'updated') await approveGeneratedAssets(context, 'clips');
-    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal).length === 0).toBe(expectedAssemblyOpen);
+    expect(missingApprovedClips(context.db, context.project.id, context.project.latestEpisode.id).map(({ ordinal }) => ordinal).length === 0).toBe(expectedAssemblyOpen);
   });
 
   it('does not publish a second document when recovery starts after atomic publication', async () => {
     const context = setup();
     const job = enqueuePipelineAction(context, 'bible');
     await run(context.worker, context.db, job.id);
-    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+    expect(createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'bible')).toHaveLength(1);
     context.db.prepare("UPDATE jobs SET status = 'recovering', phase = 'recovering' WHERE id = ?").run(job.id);
     await run(context.worker, context.db, job.id);
-    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+    expect(createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'bible')).toHaveLength(1);
   });
 
   it('enforces approval gates before a job can reserve or submit', async () => {
@@ -520,7 +520,7 @@ describe('microdrama pipeline', () => {
     const first = enqueuePipelineAction(context, 'character-references');
     expect(first.progressTotal).toBe(3);
     await worker.runOnce();
-    const successfulAssets = createAssetRepository(context.db).list(context.project.id, 'character_ref');
+    const successfulAssets = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'character_ref');
     expect(successfulAssets).toHaveLength(2);
     expect(submittedSlugs).toHaveLength(3);
 
@@ -529,7 +529,7 @@ describe('microdrama pipeline', () => {
     expect(retry.input).toMatchObject({ action: 'character-references', intent: 'default', itemIds: [expect.any(String)] });
     await run(worker, context.db, retry.id);
     expect(submittedSlugs).toHaveLength(4);
-    expect(createAssetRepository(context.db).list(context.project.id, 'character_ref')).toHaveLength(3);
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'character_ref')).toHaveLength(3);
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(retry.id)).toEqual({ count: 1 });
   }, 20_000);
 
@@ -571,7 +571,7 @@ describe('microdrama pipeline', () => {
     expect(secondSubmit).not.toHaveBeenCalled();
     expect(recoveredSubmissions).toHaveLength(1);
     expect(recoveredSubmissions[0]).toMatchObject({ requestId: 'persisted-request-1', request: { kind: 'bible' } });
-    expect(createDocumentRepository(context.db).list(context.project.id, 'bible')).toHaveLength(1);
+    expect(createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'bible')).toHaveLength(1);
   });
 
   it('finalizes a recovered registered asset whose source changed before its item result was saved', async () => {
@@ -693,7 +693,7 @@ describe('microdrama pipeline', () => {
       context.db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify(content), row.id);
     }
     const before = context.db.prepare('SELECT id, ordinal, duration_seconds, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, content_json FROM shots WHERE project_id = ? ORDER BY ordinal').all(context.project.id);
-    const visualBefore = createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip');
+    const visualBefore = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip');
 
     const first = enqueuePipelineAction(context, 'captions');
     const duplicate = enqueuePipelineAction(context, 'captions');
@@ -711,9 +711,9 @@ describe('microdrama pipeline', () => {
       const content = JSON.parse(content_json) as { subtitle?: string; dialogue?: string };
       return Boolean(content.subtitle?.trim() || content.dialogue?.trim());
     })).toBe(true);
-    expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip')).toEqual(visualBefore);
-    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal), 'captions keep every approved clip current').toEqual([]);
-    expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'episode' || kind === 'subtitle').every(({ staleAt }) => staleAt !== null)).toBe(true);
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip')).toEqual(visualBefore);
+    expect(missingApprovedClips(context.db, context.project.id, context.project.latestEpisode.id).map(({ ordinal }) => ordinal), 'captions keep every approved clip current').toEqual([]);
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id).filter(({ kind }) => kind === 'episode' || kind === 'subtitle').every(({ staleAt }) => staleAt !== null)).toBe(true);
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
     expect(activeReservationsForJob(context.db, first.id)).toHaveLength(0);
   });
@@ -857,7 +857,7 @@ describe('microdrama pipeline', () => {
     const job = enqueuePipelineAction(context, 'keyframes', [shotId]);
     await run(worker, context.db, job.id);
     expect(submitted).toBeDefined();
-    const row = createAssetRepository(context.db).list(context.project.id, 'keyframe').at(-1)!;
+    const row = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe').at(-1)!;
     const metadata = row.metadata as Record<string, unknown>;
     expect(row).toMatchObject({ provider: 'fal', prompt: expect.any(String), seed: 123, model: 'fal-test-keyframe', sourceUrl: 'https://output.invalid/keyframe.png', costUsdMicros: 10_000 });
     expect(metadata).toMatchObject({ jobId: job.id, itemKey: `shot:${shotId}:keyframe`, providerRequestId: 'fal-provenance-1' });
@@ -873,8 +873,8 @@ describe('shot cast', () => {
       .run('A lighthouse keeper\'s parrot is the only witness to a murder, and it repeats the killer\'s last words in the keeper\'s own voice.', context.project.id);
     await prepareThroughShots(context);
     const documents = createDocumentRepository(context.db);
-    const bible = documents.list(context.project.id, 'bible').at(-1)!;
-    const list = documents.list(context.project.id, 'shot_list').at(-1)!;
+    const bible = documents.list(context.project.id, context.project.latestEpisode.id, 'bible').at(-1)!;
+    const list = documents.list(context.project.id, context.project.latestEpisode.id, 'shot_list').at(-1)!;
     if (bible.kind !== 'bible' || list.kind !== 'shot_list') throw new Error('expected a bible and a shot list');
     const named = list.content.shots.map((shot) => bible.content.characters
       .filter(({ name }) => new RegExp(`\\b${name.split(' ')[0]}\\b`).test(`${shot.action} ${shot.dialogue ?? ''} ${shot.subtitle ?? ''}`))

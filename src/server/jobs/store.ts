@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { deriveJobOutcome, finalizeJob, jobAttempts, markSubmittingAmbiguous, releaseReservedAttempts, type GenerationAttempt, type JobOutcome } from './attempts.js';
-import { firstEpisodeId } from '../db/repositories/episodes.js';
+import { episodeRows } from '../db/repositories/episodes.js';
 
 export type JobStatus = 'queued' | 'running' | 'recovering' | 'cancel_requested' | 'cancelled' | 'complete' | 'failed';
 export type JobPhase = 'queued' | 'generating' | 'downloading' | 'assembling' | 'recovering' | 'complete' | 'failed';
@@ -11,6 +11,7 @@ export type JobItem = Pick<GenerationAttempt, 'itemKey' | 'state' | 'providerReq
 export type Job = {
   id: string;
   projectId: string;
+  episodeId: string | null;
   type: string;
   provider: string;
   status: JobStatus;
@@ -68,6 +69,7 @@ export function mapJob(row: JobRow, attempts: GenerationAttempt[] = []): Job {
   return {
     id: row.id,
     projectId: row.project_id,
+    episodeId: row.episode_id,
     type: row.type,
     provider: row.provider,
     status: row.status,
@@ -88,30 +90,19 @@ export function mapJob(row: JobRow, attempts: GenerationAttempt[] = []): Job {
   };
 }
 
-const EPISODE_JOB_ACTIONS = new Set(['script', 'shot-list', 'captions', 'keyframes', 'clips']);
-
-function isEpisodeJob(type: string, input: unknown): boolean {
-  if (type === 'assemble') return true;
-  if (type !== 'pipeline') return false;
-  const action = input && typeof input === 'object' && 'action' in input ? (input as { action?: unknown }).action : undefined;
-  return typeof action === 'string' && EPISODE_JOB_ACTIONS.has(action);
-}
-
-export function createJob(db: Database.Database, input: { type: string; projectId: string; episodeId?: string | null; provider: string; input: unknown; progressTotal?: number }): Job {
+export function createJob(db: Database.Database, input: { type: string; projectId: string; episodeId: string | null; provider: string; input: unknown; progressTotal?: number }): Job {
+  if (db.prepare('SELECT 1 FROM projects WHERE id = ? AND is_sample = 1').get(input.projectId)) {
+    throw new Error('sample project is immutable');
+  }
   const progressTotal = input.progressTotal ?? 1;
   if (!Number.isSafeInteger(progressTotal) || progressTotal < 0) throw new TypeError('progressTotal must be a non-negative integer');
   const id = randomUUID();
   const timestamp = now();
-  const episodeId = input.episodeId !== undefined
-    ? input.episodeId
-    : isEpisodeJob(input.type, input.input)
-      ? firstEpisodeId(db, input.projectId)
-      : null;
   db.prepare(`
     INSERT INTO jobs
       (id, project_id, episode_id, type, provider, status, progress_current, progress_total, phase, input_json, result_json, error_json, provider_request_id, attempt, reserved_usd_micros, heartbeat_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, 'queued', ?, NULL, NULL, NULL, 0, 0, NULL, ?, ?)
-  `).run(id, input.projectId, episodeId, input.type, input.provider, progressTotal, JSON.stringify(input.input), timestamp, timestamp);
+  `).run(id, input.projectId, input.episodeId, input.type, input.provider, progressTotal, JSON.stringify(input.input), timestamp, timestamp);
   return getJob(db, id)!;
 }
 
@@ -120,8 +111,8 @@ export function getJob(db: Database.Database, id: string): Job | undefined {
   return row && mapJob(row, jobAttempts(db, id));
 }
 
-export function getProjectJobs(db: Database.Database, projectId: string): Job[] {
-  return (db.prepare('SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC').all(projectId) as JobRow[])
+export function getProjectJobs(db: Database.Database, projectId: string, episodeId: string | null): Job[] {
+  return (db.prepare(`SELECT * FROM jobs WHERE project_id = @projectId ${episodeId === null ? '' : `AND ${episodeRows.jobs}`} ORDER BY created_at DESC`).all({ projectId, episodeId }) as JobRow[])
     .map((row) => mapJob(row, jobAttempts(db, row.id)));
 }
 

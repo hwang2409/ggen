@@ -29,10 +29,12 @@ export default function App() {
     loadSpend().then(setSpend, () => undefined);
     loadHealth().then(({ media, falKeyPresent }) => { setMediaError(media.ready ? null : media.error); setFalReady(falKeyPresent); }, () => undefined);
   }, []);
-  // one API per project for the life of the page
+  // keep one stable data module per selected episode
   const [productions] = useState(() => new Map<string, ProductionApi>());
-  const productionFor = (project: Project) => productions.get(project.id)
-    ?? productions.set(project.id, createProductionApi(project.id)).get(project.id)!;
+  const productionFor = (project: Project) => {
+    const key = project.latestEpisode.id;
+    return productions.get(key) ?? productions.set(key, createProductionApi(project.id, project.latestEpisode.number)).get(key)!;
+  };
   const route = useRoute();
   const [load, setLoad] = useState<ProjectsLoad>({ status: 'loading' });
 

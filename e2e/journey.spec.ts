@@ -79,7 +79,7 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
 
   // approving first reads its downstream impact, so the shots appear a moment after the click; poll instead of reading once
   await expect.poll(async () => {
-    const storyShots = await (await page.request.get(new URL(`/api/projects/${projectAtStory}/shots`, page.url()).toString())).json() as Array<{ content: { action: string } }>;
+    const storyShots = await (await page.request.get(new URL(`/api/projects/${projectAtStory}/shots?episode=1`, page.url()).toString())).json() as Array<{ content: { action: string } }>;
     return storyShots.some((row) => row.content.action.includes('subway platform') && row.content.action.includes('the song'));
   }, { timeout: 30_000 }).toBe(true);
 
@@ -142,14 +142,14 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
     await expect(approveClip, `clip generation failed for shot ${ordinal}`).toBeVisible({ timeout: 30_000 });
     await approveClip.click();
       await expect.poll(async () => {
-        const response = await page.request.get(new URL(`/api/projects/${projectId}/shots`, page.url()).toString());
+        const response = await page.request.get(new URL(`/api/projects/${projectId}/shots?episode=1`, page.url()).toString());
         const rows = await response.json() as Array<{ ordinal: number; approvedClipAssetId?: string | null }>;
         return Boolean(rows.find((row) => row.ordinal === ordinal)?.approvedClipAssetId);
       }).toBe(true);
     const closeInspector = page.getByRole('button', { name: /close inspector/i });
     if (await closeInspector.isVisible()) await closeInspector.click();
   }
-  const shotResponse = await page.request.get(new URL(`/api/projects/${projectId}/shots`, page.url()).toString());
+  const shotResponse = await page.request.get(new URL(`/api/projects/${projectId}/shots?episode=1`, page.url()).toString());
   const shotRows = await shotResponse.json() as Array<{ approvedClipAssetId?: string | null }>;
   expect(shotRows).toHaveLength(11);
   expect(shotRows.filter((row) => row.approvedClipAssetId).length, JSON.stringify(shotRows)).toBe(11);

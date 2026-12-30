@@ -16,7 +16,7 @@ it('restarts a submitted request without submitting it twice', async () => {
   db = openDatabase(':memory:');
   migrate(db);
   db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
-  const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 1 });
+  const job = createJob(db, { episodeId: null, projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 1 });
   const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
   let submitCount = 0;
   let pollCount = 0;
@@ -46,7 +46,7 @@ it('does not start a provider call after its deadline has expired', async () => 
   db = openDatabase(':memory:');
   migrate(db);
   db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
-  const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 1 });
+  const job = createJob(db, { episodeId: null, projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 1 });
   const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
   const unhandledRejections: unknown[] = [];
   const recordUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
@@ -79,7 +79,7 @@ it('keeps cancellation durable while submitted batch work recovers', async () =>
   db = openDatabase(':memory:');
   migrate(db);
   db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
-  const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 2 });
+  const job = createJob(db, { episodeId: null, projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 2 });
   const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
   let submitCount = 0;
   let pollCount = 0;
@@ -123,7 +123,7 @@ it('releases untouched batch reservations when a sibling fails terminally', asyn
   db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
   const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
   const items = [{ itemKey: 'failed', request }, { itemKey: 'untouched', request }];
-  const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: items.length });
+  const job = createJob(db, { episodeId: null, projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: items.length });
   let submitCount = 0;
   const provider: GenerationProvider = {
     name: 'mock',
@@ -238,7 +238,7 @@ async function assertCrashRecoveryAtTransition(state: 'reserved' | 'submitting' 
     const items = state === 'failed'
       ? [{ itemKey: 'failed', request }, { itemKey: 'untouched', request }]
       : [{ itemKey: 'default', request }];
-    const job = createJob(database, { projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: items.length });
+    const job = createJob(database, { episodeId: null, projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: items.length });
     updateJob(database, job.id, { status: 'running' });
     const submits = new Map<string, number>();
     const provider: GenerationProvider = {
@@ -287,7 +287,7 @@ function assertCancellationFinalizes(seed: number): void {
   try {
     migrate(database);
     database.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
-    const job = createJob(database, { projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 2 });
+    const job = createJob(database, { episodeId: null, projectId: 'p1', type: 'generation', provider: 'mock', input: {}, progressTotal: 2 });
     database.prepare(`
       INSERT INTO spend_entries (id, job_id, state, model, operation, kind, repair, estimated_usd_micros, created_at, updated_at)
       VALUES ('r1', ?, 'reserved', 'fake', 'bible', 'bible', 0, 10, 'now', 'now'),
@@ -324,7 +324,7 @@ it('preserves job and ledger invariants across 300 seeded failure sequences', { 
       const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
       const itemCount = 1 + Math.floor(random() * 4);
       const items = Array.from({ length: itemCount }, (_, index) => ({ itemKey: `item-${index}`, request }));
-      const job = createJob(database, { projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: itemCount });
+      const job = createJob(database, { episodeId: null, projectId: 'p1', type: 'generation', provider: 'mock', input: items, progressTotal: itemCount });
       const submitsByReservation = new Map<string, number>();
       const pollCalls = new Map<string, number>();
       const collectCalls = new Map<string, number>();
@@ -433,7 +433,7 @@ it.each(['poll', 'collect', 'provider-terminal', 'timeout'] as const)(
     migrate(db);
     db.prepare("INSERT INTO projects (id, title, logline, target_seconds, provider_mode, created_at, updated_at) VALUES ('p1', 'Test', 'test', 60, 'mock', 'now', 'now')").run();
     const request: GenerationRequest = { kind: 'bible', input: { logline: 'test', targetSeconds: 60 } };
-    const job = createJob(db, { projectId: 'p1', type: 'generation', provider: 'mock', input: request, progressTotal: 1 });
+    const job = createJob(db, { episodeId: null, projectId: 'p1', type: 'generation', provider: 'mock', input: request, progressTotal: 1 });
     let submitCount = 0;
     let pollCount = 0;
     let collectCount = 0;

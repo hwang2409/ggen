@@ -18,7 +18,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.h
 const fixture = (variant: ProductionVariant, before?: (server: FakeApi) => void) => {
   const server = installFakeApi({ production: variant });
   before?.(server);
-  const api = createProductionApi(ninetyDaysId);
+  const api = createProductionApi(ninetyDaysId, 1);
   // spy on every write and on the reload; the API and the fake server behind them stay real
   const spied: ProductionApi = {
     ...api,
@@ -67,7 +67,7 @@ describe('production writes', () => {
   it('sends one retry for a double click', async () => {
     // a clip job for shot 08 that the provider rejected
     const api = fixture('board', (server) => {
-      server.handle('POST', `/api/projects/${ninetyDaysId}/generate`, { kind: 'clip', target: { scope: 'shot', shotId: shotId(8) } });
+      server.handle('POST', `/api/projects/${ninetyDaysId}/generate`, { kind: 'clip', episode: 1, target: { scope: 'shot', shotId: shotId(8) } });
       server.failItem(shotId(8), false);
     });
     board(api, `/projects/${ninetyDaysId}/board?shot=${shotId(8)}`);

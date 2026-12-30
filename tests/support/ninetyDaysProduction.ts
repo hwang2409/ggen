@@ -1,3 +1,4 @@
+import { ninetyDaysProject } from './ninetyDays';
 // Production state of the design sample "Ninety Days a Wife", shaped like the /api responses (shots, assets, jobs,
 // spend). Used by the client tests' fake server and the e2e route mocks, next to ninetyDays.ts.
 import type { Asset, Document, FinishEstimateResponse, Job, ProjectSpendResponse, Shot, ShotListInput, SpendSummaryResponse } from '../../src/shared';
@@ -34,7 +35,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
   const asset = (id: string, ordinal: number, kind: 'keyframe' | 'clip', version: number, time: string): Asset => {
     const shot = list.shots[ordinal - 1];
     const row: Asset = {
-      id, projectId, characterId: null, shotId: shotId(ordinal), kind, version, provider: 'mock', model: kind === 'clip' ? 'mock/ffmpeg-push' : 'mock/keyframe',
+      id, projectId, episodeId: null, characterId: null, shotId: shotId(ordinal), kind, version, provider: 'mock', model: kind === 'clip' ? 'mock/ffmpeg-push' : 'mock/keyframe',
       sourceUrl: null, mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', width: 720, height: 1280, durationSeconds: kind === 'clip' ? shot.durationSeconds : null,
       prompt: kind === 'clip' ? shot.motionPrompt : shot.imagePrompt, seed: null, costUsdMicros: 0, metadata: null, staleAt: null, createdAt: at(time),
     };
@@ -49,7 +50,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
     let clip = ready || n <= 5 ? asset(clipId(n, 1), n, 'clip', 1, '08:20') : null;
     if (n === 2) clip = asset(clipId(n, 2), n, 'clip', 2, '08:30');
     return {
-      id: shotId(n), projectId, ordinal: n, durationSeconds: content.durationSeconds, content,
+      id: shotId(n), projectId, episodeId: ninetyDaysProject.latestEpisode.id, ordinal: n, durationSeconds: content.durationSeconds, content,
       approvedKeyframeAssetId: !ready && n === 9 ? null : keyframe.id, approvedClipAssetId: clip?.id ?? null,
       staleAt: !ready && n === 10 ? at('08:40') : null, createdAt: at('07:50'), updatedAt: at('08:40'),
     };
@@ -58,7 +59,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
   if (variant === 'episode') {
     const seconds = shots.reduce((sum, s) => sum + s.durationSeconds, 0);
     const output = (id: string, kind: 'episode' | 'subtitle', mime: string): Asset => ({
-      id, projectId, characterId: null, shotId: null, kind, version: 1, provider: 'local', model: 'ffmpeg', sourceUrl: null, mime,
+      id, projectId, episodeId: ninetyDaysProject.latestEpisode.id, characterId: null, shotId: null, kind, version: 1, provider: 'local', model: 'ffmpeg', sourceUrl: null, mime,
       width: kind === 'episode' ? 720 : null, height: kind === 'episode' ? 1280 : null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0,
       metadata: kind === 'episode' ? { subtitleMode: 'required' } : null, staleAt: null, createdAt: at('08:52'),
     });
@@ -72,7 +73,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
 export function assembleJob(id: string, status: Job['status'], total: number, result: unknown = null): Job {
   const done = status === 'complete';
   return {
-    id, projectId: ninetyDaysId, type: 'assemble', provider: 'local', status, phase: done ? 'complete' : status === 'queued' ? 'queued' : 'assembling',
+    id, projectId: ninetyDaysId, episodeId: ninetyDaysProject.latestEpisode.id, type: 'assemble', provider: 'local', status, phase: done ? 'complete' : status === 'queued' ? 'queued' : 'assembling',
     progressCurrent: done ? total : 0, progressTotal: total, reservedUsdMicros: 0, input: {}, result, error: null, attempt: 1,
     heartbeatAt: null, cancelRequestedAt: null, nextAttemptAt: null, items: [], createdAt: at('08:50'), updatedAt: at(done ? '08:52' : '08:50'),
   };

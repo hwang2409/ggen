@@ -1,10 +1,11 @@
+import { queryEpisode } from './episode.js';
 import { styleReferenceIssues } from '../pipeline/style-reference.js';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  AssetQuery, CreateDocument, DocumentKind, GenerateRequest, Id, NewProject, StalenessImpactResponse, UpdateDocumentStatus, UpdateProject,
+  AssetKind, CreateDocument, DocumentKind, GenerateRequest, Id, NewProject, StalenessImpactResponse, UpdateDocumentStatus, UpdateProject,
 } from '../../shared/schema';
 import {
   createAssetRepository, createCharacterRepository, createDocumentRepository,
@@ -66,8 +67,9 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   });
   router.get('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
+    const episode = queryEpisode(db, request.params.id, request.query.episode);
     const kind=request.query.kind === undefined ? undefined : parse(request.query.kind,DocumentKind);
-    return response.json(documents.list(request.params.id,kind));
+    return response.json(documents.list(request.params.id,episode.id,kind));
   });
   router.post('/projects/:id/impact',(request,response) => {
     const query = parse(request.body, ImpactQuery);
@@ -76,7 +78,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
       const document = documents.get(query.documentId);
       if (!document || document.projectId !== request.params.id) return notFound(response);
       if (query.content === undefined) return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
-      const candidate = parse({ kind: document.kind, content: query.content }, CreateDocument);
+      const candidate = parse({ kind: document.kind, content: query.content, ...(document.kind === 'bible' ? {} : { episodeId: document.episodeId }) }, CreateDocument);
       return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, { ...document, content: candidate.content } as typeof document)));
     }
     const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;
@@ -89,7 +91,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if (rejectProjectWrite(request.params.id, response)) return;
     const input = parse(request.body, CreateDocument);
     if (input.kind === 'bible') {
-      const source = input.sourceDocumentId ? documents.get(input.sourceDocumentId) : documents.list(request.params.id, 'bible').at(-1);
+      const source = input.sourceDocumentId ? documents.get(input.sourceDocumentId) : documents.list(request.params.id, null, 'bible').at(-1);
       if (input.sourceDocumentId && (!source || source.kind !== 'bible' || source.projectId !== request.params.id)) {
         return response.status(400).json({ error: '/sourceDocumentId: select a bible from this project' });
       }
@@ -147,8 +149,8 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if (result === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
     if (result === 'stale_source') return response.status(409).json({error:'asset source is no longer current'});
     if (typeof result === 'object') return response.status(409).json({error:'approval changed', currentApprovedId:result.currentApprovedId});
-    const shot=db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as {project_id:string};
-    return response.json(shots.list(shot.project_id).find((entry) => entry.id === request.params.id));
+    const shot=db.prepare('SELECT project_id, episode_id FROM shots WHERE id = ?').get(request.params.id) as {project_id:string; episode_id:string};
+    return response.json(shots.list(shot.project_id, shot.episode_id).find((entry) => entry.id === request.params.id));
   }
   router.get('/projects/:id/characters',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
@@ -156,13 +158,15 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   });
   router.get('/projects/:id/shots',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
-    const missing = new Set(missingApprovedClips(db, request.params.id).map(({ id }) => id));
-    return response.json(shots.list(request.params.id).map((shot) => ({ ...shot, clipCurrent: !missing.has(shot.id) })));
+    const episode = queryEpisode(db, request.params.id, request.query.episode);
+    const missing = new Set(missingApprovedClips(db, request.params.id, episode.id).map(({ id }) => id));
+    return response.json(shots.list(request.params.id, episode.id).map((shot) => ({ ...shot, clipCurrent: !missing.has(shot.id) })));
   });
   router.get('/projects/:id/assets',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);
-    const {kind}=parse(request.query,AssetQuery);
-    return response.json(assets.list(request.params.id,kind));
+    const { episode: value, kind } = parse(request.query, z.object({ episode: z.unknown(), kind: AssetKind.optional() }).strict());
+    const episode = queryEpisode(db, request.params.id, value);
+    return response.json(assets.list(request.params.id,episode.id,kind));
   });
   router.post('/projects/:id/estimate',(request,response) => {
     const result = estimateGeneration(db, generation, request.params.id, parse(request.body, GenerateRequest));
