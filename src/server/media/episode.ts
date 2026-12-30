@@ -54,7 +54,7 @@ function changedSnapshotOrdinals(
 export async function assembleEpisode(
   deps: EpisodeDeps,
   projectId: string,
-  options: { onProgress?: AssemblyProgress; subtitleMode?: SubtitleMode } = {},
+  options: { episodeId?: string; onProgress?: AssemblyProgress; subtitleMode?: SubtitleMode } = {},
 ): Promise<AssembleEpisodeResult> {
   const subtitleMode = options.subtitleMode ?? 'required';
   const shots = deps.shots.list(projectId).sort((left, right) => left.ordinal - right.ordinal);
@@ -88,13 +88,14 @@ export async function assembleEpisode(
     const sourceClipAssetIds = clips.map(({ asset }) => asset!.id);
     const durations = shots.map((shot) => shot.durationSeconds);
     const metadata = { sourceClipAssetIds, durations, subtitleMode };
+    const episodeId = options.episodeId;
     const published = await deps.storage.putGroup([
       { input: await readFile(result.videoPath), meta: {
-        projectId, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4',
+        projectId, ...(episodeId ? { episodeId } : {}), kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4',
         width: 720, height: 1280, durationSeconds, metadata,
       } },
       { input: await readFile(result.srtPath), meta: {
-        projectId, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip',
+        projectId, ...(episodeId ? { episodeId } : {}), kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip',
         durationSeconds, metadata,
       } },
     ], { finalize: (assets) => {

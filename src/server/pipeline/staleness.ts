@@ -4,6 +4,7 @@ import type { ZodType } from 'zod';
 import { Bible, BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
 import { styleFingerprint } from '../../shared/style.js';
 import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
+import { firstEpisodeId } from '../db/repositories/episodes.js';
 import { listed } from '../db/repositories/listed.js';
 
 const now = () => new Date().toISOString();
@@ -131,6 +132,7 @@ function materializeShotList(
   timestamp: string,
 ): void {
   const current = storedShots(db, document.projectId);
+  const episodeId = firstEpisodeId(db, document.projectId);
   for (const shot of document.content.shots) {
     const row = rowFor(current, shot);
     const content = JSON.stringify(shot);
@@ -141,9 +143,9 @@ function materializeShotList(
         .run(shot.shotKey, shot.ordinal, shot.durationSeconds, content, touched, row.id);
     } else {
       db.prepare(`INSERT INTO shots
-        (id, project_id, shot_key, ordinal, duration_seconds, content_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(randomUUID(), document.projectId, shot.shotKey, shot.ordinal, shot.durationSeconds, content, timestamp, timestamp);
+        (id, project_id, episode_id, shot_key, ordinal, duration_seconds, content_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), document.projectId, episodeId, shot.shotKey, shot.ordinal, shot.durationSeconds, content, timestamp, timestamp);
     }
   }
 }
