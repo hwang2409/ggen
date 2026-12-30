@@ -43,7 +43,7 @@ export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; 
   return (
     <section className="banner job" aria-label="Running job">
       <div className="flex items-center gap-x-6 gap-y-3 w-full max-[699px]:flex-wrap">
-        <span className="w-[92px] flex-none"><StatusMarker tone={tone}>{job.type === 'assemble' ? 'assembling' : started ? 'working' : 'queued'}</StatusMarker></span>
+        <span className="w-[92px] flex-none"><StatusMarker tone={tone}>{!started ? 'queued' : job.type === 'assemble' ? 'assembling' : 'working'}</StatusMarker></span>
         <div className="flex-1 min-w-0 flex flex-col gap-0.5 max-[699px]:basis-[calc(100%-116px)]" aria-live="polite">
           <span className="what">{title(job)}</span>
           <span className="text-12 text-fg-3">{phase} · survives refresh and restart</span>
