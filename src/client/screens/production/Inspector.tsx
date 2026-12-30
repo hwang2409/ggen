@@ -97,8 +97,8 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
               : error ? <StatusMarker tone="failed">{`${error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
               : clip ? <StatusMarker tone={view.clipCurrent ? 'complete' : 'stale'}>{`v${clip.version} ${view.clipCurrent ? 'in use' : 'stale'}`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
-            <div><dt>{shot.content.propSlugs?.length ? 'Cast and prop references' : 'Cast references'}</dt><dd className="flex flex-col gap-2">
-              {references.length === 0 && location === null ? <span className="text-12 text-fg-3">none</span> : null}
+            <div><dt>{references.length === 0 ? 'Keyframe source' : shot.content.propSlugs?.length ? 'Cast and prop references' : 'Cast references'}</dt><dd className="flex flex-col gap-2">
+              {references.length === 0 && <span className="text-12 text-fg-3">Shot prompt only. No cast or props in this shot.</span>}
               {references.length > 0 && <ul className="cast-refs">{references.map((r) => <CastReferenceRow key={r.slug} {...r} />)}</ul>}
               {location && <span className="ref"><span className="swatch bg-ink-3" aria-hidden="true" />{location}</span>}
             </dd></div>

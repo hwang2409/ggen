@@ -14,7 +14,7 @@ import { JobRegistry, JobWorker, getJob, missingApprovedClips, registerAssemblyH
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { styleReferenceIssues } from '../src/server/pipeline/style-reference';
-import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { MockProvider } from '../src/server/providers/mock';
 import type { CostEstimate, GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
 import { LlmSchemaError } from '../src/server/providers/fal/llm';
@@ -233,6 +233,40 @@ describe('microdrama pipeline', () => {
     expect((episode.metadata as { sourceClipAssetIds: string[] }).sourceClipAssetIds, 'the episode holds every current shot and no retired shot')
       .toEqual(shotRows().filter(({ ordinal }) => ordinal !== retiredOrdinal).map(({ approved_clip_asset_id }) => approved_clip_asset_id));
   }, 60_000);
+
+  it('keeps an insert current with no reference assets and draws it in a mixed keyframe batch', async () => {
+    const context = setup();
+    const { db, project, pipeline } = context;
+    await prepareThroughShots(context);
+    const documents = createDocumentRepository(db);
+    const shotList = documents.list(project.id, 'shot_list').at(-1)!;
+    if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+    const [first, ...rest] = shotList.content.shots;
+    const insert = { ...first, castSlugs: [], propSlugs: [], framing: 'macro', action: 'Water ripples.', continuityNotes: 'Same reflections.', imagePrompt: 'Still water catches the light.' };
+    const saveShots = (shots: typeof rest) => setDocumentStatus(db, documents.create(project.id, {
+      kind: 'shot_list', content: { ...shotList.content, shots },
+    }).id, 'approved');
+    saveShots([insert, ...rest]);
+    const { id: insertId } = db.prepare('SELECT id FROM shots WHERE project_id = ? AND ordinal = ?').get(project.id, insert.ordinal) as { id: string };
+    const single = planPipelineAction(db, pipeline, project.id, 'keyframes', [insertId])!;
+    expect(single.requests).toEqual([expect.objectContaining({ kind: 'keyframe', input: expect.objectContaining({ referenceAssets: [] }) })]);
+    expect(single.estimates).toMatchObject([{ usdMicros: 0 }]);
+    expect(() => planPipelineAction(db, pipeline, project.id, 'keyframes')).toThrow(/needs an approved current (prop )?reference/);
+
+    await approveGeneratedAssets(context, 'character-references');
+    const { job, assets } = await approveGeneratedAssets(context, 'keyframes');
+    expect(job.progressTotal).toBe(rest.length + 1);
+    expect(assets).toHaveLength(rest.length + 1);
+    const keyframe = assets.find((asset) => asset.shotId === insertId)!;
+    expect(keyframe).toMatchObject({ staleAt: null, metadata: { referenceAssetIds: [], shotFingerprint: expect.any(String), styleFingerprint: expect.any(String) } });
+    expect(assets.some((asset) => (asset.metadata as { referenceAssetIds: string[] }).referenceAssetIds.length > 0)).toBe(true);
+    expect(isAssetSourceCurrent(db, keyframe.id)).toBe(true);
+    expect(planPipelineAction(db, pipeline, project.id, 'clips', [insertId])!.resolvedItemIds).toEqual([insertId]);
+
+    saveShots([{ ...insert, imagePrompt: 'Moonlight on the water.' }, ...rest]);
+    expect(isAssetSourceCurrent(db, keyframe.id)).toBe(false);
+    expect(approveShotAsset(db, insertId, keyframe.id, 'keyframe')).toBe('stale_source');
+  }, 20_000);
 
   it('publishes a stale keyframe when the shot list changes that shot during the provider await', async () => {
     let changeShot = () => {};
