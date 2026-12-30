@@ -374,11 +374,13 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
       <header className="review-head">
         <h1 className="serif text-32 font-normal tracking-[-0.01em]">{data.scriptTitle ?? 'Episode 1'}</h1>
         {/* the crumb shows the logline when it is still the project's name */}
-        {projectTitle(project, data.scriptTitle ?? undefined) !== project.logline && <p className="review-logline text-14 text-fg-2" title={project.logline}>{project.logline}</p>}
+        {projectTitle(project, data.scriptTitle ?? undefined) !== project.logline && <p className="review-logline text-14 text-fg-2">{project.logline}</p>}
         {stale ? <StatusMarker tone="stale">source changed · rebuild to include new clips</StatusMarker>
           : <StatusMarker tone="complete">{`episode 1 · assembled ${assembledAt} · edit v${episode.version}`}</StatusMarker>}
       </header>
 
+      {/* the strip stays under the player on every width, so its HOOK and CLIFFHANGER bands are on the first screen */}
+      <div className="review-stage">
       <section className="review-center" aria-label="Player">
         <div className="player">
           <video ref={video} src={assetUrl(episode)} muted playsInline disableRemotePlayback preload="auto" poster={cut[0]?.keyframe ? assetUrl(cut[0].keyframe) : undefined} aria-label={`${project.title}, episode 1`}
@@ -427,6 +429,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
           {(more || less) && <button type="button" className="strip-page next" tabIndex={-1} aria-label="Later shots" disabled={!more} onClick={() => page(1)}><ChevronDownIcon /></button>}
         </div>
       </section>
+      </div>
 
       <section className="review-left" aria-label="Episode">
         <dl className="review-facts num">

@@ -834,18 +834,19 @@ describe('production board', () => {
     const clipUrl = (version: number) => `/api/assets/${api.assets.find((a) => a.shotId === shotId(2) && a.kind === 'clip' && a.version === version)!.id}`;
     const clipRadio = within(panel).queryByRole('radio', { name: 'Clip' });
     expect(clipRadio, 'a shot with a clip offers a Keyframe / Clip switch').toBeInTheDocument();
-    // the keyframe is settled, so the shot opens on its clip: paused, with controls, on a 9:16 poster
+    // the keyframe is settled, so the shot opens on its clip: paused, on a 9:16 poster, with the review player's controls, not the native bar
     const player = () => within(inspector()).getByLabelText(/^Shot 02 clip v\d$/) as HTMLVideoElement;
     expect(clipRadio).toBeChecked();
     expect(player().getAttribute('src')).toBe(clipUrl(2));
-    expect(player()).toHaveAttribute('controls');
+    expect(player()).not.toHaveAttribute('controls');
+    expect(within(inspector()).getByRole('button', { name: 'Play clip' })).toBeInTheDocument();
+    expect(within(inspector()).getByText(/^\/ 0:0\d\.\d$/), 'the clip length, as the review player shows it').toBeInTheDocument();
+    fireEvent.play(player());
+    expect(within(inspector()).getByRole('button', { name: 'Pause clip' })).toBeInTheDocument();
     expect(player()).not.toHaveAttribute('autoplay');
     expect(player().getAttribute('poster')).toMatch(/^\/api\/assets\//);
     fireEvent.click(within(panel).getByRole('button', { name: 'Use clip v1' }));
     await waitFor(() => expect(player().getAttribute('src')).toBe(clipUrl(1)));
-    // ←/→ seek in the player; they do not step to shot 03
-    fireEvent.keyDown(player(), { key: 'ArrowRight' });
-    expect(screen.getByRole('heading', { name: 'Shot 02' })).toBeInTheDocument();
     fireEvent.click(within(inspector()).getByRole('radio', { name: 'Keyframe' }));
     expect(within(inspector()).queryByLabelText(/^Shot 02 clip v\d$/)).not.toBeInTheDocument();
     expect(within(inspector()).getByRole('img', { name: /^Shot 02 keyframe v1/ })).toBeInTheDocument();

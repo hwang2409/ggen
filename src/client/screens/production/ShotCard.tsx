@@ -42,9 +42,9 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
 }
 
 /** Cast chips in wardrobe color, with neutral chips for props. */
-export function CastChips({ slugs, cast, wrap }: { slugs: string[]; cast: CastChip[]; wrap?: boolean }) {
+export function CastChips({ slugs, cast }: { slugs: string[]; cast: CastChip[] }) {
   return (
-    <span className={wrap ? "flex gap-1 flex-wrap justify-end" : "flex gap-1 flex-none"}>
+    <span className="flex gap-1 flex-none">
       {slugs.map((slug) => {
         const member = cast.find((c) => c.slug === slug);
         if (!member) return null;
@@ -87,8 +87,9 @@ export function ShotCard({ view: latest, total, cast, provider, spend, now, sele
       <span className="meta">
         <span className="head">
           {/* the frame's overlay already shows the shot number and length */}
-          <span>{shot.content.framing}</span>
-          <span className="ml-auto"><CastChips slugs={referenceSlugs(shot.content)} cast={cast} wrap={Boolean(shot.content.propSlugs?.length)} /></span>
+          {/* one row on every card: the framing gives way, so the chips never wrap and push it down */}
+          <span className="truncate min-w-0" title={shot.content.framing}>{shot.content.framing}</span>
+          <span className="ml-auto flex-none"><CastChips slugs={referenceSlugs(shot.content)} cast={cast} /></span>
         </span>
         <span className="sub">{shot.content.action}</span>
         {/* the line the viewer reads, burned into the episode */}
