@@ -7,10 +7,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
-import { openDatabase } from '../src/server/db';
+import { migrate, openDatabase } from '../src/server/db';
 import { addShotAfter } from '../src/client/screens/workshop/editors';
 import { hasImpact, impactSentence } from '../src/client/screens/workshop/impact';
-import type { Document, EstimateResponse, ListedShot, ShotListInput, StalenessImpact } from '../src/shared/schema';
+import { ShotListShot, type Document, type EstimateResponse, type ListedShot, type ShotListInput, type StalenessImpact } from '../src/shared/schema';
+import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
+import { createHash, randomUUID } from 'node:crypto';
+import Database from 'better-sqlite3';
 import { serve } from './support/listen.js';
 
 const cleanup: string[] = [];
@@ -255,4 +258,87 @@ describe('a shot keeps its frames when the shot list around it changes', () => {
       await episode.close();
     }
   }, 60_000);
+});
+
+describe('migration 0015 on a database built by migrations 0001-0014', () => {
+  it('gives every listed shot its key and its position, keeps its frames current, and survives restarts', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-shot-key-migration-'));
+    cleanup.push(directory);
+    const before0015 = path.join(directory, 'migrations-0001-0014');
+    fs.mkdirSync(before0015);
+    const migrations = path.resolve('src/server/db/migrations');
+    for (const file of fs.readdirSync(migrations).filter((entry) => entry.endsWith('.sql') && entry < '0015')) fs.copyFileSync(path.join(migrations, file), path.join(before0015, file));
+    const legacy = new Database(path.join(directory, 'db.sqlite'));
+    migrate(legacy, before0015);
+
+    // what 732d439 left: shot 03 removed (retired, its frames stale), the approved list numbered 01 02 04 05 06 07, frames fingerprinted with their ordinal
+    const at = '2026-12-01T00:00:00.000Z';
+    const projectId = randomUUID();
+    legacy.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,created_at,updated_at) VALUES (?, 'The Fired Maid', 'A maid returns.', 'mock', 21, ?, ?)").run(projectId, at, at);
+    legacy.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at,approved_at) VALUES (?, ?, 'bible', 1, 'approved', ?, ?, ?, ?)").run(randomUUID(), projectId, JSON.stringify(sampleBible), at, at, at);
+    const shots = Array.from({ length: 7 }, (_, index) => ({ ...sampleShotList.shots[0], ordinal: index + 1, castSlugs: [], propSlugs: [], action: `action ${index + 1}` }));
+    const kept = shots.filter(({ ordinal }) => ordinal !== 3);
+    legacy.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at) VALUES (?, ?, 'shot_list', 1, 'draft', ?, ?, ?)").run(randomUUID(), projectId, JSON.stringify({ shots }), at, at);
+    legacy.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at,approved_at) VALUES (?, ?, 'shot_list', 2, 'approved', ?, ?, ?, ?)").run(randomUUID(), projectId, JSON.stringify({ shots: kept }), at, at, at);
+    // 732d439's shotFingerprint: the parsed shot without its caption fields, ordinal included
+    const legacyFingerprint = (shot: unknown) => {
+      const visual: Partial<ShotListInput['shots'][number]> = ShotListShot.parse(shot);
+      delete visual.dialogue;
+      delete visual.subtitle;
+      return createHash('sha256').update(JSON.stringify(visual)).digest('hex');
+    };
+    const rows = shots.map((shot) => {
+      const row = { id: randomUUID(), keyframe: randomUUID(), clip: randomUUID(), shot, retired: shot.ordinal === 3 };
+      legacy.prepare('INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,approved_keyframe_asset_id,approved_clip_asset_id,created_at,updated_at,retired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(row.id, projectId, shot.ordinal, shot.durationSeconds, JSON.stringify(shot), row.keyframe, row.clip, at, at, row.retired ? at : null);
+      const asset = legacy.prepare("INSERT INTO assets (id,project_id,shot_id,kind,version,provider,local_path,mime_type,cost_usd_micros,metadata_json,created_at,stale_at) VALUES (?, ?, ?, ?, 1, 'mock', ?, ?, 0, ?, ?, ?)");
+      asset.run(row.keyframe, projectId, row.id, 'keyframe', `${row.keyframe}.png`, 'image/png', JSON.stringify({ referenceAssetIds: [], shotFingerprint: legacyFingerprint(shot) }), at, row.retired ? at : null);
+      asset.run(row.clip, projectId, row.id, 'clip', `${row.clip}.mp4`, 'video/mp4', JSON.stringify({ sourceAssetId: row.keyframe, shotFingerprint: legacyFingerprint(shot) }), at, row.retired ? at : null);
+      return row;
+    });
+    // the bundled sample as 732d439 imported it: shot rows without a shot list
+    const sampleId = randomUUID();
+    legacy.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,created_at,updated_at,is_sample) VALUES (?, 'The Last Voicemail', 'A voicemail.', 'mock', 45, ?, ?, 1)").run(sampleId, at, at);
+    const sampleRows = Array.from({ length: 3 }, (_, index) => ({ id: randomUUID(), clip: randomUUID(), ordinal: index + 1 }));
+    for (const row of sampleRows) {
+      legacy.prepare("INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,approved_clip_asset_id,created_at,updated_at) VALUES (?, ?, ?, 5, ?, ?, ?, ?)")
+        .run(row.id, sampleId, row.ordinal, JSON.stringify({ ordinal: row.ordinal, action: `sample ${row.ordinal}` }), row.clip, at, at);
+      legacy.prepare("INSERT INTO assets (id,project_id,shot_id,kind,version,provider,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, 'clip', 1, 'mock', 'sample.mp4', 'video/mp4', 0, '{}', ?)").run(row.clip, sampleId, row.id, at);
+    }
+    legacy.close();
+
+    let app = await start(directory);
+    try {
+      const listedRows = rows.filter(({ retired }) => !retired);
+      const board = async () => (await app.json<ListedShot[]>(`/projects/${projectId}/shots`)).map((shot) => ({
+        id: shot.id, ordinal: shot.ordinal, keyframe: shot.approvedKeyframeAssetId, clip: shot.approvedClipAssetId, clipCurrent: shot.clipCurrent, stale: shot.staleAt !== null,
+      }));
+      const migrated = listedRows.map((row, index) => ({ id: row.id, ordinal: index + 1, keyframe: row.keyframe, clip: row.clip, clipCurrent: true, stale: false }));
+      expect(await board(), 'the listed shots are numbered 01..06 and keep their current frames').toEqual(migrated);
+      const approved = (await app.json<Document[]>(`/projects/${projectId}/documents?kind=shot_list`)).find(({ status }) => status === 'approved')!;
+      expect((approved.content as ShotListInput).shots.map(({ shotKey, ordinal, action }) => ({ shotKey, ordinal, action })), 'the approved list names each row by its key, at its position')
+        .toEqual(listedRows.map((row, index) => ({ shotKey: row.id, ordinal: index + 1, action: row.shot.action })));
+      const sampleKeys = () => app.db.prepare('SELECT id, shot_key, ordinal, approved_clip_asset_id FROM shots WHERE project_id = ? ORDER BY ordinal').all(sampleId);
+      expect(sampleKeys(), 'the sample keeps its rows and clips, keyed by their ids').toEqual(sampleRows.map((row) => ({ id: row.id, shot_key: row.id, ordinal: row.ordinal, approved_clip_asset_id: row.clip })));
+
+      // restart: the migration does not run twice, and nothing moves
+      await app.close();
+      app = await start(directory);
+      expect(await board(), 'a restart keeps the migrated board').toEqual(migrated);
+      expect((app.db.prepare("SELECT count(*) AS count FROM schema_migrations WHERE version LIKE '0015%'").get() as { count: number }).count).toBe(1);
+
+      // the first edit after the upgrade: a shot inserted after shot 02 is the only one without frames
+      const draft = await app.json<Document>(`/projects/${projectId}/documents`, app.send('POST', { kind: 'shot_list', content: { shots: typed(addShotAfter((approved.content as ShotListInput).shots, 1), 2, NEW) } }));
+      await app.json(`/documents/${draft.id}/status`, app.send('PATCH', { status: 'approved' }));
+      const edited = await board();
+      expect(edited.filter((_, index) => index !== 2), 'every migrated shot keeps its row and current frames, one position later after the insert')
+        .toEqual(migrated.map((shot, index) => ({ ...shot, ordinal: index < 2 ? index + 1 : index + 2 })));
+      expect({ keyframe: edited[2].keyframe, clipCurrent: edited[2].clipCurrent }).toEqual({ keyframe: null, clipCurrent: false });
+      await app.close();
+      app = await start(directory);
+      expect(await board(), 'and a restart after the edit keeps it').toEqual(edited);
+    } finally {
+      await app.close();
+    }
+  }, 30_000);
 });
