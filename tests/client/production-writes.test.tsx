@@ -120,7 +120,7 @@ describe('production writes', () => {
   it('names the shot without a clip when a rebuild is refused', async () => {
     const api = fixture('episode');
     window.history.replaceState(null, '', `/projects/${ninetyDaysId}/review`);
-    render(<ReviewScreen project={project} api={api} spend={null} onSpend={() => undefined} />);
+    render(<ReviewScreen project={project} selection={{ ...project.latestEpisode, stage: 'review', reached: 'review', episodeReady: true, scriptApproved: true, castReady: true, continuityChanged: false }} nextEpisode={null} api={api} spend={null} onSpend={() => undefined} />);
     const rebuild = await screen.findByRole('button', { name: /Rebuild edit/ });
     vi.mocked(api.assemble).mockRejectedValueOnce(new ApiError(409, '1 shot has no approved clip.'));
     fireEvent.click(rebuild);

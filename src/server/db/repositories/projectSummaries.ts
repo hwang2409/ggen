@@ -86,14 +86,15 @@ function summarizeProject(documents: Document[], characters: Character[], shots:
 export function createProjectSummaryRepository(db: Database.Database) {
   return {
     list(): ProjectSummary[] {
-      const projects = db.prepare('SELECT id FROM projects ORDER BY created_at DESC').all() as Array<{ id: string }>;
+      const projects = db.prepare('SELECT id, (SELECT COUNT(*) FROM episodes WHERE project_id = projects.id) AS episodes FROM projects ORDER BY created_at DESC').all() as Array<{ id: string; episodes: number }>;
       const documents = groupByProject((db.prepare(`SELECT * FROM documents WHERE ${latestEpisodeRows('documents')}`).all() as DocumentRow[]).map(mapDocument) as Document[]);
       const characters = groupByProject((db.prepare(`SELECT * FROM characters WHERE ${listed()}`).all() as CharacterRow[]).map(mapCharacter) as Character[]);
       const shots = groupByProject((db.prepare(`SELECT * FROM shots WHERE ${listed()} AND ${latestEpisodeRows('shots')}`).all() as ShotRow[]).map(mapShot) as Shot[]);
       const assets = groupByProject((db.prepare(`SELECT * FROM assets WHERE ${latestEpisodeRows('assets')}`).all() as AssetRow[]).map(mapAsset) as Asset[]);
 
-      return projects.map(({ id }) => ({
+      return projects.map(({ id, episodes }) => ({
         projectId: id,
+        episodes,
         ...summarizeProject(documents.get(id) ?? [], characters.get(id) ?? [], shots.get(id) ?? [], assets.get(id) ?? []),
       }));
     },
@@ -128,6 +129,8 @@ export function createProjectSummaryRepository(db: Database.Database) {
           episodeReady: summary.episodeReady,
           ...(summary.thumbnailAssetId !== undefined ? { thumbnailAssetId: summary.thumbnailAssetId } : {}),
           continuityChanged,
+          scriptApproved: memoryScript?.approved === true,
+          castReady: characters.length > 0 && characters.every((character) => character.approvedAssetId !== null),
         };
       });
     },

@@ -45,7 +45,7 @@ test('opens the read-only sample and plays its silent captioned cut', async ({ p
   await expect(page.getByRole('button', { name: /rebuild|generate|assemble/i })).toHaveCount(0);
 });
 
-test('mock mode creates, assembles, plays, and downloads an episode', async ({ page }) => {
+test('mock mode finishes episode 1 and starts episode 2 without regenerating references', async ({ page }) => {
   test.setTimeout(120_000);
   await blockExternalNetwork(page);
   await page.goto('/');
@@ -170,4 +170,39 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   const response = await page.request.get(new URL(href!, page.url()).toString());
   expect(response.ok()).toBe(true);
   expect(response.headers()['content-type']).toContain('video/');
+
+  const root = `/api/projects/${projectId}`;
+  const jobs = async () => {
+    const response = await page.request.get(root + '/jobs');
+    expect(response.ok()).toBe(true);
+    return await response.json() as { id: string; input: { kind?: string } | null }[];
+  };
+  const before = await jobs();
+  await expect(page.getByRole('button', { name: /switch episode/ })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Next episode' }).click();
+  await expect(page).toHaveURL(/\/story\?episode=2$/);
+  await expect(page.getByRole('button', { name: 'Ep 2, switch episode' })).toBeVisible();
+  const write = page.getByRole('button', { name: /Write episode script.*\$0/i });
+  await expect(write).toBeVisible();
+  expect((await jobs()).map((job) => job.id).sort()).toEqual(before.map((job) => job.id).sort());
+  await write.click();
+  await expect(page.getByRole('textbox', { name: 'Episode title' })).toHaveValue('The Subway Violinist · Ep 2', { timeout: 30_000 });
+  await approveDocument(page, /approve & write shot list/i);
+  await approveDocument(page, /approve shot list/i);
+
+  const stages = page.getByRole('navigation', { name: 'Stages' });
+  await stages.getByRole('link', { name: 'cast' }).click();
+  await expect(page).toHaveURL(/\/cast\?episode=2$/);
+  await expect(page.getByText('Reusing approved references · $0')).toBeVisible();
+  const referenceIds = (rows: Awaited<ReturnType<typeof jobs>>) => rows.filter((job) => job.input?.kind === 'character_ref').map((job) => job.id).sort();
+  expect(referenceIds(await jobs())).toEqual(referenceIds(before));
+  await page.getByRole('link', { name: 'Production board' }).click();
+  await expect(page).toHaveURL(/\/board\?episode=2$/);
+  const firstShots = await (await page.request.get(root + '/shots?episode=1')).json() as { id: string }[];
+  const nextShots = await (await page.request.get(root + '/shots?episode=2')).json() as { id: string }[];
+  expect(nextShots.length).toBeGreaterThan(0);
+  await expect(page.locator('[data-shot]')).toHaveCount(nextShots.length);
+  const visibleShotIds = await page.locator('[data-shot]').evaluateAll((shots) => shots.map((item) => item.getAttribute('data-shot')));
+  expect(visibleShotIds).toEqual(nextShots.map((item) => item.id));
+  expect(visibleShotIds.some((id) => firstShots.some((item) => item.id === id))).toBe(false);
 });

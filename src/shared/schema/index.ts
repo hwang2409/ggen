@@ -46,6 +46,7 @@ const ProjectStage = z.enum(['story', 'cast', 'board', 'review']);
 /** One project's progress for the start list: GET /api/projects/summaries answers one per project, archived included. */
 export const ProjectSummary = z.object({
   projectId: Id,
+  episodes: EpisodeNumber.optional(),
   /** Where the work is now: the start list opens the project here. */
   stage: ProjectStage,
   /** The furthest stage that is open: the stage tabs up to it are links. */
@@ -83,6 +84,8 @@ export const EpisodeSummary = z.object({
   episodeReady: z.boolean(),
   thumbnailAssetId: Id.optional(),
   continuityChanged: z.boolean(),
+  scriptApproved: z.boolean(),
+  castReady: z.boolean(),
 }).strict();
 export type EpisodeSummary = z.infer<typeof EpisodeSummary>;
 
@@ -334,7 +337,7 @@ export const StalenessImpact = z.object({
     z.object({ kind: z.literal('shot'), ordinal: z.number().int().positive(), episode: z.number().int().positive() }).strict(),
   ])),
   // Later episodes whose memory input would change, without any staleness writes.
-  continuity: z.object({ episodes: z.array(z.number().int().positive()) }).strict(),
+  continuity: z.object({ episodes: z.array(z.number().int().positive()), changes: z.array(z.string()).max(4) }).strict(),
   episodeCount: z.number().int().positive(),
   episodeHasPath: z.boolean(),
 }).strict();

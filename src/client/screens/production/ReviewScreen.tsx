@@ -1,10 +1,10 @@
 import { handoffUrl } from '../../data/api';
 import { clock } from '../../ui/clock';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
+import { hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type EpisodeSummary, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
-import { Link, stagePath } from '../../route';
+import { Link, stagePath, useStagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
@@ -18,7 +18,7 @@ import { subtitleMax } from '../workshop/validate';
 import { useProduction } from './useProduction';
 import { useWrites, type WriteFailure } from './useWrites';
 
-type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
+type Props = { project: Project; selection: EpisodeSummary; nextEpisode: ReactNode; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
 const assetSubtitleMode = (asset: Asset): SubtitleMode | null => {
   const mode = (asset.metadata as { subtitleMode?: unknown } | null)?.subtitleMode;
@@ -26,7 +26,8 @@ const assetSubtitleMode = (asset: Asset): SubtitleMode | null => {
 };
 
 /** Episode review: watch the assembled 9:16 cut, see what each shot cost, and jump back to any shot. */
-export function ReviewScreen({ project, api, spend, onSpend }: Props) {
+export function ReviewScreen({ project, selection, nextEpisode, api, spend, onSpend }: Props) {
+  const href = useStagePath(project.id);
   const { load, reload, retry } = useProduction(api, spend, onSpend);
   const writes = useWrites(reload);
   // the route returns the running assembly when one exists; the owner's key stops a double click before it
@@ -76,18 +77,19 @@ export function ReviewScreen({ project, api, spend, onSpend }: Props) {
               : `Assembly cuts the approved clips into one 9:16 MP4 with subtitles. ${withClip} of ${views.length} shots have a clip.`}
           </p>
           {assembling ? <StatusMarker tone="generating">assembling</StatusMarker>
-            : <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Open production<ArrowRightIcon /></Link>}
+            : <Link href={href('board')} className="btn primary no-underline">Open production<ArrowRightIcon /></Link>}
         </EmptyState>
       </main>
     );
   }
-  return <Review project={project} data={data} views={views} episode={episode} assemblyMode={assembling?.subtitleMode} handoff={handoff} handoffFailed={handoffFailed} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
+  return <Review project={project} selection={selection} nextEpisode={nextEpisode} data={data} views={views} episode={episode} assemblyMode={assembling?.subtitleMode} handoff={handoff} handoffFailed={handoffFailed} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
 }
 
-type ReviewProps = { project: Project; data: Production; views: ShotView[]; episode: Asset; assemblyMode?: SubtitleMode; handoff: HandoffStatusResponse | null; handoffFailed: boolean; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode };
+type ReviewProps = Pick<Props, 'project' | 'selection' | 'nextEpisode'> & { data: Production; views: ShotView[]; episode: Asset; assemblyMode?: SubtitleMode; handoff: HandoffStatusResponse | null; handoffFailed: boolean; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode };
 
 /** A refused rebuild: 409 names the shots without a clip and opens the first; anything else is shown as is. */
 function RebuildFailure({ failure, views, project }: { failure: WriteFailure; views: ShotView[]; project: Project }) {
+  const href = useStagePath(project.id);
   const noClip = views.filter((v) => !v.clip);
   const missing = failure.status === 409 && noClip.length > 0;
   return (
@@ -97,7 +99,7 @@ function RebuildFailure({ failure, views, project }: { failure: WriteFailure; vi
         <span className="what num">{missing ? `Shot ${noClip.map((v) => pad2(v.shot.ordinal)).join(', ')} ${noClip.length === 1 ? 'has' : 'have'} no clip, so the edit was not rebuilt.` : 'The edit was not rebuilt.'}</span>
         <span className="text-13 text-fg-2">{missing ? 'Nothing changed. Give it a clip in production, then rebuild.' : `${failure.message.replace(/\.$/, '')}. Nothing changed.`}</span>
       </div>
-      {missing && <Link href={`${stagePath(project.id, 'board')}?shot=${noClip[0].shot.id}`} className="btn sm no-underline">Open shot {pad2(noClip[0].shot.ordinal)}</Link>}
+      {missing && <Link href={href('board', noClip[0].shot.id)} className="btn sm no-underline">Open shot {pad2(noClip[0].shot.ordinal)}</Link>}
     </div>
   );
 }
@@ -234,6 +236,7 @@ export function deliveryChecks(input: CheckInput): Check[] {
  * one compact line, their values kept for screen readers and on hover. A mark and a word per check, never color alone.
  */
 function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project }) {
+  const href = useStagePath(project.id);
   const warnings = checks.filter((c) => c.ok === false);
   const rest = checks.filter((c) => c.ok !== false);
   return (
@@ -249,7 +252,7 @@ function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project
             {c.ok === false && (
               <div className="why">
                 <p className="text-12 text-fg-2 num">{c.why}</p>
-                {c.shots.map((v) => <Link key={v.shot.id} href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(v.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(v.shot.ordinal)}<ArrowRightIcon /></Link>)}
+                {c.shots.map((v) => <Link key={v.shot.id} href={href('board', v.shot.id)} className="btn text sm no-underline">Open shot {pad2(v.shot.ordinal)}<ArrowRightIcon /></Link>)}
               </div>
             )}
           </li>
@@ -259,7 +262,8 @@ function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project
   );
 }
 
-function Review({ project, data, views, episode, assemblyMode, handoff, handoffFailed, assembling, captionReady, onRebuild, notice }: ReviewProps) {
+function Review({ project, selection, nextEpisode, data, views, episode, assemblyMode, handoff, handoffFailed, assembling, captionReady, onRebuild, notice }: ReviewProps) {
+  const href = useStagePath(project.id);
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
   const starts = cut.reduce<number[]>((acc, v, i) => [...acc, i === 0 ? 0 : acc[i - 1] + cut[i - 1].shot.durationSeconds], []);
@@ -373,18 +377,18 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
   return (
     <main className="review">
       <header className="review-head">
-        <h1 className="serif text-32 font-normal tracking-[-0.01em]">{data.scriptTitle ?? 'Episode 1'}</h1>
+        <h1 className="serif text-32 font-normal tracking-[-0.01em]">{data.scriptTitle ?? `Episode ${selection.number}`}</h1>
         {/* the crumb shows the logline when it is still the project's name */}
         {projectTitle(project, data.scriptTitle ?? undefined) !== project.logline && <p className="review-logline text-14 text-fg-2">{project.logline}</p>}
         {stale ? <StatusMarker tone="stale">source changed · rebuild to include new clips</StatusMarker>
-          : <StatusMarker tone="complete">{`episode 1 · assembled ${assembledAt} · edit v${episode.version}`}</StatusMarker>}
+          : <StatusMarker tone="complete">{`episode ${selection.number} · assembled ${assembledAt} · edit v${episode.version}`}</StatusMarker>}
       </header>
 
       {/* the strip stays under the player on every width, so its HOOK and CLIFFHANGER bands are on the first screen */}
       <div className="review-stage">
       <section className="review-center" aria-label="Player">
         <div className="player">
-          <video ref={video} src={assetUrl(episode)} muted playsInline disableRemotePlayback preload="auto" poster={cut[0]?.keyframe ? assetUrl(cut[0].keyframe) : undefined} aria-label={`${project.title}, episode 1`}
+          <video ref={video} src={assetUrl(episode)} muted playsInline disableRemotePlayback preload="auto" poster={cut[0]?.keyframe ? assetUrl(cut[0].keyframe) : undefined} aria-label={`${project.title}, episode ${selection.number}`}
             onLoadedData={() => setPlayback(true)} onError={() => setPlayback(false)}
             onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} onClick={toggle} />
@@ -401,7 +405,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
         {active && (
           <div className="strip-head">
             <span className="text-13 num"><span className="text-fg">Shot {pad2(active.shot.ordinal)}</span><span className="text-fg-3"> · {current + 1} of {cut.length}<span className="times"> · {label(starts[current])} to {label(starts[current] + active.shot.durationSeconds)}</span></span></span>
-            {!readOnly && <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(active.shot.id)}`} className="btn text sm no-underline">Open shot {pad2(active.shot.ordinal)} in production<ArrowRightIcon /></Link>}
+            {!readOnly && <Link href={href('board', active.shot.id)} className="btn text sm no-underline">Open shot {pad2(active.shot.ordinal)} in production<ArrowRightIcon /></Link>}
           </div>
         )}
         <div className="strip-view" data-paged={more || less || undefined}>
@@ -449,8 +453,11 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
           <p className="text-12 text-fg-3">The sample is a read-only preview, so it has no handoff package. Start your own episode to export one.</p>
           <Link href="/" className="btn text sm no-underline -ml-2">Start an episode<ArrowRightIcon /></Link>
         </div> : <div className="review-handoff">
-          {!handoffFailed && handoff?.available ? <a className="btn secondary" href={handoffUrl(project.id, project.latestEpisode.number)} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
-            : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
+          <div className="flex items-start flex-wrap gap-2">
+            {!handoffFailed && handoff?.available ? <a className="btn secondary" href={handoffUrl(project.id, selection.number)} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
+              : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
+            {nextEpisode}
+          </div>
           <p id="handoff-note" className="text-12 text-fg-3">{handoffFailed ? 'The export check did not answer. Reload the page to try again.' : !handoff ? 'Checking the package…' : handoff.available ? `ZIP · episode.mp4${subtitleMode === 'required' ? ', subtitles.srt' : ''}, a poster image, metadata.json · $0`
             : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
         </div>}
@@ -460,7 +467,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
             <Button estimate="$0" busy={assembling} onClick={() => onRebuild('required')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild edit'}</Button>
           ) : (
             <>
-              <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Write captions</Link>
+              <Link href={href('board')} className="btn primary no-underline">Write captions</Link>
               <Button busy={assembling} onClick={() => onRebuild('none')}>{!assembling && <RefreshIcon />}{assembling ? rebuildingLabel : 'Rebuild without subtitles · $0'}</Button>
             </>
           )}

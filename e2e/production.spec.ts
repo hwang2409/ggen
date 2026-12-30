@@ -223,7 +223,7 @@ test('the shot strip seeks the player from the keyboard and opens the shot under
 // then the episode, and no screen was there to take it. Each row holds one of those loads until the key is down.
 for (const [loading, held, status] of [
   ['the project list', (path: string) => path === '/api/projects', 'Loading…'],
-  ['the episode', (path: string) => path.startsWith(`/api/projects/${ninetyDaysId}/`), 'Loading the episode…'],
+  ['the episode', (path: string) => path.startsWith(`/api/projects/${ninetyDaysId}/`) && !path.endsWith('/episodes'), 'Loading the episode…'],
 ] as const) {
   test(`→ pressed while ${loading} loads steps to the next shot once the review shows`, async ({ page }) => {
     await mockApi(page, { production: 'episode' });
@@ -290,6 +290,7 @@ test.describe('tablet 900 px', () => {
     await summary.blur();
     // opening the summary scrolled the page; a full-page capture from there would paint the sticky topbar mid-page
     await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page.getByRole('button', { name: 'Next episode' })).toBeVisible();
     await expect(page).toHaveScreenshot('review-900.png', { fullPage: true });
   });
 
@@ -576,3 +577,89 @@ for (const [width, height] of [[1440, 900], [900, 1100], [390, 844]] as const) {
     }
   });
 }
+
+
+test('series tiles and the episode switcher show the selected episode and its stage', async ({ page }) => {
+  await mockApi(page, { production: 'episode', series: true });
+  await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+  await page.goto(`/projects/${ninetyDaysId}/story`);
+  const switcher = page.getByRole('button', { name: 'Ep 2, switch episode' });
+  await expect(page.getByRole('button', { name: /Write episode script/ })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await switcher.click();
+  const menu = page.getByRole('navigation', { name: 'Episodes' });
+  await expect(menu.getByRole('link', { name: /Ep 2 story/ })).toHaveAttribute('aria-current', 'true');
+  await expect(page).toHaveScreenshot('episode-switcher.png');
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(switcher).toBeFocused();
+  await switcher.click();
+  await menu.getByRole('link', { name: 'All episodes' }).click();
+  await expect(page.getByRole('heading', { name: 'All episodes' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Next episode' })).toBeDisabled();
+  await expect(page.getByText('Approve episode 2’s script first.')).toBeVisible();
+  await page.getByRole('link', { name: /Episode 1 cut ready The Signature/ }).click();
+  await expect(page).toHaveURL(`${review}?episode=1`);
+  await expect(page.getByRole('heading', { name: 'The Signature' })).toBeVisible();
+  const next = page.getByRole('link', { name: 'Next episode' });
+  await expect(next).toHaveAttribute('href', `/projects/${ninetyDaysId}/story?episode=2`);
+  await next.click();
+  await expect(page).toHaveURL(`/projects/${ninetyDaysId}/story?episode=2`);
+  await expect(page.getByRole('button', { name: /Write episode script/ })).toBeVisible();
+  await page.goto(`${review}?episode=99`);
+  await expect(page.getByRole('heading', { name: 'Episode 99 does not exist in this series.' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'All episodes' })).toHaveAttribute('href', `/projects/${ninetyDaysId}/episodes`);
+  await expect(page.getByRole('link', { name: 'Latest episode' })).toHaveAttribute('href', `/projects/${ninetyDaysId}/story`);
+  await page.goto(`/projects/${ninetyDaysId}/episodes?episode=1`);
+  await expect(page.getByRole('link', { name: 'Next episode' })).toHaveAttribute('href', `/projects/${ninetyDaysId}/story?episode=2`);
+});
+
+test('an earlier rewrite flags continuity without changing episode 2 until the user acts', async ({ page }) => {
+  const api = await mockApi(page, { production: 'episode', series: true });
+  const project = api.projects[0];
+  project.providerMode = 'mock';
+  const [first, second] = api.episodes;
+  const script = api.documents.find((document) => document.kind === 'script' && document.episodeId === first.id && document.status === 'approved')!;
+  if (script.kind !== 'script') throw new Error('The series fixture needs an approved script');
+  const script2 = { ...script, id: '22222222-0000-4000-8000-000000000003', episodeId: second.id, version: script.version + 1 };
+  api.documents.push(script2);
+  // The later script was written against the earlier version of episode 1's memory.
+  expect(api.handle('PATCH', `/api/projects/${project.id}/episodes/2`, { acceptMemory: true }).ok).toBe(true);
+  script.content = { ...script.content, memory: { happened: ['The signature was a forgery.'], openThreads: ['Who signed it?'], stateChanges: [] } };
+
+  await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+  await page.goto(`/projects/${project.id}/episodes`);
+  const reviewContinuity = page.getByRole('link', { name: 'Review continuity' });
+  await expect(reviewContinuity).toHaveAttribute('href', `/projects/${project.id}/story?episode=2`);
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page).toHaveScreenshot('series.png');
+
+  // The latest script loses approval after the list loads. A failed creation refreshes the tile.
+  const episodesPath = `/api/projects/${project.id}/episodes`;
+  await page.route(`**${episodesPath}`, async (route) => {
+    if (route.request().method() === 'POST') script2.status = 'stale';
+    await route.fallback();
+  });
+  const next = page.getByRole('button', { name: 'Next episode' });
+  await next.click();
+  await expect(next).toBeDisabled();
+  await expect(page.getByText('Approve episode 2’s script first.', { exact: true })).toBeVisible();
+  await page.unroute(`**${episodesPath}`);
+  script2.status = 'approved';
+  await page.reload();
+  await reviewContinuity.click();
+  const notice = page.getByRole('note', { name: 'Continuity changed' });
+  await expect(notice.getByText('This script was written before an earlier episode changed.')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Previously' })).toContainText('The signature was a forgery.');
+  expect(api.jobs.some((job) => job.episodeId === second.id)).toBe(false);
+  await notice.getByRole('button', { name: /Rewrite script.*\$0/ }).click();
+  await expect.poll(() => api.jobs.find((job) => job.type === 'generate:script')?.episodeId).toBe(second.id);
+  api.finishJobs();
+  const keep = notice.getByRole('button', { name: 'Keep as is' });
+  await expect(keep).toBeEnabled();
+  const accepted = page.waitForResponse((response) => response.request().method() === 'PATCH'
+    && new URL(response.url()).pathname === `/api/projects/${project.id}/episodes/2`);
+  await keep.click();
+  expect((await accepted).ok()).toBe(true);
+  await expect(notice).toBeHidden();
+});

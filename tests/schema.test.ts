@@ -114,7 +114,7 @@ describe('shared schemas', () => {
     const now = '2026-12-30T00:00:00.000Z';
     const ep = { id: crypto.randomUUID(), projectId: crypto.randomUUID(), number: 2, memoryDigest: null, createdAt: now, updatedAt: now };
     expect(Episode.parse(ep)).toEqual(ep);
-    expect(EpisodeSummary.parse({ id: ep.id, number: 2, stage: 'story', reached: 'cast', episodeReady: false, continuityChanged: true }).continuityChanged).toBe(true);
+    expect(EpisodeSummary.parse({ id: ep.id, number: 2, stage: 'story', reached: 'cast', episodeReady: false, continuityChanged: true, scriptApproved: true, castReady: false }).continuityChanged).toBe(true);
     expect(SeriesMemory.parse({ episodes: [{ number: 1, title: 'Pilot' }], openThreads: [], characterState: { ava: 'Alert.' }, previousCliffhanger: null }).episodes).toHaveLength(1);
   });
 });

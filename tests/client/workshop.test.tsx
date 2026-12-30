@@ -895,8 +895,10 @@ describe('mock project from logline to approved cast', () => {
     const approveGuide = await screen.findByRole('button', { name: priced('Approve & write episode script', mock) }, slow);
     expect(screen.queryByRole('button', { name: /^Write series guide/ })).toBeNull();
     expect(api.writes().filter((r) => r.endsWith('/generate')), 'one guide job, queued by opening the story').toHaveLength(1);
-    // the cast stage is empty until the bible is approved, and coming back to the story queues nothing more
-    fireEvent.click(screen.getByRole('link', { name: /cast/ }));
+    // the cast tab waits for approval; a direct cast link shows the empty state
+    expect(within(screen.getByRole('navigation', { name: 'Stages' })).getByRole('link', { name: 'cast' })).toHaveAttribute('aria-disabled', 'true');
+    const { navigate } = await import('../../src/client/route');
+    act(() => navigate(`/projects/${api.projects[0].id}/cast`));
     expect(await screen.findByRole('heading', { name: 'No cast yet' }, slow)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Open story workshop' }));
     fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write episode script', mock) }, slow));
@@ -1144,8 +1146,8 @@ describe('first 3 seconds checkpoint', () => {
     const api = installFakeApi();
     let reached: 'cast' | 'board' = 'cast';
     const handle = api.handle;
-    api.handle = ((method: string, path: string, body: unknown) => path === '/api/projects/summaries'
-      ? Promise.resolve(handle(method, path, body)).then(async (r) => Response.json((await r.json() as object[]).map((s) => ({ ...s, reached }))))
+    api.handle = ((method: string, path: string, body: unknown) => path === `/api/projects/${ninetyDaysId}/episodes`
+      ? Promise.resolve(handle(method, path, body)).then(async (r) => Response.json((await r.json() as object[]).map((episode) => ({ ...episode, reached }))))
       : handle(method, path, body)) as typeof api.handle;
     await renderAt('/projects/ninety-days/story', api);
     await doc();

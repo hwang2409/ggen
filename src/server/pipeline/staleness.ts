@@ -195,7 +195,7 @@ const emptyImpact = (): StalenessImpact => ({
   lines: { shots: [] },
   history: { documents: [], assets: [] },
   subjects: {},
-  continuity: { episodes: [] },
+  continuity: { episodes: [], changes: [] },
   episodeCount: 1,
   episodeHasPath: false,
 });
@@ -371,7 +371,7 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
   if (document.kind === 'bible') return planBibleStaleness(db, document, impact);
   if (document.kind === 'shot_list') return planShotListStaleness(db, document, impact);
   // A new script changes only this episode's downstream work. Later episodes get a notice, not a stale write.
-  impact.continuity.episodes = continuityImpact(db, document);
+  impact.continuity = continuityImpact(db, document);
   addDocumentKinds(db, impact, document.projectId, ['shot_list'], document.episodeId);
   addAssets(db, impact, `project_id = ? AND ((episode_id = ? AND kind = 'episode')
     OR (shot_id IN (SELECT id FROM shots WHERE episode_id = ?) AND kind IN ('keyframe', 'clip')))`,

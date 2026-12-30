@@ -13,7 +13,7 @@ const impact = (over: { shots?: string[]; characters?: string[]; keyframes?: str
   lines: { shots: over.lineShots ?? [] },
   history: { documents: [], assets: [] },
   subjects: over.subjects ?? {},
-  continuity: { episodes: over.continuity ?? [] },
+  continuity: { episodes: over.continuity ?? [], changes: [] },
   episodeCount: over.episodeCount ?? 1,
   episodeHasPath: false,
 });

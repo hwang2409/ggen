@@ -245,9 +245,10 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
               {summary && (
                 <span className="text-12 text-fg-2 num">
-                  <span className="text-fg-3">{stageIndex + 1}</span> {stages[stageIndex].label}<span className="text-fg-3"> · {summary.stageLabel}</span>
+                  <span className="text-fg-3">{summary.episodes && summary.episodes > 1 ? `ep ${summary.episodes}` : stageIndex + 1}</span> {stages[stageIndex].label}<span className="text-fg-3"> · {summary.stageLabel}</span>
                 </span>
               )}
+              {summary?.episodes && summary.episodes > 1 ? <span className="text-12 text-fg-3 num">{summary.episodes} eps</span> : null}
               {summary && summary.needsReview > 0 && <StatusMarker tone="draft">{`${summary.needsReview} to review`}</StatusMarker>}
               {summary && summary.stale > 0 && <StatusMarker tone="stale">{`${summary.stale} stale`}</StatusMarker>}
               <span className="flex-1" />
