@@ -355,7 +355,9 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     }
     if ((m = /^\/api\/projects\/([^/]+)\/(shots|jobs)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
-      return json(200, m[2] === 'shots' ? api.shots.filter((x) => x.projectId === m![1]) : api.jobs.filter((j) => j.projectId === m![1]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+      // clipCurrent: the server's rule (missingApprovedClipOrdinals), coarse: only the stale marks
+      const clipCurrent = (x: Shot) => Boolean(x.approvedClipAssetId && x.staleAt === null && api.assets.find((a) => a.id === x.approvedClipAssetId)?.staleAt === null);
+      return json(200, m[2] === 'shots' ? api.shots.filter((x) => x.projectId === m![1]).map((x) => ({ ...x, clipCurrent: clipCurrent(x) })) : api.jobs.filter((j) => j.projectId === m![1]).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
     }
     if ((m = /^\/api\/projects\/([^/]+)\/(estimate|generate)$/.exec(path)) && method === 'POST') {
       // src/server/routes/api.ts: estimate answers 200 even when blocked; generate refuses a blocked or over-cap plan with 409

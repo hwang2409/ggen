@@ -93,7 +93,7 @@ export function castReferences(shot: Parameters<typeof referenceSlugs>[0], keyfr
 }
 
 /** The board header's next step: at most one filled primary. */
-export type Step = 'retry' | 'cast' | 'keyframes' | 'redraw' | 'clips' | 'reanimate' | 'review' | 'captions' | 'assemble' | 'watch';
+export type Step = 'retry' | 'cast' | 'keyframes' | 'clips' | 'review' | 'captions' | 'assemble' | 'watch';
 type Noun = 'keyframe' | 'clip';
 export type StepInput = {
   inspecting: boolean;
@@ -101,11 +101,9 @@ export type StepInput = {
   reviewing: boolean;
   retry: boolean;
   castBlocked: boolean;
-  /** Shots each bulk generate would start (missing, then stale: `batchPlans`); `paidLocked`: the spend stop holds paid starts. */
+  /** Shots each bulk generate would start (`batchPlans`); `paidLocked`: the spend stop holds paid starts. */
   toDraw: number;
-  toRedraw: number;
   toAnimate: number;
-  toReanimate: number;
   paidLocked: boolean;
   /** Per kind: a shot job of that kind is still queued or running. */
   generating: Record<Noun, boolean>;
@@ -130,9 +128,7 @@ export function nextStep(s: StepInput): { primary: Step | null; review: Noun[]; 
     : s.retry ? 'retry'
     : s.castBlocked ? 'cast'
     : s.toDraw > 0 && !s.paidLocked && idle ? 'keyframes'
-    : s.toRedraw > 0 && !s.paidLocked && idle ? 'redraw'
     : s.toAnimate > 0 && !s.paidLocked && idle ? 'clips'
-    : s.toReanimate > 0 && !s.paidLocked && idle ? 'reanimate'
     : s.uncut > 0 ? (review.length > 0 ? 'review' : null)
     : s.episode?.current ? 'watch'
     : s.captionReady ? 'assemble' : 'captions';

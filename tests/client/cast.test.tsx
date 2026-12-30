@@ -172,6 +172,21 @@ describe('cast & look', () => {
     expect(screen.queryByRole('button', { name: /^Generate all/ })).not.toBeInTheDocument();
   });
 
+  it('says on each card what its own reference may have cost when the "Generate all" job fails', async () => {
+    const api = installFakeApi();
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    api.assets = api.assets.filter((a) => a.characterId !== julian.id);
+    julian.approvedAssetId = null;
+    api.failNextJob('The provider timed out after 60 s');
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(screen.getByRole('button', { name: /^Generate all 2\s*up to \$0\.02$/ }));
+    for (const name of ['Julian Vance', 'Celeste Vance']) {
+      const alert = await within(card(name)).findByRole('alert', {}, slow);
+      expect(alert, 'each card names its own reference price, not the whole job').toHaveTextContent('It may have been charged up to $0.01; the ledger settles it.');
+    }
+  });
+
   it('says which shots use each character, and puts the next step at the top once every reference is approved', async () => {
     const api = installFakeApi();
     api.projects[0].providerMode = 'mock';

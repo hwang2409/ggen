@@ -2,7 +2,7 @@
 // This module keeps only the board's view of a job; the transport shapes live in src/shared.
 import {
   AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
-  type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
+  type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem, type ListedShot,
   type ShotListInput, type SubtitleMode,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
@@ -13,7 +13,7 @@ export { isActive } from '../../shared/progress';
 export { ApiError } from './api';
 
 export type ShotContent = ShotListInput['shots'][number];
-export type BoardShot = Shot & { content: ShotContent };
+export type BoardShot = ListedShot & { content: ShotContent };
 export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
 
 /** Files stream from `GET /api/assets/:id`. */
