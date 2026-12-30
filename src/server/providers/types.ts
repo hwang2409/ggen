@@ -96,6 +96,7 @@ export type GenerationRequest =
         shot: ShotListInput['shots'][number];
         keyframe: { assetId: string; localPath: string };
         durationSeconds: number;
+        visualRules?: BibleInput['visualRules'];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
       };
     };
