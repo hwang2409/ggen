@@ -28,6 +28,7 @@ type Props = {
   /** Per kind, why a new one waits on the running job of that kind (`jobLock`); approvals stay open. */
   waits: Record<'keyframe' | 'clip', string | null>;
   busy: boolean;
+  approvalError?: string;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
   storyHref: string;
   onClose: () => void;
@@ -38,7 +39,7 @@ type Props = {
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
 /** Shot inspector: the one place to read a shot's state, pick its versions, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, bible, references, waits, busy, storyHref, onClose, actions }: Props) {
+export function Inspector({ view, index, total, provider, spend, bible, references, waits, busy, approvalError, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
   // a layout effect, so focus is on the heading in the same commit the inspector shows
@@ -74,6 +75,10 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
       </div>
 
       <div className="inspector-b">
+        {approvalError && <div className="err-block" role="alert">
+          <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />That did not start.</p>
+          <p className="text-13 text-fg-2">{approvalError}</p>
+        </div>}
         {error && (
           <div className="err-block" role="alert">
             <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{error.title}</p>

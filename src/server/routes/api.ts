@@ -17,7 +17,7 @@ import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '.
 import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
 import { missingApprovedClips } from '../jobs/assemble.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, planShotAssetStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
@@ -25,6 +25,7 @@ const ImpactQuery = z.union([
   // content: the unsaved candidate, so the preview counts exactly what approval will write (a body: long shot lists outgrow a URL)
   z.object({ documentId: Id, content: z.unknown().optional() }).strict(),
   z.object({ characterId: Id, assetId: Id }).strict(),
+  z.object({ shotId: Id, assetId: Id }).strict(),
 ]);
 
 type HttpError = Error & { status?:number; issues?:unknown };
@@ -44,6 +45,8 @@ const parseEpisodeNumber = (value: unknown): number => {
   throw error;
 };
 const notFound=(response:Response) => response.status(404).json({error:'not found'});
+
+const staleSource = (response: Response) => response.status(409).json({error:'asset source is no longer current'});
 
 export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const router=Router();
@@ -121,6 +124,11 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
       const candidate = parse({ kind: document.kind, content: query.content, ...(document.kind === 'bible' ? {} : { episodeId: document.episodeId }) }, CreateDocument);
       return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, { ...document, content: candidate.content } as typeof document)));
     }
+    if ('shotId' in query) {
+      const impact = planShotAssetStaleness(db, request.params.id, query.shotId, query.assetId);
+      if (impact === 'stale_source') return staleSource(response);
+      return impact ? response.json(StalenessImpactResponse.parse(impact)) : notFound(response);
+    }
     const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;
     if (!character || character.project_id !== request.params.id) return notFound(response);
     const impact = planCharacterReferenceStaleness(db, query.characterId, query.assetId);
@@ -170,7 +178,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const result=approveCharacterAsset(db,request.params.id,assetId,expectedApprovedId);
     if (result === 'not_found') return notFound(response);
     if (result === 'invalid') return response.status(400).json({error:'asset does not belong to character'});
-    if (result === 'stale_source') return response.status(409).json({error:'asset source is no longer current'});
+    if (result === 'stale_source') return staleSource(response);
     if (typeof result === 'object') return response.status(409).json({error:'approval changed', currentApprovedId:result.currentApprovedId});
     const character=db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as {project_id:string};
     return response.json(characters.list(character.project_id).find((entry) => entry.id === request.params.id));
@@ -187,7 +195,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     const result=approveShotAsset(db,request.params.id,assetId,kind,expectedApprovedId);
     if (result === 'not_found') return notFound(response);
     if (result === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
-    if (result === 'stale_source') return response.status(409).json({error:'asset source is no longer current'});
+    if (result === 'stale_source') return staleSource(response);
     if (typeof result === 'object') return response.status(409).json({error:'approval changed', currentApprovedId:result.currentApprovedId});
     const shot=db.prepare('SELECT project_id, episode_id FROM shots WHERE id = ?').get(request.params.id) as {project_id:string; episode_id:string};
     return response.json(shots.list(shot.project_id, shot.episode_id).find((entry) => entry.id === request.params.id));

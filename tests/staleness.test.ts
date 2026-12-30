@@ -866,6 +866,72 @@ describe('staleness impact planning', () => {
     }
   });
 
+  it.each(['keyframe', 'clip'] as const)('previews exactly what a %s approval makes stale', async (kind) => {
+    const fixture = await createFixture();
+    try {
+      const { project, shots, storage, keyframes, clips, episode, json } = fixture;
+      const shot = shots[0];
+      const previous = (kind === 'keyframe' ? keyframes : clips).get(shot.ordinal)!;
+      const candidate = await storage.put(Buffer.from('replacement'), {
+        kind, projectId: project.id, shotId: shot.id, provider: 'mock', mime: previous.mime, metadata: previous.metadata,
+      });
+      const cut = await storage.put(Buffer.from('newest cut'), {
+        kind: 'episode', projectId: project.id, episodeId: project.latestEpisode.id, provider: 'local', mime: 'video/mp4',
+      });
+      const subtitle = await storage.put(Buffer.from('subtitle'), {
+        kind: 'subtitle', projectId: project.id, episodeId: project.latestEpisode.id, provider: 'local', mime: 'application/x-subrip',
+      });
+      const preview = (assetId: string) => json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ shotId: shot.id, assetId }));
+      const approve = (assetId: string) => json(`/shots/${shot.id}/approved-${kind}`, {
+        method: 'PATCH', body: JSON.stringify({ assetId, expectedApprovedId: previous.id }),
+      });
+
+      const before = staleIds(fixture);
+      const unchanged = await preview(previous.id);
+      await approve(previous.id);
+      expect(staleIds(fixture)).toEqual(before);
+      expectImpact(fixture, before, unchanged);
+
+      const impact = await preview(candidate.id);
+      expect(staleIds(fixture), 'preview is read-only').toEqual(before);
+      expect(impact.stale.assets.clip.ids).toEqual(kind === 'keyframe' ? [clips.get(shot.ordinal)!.id] : []);
+      expect(impact.stale.assets.episode.ids).toEqual([cut.id]);
+      expect(impact.stale.assets.subtitle.ids).toEqual([subtitle.id]);
+      expect(impact.history.assets).toEqual([episode.id]);
+      expect(impact.episodeHasPath).toBe(true);
+      await approve(candidate.id);
+      expectImpact(fixture, before, impact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('refuses to preview approval of a clip from an older keyframe', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, shots, storage, keyframes, request } = fixture;
+      const shot = shots[0];
+      const previousSource = await storage.put(Buffer.from('old keyframe'), {
+        kind: 'keyframe', projectId: project.id, shotId: shot.id, provider: 'mock', mime: 'image/png',
+        metadata: keyframes.get(shot.ordinal)!.metadata,
+      });
+      const candidate = await storage.put(Buffer.from('old source'), {
+        kind: 'clip', projectId: project.id, shotId: shot.id, provider: 'mock', mime: 'video/mp4',
+        metadata: { sourceAssetId: previousSource.id },
+      });
+      const target = { shotId: shot.id, assetId: candidate.id };
+      const preview = await request(`/projects/${project.id}/impact`, impactRequest(target));
+      const approval = await request(`/shots/${shot.id}/approved-clip`, {
+        method: 'PATCH', body: JSON.stringify({ assetId: candidate.id }),
+      });
+      expect(preview.status, 'a stale-source preview is refused').toBe(409);
+      expect(approval.status).toBe(409);
+      expect(await preview.json()).toEqual(await approval.json());
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('rejects incomplete and mixed impact queries without changing document listing', async () => {
     const fixture = await createFixture();
     try {
@@ -893,6 +959,15 @@ describe('staleness impact planning', () => {
       expect(mismatch.status).toBe(404);
       const characterMismatch = await fixture.request(`/projects/${other.id}/impact`, impactRequest({ characterId: fixture.characters[0].id, assetId: fixture.characterRefs.get('ava')!.id }));
       expect(characterMismatch.status).toBe(404);
+      const shotId = fixture.shots[0].id;
+      const assetId = fixture.keyframes.get(fixture.shots[0].ordinal)!.id;
+      for (const [projectId, query] of [
+        [other.id, { shotId, assetId }],
+        [fixture.project.id, { shotId: fixture.shots[1].id, assetId }],
+        [fixture.project.id, { shotId, assetId: fixture.episode.id }],
+      ] as const) {
+        expect((await fixture.request(`/projects/${projectId}/impact`, impactRequest(query))).status).toBe(404);
+      }
     } finally {
       await fixture.close();
     }

@@ -42,7 +42,8 @@ export function useWrites(reload: () => Promise<unknown>) {
   const [unrefreshed, setUnrefreshed] = useState<{ title: string; detail: string } | null>(null);
   const [reloading, setReloading] = useState(false);
 
-  const run = async <T,>(key: string, write: (signal: AbortSignal) => Promise<T>, written: (result: T) => string): Promise<Outcome<T>> => {
+  // A null message means the action stopped at a read-only preview, so there is nothing to reload.
+  const run = async <T,>(key: string, write: (signal: AbortSignal) => Promise<T>, written: (result: T) => string | null): Promise<Outcome<T>> => {
     if (refused(running.current, key)) return { status: 'busy' };
     running.current.add(key);
     setPending((keys) => [...keys, key]);
@@ -57,11 +58,13 @@ export function useWrites(reload: () => Promise<unknown>) {
         setFailure(failed);
         return { status: 'failed', failure: failed };
       }
+      const message = written(result);
+      if (message === null) return { status: 'written', result };
       try {
         await reload();
         setUnrefreshed(null);
       } catch (error) {
-        setUnrefreshed({ title: `${written(result)}, but the board could not refresh.`, detail: messageOf(error) });
+        setUnrefreshed({ title: `${message}, but the board could not refresh.`, detail: messageOf(error) });
       }
       return { status: 'written', result };
     } finally {

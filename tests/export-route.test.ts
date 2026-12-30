@@ -176,7 +176,7 @@ describe('handoff status route', () => {
   });
   it('says unavailable when no episode was assembled', async () => {
     expect(await status((f) => { f.db.prepare("DELETE FROM assets WHERE kind IN ('episode', 'subtitle')").run(); }))
-      .toEqual({ status: 200, body: { available: false, reason: 'episode not found' } });
+      .toEqual({ status: 200, body: { available: false, reason: 'assemble the episode first' } });
   });
   it('says unavailable when the episode\'s paired subtitle is missing', async () => {
     expect(await status((f) => { f.db.prepare('DELETE FROM assets WHERE id = ?').run(f.pair[1].id); }))

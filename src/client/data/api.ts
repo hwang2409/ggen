@@ -63,6 +63,9 @@ export const documentImpact = (projectId: string, documentId: string, candidate?
   call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { documentId, content: candidate } });
 export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) =>
   call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { characterId, assetId } });
+/** Plans what approving a keyframe or clip would mark stale, or refuses an asset whose source is out of date. */
+export const shotAssetImpact = (projectId: string, shotId: string, assetId: string) =>
+  call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { shotId, assetId } });
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
 /** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
 export const setDocumentStatus = (documentId: string, status: DocumentStatus, expectedApprovedId?: string | null) =>
