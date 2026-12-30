@@ -1,5 +1,5 @@
 import type { ContentOf } from '../../data/workshop';
-import { readableCaption, type BibleInput, type DocumentKind, type ScriptInput, type ShotListInput } from '../../../shared';
+import { HOOK_SECONDS, hookLineOffScreen, hookWindow, readableCaption, scriptHookLine, type BibleInput, type DocumentKind, type ScriptInput, type ShotListInput } from '../../../shared';
 
 /** Field path (also the control's DOM id) -> message naming the problem and the fix. */
 export type Issues = Record<string, string>;
@@ -89,9 +89,6 @@ export type Jump = { kind: DocumentKind; path: string };
  */
 export type CheckLine = { label: 'Opening' | 'Line' | 'Conflict' | 'Promise' | 'Second 3'; text: string; warning?: true; jump?: Jump };
 
-/** The 3-second window a vertical episode has to hold a scrolling viewer. */
-export const hookSeconds = 3;
-
 const two = (n: number) => String(n).padStart(2, '0');
 const has = (value: string | undefined): value is string => Boolean(value?.trim());
 
@@ -104,10 +101,10 @@ function secondThree(list: ShotListInput | undefined): CheckLine {
     const jump: Jump = { kind: 'shot_list', path: `shots.${i}.durationSeconds` };
     if (!(Number.isFinite(shot.durationSeconds) && shot.durationSeconds > 0)) return { label, text: `Shot ${two(shot.ordinal)} has no duration.`, warning: true, jump };
     const end = start + shot.durationSeconds;
-    if (end >= hookSeconds) {
+    if (end >= HOOK_SECONDS) {
       const span = `Shot ${two(shot.ordinal)} · ${start}–${end} s`;
-      if (i === 0 && end > hookSeconds) return { label, text: `${span}. The first cut comes after second 3.`, warning: true, jump };
-      return { label, text: end === hookSeconds ? `${span}, cuts on second 3` : span, jump };
+      if (i === 0 && end > HOOK_SECONDS) return { label, text: `${span}. The first cut comes after second 3.`, warning: true, jump };
+      return { label, text: end === HOOK_SECONDS ? `${span}, cuts on second 3` : span, jump };
     }
     start = end;
   }
@@ -135,17 +132,7 @@ function shotListOpening(shotList: ShotListInput): CheckLine[] {
   const opening: CheckLine = has(first?.action)
     ? { label: 'Opening', text: first.action, jump: { kind: 'shot_list', path: 'shots.0.action' } }
     : { label: 'Opening', text: 'Shot 01 has no action.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.action' } };
-  // every shot proven to start before second 3 is on screen in the hook window; an unknown duration hides the rest
-  const onScreen: ShotListInput['shots'] = [];
-  let start = 0;
-  let unknown: number | undefined;
-  for (const [i, shot] of shotList.shots.entries()) {
-    if (start >= hookSeconds) break;
-    onScreen.push(shot);
-    const seconds = Number(shot.durationSeconds);
-    if (!(Number.isFinite(seconds) && seconds > 0)) { unknown = i; break; }
-    start += seconds;
-  }
+  const { onScreen, unknown } = hookWindow(shotList.shots);
   const at = onScreen.findIndex((shot) => readableCaption(shot));
   const spoken = onScreen[at];
   if (spoken) return [opening, { label: 'Line', text: `${two(spoken.ordinal)} · ${readableCaption(spoken)}`, jump: { kind: 'shot_list', path: `shots.${at}.line` } }];
@@ -156,9 +143,11 @@ function shotListOpening(shotList: ShotListInput): CheckLine[] {
   return [opening, { label: 'Line', text: 'No line on screen before second 3. With the sound off, the picture is all.', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } }];
 }
 
-/** The hook's conflict, from the script. */
-function conflict(script: ScriptInput | undefined): CheckLine {
+/** The hook's conflict, from the script; a hook line the shot list no longer shows in its first 3 s says so. */
+function conflict(script: ScriptInput | undefined, shotList: ShotListInput | undefined): CheckLine {
   if (!script) return { label: 'Conflict', text: 'No episode script yet.', warning: true };
+  const gone = shotList && hookLineOffScreen(scriptHookLine(script), hookWindow(shotList.shots).onScreen);
+  if (gone) return { label: 'Conflict', text: `${gone} · no longer on screen in the first 3 s`, warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } };
   const jump: Jump = { kind: 'script', path: 'hook.text' };
   return has(script.hook.text) ? { label: 'Conflict', text: script.hook.text, jump } : { label: 'Conflict', text: 'The hook is empty.', warning: true, jump };
 }
@@ -178,5 +167,5 @@ function promise(bible: BibleInput | undefined): CheckLine {
 export function firstSeconds(view: 'script' | 'shot_list', docs: { bible?: BibleInput; script?: ScriptInput; shotList?: ShotListInput }): CheckLine[] {
   const { bible, script, shotList } = docs;
   const opening = view === 'script' ? (script ? scriptOpening(script) : []) : shotList ? shotListOpening(shotList) : [];
-  return [...opening, conflict(script), promise(bible), secondThree(shotList)];
+  return [...opening, conflict(script, shotList), promise(bible), secondThree(shotList)];
 }

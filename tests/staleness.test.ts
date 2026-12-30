@@ -444,13 +444,21 @@ function expectImpact(fixture: Fixture, before: ReturnType<typeof staleIds>, pre
     retired: { characters: newlyStale(before.retired.characters, after.retired.characters), shots: newlyStale(before.retired.shots, after.retired.shots) },
   };
   const sorted = ({ count, ids }: { count: number; ids: string[] }) => ({ count, ids: [...ids].sort() });
+  // the write also marks the older versions the preview lists as history; they are written, never counted
+  const withHistory = (current: { ids: string[] }, history: string[], among: string[]) => {
+    const ids = [...current.ids, ...history.filter((id) => among.includes(id))];
+    return { count: ids.length, ids: ids.sort() };
+  };
+  const allAssets = Object.values(actual.assets).flatMap(({ ids }) => ids);
   expect({
-    documents: sorted(preview.stale.documents),
+    documents: withHistory(preview.stale.documents, preview.history.documents, actual.documents.ids),
     characters: sorted(preview.stale.characters),
     shots: sorted(preview.stale.shots),
-    assets: Object.fromEntries(Object.entries(preview.stale.assets).map(([kind, value]) => [kind, sorted(value)])),
+    assets: Object.fromEntries(Object.entries(preview.stale.assets).map(([kind, value]) => [kind, withHistory(value, preview.history.assets, actual.assets[kind].ids)])),
     retired: { characters: sorted(preview.retired.characters), shots: sorted(preview.retired.shots) },
   }).toEqual(actual);
+  expect(new Set([...preview.history.documents, ...preview.history.assets]).size, 'every history id the preview lists is written stale')
+    .toBe([...preview.history.documents.filter((id) => actual.documents.ids.includes(id)), ...preview.history.assets.filter((id) => allAssets.includes(id))].length);
 }
 
 describe('staleness impact planning', () => {
@@ -774,6 +782,21 @@ describe('staleness impact planning', () => {
       // a writer's rewrite carries no shot keys; no shot matches an old one by content, so every old shot leaves and every new one is added
       expect(impact.retired.shots).toEqual({ count: fixture.shots.length, ids: fixture.shots.map(({ id }) => id).sort() });
       expect(impact.added.shots).toEqual(shotList.shots.map(({ ordinal }) => ordinal));
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('adds nothing for the first shot list, so its approval asks nothing', async () => {
+    const fixture = await createFixture();
+    try {
+      const project = await fixture.json<{ id: string }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'A second episode with no shots yet.' }) });
+      await fixture.approveDocument((await fixture.postDocument(project.id, 'bible', bible)).id);
+      await fixture.approveDocument((await fixture.postDocument(project.id, 'script', sampleScript)).id);
+      const first = await fixture.postDocument(project.id, 'shot_list', shotList);
+      const impact = await fixture.json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: first.id }));
+      expect(impact.added.shots, 'an episode with no shots gains none').toEqual([]);
+      expect({ lines: impact.lines.shots, retired: impact.retired.shots.count }, 'and loses none').toEqual({ lines: [], retired: 0 });
     } finally {
       await fixture.close();
     }

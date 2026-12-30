@@ -12,6 +12,8 @@ const script: ScriptInput = {
   beats: [{ visual: 'Julian slides a contract across the marble.', dialogue: 'Julian: Sign, and the debt is gone.' }, { visual: 'She signs.' }],
   cliffhanger: { text: 'He saw everything.', tag: 'cliffhanger' },
 };
+/** a hook the script says as beat 1's caption, as the free writer does */
+const spokenHook: ScriptInput = { ...script, hook: { text: 'Iris: Someone is here.', tag: 'hook' }, beats: [{ visual: 'Iris looks up.', caption: 'Iris: Someone is here.' }, { visual: 'A door.' }] };
 const bible = { promises: ['The father’s debt', 'The ledger'] } as BibleInput;
 const shot = (ordinal: number, durationSeconds: number, subtitle?: string): ShotListInput['shots'][number] => ({
   ordinal, durationSeconds, subtitle, castSlugs: [], locationSlug: 'kitchen', framing: 'CU', action: `Action ${ordinal}`, continuityNotes: '', imagePrompt: 'p', motionPrompt: 'm', propSlugs: [],
@@ -40,6 +42,22 @@ describe('first 3 seconds checkpoint', () => {
     {
       name: 'hook written, read from the episode in the shot-list view', view: 'shot_list', docs: { script, shotList: list(2, 3, 4, 4, 4, 4) }, label: 'Conflict',
       expected: { label: 'Conflict', text: script.hook.text, jump: { kind: 'script', path: 'hook.text' } },
+    },
+    // pass 4 minor 5: the script says its hook as beat 1's line; shot 01, which carried it, is taken out of the shot list
+    {
+      name: 'hook line taken out with its shot: the shot-list view says it is no longer on screen', view: 'shot_list',
+      docs: { script: spokenHook, shotList: { shots: [shot(1, 3, 'You look pale.'), shot(2, 4), shot(3, 4)] } }, label: 'Conflict',
+      expected: { label: 'Conflict', text: 'Iris: Someone is here. · no longer on screen in the first 3 s', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } },
+    },
+    {
+      name: 'hook line taken out with its shot: the episode view says so too', view: 'script',
+      docs: { script: spokenHook, shotList: { shots: [shot(1, 2), shot(2, 4, 'Someone is here, later.'), shot(3, 4, 'Someone is here.')] } }, label: 'Conflict',
+      expected: { label: 'Conflict', text: 'Iris: Someone is here. · no longer on screen in the first 3 s', warning: true, jump: { kind: 'shot_list', path: 'shots.0.line' } },
+    },
+    {
+      name: 'hook line on screen, without its speaker label', view: 'shot_list',
+      docs: { script: spokenHook, shotList: { shots: [shot(1, 2, 'Cold in here.'), shot(2, 4, 'someone is here'), shot(3, 4)] } }, label: 'Conflict',
+      expected: { label: 'Conflict', text: 'Iris: Someone is here.', jump: { kind: 'script', path: 'hook.text' } },
     },
     {
       name: 'opening line split into speaker and line', view: 'script', docs: { script }, label: 'Line',

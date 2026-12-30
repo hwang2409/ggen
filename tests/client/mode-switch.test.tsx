@@ -51,6 +51,16 @@ describe('switch a project to AI writing', () => {
     expect(api.projects[0].providerMode).toBe('mock');
   });
 
+  it('titles the sheet from the header chip for frames and clips too, and from the label for writing', async () => {
+    await renderAt('/projects/ninety-days/story', freeProject());
+    fireEvent.click(await screen.findByRole('button', { name: 'Free local preview. Change how this project generates' }, slow));
+    const fromChip = await sheet('Use paid AI (fal.ai)');
+    expect(fromChip, 'the chip switches every generate button, so its sheet does not say "writing"').toHaveAttribute('aria-label', 'Use paid AI (fal.ai)');
+    fireEvent.click(inSheet(fromChip, 'Keep free local preview'));
+    fireEvent.click(within(await label()).getByRole('button', { name: /^Switch to AI writing/ }));
+    expect(await sheet('Switch to AI writing')).toHaveAttribute('aria-label', 'Switch to AI writing');
+  });
+
   it('switches with one PATCH and starts nothing paid until the priced rewrite is clicked', async () => {
     const api = await renderAt('/projects/ninety-days/story', freeProject());
     fireEvent.click(within(await label()).getByRole('button', { name: /^Switch to AI writing/ }));

@@ -51,7 +51,9 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
   const confirm = useRef<HTMLButtonElement>(null);
   // the direction is fixed when the sheet opens, so the switch does not swap its content while it closes
   const [toPaid, setToPaid] = useState(project.providerMode === 'mock');
-  const show = () => { setToPaid(project.providerMode === 'mock'); setStep('ask'); setError(null); setPaidRunning(null); setOpen(true); };
+  // the story's placeholder label asks about writing; the chip switches frames and clips too
+  const [forWriting, setForWriting] = useState(false);
+  const show = (writing = false) => { setForWriting(writing); setToPaid(project.providerMode === 'mock'); setStep('ask'); setError(null); setPaidRunning(null); setOpen(true); };
   // the price comes from the server each time the sheet opens for a free project; nothing is reserved
   useEffect(() => {
     if (!open || !toPaid) return;
@@ -86,14 +88,14 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
   const onStory = route.screen === 'story';
 
   return (
-    <OpenModeSwitch.Provider value={show}>
+    <OpenModeSwitch.Provider value={() => show(true)}>
       {children(
-        <button type="button" className={`mode ${project.providerMode}`} aria-haspopup="dialog" onClick={show}
+        <button type="button" className={`mode ${project.providerMode}`} aria-haspopup="dialog" onClick={() => show()}
           aria-label={`${project.providerMode === 'fal' ? 'Paid AI (fal.ai)' : 'Free local preview'}. Change how this project generates`}>
           <ModeBadge mode={project.providerMode} bare /><ChevronDownIcon className="i size-3 text-fg-3" />
         </button>,
       )}
-      <SideSheet open={open} title={step === 'done' ? 'This project now uses paid AI' : toPaid ? 'Switch to AI writing' : 'Switch to the free local preview'}
+      <SideSheet open={open} title={step === 'done' ? 'This project now uses paid AI' : toPaid ? (forWriting ? 'Switch to AI writing' : 'Use paid AI (fal.ai)') : 'Switch to the free local preview'}
         busy={step === 'switching'} initialFocus={confirm} onClose={() => setOpen(false)}>
         {step === 'done' ? (
           <div className="flex flex-col gap-5">
