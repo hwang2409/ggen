@@ -9,6 +9,7 @@ import { AlertIcon, CrossIcon, LockIcon, PauseIcon, PlayIcon, RefreshIcon } from
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
 import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, timecode, type CastReference, type ShotView } from './model';
+import { ContentRejectedPanel } from './ContentRejectedPanel';
 import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
@@ -73,9 +74,6 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   const lock = lockOf(next);
   const error = failure?.item.error ?? null;
   const contentRejected = error?.contentRejected || lock?.startsWith(CONTENT_REJECTION_TITLE);
-  const editHint = failure?.job.type === 'clip' || (!failure && animatable)
-    ? 'Edit the shot action or motion prompt, or use a different keyframe.'
-    : 'Edit the shot action or image prompt.';
 
   return (
     <aside className="inspector" aria-labelledby={`${shot.id}-h`}>
@@ -96,19 +94,18 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />That approval was not applied.</p>
           <p className="text-13 text-fg-2">{approvalError}</p>
         </div>}
-        {(error || contentRejected) && (
+        {contentRejected ? (
+          <ContentRejectedPanel kind={failure?.job.type === 'clip' || (!failure && animatable) ? 'clip' : 'keyframe'} storyHref={storyHref} />
+        ) : error && (
           <div className="err-block" role="alert">
-            <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{contentRejected ? CONTENT_REJECTION_TITLE : error?.title}</p>
-            {contentRejected ? <>
-              <p className="text-13 text-fg-2">{editHint} The call was settled at the reserved amount because the provider did not confirm the charge.</p>
-              <Link href={storyHref} className="btn text sm no-underline">Edit shot</Link>
-            </> : error && <><p className="text-13 text-fg-2">
+            <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{error.title}</p>
+            <p className="text-13 text-fg-2">
               {error.cause}{error.requestId && <> Request <span className="font-mono text-12">{error.requestId}</span>.</>}{' '}
               {error.mayHaveBeenCharged
                 ? <><strong className="text-fg">It may have been charged.</strong> Its reservation stays held until the call is reconciled, then it settles or is released.</>
                 : <>It was not charged; its reservation was released.</>}
             </p>
-            <p className="text-12 text-fg-3">{keyframe ? `Keyframe v${keyframe.version} and your prompts are unchanged.` : 'Your prompts are unchanged.'}</p></>}
+            <p className="text-12 text-fg-3">{keyframe ? `Keyframe v${keyframe.version} and your prompts are unchanged.` : 'Your prompts are unchanged.'}</p>
           </div>
         )}
 

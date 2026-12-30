@@ -14,7 +14,7 @@ const PROMPT_CONFIG = {
   captions: { temperature: 0.4, maxTokens: 4000 },
 } as const;
 
-const TRUNCATION_RETRY_CAP = 10_000;
+const TRUNCATION_RETRY_CAP = 12_000;
 
 export const initialWritingCap = (kind: keyof typeof PROMPT_CONFIG) => PROMPT_CONFIG[kind].maxTokens;
 

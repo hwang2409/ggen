@@ -568,7 +568,10 @@ describe('production board', () => {
     });
     expect(await screen.findByRole('button', { name: /^Shot 06,.*rejected by the provider’s content check/i })).toBeInTheDocument();
     const shotInspector = await screen.findByRole('complementary');
-    expect(within(shotInspector).getByRole('alert')).toHaveTextContent(/settled at the reserved amount/i);
+    const rejection = within(shotInspector).getByRole('alert');
+    expect(rejection).toHaveTextContent(/settled at the reserved amount/i);
+    expect(rejection).toHaveTextContent('Edit the shot action or motion prompt.');
+    expect(within(rejection).getByRole('link', { name: 'Edit shot' })).toHaveAttribute('href', expect.stringContaining('/story'));
     expect(within(shotInspector).getByRole('link', { name: 'Edit shot before regenerating' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Retry/ })).not.toBeInTheDocument();
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);

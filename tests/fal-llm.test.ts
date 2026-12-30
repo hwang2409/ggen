@@ -920,7 +920,7 @@ describe('fal llm behavior table', () => {
     const registry = new JobRegistry();
     registerPipelineHandler(registry, deps);
     const worker = new JobWorker(db, registry);
-    submit.mockResolvedValueOnce({ request_id: 'initial-cutoff' }).mockResolvedValueOnce({ request_id: 'retry-cutoff' });
+    submit.mockReset().mockResolvedValueOnce({ request_id: 'initial-cutoff' }).mockResolvedValueOnce({ request_id: 'retry-cutoff' });
     status.mockResolvedValue({ status: 'COMPLETED' });
     result.mockResolvedValue({ data: { output: '{"title":"', finish_reason: 'length', usage: { cost: 0.02 } } });
 
@@ -966,9 +966,9 @@ describe('fal llm behavior table', () => {
     const initialBytes = Buffer.byteLength(initial.prompt, 'utf8') + Buffer.byteLength(initial.system_prompt, 'utf8');
     expect(estimate.usdMicros).toBe(Math.ceil((initialBytes + 512) * 1.5 + initial.max_tokens * 7.5));
     if (action === 'bible') expect(initial.prompt).toContain('<style_reference>"Your Name"</style_reference>');
-    expect(retried).toEqual({ ...initial, max_tokens: 10_000 });
+    expect(retried).toEqual({ ...initial, max_tokens: 12_000 });
     const bytes = Buffer.byteLength(retried.prompt, 'utf8') + Buffer.byteLength(retried.system_prompt, 'utf8');
-    const expectedReservation = Math.ceil((bytes + 512) * 1.5 + retried.max_tokens * 7.5);
+    const expectedReservation = Math.ceil((bytes + 512) * 1.5 + 12_000 * 7.5);
     expect(next.estimates[0].usdMicros).toBe(expectedReservation);
     expect(db.prepare("SELECT estimated_usd_micros FROM spend_entries WHERE job_id = ? AND state = 'reserved'").get(retry.id))
       .toEqual({ estimated_usd_micros: expectedReservation });
@@ -978,8 +978,9 @@ describe('fal llm behavior table', () => {
       expect(repair.requests[0].input).toHaveProperty('repair');
       expect(repair.estimates[0]).toMatchObject({ repair: true });
       expect(() => enqueue(repair)).toThrow(/explicit.*repair/i);
-      enqueuePipelinePlan(db, project.id, action, repair, 'default', true);
+      const repairJob = enqueuePipelinePlan(db, project.id, action, repair, 'default', true);
       await worker.runOnce();
+      expect(getJob(db, repairJob.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'malformed' } });
       expect(submit).toHaveBeenCalledTimes(3);
       expect(submit.mock.calls[2][1].input).toMatchObject({ temperature: 0, max_tokens: 14_000 });
       expect(() => enqueue()).toThrow(/repair.*failed/i);
@@ -1056,6 +1057,39 @@ describe('fal llm behavior table', () => {
 });
 
 describe('paid writing regressions', () => {
+  it.each(['transient', 'terminal'] as const)('allows a fresh writing request after two %s non-output failures', async (kind) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-writing-provider-failure-'));
+    temporaryDirectories.push(directory);
+    const db = openDatabase(':memory:');
+    databases.push(db);
+    migrate(db);
+    const project = createProjectRepository(db).create({ logline: 'A secret changes everything.', targetSeconds: 12, providerMode: 'fal' });
+    const provider = new FalLlmProvider();
+    const deps = { providers: { fal: provider, mock: provider }, storage: createAssetStorage(db, directory) };
+    const registry = new JobRegistry();
+    registerPipelineHandler(registry, deps);
+    const worker = new JobWorker(db, registry);
+    const plan = () => planPipelineAction(db, deps, project.id, 'bible', undefined)!;
+    const enqueue = () => enqueuePipelinePlan(db, project.id, 'bible', plan(), 'default');
+    const errors = kind === 'transient'
+      ? [Object.assign(new Error('Service Unavailable'), { status: 503 }), new Error('Network error')]
+      : [422, 422].map((status) => Object.assign(new Error('Unprocessable Entity'), { status }));
+
+    for (const error of errors) {
+      submit.mockRejectedValueOnce(error);
+      const job = enqueue();
+      await worker.runOnce();
+      const failed = getJob(db, job.id);
+      expect(failed?.status).toBe('failed');
+      expect(failed?.error).not.toHaveProperty('outputErrorKind');
+    }
+
+    const fresh = enqueue();
+    expect(fresh.input).not.toHaveProperty('writingRetry');
+    expect(fresh.status).toBe('queued');
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
   const fixtures = (name: string) => JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'paid-writing', `${name}.json`), 'utf8'));
   const [firstScript, firstShotList] = fixtures('initial');
 

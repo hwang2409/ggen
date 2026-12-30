@@ -368,7 +368,7 @@ function documentRequest(db: Database.Database, projectId: string, action: Writi
 }
 
 function planWriting(db: Database.Database, projectId: string, episodeId: string | null, action: WritingAction, request: WritingRequest): { request: WritingRequest; retry?: true } {
-  // Match the source and episode. Ignore active jobs so concurrent clicks deduplicate.
+  // Match the source and episode. Active jobs deduplicate on enqueue; non-output failures do not spend the writing retry.
   const previous = db.prepare(`
     SELECT id, status, json_extract(error_json, '$.code') AS code,
       json_extract(error_json, '$.outputErrorKind') AS errorKind,
@@ -377,7 +377,10 @@ function planWriting(db: Database.Database, projectId: string, episodeId: string
       json_extract(input_json, '$.writingRetry') AS wasRetry
     FROM jobs
     WHERE project_id = ? AND episode_id IS ? AND type = 'pipeline' AND provider = 'fal'
-      AND status IN ('complete', 'failed') AND json_extract(input_json, '$.action') = ?
+      AND (status = 'complete' OR (status = 'failed' AND (
+        json_extract(error_json, '$.outputErrorKind') IN ('truncated', 'malformed')
+        OR json_extract(error_json, '$.code') = 'repair_needed'
+      ))) AND json_extract(input_json, '$.action') = ?
       AND json_remove(json_extract(input_json, '$.requests[0]'), '$.input.afterTruncation', '$.input.repair') = json(?)
     ORDER BY created_at DESC, rowid DESC LIMIT 1
   `).get(projectId, episodeId, action, JSON.stringify(request)) as { id: string; status: string; code: string | null; errorKind: string | null; wasLarger: number | null; wasRepair: number; wasRetry: number | null } | undefined;
