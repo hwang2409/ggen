@@ -305,7 +305,8 @@ async function publishMedia(
         providerRequestId: result.providerRequestId,
         referenceAssetIds,
         ...(result.media ? { media: result.media } : {}),
-        ...(request.input.visualRules ? { styleFingerprint: styleFingerprint(request.input.visualRules) } : {}),
+        // A clip inherits its style provenance from the approved keyframe.
+        ...(request.kind !== 'clip' ? { styleFingerprint: styleFingerprint(request.input.visualRules) } : {}),
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
         ...(request.kind !== 'characterReference' ? { shotFingerprint: shotFingerprint(request.input.shot) } : {}),
       },
@@ -536,7 +537,6 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: Bi
       shot: content,
       keyframe: { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) },
       durationSeconds: row.duration_seconds,
-      visualRules: bible.visualRules,
       subjects: {
         characters: bible.characters.filter(({ slug }) => slugs.has(slug)),
         props: (bible.props ?? []).filter(({ slug }) => slugs.has(slug)),

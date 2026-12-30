@@ -36,7 +36,7 @@ function shortAnchor(text: string, limit: number): string {
 export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: Pick<ClipRequest['input'], 'shot' | 'durationSeconds' | 'mediaProfile' | 'subjects'>): string {
   const action = `Action: ${shot.action}`;
   const constraints = [
-    `Animate the keyframe as one continuous ${durationSeconds}-second vertical shot. Only the action specified above takes place; keep everything else in place. Keep motion slow and the camera locked unless the action calls for movement.`,
+    `Animate the keyframe as one continuous ${durationSeconds}-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move.`,
     'No new people or objects enter the frame.',
     ...(shot.castSlugs.length ? [] : ['The frame stays empty of people.']),
     'Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.',
@@ -44,12 +44,17 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: 
   ].join(' ');
 
   const slugs = [...new Set(referenceSlugs(shot))];
-  if (!slugs.length) return `${action}\n${constraints}`;
-
+  const cameraMotion = 'Camera/motion: ';
   const inFrame = 'In frame (cast and props): ';
   const separator = '; ';
-  // Budget only the optional detail; never drop the action, constraints, or a subject.
-  const perSubject = Math.min(160, Math.floor((MAX_CLIP_PROMPT - action.length - constraints.length - inFrame.length - 2 - separator.length * (slugs.length - 1)) / slugs.length));
+  const rosterOverhead = slugs.length ? inFrame.length + separator.length * (slugs.length - 1) + 1 : 0;
+  const detailBudget = MAX_CLIP_PROMPT - action.length - constraints.length - cameraMotion.length - 2 - rosterOverhead;
+  // Leave room for each anchor's name (up to 40 characters) and some detail.
+  const motion = shortAnchor(shot.motionPrompt, detailBudget - 50 * slugs.length);
+  const opening = `${action}\n${cameraMotion}${motion}`;
+  if (!slugs.length) return `${opening}\n${constraints}`;
+
+  const perSubject = Math.min(160, Math.floor((detailBudget - motion.length) / slugs.length));
   const characters = new Map(subjects?.characters.map((character) => [character.slug, character]));
   const props = new Map(subjects?.props.map((prop) => [prop.slug, prop]));
   const anchors = slugs.map((slug) => {
@@ -59,7 +64,7 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: 
     const detail = character ? `${character.identityRules[0]}; ${character.wardrobe}` : prop?.description;
     return detail ? `${name} (${shortAnchor(detail, perSubject - name.length - 3)})` : name;
   });
-  return `${action}\n${inFrame}${anchors.join(separator)}\n${constraints}`;
+  return `${opening}\n${inFrame}${anchors.join(separator)}\n${constraints}`;
 }
 
 function requestId(value: unknown): string {

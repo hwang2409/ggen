@@ -101,7 +101,7 @@ describe('fal clip provider', () => {
     expect(submitted).toMatchObject({ provider: 'fal', requestId: 'req_clip_01', kind: 'clip', request });
     expect(fal.queue.submit).toHaveBeenCalledWith('fal-ai/wan/v2.7/image-to-video', { input: {
       image_url: 'https://upload.invalid/keyframe.png',
-      prompt: expect.stringMatching(/^Action: waits\n/),
+      prompt: expect.stringMatching(/^Action: waits\nCamera\/motion: Maya slowly raises one eyebrow\n/),
       negative_prompt: 'identity drift, face distortion, extra limbs, new people, new objects, wardrobe change, object transformation, camera shake, fast motion, cut, transition, text, subtitles, logo',
       resolution: '720p', duration: 2, enable_prompt_expansion: false, enable_safety_checker: true,
     } });
@@ -113,10 +113,11 @@ describe('fal clip provider', () => {
     { label: 'cast shot', castSlugs: ['maya'], propSlugs: ['bell'], action: 'Maya grasps the flared bell rim, not the cord.', expected: ['Maya (short black hair; blue coat)', 'Handbell (vermilion lacquer, white braided cord)'] },
   ])('anchors an approved $label in the Turbo request', async ({ castSlugs, propSlugs, action, expected }) => {
     const { storage, request } = await setup();
+    const cameraMove = 'Slow push toward the center of the frame.';
     const submitted = await new FalClipProvider(storage).submit({ ...request, input: {
       ...request.input,
       mediaProfile: 'anime',
-      shot: { ...shot, castSlugs, propSlugs, action, motionPrompt: 'A stranger walks in and picks up the bell by the cord.' },
+      shot: { ...shot, castSlugs, propSlugs, action, motionPrompt: cameraMove },
       subjects: {
         characters: [
           { slug: 'maya', name: 'Maya', role: 'Courier', description: 'Brown eyes', identityRules: ['short black hair'], wardrobe: 'blue coat' },
@@ -128,10 +129,10 @@ describe('fal clip provider', () => {
     const { prompt, ...params } = submitted.media!.params;
     expect(fal.queue.submit).toHaveBeenCalledWith(TURBO_ENDPOINT, { input: { ...params, prompt } });
     expect(params).not.toHaveProperty('negative_prompt');
-    expect(prompt).toEqual(expect.stringMatching(/^Action: /));
-    expect(prompt).toContain(action);
+    expect(String(prompt).split('\n').slice(0, 2)).toEqual([`Action: ${action}`, `Camera/motion: ${cameraMove}`]);
+    expect(prompt).toContain('Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move.');
     expect(prompt).toContain('No new people or objects enter the frame.');
-    expect(prompt).not.toMatch(/stranger|picks up the bell/i);
+    expect(prompt).not.toMatch(/stranger/i);
     if (!castSlugs.length) expect(prompt).toContain('The frame stays empty of people.');
     else expect(prompt).not.toContain('The frame stays empty of people.');
     for (const anchor of expected) expect(prompt).toContain(anchor);
@@ -139,18 +140,27 @@ describe('fal clip provider', () => {
     if (!castSlugs.length) expect(prompt).not.toContain('Maya');
   });
 
-  it('keeps the full action, every reference, and the constraints within the Wan prompt budget', () => {
+  it('changes the prompt when only the shot motion is edited', () => {
+    const input = { shot, durationSeconds: 2 };
+    const original = motionPrompt(input);
+    const edited = motionPrompt({ ...input, shot: { ...shot, motionPrompt: 'Slow push toward Maya.' } });
+    expect(edited).not.toBe(original);
+    expect(edited.split('\n').slice(0, 2)).toEqual(['Action: waits', 'Camera/motion: Slow push toward Maya.']);
+  });
+
+  it('budgets long motion text without losing the full action, any reference, or the constraints', () => {
     const action = 'a'.repeat(2_000);
     const characters = Array.from({ length: 30 }, (_, i) => ({
       slug: `cast-${i}`, name: `Cast ${i}`, role: 'extra', description: 'eyes', identityRules: ['hair '.repeat(400)], wardrobe: 'coat',
     }));
     const props = Array.from({ length: 5 }, (_, i) => ({ slug: `prop-${i}`, name: `Prop ${i}`, description: 'brass '.repeat(330) }));
     const prompt = motionPrompt({
-      shot: { ...shot, action, castSlugs: characters.map(({ slug }) => slug), propSlugs: props.map(({ slug }) => slug) },
+      shot: { ...shot, action, motionPrompt: 'Slow push. '.repeat(182).trim(), castSlugs: characters.map(({ slug }) => slug), propSlugs: props.map(({ slug }) => slug) },
       durationSeconds: 2,
       subjects: { characters, props },
     });
     expect(prompt.split('\n')[0]).toBe(`Action: ${action}`);
+    expect(prompt.split('\n')[1]).toMatch(/^Camera\/motion: Slow push\..*…$/);
     for (const { name } of [...characters, ...props]) expect(prompt).toContain(`${name} (`);
     expect(prompt).toContain('No new people or objects enter the frame.');
     expect(prompt.length).toBeLessThanOrEqual(5_000);
