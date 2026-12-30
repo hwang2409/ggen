@@ -319,7 +319,7 @@ export function ShotListDoc(props: ShotListProps) {
           const location = locations.findIndex((l) => l.slug === shot.locationSlug);
           if (collapsed(shot.ordinal, i)) {
             return (
-              <div key={shot.shotKey ?? shot.ordinal} className="doc-row -my-2.5" aria-label={`Shot ${n}`} role="group">
+              <div key={shot.shotKey ?? shot.ordinal} className="doc-row shot-row -my-2.5" aria-label={`Shot ${n}`} role="group">
                 <span className="n !leading-[44px]">{n}</span>
                 <button type="button" className="min-h-[var(--target)] min-w-0 flex items-center gap-4 rounded-[var(--r-1)] text-left text-13 text-on-paper-2 hover:text-on-paper transition-colors"
                   onClick={() => open(shot.ordinal, i)}>
@@ -333,7 +333,7 @@ export function ShotListDoc(props: ShotListProps) {
           const focused = shot.ordinal === focus;
           const lineField = captionField(shot) ?? 'subtitle';
           return (
-            <div key={shot.shotKey ?? shot.ordinal} id={shotRowId(shot.ordinal)} tabIndex={focused ? -1 : undefined} className="doc-row scroll-mt-[calc(var(--topbar-h)+68px)] focus-visible:shadow-none" aria-label={`Shot ${n}`} role="group">
+            <div key={shot.shotKey ?? shot.ordinal} id={shotRowId(shot.ordinal)} tabIndex={focused ? -1 : undefined} className="doc-row shot-row scroll-mt-[calc(var(--topbar-h)+68px)] focus-visible:shadow-none" aria-label={`Shot ${n}`} role="group">
               <span className="n">{n}</span>
               <div className="flex flex-col gap-1 min-w-0">
                 <div className="flex items-center gap-3 flex-wrap text-12 text-on-paper-2">
@@ -343,12 +343,12 @@ export function ShotListDoc(props: ShotListProps) {
                       aria-invalid={Boolean(props.issues[`shots.${i}.durationSeconds`])} aria-describedby={props.issues[`shots.${i}.durationSeconds`] ? `${fieldId(`shots.${i}.durationSeconds`)}-error` : undefined}
                       onBlur={() => props.onTouch(`shots.${i}.durationSeconds`)}
                       onChange={(e) => { const next = structuredClone(content); next.shots[i].durationSeconds = e.target.valueAsNumber; props.onChange(next); }}
-                      className="dfield small num !w-16 !m-0 !min-h-8 !py-1 text-center bg-paper-2" />
+                      className="dfield small num !w-16 !m-0 min-[700px]:!min-h-8 !py-1 text-center bg-paper-2" />
                     <span aria-hidden="true">s</span>
                   </label>
                   <span>{shot.framing}</span>
                   {location >= 0 && <span className="inline-flex items-center gap-1.5"><Chip label={`L${location + 1}`} />{locations[location].name}</span>}
-                  <span className="inline-flex gap-1 ml-auto">
+                  <span className="inline-flex gap-1 ml-auto max-[699px]:flex-wrap max-[699px]:min-w-0">
                     {shot.castSlugs.map((slug) => {
                       const c = cast.findIndex((x) => x.slug === slug);
                       return <Chip key={slug} label={c >= 0 ? initials(cast[c].name) : slug} index={c >= 0 ? c : undefined} title={cast[c]?.name} />;
@@ -360,7 +360,7 @@ export function ShotListDoc(props: ShotListProps) {
                     <span className="doc-label mr-1" aria-hidden="true">Props in frame</span>
                     {propsList.map(({ slug, name }) => {
                       const inShot = shot.propSlugs?.includes(slug) ?? false;
-                      return <button key={slug} type="button" className={`${paperButton} inline-flex items-center gap-1.5 aria-pressed:bg-on-paper aria-pressed:text-paper`}
+                      return <button key={slug} type="button" className={`${paperButton} inline-flex items-center gap-1.5 min-w-[var(--target)] max-w-full aria-pressed:bg-on-paper aria-pressed:text-paper`}
                         aria-pressed={inShot} aria-label={`Shot ${n}: ${name} prop`} disabled={props.readOnly || (!inShot && (shot.propSlugs?.length ?? 0) >= 5)}
                         onClick={() => edit((d) => {
                           const slugs = d.shots[i].propSlugs ?? [];

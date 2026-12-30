@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { ninetyDaysId } from '../tests/support/ninetyDays';
+import { ninetyDaysId, uid } from '../tests/support/ninetyDays';
 import { shotId, type ProductionVariant, type SpendVariant } from '../tests/support/ninetyDaysProduction';
 import { mockApi } from './api';
 
@@ -100,7 +100,6 @@ for (const width of [1440, 900]) {
   });
 }
 
-// the review screen is the one screen that must work on a phone
 test.describe('390 px', () => {
   test.use({ viewport: { width: 390, height: 844 } });
   test('review: every control has a separate 44 px target', async ({ page }) => {
@@ -112,4 +111,48 @@ test.describe('390 px', () => {
     expect(result.count).toBeGreaterThan(5);
     expect({ small: result.small, overlaps: result.overlaps }).toEqual({ small: [], overlaps: [] });
   });
+
+  for (const withProps of [false, true]) {
+    const variant = withProps ? 'with props' : 'without props';
+    for (const screen of ['cast', 'shot editor'] as const) {
+      test(`${screen} ${variant}: no page overflow and separate 44 px targets`, async ({ page }) => {
+        const server = await mockApi(page, { production: 'board' });
+        if (withProps) {
+          const prop = { slug: 'amber-scarf', name: 'Amber scarf', description: 'An amber scarf with a stitched edge.' };
+          const bible = server.documents.find((d) => d.kind === 'bible' && d.status === 'approved');
+          const list = server.documents.find((d) => d.kind === 'shot_list' && d.status === 'approved');
+          if (bible?.kind !== 'bible' || list?.kind !== 'shot_list') throw new Error('Expected approved story documents');
+          bible.content.props = [prop];
+          list.content.shots[7].propSlugs = [prop.slug];
+          server.characters.push({ ...server.characters[0], ...prop, id: uid(200), kind: 'prop', approvedAssetId: null });
+        }
+        await page.clock.setFixedTime(at);
+        const cast = screen === 'cast';
+        await page.goto(`/projects/${ninetyDaysId}/${cast ? 'cast' : `story?shot=${shotId(8)}`}`);
+        await expect(page.getByRole('heading', { name: cast ? 'Cast references' : 'Shot list', level: 1 })).toBeVisible();
+        const shot = page.getByRole('group', { name: 'Shot 08' });
+        if (cast) {
+          await expect(page.getByRole('article', { name: 'Amber scarf' })).toHaveCount(withProps ? 1 : 0);
+        } else {
+          await expect(shot).toBeFocused();
+          await expect(page.getByRole('link', { name: 'Back to shot 08' })).toBeInViewport({ ratio: 1 });
+          await expect(shot.getByRole('group', { name: 'Props in frame' })).toHaveCount(withProps ? 1 : 0);
+          if (withProps) await expect(shot.getByRole('button', { name: 'Shot 08: Amber scarf prop', pressed: true })).toBeVisible();
+        }
+        await page.evaluate(() => document.fonts.ready);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth), 'document width').toBeLessThanOrEqual(390);
+        // Check the whole document in its resting layout, before the sticky bars overlay it on scroll.
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const result = await targets(page);
+        expect(result.count).toBeGreaterThan(5);
+        expect({ small: result.small, overlaps: result.overlaps }).toEqual({ small: [], overlaps: [] });
+
+        if (withProps && cast) await expect(page).toHaveScreenshot('cast-390.png', { fullPage: true });
+        if (withProps && !cast) {
+          await shot.evaluate((row) => row.scrollIntoView({ block: 'start' }));
+          await expect(page).toHaveScreenshot('shot-editor-390.png');
+        }
+      });
+    }
+  }
 });

@@ -647,7 +647,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
 
         {kind === 'shot_list' && focusShot && doc && (
           // sticky under the top bar, so the way back stays in reach while the shot is edited further down
-          <div className="sticky top-[var(--topbar-h)] z-[5] self-stretch -mx-8 px-8 py-1.5 -my-3 bg-ink flex justify-center"><div className="w-[720px] max-w-full flex items-center gap-2">
+          <div className="sticky top-[var(--topbar-h)] z-[5] self-stretch -mx-8 px-8 max-[699px]:-mx-3 max-[699px]:px-3 py-1.5 -my-3 bg-ink flex justify-center"><div className="w-[720px] max-w-full flex items-center gap-2">
             <Link href={`${stagePath(project.id, 'board')}?shot=${encodeURIComponent(focusShot.id)}`} className="btn text sm -ml-2 no-underline">
               <ArrowRightIcon className="i rotate-180" />Back to shot {String(focusShot.ordinal).padStart(2, '0')}
             </Link>
