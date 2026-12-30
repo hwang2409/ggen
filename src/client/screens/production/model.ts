@@ -52,6 +52,12 @@ export function sharedNote(shots: { content: { continuityNotes: string } }[]): s
   return note && count * 2 > shots.length ? note : null;
 }
 
+/** "Every shot:", or "Every shot but 06:" naming the shots whose continuity differs from the shared note. */
+export function continuityLabel(shots: { ordinal: number; content: { continuityNotes: string } }[], note: string): string {
+  const others = shots.filter(({ content }) => content.continuityNotes !== note).map(({ ordinal }) => pad2(ordinal));
+  return others.length === 0 ? 'Every shot:' : `Every shot but ${others.length > 1 ? `${others.slice(0, -1).join(', ')} and ${others.at(-1)}` : others[0]}:`;
+}
+
 /** `L3 study, night`: locations are numbered in bible order. */
 export const locationLabel = (bible: BibleInput, slug: string) => {
   const index = bible.locations.findIndex((l) => l.slug === slug);

@@ -283,9 +283,11 @@ export function ShotListDoc(props: ShotListProps) {
   };
   const total = content.shots.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
   const rules = props.readOnly ? [] : shotListRules(content.shots, targetSeconds);
-  // the stored shot with the same key (by number for a version without keys); its number alone is no edit
-  const savedShot = (shot: ShotListInput['shots'][number]) => saved.shots.find((s) => (shot.shotKey ? s.shotKey === shot.shotKey : s.ordinal === shot.ordinal));
-  const editedShot = (shot: ShotListInput['shots'][number]) => { const before = savedShot(shot); return edited({ ...shot, ordinal: 0 }, before && { ...before, ordinal: 0 }); };
+  // the stored shot with the same key (in a version without keys: the same content, else the same number); its number alone is no edit
+  const unplaced = (shot: ShotListInput['shots'][number]) => ({ ...shot, ordinal: 0 });
+  const savedShot = (shot: ShotListInput['shots'][number]) => (shot.shotKey ? saved.shots.find((s) => s.shotKey === shot.shotKey)
+    : saved.shots.find((s) => !s.shotKey && JSON.stringify(unplaced(s)) === JSON.stringify(unplaced(shot))) ?? saved.shots.find((s) => s.ordinal === shot.ordinal));
+  const editedShot = (shot: ShotListInput['shots'][number]) => { const before = savedShot(shot); return edited(unplaced(shot), before && unplaced(before)); };
   const addShot = (i: number) => {
     const ordinal = content.shots[i].ordinal + 1;
     flushSync(() => {
@@ -295,7 +297,7 @@ export function ShotListDoc(props: ShotListProps) {
     focusField(`shots.${i + 1}.action`);
   };
   const removeShot = (i: number) => {
-    flushSync(() => edit((d) => { d.shots.splice(i, 1); }));
+    flushSync(() => edit((d) => { d.shots.splice(i, 1); d.shots.forEach((shot, index) => { shot.ordinal = index + 1; }); }));
     focusField(`shots.${Math.min(i, content.shots.length - 2)}.action`);
   };
   return (

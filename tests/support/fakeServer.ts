@@ -2,7 +2,7 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  CreateConceptsRequest, CreateDocument, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  CreateConceptsRequest, CreateDocument, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
@@ -490,15 +490,16 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
           const below = target.kind === 'bible' ? ['script', 'shot_list'] : target.kind === 'script' ? ['shot_list'] : [];
           docIds.push(...api.documents.filter((doc) => doc.projectId === projectId && doc.status !== 'stale' && below.includes(doc.kind)).map((doc) => doc.id));
           if (target.kind === 'shot_list') {
-            const next = (candidate as { shots: { ordinal: number; durationSeconds: number }[] }).shots;
-            const changed = shots.filter((shot) => {
-              const item = next.find((entry) => entry.ordinal === shot.ordinal);
-              return !item || item.durationSeconds !== shot.durationSeconds || JSON.stringify(item) !== JSON.stringify(shot.content);
-            });
+            // a shot is its key; a shot without one is the row with the same content (src/server/pipeline/staleness.ts withShotKeys)
+            const next = (candidate as { shots: Array<{ ordinal: number; durationSeconds: number; shotKey?: string }> }).shots;
+            const unplaced = (content: unknown) => JSON.stringify({ ...ShotListShot.parse(content), ordinal: undefined, shotKey: undefined });
+            const match = (shot: typeof shots[number]) => next.find((entry) => (entry.shotKey
+              ? entry.shotKey === ((shot.content as { shotKey?: string }).shotKey ?? shot.id) : unplaced(entry) === unplaced(shot.content)));
+            const changed = shots.filter((shot) => { const item = match(shot); return item && (item.durationSeconds !== shot.durationSeconds || unplaced(item) !== unplaced(shot.content)); });
             for (const shot of changed) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
-            retiredShots.push(...shots.filter((shot) => !next.some((entry) => entry.ordinal === shot.ordinal)).map((shot) => shot.id));
-            addedShots.push(...next.filter((entry) => !shots.some((shot) => shot.ordinal === entry.ordinal)).map((entry) => entry.ordinal));
-            if (changed.length || next.length !== shots.length) episodes();
+            retiredShots.push(...shots.filter((shot) => !match(shot)).map((shot) => shot.id));
+            addedShots.push(...next.flatMap((entry, index) => (shots.some((shot) => match(shot) === entry) ? [] : [index + 1])));
+            if (changed.length || retiredShots.length || addedShots.length) episodes();
           } else {
             for (const shot of shots) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
             episodes();

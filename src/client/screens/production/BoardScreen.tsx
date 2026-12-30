@@ -12,7 +12,7 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
-import { batchPlans, castChips, castReferences, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
+import { batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
 import { ShotCard, ShotPick } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
 import { approveEach, approveLabel, BATCH, plural, useFastReview, useWrites, type Approval } from './useWrites';
@@ -474,7 +474,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             </div>
           )}
 
-          {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">{views.every((v) => v.shot.content.continuityNotes === note) ? 'Every shot:' : 'Most shots:'}</span> {note}</p>}
+          {note && <p className="text-12 text-fg-3 max-w-[720px]"><span className="text-fg-2">{continuityLabel(views.map((v) => v.shot), note)}</span> {note}</p>}
           <ol className="shot-grid" aria-label="Shots in timeline order">
             {views.map((view) => {
               const item = reviewItems.find((i) => i.id === view.shot.id);

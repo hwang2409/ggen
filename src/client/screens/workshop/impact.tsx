@@ -48,8 +48,8 @@ const retiredParts = (impact: StalenessImpact) => {
 const addedPart = ({ added: { shots } }: StalenessImpact) => (shots.length === 0 ? null
   : shots.length > 4 ? plural(shots.length, 'shot') : `${shots.length === 1 ? 'shot' : 'shots'} ${join(shots.map(pad))}`);
 
-/** Whether an approval would add a shot, mark anything downstream stale or retire it; only then does it ask for a confirmation. */
-export const hasImpact = (impact: StalenessImpact) => staleParts(impact).some(([, count]) => count > 0) || retiredParts(impact).length > 0 || addedPart(impact) !== null;
+/** Whether an approval would mark anything downstream stale or retire it; only then does it ask for a confirmation (an added shot alone loses nothing). */
+export const hasImpact = (impact: StalenessImpact) => staleParts(impact).some(([, count]) => count > 0) || retiredParts(impact).length > 0;
 
 /** "This approval will add shot 06, make 1 shot, 1 keyframe and 1 episode cut stale and take shot 03 out of the episode (kept in history)." */
 export function impactSentence(subject: string, impact: StalenessImpact) {

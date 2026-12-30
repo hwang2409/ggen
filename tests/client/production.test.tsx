@@ -94,7 +94,7 @@ describe('production board', () => {
     expect(within(card('03')).getByText(note)).toHaveAttribute('title', note);
   });
 
-  it('says a note most shots share once above the cards as "Most shots", and keeps a shot\'s own note on its card', async () => {
+  it('says a note most shots share once above the cards, names the shot that differs, and keeps a shot\'s own note on its card', async () => {
     const shared = 'Keep the amber scarf and rose pin visible.';
     const own = 'Rain on the window matches shot 02.';
     await open(board, 'board', 'normal', (api) => {
@@ -102,8 +102,8 @@ describe('production board', () => {
     });
     await screen.findByRole('button', { name: /^Shot 03,/ });
     expect(screen.getAllByText(shared)).toHaveLength(1);
-    // shot 03 has its own note, so the line above the cards may not claim every shot
-    expect(screen.getByText(shared).closest('p')).toHaveTextContent(`Most shots: ${shared}`);
+    // shot 03 has its own note, so the line above the cards names it instead of claiming every shot
+    expect(screen.getByText(shared).closest('p')).toHaveTextContent(`Every shot but 03: ${shared}`);
     expect(within(card('01')).queryByText(shared)).not.toBeInTheDocument();
     expect(card('01')).not.toHaveAccessibleDescription(shared);
     expect(card('03')).toHaveAccessibleDescription(own);
