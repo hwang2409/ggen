@@ -49,9 +49,9 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
 }
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
-  const appearance = prop.neutralAppearance ?? prop.description;
-  const neutral = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
-  const state = prop.neutralAppearance ? neutral : `${neutral} The neutral state takes priority over conflicting details in the description; keep its physical design, not any active effects.`;
+  const appearance = prop.neutralAppearance;
+  if (!appearance?.trim()) throw new Error('A neutral appearance is required for a prop reference.');
+  const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
     return `Canonical reference of the original prop ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible with its original markings. Vertical 9:16 with safe margins, neutral flat backdrop, no decorative border, hands, people, added text, logo, collage, or duplicates.\n\n${animeStyleBlock(style)}`;

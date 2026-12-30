@@ -4,7 +4,7 @@ import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server/index';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db/index';
@@ -436,32 +436,47 @@ describe('generic generation routes',() => {
     } finally { await app.close(); }
   });
 
-  it('uses a legacy prop description edit in the regenerated fal reference prompt', async () => {
-    const app = await setup();
+  it.each([undefined, 'Dented steel case with a clear lens.'])('uses neutral reference text without mutating the guide (authored: %s)', async (neutralAppearance) => {
+    const provider = new PricedMockProvider();
+    const submit = vi.spyOn(provider, 'submit');
+    const app = await setup(provider);
     try {
-      const prop = { slug: 'lamp', name: 'Lamp', description: 'A dented steel case.' };
+      const prop = { slug: 'lamp', name: 'Lamp', description: 'A dented steel case with brilliant emerald green luminescence.', ...(neutralAppearance ? { neutralAppearance } : {}) };
       const project = await (await post(app.request, '/projects', { logline: 'A keeper hides a lamp.' })).json() as { id: string };
-      const save = async (description: string, sourceDocumentId?: string) => {
-        const response = await post(app.request, `/projects/${project.id}/documents`, {
-          kind: 'bible', sourceDocumentId, content: { ...sampleBible, props: [{ ...prop, description }] },
-        });
-        expect(response.status).toBe(201);
-        const draft = await response.json() as { id: string };
-        expect((await patch(app.request, `/documents/${draft.id}/status`, { status: 'approved' })).status).toBe(200);
-        return draft.id;
-      };
-      const original = await save(prop.description);
+      const saved = await post(app.request, `/projects/${project.id}/documents`, {
+        kind: 'bible', content: { ...sampleBible, props: [prop] },
+      });
+      expect(saved.status).toBe(201);
+      const { id: bibleId } = await saved.json() as { id: string };
+      expect((await patch(app.request, `/documents/${bibleId}/status`, { status: 'approved' })).status).toBe(200);
       const subjects = await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{ id: string; slug: string }>;
       const { id } = subjects.find(({ slug }) => slug === prop.slug)!;
-      const regenerate = () => generate(app, project.id, { kind: 'character_ref', target: { scope: 'character', characterId: id } });
-      await regenerate();
-      const revised = 'A ribbed copper case and smoked glass.';
-      await save(revised, original);
-      await regenerate();
+      const target = { kind: 'character_ref', target: { scope: 'character', characterId: id } };
+      const estimate = EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, target)).json());
+      const { jobId } = await generate(app, project.id, target);
       const references = Asset.array().parse(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json());
-      const prompts = references.filter((asset) => asset.characterId === id).sort((a, b) => a.version - b.version).map((asset) => asset.prompt);
-      expect(prompts).toEqual([expect.stringContaining(prop.description), expect.stringContaining(revised)]);
-      expect(prompts[1]).not.toContain(prop.description);
+      const ref = references.find((asset) => asset.characterId === id)!;
+      expect(ref.prompt).not.toMatch(/brilliant|emerald|green|luminescence/i);
+      expect(ref.metadata).toHaveProperty('neutralAppearance', neutralAppearance ?? expect.any(String));
+      const used = (ref.metadata as { neutralAppearance: string }).neutralAppearance;
+      expect(ref.prompt).toContain(used);
+      const image = expect.objectContaining({ kind: 'characterReference', input: expect.objectContaining({ prop: expect.objectContaining({ neutralAppearance: used }) }) });
+      expect(submit.mock.calls.map(([request]) => request)).toEqual(neutralAppearance ? [image] : [
+        { kind: 'neutralAppearance', input: { name: prop.name, description: prop.description } }, image,
+      ]);
+      expect(estimate).toMatchObject(neutralAppearance
+        ? { calls: 1, perCallUsdMicros: [15], maxReservationUsdMicros: 15 }
+        : { calls: 2, perCallUsdMicros: [15, 15], maxReservationUsdMicros: 30 });
+      const writerReservations = app.db.prepare("SELECT estimated_usd_micros FROM spend_entries WHERE job_id = ? AND kind = 'neutralAppearance' AND state = 'reserved'").all(jobId);
+      expect(writerReservations).toEqual(neutralAppearance ? [] : [{ estimated_usd_micros: 15 }]);
+      if (!neutralAppearance) {
+        await generate(app, project.id, target);
+        const versions = Asset.array().parse(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json());
+        expect(versions.filter((asset) => asset.characterId === id)).toHaveLength(2);
+        for (const version of versions) expect(version.metadata).toHaveProperty('neutralAppearance', used);
+      }
+      const guides = await (await app.request(`/projects/${project.id}/documents?kind=bible`)).json() as Document[];
+      expect(guides).toEqual([expect.objectContaining({ id: bibleId, status: 'approved', content: expect.objectContaining({ props: [prop] }) })]);
     } finally { await app.close(); }
   });
 
@@ -519,7 +534,7 @@ describe('generic generation routes',() => {
       const watchRef = Asset.array().parse(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=character_ref`)).json())
         .find((asset) => asset.characterId === watch.id)!;
       expect(watchRef.provider).toBe('mock');
-      expect(watchRef.metadata).toHaveProperty('propReferenceRule', 2);
+      expect(watchRef.metadata).toHaveProperty('propReferenceRule', 3);
       expect((await patch(app.request, `/characters/${watch.id}/approved-asset`, { assetId: watchRef.id })).status).toBe(200);
 
       const readyEstimate = EstimateResponse.parse(await (await post(app.request, `/projects/${project.id}/estimate`, {

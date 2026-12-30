@@ -86,6 +86,7 @@ export type GenerationRequest =
         shots: Array<{ id: string; ordinal: number; durationSeconds: number; content: ShotListInput['shots'][number] }>;
       };
     }
+  | { kind: 'neutralAppearance'; input: Pick<BibleProp, 'name' | 'description'> }
   | {
       kind: 'characterReference';
       input: CharacterReferenceInput;
@@ -170,7 +171,7 @@ type MediaResult = {
   file: MediaFile;
 } & ResultMeta;
 
-export type GenerationResult = DocumentResult | CaptionResult | MediaResult;
+export type GenerationResult = DocumentResult | CaptionResult | MediaResult | ({ kind: 'neutralAppearance'; neutralAppearance: string } & ResultMeta);
 
 export interface GenerationProvider {
   readonly name: 'mock' | 'fal';

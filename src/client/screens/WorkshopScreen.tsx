@@ -7,7 +7,7 @@ import type { BibleInput, Document, DocumentKind, EpisodeSummary, EstimateRespon
 import {
   approvedOf, downstreamOf, latest, shotListEdits, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
 } from '../data/workshop';
-import { Link, replaceUrl, useStagePath, useLeaveGuard } from '../route';
+import { Link, replaceUrl, useStagePath, useLeaveGuard, useSearchParam } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
 import { AlertIcon, ArrowRightIcon, CrossIcon, LockIcon } from '../ui/icons';
@@ -85,7 +85,8 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
   const focusShot = useFocusedShot(data);
   const [showAll, setShowAll] = useState(false);
   // otherwise open on the first document still waiting for approval
-  const [kind, setKind] = useState<DocumentKind>(() => (focusShot ? 'shot_list' : kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list'));
+  const guideRequested = useSearchParam('document') === 'bible';
+  const [kind, setKind] = useState<DocumentKind>(() => (guideRequested ? 'bible' : focusShot ? 'shot_list' : kinds.find((k) => latest(data.documents, k)?.status !== 'approved') ?? 'shot_list'));
   const [viewing, setViewing] = useState<Partial<Record<DocumentKind, number>>>({});
   const [compareVersion, setCompareVersion] = useState<number | null>(null);
   // the version the user was viewing (rail button on wide screens, the version picker below 1280 px) gets focus back when they leave it
@@ -170,7 +171,7 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
 
   const select = (k: DocumentKind, section?: string) => {
     // the outline leaves the one-shot view for the whole document
-    if (focusShot) replaceUrl(href('story'));
+    if (focusShot || guideRequested) replaceUrl(href('story'));
     setKind(k);
     setConfirmRegen(false);
     setChained(null);

@@ -29,11 +29,9 @@ describe.each(['anime', 'photoreal'] as const)('%s series media prompts', (mode)
     expect(propPrompt(lamp, rules)).toContain(lamp.neutralAppearance);
   });
 
-  it('keeps legacy bible design detail while directing a neutral reference', () => {
+  it('requires a neutral appearance instead of using the legacy description', () => {
     const [prop] = Bible.parse({ ...sampleBible, props: [legacyLamp] }).props;
-    const prompt = propPrompt(prop, rules);
-    expect(prompt).toContain(prop.description);
-    expect(prompt).toMatch(/neutral initial state.*takes priority/i);
+    expect(() => propPrompt(prop, rules)).toThrow('A neutral appearance is required');
   });
 
   it('uses the same design fallback for a still and clip, unless the shot overrides the prop state', () => {

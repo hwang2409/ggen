@@ -61,6 +61,26 @@ async function infeasibleShotListApp() {
 }
 
 beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
+
+it('derives one short neutral description through the billed writer, with no schema repair', async () => {
+  const provider = new FalLlmProvider();
+  const request = { kind: 'neutralAppearance', input: { name: 'Lamp', description: 'A steel case with brilliant emerald green luminescence.' } } as const;
+  submit.mockResolvedValue({ request_id: 'neutral-lamp' });
+  result.mockResolvedValue({ data: { output: ' Dented red steel case with a clear glass lens. ', usage: { cost: 0.001 } } });
+  const estimate = provider.estimate(request);
+  expect(estimate).toMatchObject({ operation: 'neutralAppearance', repair: false });
+  expect(estimate.usdMicros).toBeGreaterThan(1000);
+  expect(estimate.usdMicros).toBeLessThan(20_000);
+  const submitted = await provider.submit(request, { reservationId: 'r' });
+  expect(submit).toHaveBeenCalledExactlyOnceWith('openrouter/router', { input: expect.objectContaining({
+    prompt: JSON.stringify(request.input), system_prompt: expect.stringContaining('Remove light, motion, glow'), max_tokens: 512, reasoning: false,
+  }) });
+  await expect(provider.collect(submitted, { state: 'completed' })).resolves.toMatchObject({
+    kind: 'neutralAppearance', neutralAppearance: 'Dented red steel case with a clear glass lens.', actualUsdMicros: 1000,
+  });
+  result.mockResolvedValue({ data: { output: '   ', usage: { cost: 0.001 } } });
+  await expect(provider.collect(submitted, { state: 'completed' })).rejects.toMatchObject({ actualUsdMicros: 1000, repair: undefined });
+});
 afterEach(async () => {
   while (servers.length) await servers.pop()!.close();
   while (databases.length) databases.pop()!.close();
@@ -189,7 +209,7 @@ describe('anime writing and media prompts', () => {
     if (drafted.kind !== 'bible') throw new Error('expected bible');
     const visual = drafted.content.visualRules;
     const shot = sampleShotList.shots[0];
-    const prompts = [characterPrompt(drafted.content.characters[0], visual), propPrompt({ slug: 'watch', name: 'Watch', description: 'Brass case' }, visual), keyframePrompt(shot, visual), motionPrompt({ shot, durationSeconds: 3, mediaProfile: visual.style?.mode })];
+    const prompts = [characterPrompt(drafted.content.characters[0], visual), propPrompt({ slug: 'watch', name: 'Watch', description: 'The watch conceals a note', neutralAppearance: 'Brass case' }, visual), keyframePrompt(shot, visual), motionPrompt({ shot, durationSeconds: 3, mediaProfile: visual.style?.mode })];
     for (const prompt of prompts) for (const term of [reference, ...avoidTerms]) expect(prompt.toLowerCase()).not.toContain(term.toLowerCase());
     for (const prompt of prompts.slice(0, 3)) expect(prompt).toContain(resolution.brief.linework);
     for (const prompt of [prompts[0], prompts[2]]) expect(prompt).toContain(resolution.brief.characterDesign);
