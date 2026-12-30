@@ -503,6 +503,23 @@ test('desktop review actions are 44 px targets', async ({ page }) => {
   }
 });
 
+test('a cut with a 3 s hook scrolls at 1440, and both its HOOK and CLIFFHANGER bands are on screen before any scroll', async ({ page }) => {
+  const server = await mockApi(page, { production: 'episode' });
+  server.shots[0].durationSeconds = 3;
+  await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+  await page.goto(review);
+  await page.evaluate(() => document.fonts.ready);
+  const strip = page.locator('.strip-track');
+  await expect(strip, 'the 3 s hook needs a 44 px target, so the track is wider than the strip').toHaveAttribute('data-more', 'true');
+  const view = (await strip.boundingBox())!;
+  for (const band of ['.tag.hook', '.tag.cliff']) {
+    const box = (await page.locator(`.strip-foot ${band}`).boundingBox())!;
+    expect(box.x, band).toBeGreaterThanOrEqual(view.x - 1);
+    expect(box.x + box.width, band).toBeLessThanOrEqual(view.x + view.width + 1);
+  }
+  expect(await overflow(page)).toBe(0);
+});
+
 // a 45 s cut labels every 5 s interval at each width without crowding; where the track scrolls, its right edge fades
 // until the end is in reach, and the page never widens
 for (const width of [390, 900, 1440]) {

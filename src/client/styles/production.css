@@ -163,10 +163,14 @@
 /* --track is the width at which the shortest shot is still a 44 px target; a narrower strip scrolls inside itself, edge to edge */
 .strip-track { margin: 0 calc(-1 * var(--strip-x)); padding: 8px var(--strip-x); display: flex; flex-direction: column; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
 .strip-track > * { min-width: var(--track); }
-/* more shots past an edge: the track fades out there, and a paging button sits on the fade */
-.strip-track[data-more] { mask-image: linear-gradient(to left, transparent, #000 56px); }
-.strip-track[data-less] { mask-image: linear-gradient(to right, transparent, #000 56px); }
-.strip-track[data-less][data-more] { mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent); }
+/*
+ * more shots past an edge: the track fades out there, and a paging button sits on the fade. The second mask layer keeps the
+ * bottom 34 px (the HOOK and CLIFFHANGER bands under the shots) unfaded, since those bands stick to the edges in view.
+ */
+.strip-track:is([data-more], [data-less]) { mask-size: 100% 100%, 100% 34px; mask-position: 0 0, 0 100%; mask-repeat: no-repeat; }
+.strip-track[data-more] { mask-image: linear-gradient(to left, transparent, #000 56px), linear-gradient(#000, #000); }
+.strip-track[data-less] { mask-image: linear-gradient(to right, transparent, #000 56px), linear-gradient(#000, #000); }
+.strip-track[data-less][data-more] { mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent), linear-gradient(#000, #000); }
 @media (prefers-reduced-motion: no-preference) { .strip-track { scroll-behavior: smooth; } }
 .strip-view { min-width: 0; }
 /* a track wider than the strip gets a page button in a gutter on each side; the track keeps its own fades between them */
@@ -197,6 +201,8 @@
 .tag { min-width: fit-content; height: 20px; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border-radius: var(--r-1); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: .04em; flex: none; }
 .tag.hook { border: 1px solid var(--red); color: var(--red-text); }
 .tag.cliff { background: var(--red); color: var(--ink); }
+/* a track wider than the strip: each band sticks to its edge of the view, so both are on screen before any scroll */
+.strip-foot .tag { position: sticky; z-index: 1; } .strip-foot .tag.hook { left: 0; background: var(--ink); } .strip-foot .tag.cliff { right: 0; }
 /* 900: the title, then the whole player with its controls and the strip; delivery and provenance (folded) share the row under them */
 @media (max-width: 1279px) {
   .review { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "head head" "stage stage" "side prov"; }

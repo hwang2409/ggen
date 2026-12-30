@@ -18,6 +18,22 @@ test('start with projects', async ({ page }) => {
   await expect(page).toHaveScreenshot('start-projects.png', { fullPage: true });
 });
 
+test('a busy project row keeps its length and mode chip together on the first line at 1440', async ({ page }) => {
+  const server = await mockApi(page);
+  // the Night-shift Nurse after a guide change: assembled, one to review, 13 stale
+  await page.route('**/api/projects/summaries', async (route) => {
+    const rows = await server.handle('GET', '/api/projects/summaries', undefined).json() as Array<Record<string, unknown>>;
+    await route.fulfill({ json: rows.map((row) => ({ ...row, stage: 'review', reached: 'review', stageLabel: 'episode assembled', needsReview: 1, stale: 13 })) });
+  });
+  await page.goto('/');
+  const row = page.getByRole('link', { name: /Ninety Days a Wife/ });
+  await expect(row).toContainText('13 stale');
+  const middle = async (locator: Locator) => { const box = (await locator.boundingBox())!; return box.y + box.height / 2; };
+  const stage = await middle(row.getByText(/· episode assembled/));
+  expect(Math.abs((await middle(row.locator('.mode'))) - stage), 'the mode chip sits on the stage line, not a line of its own').toBeLessThan(6);
+  expect(Math.abs((await middle(row.getByText('45 s', { exact: true }))) - stage), 'the length sits on the stage line').toBeLessThan(6);
+});
+
 test('home declares its favicon and loads with no console errors', async ({ page }) => {
   const errors: string[] = [];
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });

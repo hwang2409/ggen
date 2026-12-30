@@ -242,17 +242,21 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
             {/* a new project's title is its logline: say it once */}
             {title !== project.logline && <span className="ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
             {created && <span className="num text-12 text-fg-3">created {created}</span>}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
-              {summary && (
-                <span className="text-12 text-fg-2 num">
-                  <span className="text-fg-3">{stageIndex + 1}</span> {stages[stageIndex].label}<span className="text-fg-3"> · {summary.stageLabel}</span>
-                </span>
-              )}
-              {summary && summary.needsReview > 0 && <StatusMarker tone="draft">{`${summary.needsReview} to review`}</StatusMarker>}
-              {summary && summary.stale > 0 && <StatusMarker tone="stale">{`${summary.stale} stale`}</StatusMarker>}
-              <span className="flex-1" />
-              <span className="text-12 text-fg-3 num">{project.targetSeconds} s</span>
-              <ModeBadge mode={project.providerMode} />
+            {/* the length and mode stay together on the first line; the stage and its counts wrap beside them */}
+            <div className="flex items-center gap-x-3 gap-y-1 mt-1.5 max-[699px]:flex-wrap">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 flex-1 min-w-0">
+                {summary && (
+                  <span className="text-12 text-fg-2 num">
+                    <span className="text-fg-3">{stageIndex + 1}</span> {stages[stageIndex].label}<span className="text-fg-3"> · {summary.stageLabel}</span>
+                  </span>
+                )}
+                {summary && summary.needsReview > 0 && <StatusMarker tone="draft">{`${summary.needsReview} to review`}</StatusMarker>}
+                {summary && summary.stale > 0 && <StatusMarker tone="stale">{`${summary.stale} stale`}</StatusMarker>}
+              </div>
+              <div className="flex items-center gap-3 flex-none">
+                <span className="text-12 text-fg-3 num">{project.targetSeconds} s</span>
+                <ModeBadge mode={project.providerMode} />
+              </div>
             </div>
           </div>
         </Link>
