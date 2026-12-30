@@ -130,7 +130,7 @@ body:has(.app:is([data-stage="review"], [data-stage="board"], [data-stage="cast"
 @media (max-width: 1023px) { .topbar .mode .long { display: none; } }
 /* the project's chip is a button that opens its provider sheet: 44 px tall hit area around the 24 px chip */
 button.mode { position: relative; background: transparent; font-family: inherit; cursor: pointer; transition: border-color var(--dur-1) ease, color var(--dur-1) ease; }
-button.mode::after { content: ""; position: absolute; inset: -10px -2px; }
+button.mode::after { content: ""; position: absolute; inset: -11px -2px; } /* measured inside the 1 px border: 22 + 22 = 44 px tall */
 @media (hover: hover) and (pointer: fine) { button.mode:hover { border-color: var(--fg-3); color: var(--fg); } }
 button.mode:focus-visible { outline: 3px solid var(--lime); outline-offset: 2px; }
 @media (max-width: 699px) { .topbar button.mode > .i { display: none; } } /* the phone bar keeps its width for the project title */
