@@ -243,8 +243,8 @@ describe('approved artifact staleness table', () => {
         avaCharacter: true,
         benCharacter: true,
         avaRef: true,
-        // ben leaves the guide: he is retired with his reference, not made stale
-        benRef: false,
+        // ben leaves the guide: his row retires and his reference goes stale
+        benRef: true,
         shots: [true, true, true, true, true, true, true],
         keyframes: [true, true, true, true, true, true, true],
         clips: [true, true, true, true, true, true, true],
@@ -647,7 +647,7 @@ describe('staleness impact planning', () => {
       const shotImpact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: candidate.id }));
       expect(shotImpact.retired.shots.ids, 'only shot 03 leaves').toEqual([third.id]);
       expect(shotImpact.stale.shots.ids, 'the shots around the removed one stay current, and the removed one is retired, not stale').toEqual([]);
-      expect(shotImpact.subjects?.[third.id], 'the impact names the retired shot').toEqual({ kind: 'shot', ordinal: 3 });
+      expect(shotImpact.subjects?.[third.id], 'the impact names the retired shot').toEqual({ kind: 'shot', ordinal: 3, episode: 1 });
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, shotImpact);
     } finally {

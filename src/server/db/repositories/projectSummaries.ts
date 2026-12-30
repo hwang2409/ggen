@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { Asset, Character, Document, DocumentKind, EpisodeSummary, ProjectSummary, ScriptInput, Shot } from '../../../shared/schema';
 import { approvedOf, castCards, latest, scriptTitleOf, shotViews, stageFromCounts, thumbnailOf } from '../../../shared/progress';
-import { foldSeriesMemory, memoryDigest } from '../../pipeline/series-memory.js';
+import { foldSeriesMemory, memoryDigest, memoryScripts } from '../../pipeline/series-memory.js';
 import { mapAsset, type AssetRow } from './assets';
 import { mapCharacter, type CharacterRow } from './characters';
 import { mapDocument, type DocumentRow } from './documents';
@@ -103,6 +103,7 @@ export function createProjectSummaryRepository(db: Database.Database) {
       const characters = (db.prepare(`SELECT * FROM characters WHERE project_id = ? AND ${listed()}`).all(projectId) as CharacterRow[]).map(mapCharacter) as Character[];
       const shots = (db.prepare(`SELECT * FROM shots WHERE project_id = ? AND ${listed()}`).all(projectId) as ShotRow[]).map(mapShot) as Shot[];
       const assets = (db.prepare('SELECT * FROM assets WHERE project_id = ?').all(projectId) as AssetRow[]).map(mapAsset) as Asset[];
+      const memoryByEpisode = new Map(memoryScripts(db, projectId).map((entry) => [entry.number, entry]));
       const priorScripts: Array<{ number: number; script: ScriptInput }> = [];
 
       return projectEpisodes.map((episode) => {
@@ -113,11 +114,11 @@ export function createProjectSummaryRepository(db: Database.Database) {
           || (asset.shotId !== null && epShotIds.has(asset.shotId))
           || asset.kind === 'character_ref');
         const summary = summarizeProject(epDocuments, characters, epShots, epAssets);
-        const approvedScript = approvedOf(epDocuments, 'script');
+        const memoryScript = memoryByEpisode.get(episode.number);
         const continuityChanged = episode.number > 1
-          && Boolean(approvedScript)
+          && memoryScript?.approved === true
           && episode.memoryDigest !== memoryDigest(foldSeriesMemory(priorScripts));
-        if (approvedScript) priorScripts.push({ number: episode.number, script: approvedScript.content });
+        if (memoryScript) priorScripts.push(memoryScript);
         return {
           id: episode.id,
           number: episode.number,

@@ -5,11 +5,11 @@ import { expect, it } from 'vitest';
 import { createApp } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
-import { createDocumentRepository, createEpisodeRepository, createProjectRepository, createShotRepository } from '../src/server/db/repositories';
+import { createCharacterRepository, createDocumentRepository, createEpisodeRepository, createProjectRepository, createShotRepository } from '../src/server/db/repositories';
 import { getJob } from '../src/server/jobs/store';
-import { approveShotAsset, planDocumentStaleness, setDocumentStatus } from '../src/server/pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, planDocumentStaleness, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
-import type { Asset, Document, Job, Shot } from '../src/shared';
+import type { Asset, Document, EpisodeSummary, Job, Shot, StalenessImpact } from '../src/shared';
 import { serve } from './support/listen';
 
 async function withSeries(test: (fixture: Awaited<ReturnType<typeof seed>>) => Promise<void>) {
@@ -23,6 +23,9 @@ async function withSeries(test: (fixture: Awaited<ReturnType<typeof seed>>) => P
   }
 }
 
+const watch = { slug: 'watch', name: 'Watch', description: 'A small brass pocket watch.' };
+const withWatch = { ...sampleBible, props: [watch] };
+
 async function seed(db: ReturnType<typeof openDatabase>, root: string) {
   migrate(db);
   const project = createProjectRepository(db).create({ logline: 'A courier makes two deliveries.', targetSeconds: 12 });
@@ -31,20 +34,24 @@ async function seed(db: ReturnType<typeof openDatabase>, root: string) {
   const documents = createDocumentRepository(db);
   const shots = createShotRepository(db);
   const storage = createAssetStorage(db, root);
-  const bible = documents.create(project.id, { kind: 'bible', content: sampleBible });
+  const bible = documents.create(project.id, { kind: 'bible', content: withWatch });
   setDocumentStatus(db, bible.id, 'approved');
   const characterId = (db.prepare('SELECT id FROM characters WHERE project_id = ?').get(project.id) as { id: string }).id;
   const ref = await storage.put(Buffer.from('ref'), { projectId: project.id, kind: 'character_ref', characterId, mime: 'image/png', provider: 'mock' });
-  async function makeEpisode(episodeId: string, title: string, foreignShotKey?: string) {
+  const watchId = createCharacterRepository(db).list(project.id).find(({ slug }) => slug === watch.slug)!.id;
+  const makeWatchRef = () => storage.put(Buffer.from('watch'), { projectId: project.id, kind: 'character_ref', characterId: watchId, mime: 'image/png', provider: 'mock' });
+  const watchRef = await makeWatchRef();
+  expect(approveCharacterAsset(db, watchId, watchRef.id)).toBe('updated');
+  async function makeEpisode(episodeId: string, title: string, foreignShotKey?: string, showsWatch = false) {
     const script = documents.create(project.id, { kind: 'script', episodeId, content: { ...sampleScript, title } });
     expect(setDocumentStatus(db, script.id, 'approved', null)).toMatchObject({ status: 'approved' });
     const list = documents.create(project.id, { kind: 'shot_list', episodeId, content: {
-      shots: [0, 1].map((index) => ({ ...sampleShotList.shots[index], castSlugs: [], subtitle: 'Run.', ...(index === 0 ? { shotKey: foreignShotKey } : {}) })),
+      shots: [0, 1].map((index) => ({ ...sampleShotList.shots[index], castSlugs: [], propSlugs: showsWatch && index === 0 ? ['watch'] : [], subtitle: 'Run.', ...(index === 0 ? { shotKey: foreignShotKey } : {}) })),
     } });
     expect(setDocumentStatus(db, list.id, 'approved', null)).toMatchObject({ status: 'approved' });
     const [shot, missingFrame] = shots.list(project.id, episodeId);
     async function addMedia(source: Shot) {
-      const keyframe = await storage.put(Buffer.from('frame'), { projectId: project.id, shotId: source.id, kind: 'keyframe', mime: 'image/png', provider: 'mock', metadata: { referenceAssetIds: [] } });
+      const keyframe = await storage.put(Buffer.from('frame'), { projectId: project.id, shotId: source.id, kind: 'keyframe', mime: 'image/png', provider: 'mock', metadata: { referenceAssetIds: showsWatch ? [watchRef.id] : [] } });
       expect(approveShotAsset(db, source.id, keyframe.id, 'keyframe')).toBe('updated');
       const makeClip = () => storage.put(Buffer.from('clip'), { projectId: project.id, shotId: source.id, kind: 'clip', mime: 'video/mp4', provider: 'mock', metadata: { sourceAssetId: keyframe.id } });
       const clip = await makeClip();
@@ -59,16 +66,16 @@ async function seed(db: ReturnType<typeof openDatabase>, root: string) {
     return { script, list, shot: shots.list(project.id, episodeId)[0], missingFrame, cut, subtitle, ...media };
   }
   const first = await makeEpisode(one.id, 'First Delivery');
-  const second = await makeEpisode(two.id, 'Second Delivery', (first.shot.content as { shotKey: string }).shotKey);
-  return { db, root, project, one, two, documents, shots, storage, bible, ref, first, second };
+  const second = await makeEpisode(two.id, 'Second Delivery', (first.shot.content as { shotKey: string }).shotKey, true);
+  return { db, root, project, one, two, documents, shots, storage, bible, ref, watchRef, watchId, makeWatchRef, first, second, makeEpisode };
 }
 
 type Fixture = Awaited<ReturnType<typeof seed>>;
-async function withApi({ db, root, project }: Fixture, test: (request: (path: string, body?: unknown) => Promise<Response>) => Promise<void>) {
+async function withApi({ db, root, project }: Fixture, test: (request: (path: string, body?: unknown, method?: string) => Promise<Response>) => Promise<void>) {
   const server = await serve(createApp({ db, assetsRoot: root }));
   try {
-    await test((path, body) => fetch(`${server.url}/api${path.startsWith('/assets/') ? path : `/projects/${project.id}/${path}`}`, body === undefined ? undefined : {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    await test((path, body, method = 'POST') => fetch(`${server.url}/api${path.startsWith('/') ? path : `/projects/${project.id}/${path}`}`, body === undefined ? undefined : {
+      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     }));
   } finally {
     await server.close();
@@ -104,10 +111,10 @@ it('isolates script and clip approval while keeping project-wide version numbers
 it('lists only the requested episode plus series rows and exports each cut under its own script title', () => withSeries(async (f) => {
   await withApi(f, async (request) => {
     const ids = (rows: { id: string }[]) => rows.map(({ id }) => id).sort();
-    const { first, second, bible, ref } = f;
+    const { first, second, bible, ref, watchRef } = f;
     expect(ids(await (await request('documents?episode=2')).json() as Document[])).toEqual(ids([bible, second.script, second.list]));
     expect(ids(await (await request('shots?episode=2')).json() as Shot[])).toEqual(ids([second.shot, second.missingFrame]));
-    expect(ids(await (await request('assets?episode=2')).json() as Asset[])).toEqual(ids([ref, second.cut, second.subtitle, second.clip, second.keyframe]));
+    expect(ids(await (await request('assets?episode=2')).json() as Asset[])).toEqual(ids([ref, watchRef, second.cut, second.subtitle, second.clip, second.keyframe]));
     for (const [n, cut, name] of [[1, first.cut, 'first-delivery-v1'], [2, second.cut, 'second-delivery-v2']] as const) {
       const status = await request(`export/handoff/status?episode=${n}`);
       expect(await status.json()).toEqual({ available: true });
@@ -161,5 +168,93 @@ it('plans only episode-local shots and locks jobs per episode without changing t
     const listed = (async (query: string) => (await (await request(`jobs${query}`)).json() as Job[]).map(({ id }) => id).sort());
     expect(await listed('?episode=2')).toEqual([ep2, local2, series].sort());
     expect(await listed('')).toEqual([ep1, ep2, local1, local2, series].sort());
+  });
+}));
+
+
+const media = ({ keyframe, clip, cut }: Fixture['first']) => [keyframe, clip, cut];
+const continuity = (rows: EpisodeSummary[]) => rows.filter((row) => row.continuityChanged).map((row) => row.number);
+
+it('previews continuity changes without staling later scripts or media; accepting and reverting clear the notices', () => withSeries(async (f) => {
+  const { db, project, storage, documents, first, second, one, makeEpisode } = f;
+  const three = createEpisodeRepository(db).createNext(project.id);
+  const third = await makeEpisode(three.id, 'Third Delivery');
+  const four = createEpisodeRepository(db).createNext(project.id);
+  documents.create(project.id, { kind: 'script', episodeId: four.id, content: sampleScript });
+  await withApi(f, async (request) => {
+    const notices = async () => continuity(await (await request('episodes')).json() as EpisodeSummary[]);
+    const preview = async (content: unknown) => (await (await request('impact', { documentId: first.script.id, content })).json()) as StalenessImpact;
+    if (first.script.kind !== 'script') throw new Error('expected script');
+    const original = first.script.content;
+    const edited = { ...original, title: 'A Different Delivery' };
+    expect(await notices()).toEqual([]);
+    expect((await preview({ ...original, beats: original.beats.map((beat) => ({ ...beat, dialogue: 'A different line' })) })).continuity).toEqual({ episodes: [] });
+    const plan = await preview(edited);
+    expect(plan.continuity).toEqual({ episodes: [2, 3] });
+    expect(plan.stale.documents.ids).toEqual([first.list.id]);
+    expect(plan.stale.assets.episode.ids).toEqual([first.cut.id]);
+    expect(await notices()).toEqual([]);
+    for (const asset of media(first)) expect(storage.get(asset.id)?.staleAt).toBeNull();
+
+    const draft = documents.create(project.id, { kind: 'script', episodeId: one.id, content: edited });
+    expect(setDocumentStatus(db, draft.id, 'approved', first.script.id)).toMatchObject({ status: 'approved' });
+    expect(await notices()).toEqual([2, 3]);
+    for (const asset of media(first)) expect(storage.get(asset.id)?.staleAt).not.toBeNull();
+    for (const later of [second, third]) {
+      expect(documents.get(later.script.id)?.status).toBe('approved');
+      expect(documents.get(later.list.id)?.status).toBe('approved');
+      for (const asset of media(later)) expect(storage.get(asset.id)?.staleAt).toBeNull();
+    }
+
+    expect((await request('episodes/2', { acceptMemory: true }, 'PATCH')).status).toBe(200);
+    expect(await notices()).toEqual([3]);
+    expect((await preview(original)).continuity).toEqual({ episodes: [2, 3] });
+    expect(setDocumentStatus(db, first.script.id, 'approved', draft.id)).toMatchObject({ status: 'approved' });
+    expect(await notices()).toEqual([2]); // episode 2 accepted the edit; episode 3 still has the original digest
+  });
+}));
+
+it.each(['changed', 'removed'])('a prop addition is harmless and a %s prop stales only the episodes that show it', (change) => withSeries(async (f) => {
+  const { db, project, storage, documents, first, second, two, makeEpisode } = f;
+  const third = await makeEpisode(createEpisodeRepository(db).createNext(project.id).id, 'Third Delivery');
+  const ring = { slug: 'ring', name: 'Ring', description: 'A silver band.' };
+  const guide = { ...withWatch, props: [watch, ring] };
+  const candidate = documents.create(project.id, { kind: 'bible', content: guide });
+  const addition = planDocumentStaleness(db, candidate);
+  expect(addition.stale.documents.ids).toEqual([]);
+  expect(addition.stale.shots.ids).toEqual([]);
+  expect(Object.values(addition.stale.assets).flatMap(({ ids }) => ids)).toEqual([]);
+  expect(setDocumentStatus(db, candidate.id, 'approved', f.bible.id)).toMatchObject({ status: 'approved' });
+  for (const asset of [...media(first), ...media(second)]) expect(storage.get(asset.id)?.staleAt).toBeNull();
+
+  const ref = f.watchRef;
+  const draft = documents.create(project.id, { kind: 'bible', content: { ...guide, props: change === 'removed' ? [ring] : [{ ...watch, description: 'A gleaming silver pocket watch.' }, ring] } });
+  const plan = planDocumentStaleness(db, draft);
+  expect([...plan.stale.documents.ids].sort()).toEqual([second.list.id, second.script.id].sort());
+  expect(plan.stale.shots.ids).toEqual([second.shot.id]);
+  expect(plan.subjects[second.shot.id]).toEqual({ kind: 'shot', ordinal: 1, episode: two.number });
+  expect([...plan.stale.assets.character_ref.ids, ...plan.history.assets]).toContain(ref.id);
+  expect(plan.stale.assets.episode.ids).toEqual([second.cut.id]);
+  expect(setDocumentStatus(db, draft.id, 'approved', candidate.id)).toMatchObject({ status: 'approved' });
+  for (const document of [first.script, first.list, third.script, third.list]) expect(documents.get(document.id)?.status).toBe('approved');
+  for (const document of [second.list, second.script]) expect(documents.get(document.id)?.status).toBe('stale');
+  for (const asset of [...media(first), ...media(third)]) expect(storage.get(asset.id)?.staleAt).toBeNull();
+  for (const asset of [...media(second), ref]) expect(storage.get(asset.id)?.staleAt).not.toBeNull();
+  await withApi(f, async (request) => {
+    expect(continuity(await (await request('episodes')).json())).toEqual([]);
+  });
+}));
+
+it('approving a prop reference previews and stales only the cut and shot outputs that use it', () => withSeries(async (f) => {
+  const { storage, first, second, watchId, makeWatchRef } = f;
+  const ref = await makeWatchRef();
+  await withApi(f, async (request) => {
+    const plan = await (await request('impact', { characterId: watchId, assetId: ref.id })).json() as StalenessImpact;
+    expect(plan.stale.assets.episode.ids).toEqual([second.cut.id]);
+    expect(plan.stale.assets.keyframe.ids).toEqual([second.keyframe.id]);
+    expect(plan.stale.shots.ids).toEqual([]);
+    expect((await request(`/characters/${watchId}/approved-asset`, { assetId: ref.id }, 'PATCH')).status).toBe(200);
+    for (const asset of media(first)) expect(storage.get(asset.id)?.staleAt).toBeNull();
+    for (const asset of media(second)) expect(storage.get(asset.id)?.staleAt).not.toBeNull();
   });
 }));
