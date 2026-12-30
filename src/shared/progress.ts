@@ -29,7 +29,7 @@ const MINOR_WORD = /^(?:a|an|the|of|in|on|at|to|for|and|or|but|as|by|from|with|i
  * pastry chef signs…": "The Broke Pastry Chef"), else its first clause ("In a Small Town"), cut at a whole word to 120 characters.
  */
 export function loglineEpisodeTitle(logline: string, who: string | null = null): string {
-  const subject = /^(?:an?|the)\s+((?:[a-z][\w'’-]*\s+){0,3}?[a-z][\w'’-]*)\s+[a-z]+[^\Ws]s\b/i.exec(logline.trim())?.[1];
+  const subject = /^(?:an?|the)\s+((?:[a-z][\w'’-]*\s+){0,3}?[a-z][\w'’-]*)\s+(?:[a-z]+[^\Ws]s|is|has|was|must|will|can)\b/i.exec(logline.trim())?.[1];
   const role = who ?? subject;
   const words = role ? ['the', ...role.split(/\s+/)] : logline.replace(/[,.!?;:].*$/, '').split(/\s+/);
   const title = words.map((w, index) => index > 0 && MINOR_WORD.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
@@ -37,11 +37,8 @@ export function loglineEpisodeTitle(logline: string, who: string | null = null):
   return (title.length <= 120 ? title : title.slice(0, 121).replace(/\s+\S*$/, '').replace(/[\s—–-]+$/, '')) || 'Episode 1';
 }
 
-/** A script title that only repeats the start of the logline and stops inside its first clause: an older placeholder, not a title. */
-const loglinePrefix = (title: string, logline: string) => {
-  const rest = logline.slice(title.length);
-  return Boolean(rest) && logline.slice(0, title.length).toLowerCase() === title.toLowerCase() && !/^\s*[,.!?;:]/.test(rest);
-};
+/** A script title that only repeats the start of the logline: the free preview's placeholder, not a title. */
+const loglinePrefix = (title: string, logline: string) => logline.toLowerCase().startsWith(title.toLowerCase());
 
 /** The name a project shows: a title the user gave it, else its script's title, else its logline. */
 export const projectTitle = (project: Pick<Project, 'title' | 'logline'>, scriptTitle: string | undefined) =>
@@ -49,8 +46,9 @@ export const projectTitle = (project: Pick<Project, 'title' | 'logline'>, script
     : loglinePrefix(scriptTitle, project.logline) ? loglineEpisodeTitle(project.logline) : scriptTitle;
 
 /**
- * The current episode's poster (the keyframe its first clip was made from), else the first approved keyframe in shot order.
- * Never a stale asset or one of a shot that is no longer listed (`shots` holds listed shots only).
+ * The current episode's poster (the keyframe its first clip was made from), else the first approved keyframe in shot order,
+ * never a stale asset or one of a shot that is no longer listed (`shots` holds listed shots only). When a story change left no
+ * current still at all, the newest episode's poster: the project did make an episode, and a blank thumbnail says it did not.
  */
 export function thumbnailOf(shots: Shot[], assets: Asset[]): string | undefined {
   const byId = new Map(assets.map((asset) => [asset.id, asset]));
@@ -61,9 +59,12 @@ export function thumbnailOf(shots: Shot[], assets: Asset[]): string | undefined 
     return asset?.kind === 'keyframe' && asset.staleAt === null && asset.shotId !== null && listedShots.has(asset.shotId) ? asset : undefined;
   };
   const episode = assets.filter((asset) => asset.kind === 'episode').sort((a, b) => b.version - a.version)[0];
-  const clips = episode?.staleAt === null ? meta(episode).sourceClipAssetIds : undefined;
-  const poster = keyframe(meta(Array.isArray(clips) ? byId.get(clips[0] as string) : undefined).sourceAssetId);
-  return (poster ?? [...shots].sort((a, b) => a.ordinal - b.ordinal).map((shot) => keyframe(shot.approvedKeyframeAssetId)).find(Boolean))?.id;
+  const clips = meta(episode).sourceClipAssetIds;
+  const posterId = meta(Array.isArray(clips) ? byId.get(clips[0] as string) : undefined).sourceAssetId;
+  const poster = episode?.staleAt === null ? keyframe(posterId) : undefined;
+  const current = poster ?? [...shots].sort((a, b) => a.ordinal - b.ordinal).map((shot) => keyframe(shot.approvedKeyframeAssetId)).find(Boolean);
+  const stalePoster = typeof posterId === 'string' && byId.get(posterId)?.kind === 'keyframe' ? posterId : undefined;
+  return current?.id ?? stalePoster;
 }
 
 /** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */

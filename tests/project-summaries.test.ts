@@ -203,6 +203,9 @@ describe('project summaries', () => {
     app.db.prepare('UPDATE shots SET retired_at = ? WHERE id = ?').run(now, second);
     expect(summary().shots).toBe(1);
     expect(summary().thumbnailAssetId, 'retired shot: its keyframe is not shown').toBe(firstKeyframe);
+    // a story change made every still stale (the Night-shift Nurse after a guide change): the assembled episode's poster, not a blank
+    stale(firstKeyframe, now); stale(episode, now);
+    expect(summary().thumbnailAssetId, 'no current still: the newest episode’s poster').toBe(posterKeyframe);
     app.db.close();
   });
 
