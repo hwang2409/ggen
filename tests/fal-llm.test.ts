@@ -838,7 +838,7 @@ describe('fal llm behavior table', () => {
       logline: 'A young courier discovers that a small vermilion bell rings on its own. The bell goes quiet when she grips it, then the clapper starts to rise straight up. End on the floating clapper. One original protagonist and one hero prop: a red handbell with a white cord and no markings. Include one empty establishing shot, simple motion, and short readable captions. No spoken dialogue, music or sound.',
       genre: 'quiet magical realism', targetSeconds: 12, providerMode: 'fal', styleReference: 'Your Name',
     });
-    const plan = () => planPipelineAction(db, deps, project.id, 'bible')!;
+    const plan = () => planPipelineAction(db, deps, project.id, 'bible', undefined)!;
     const enqueue = (value = plan()) => enqueuePipelinePlan(db, project.id, 'bible', value, 'default');
     const registry = new JobRegistry();
     registerPipelineHandler(registry, deps);

@@ -1139,7 +1139,7 @@ describe('episode review', () => {
     let release!: () => void;
     let held: Promise<Response> | undefined;
     vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
-      if (held || !input.endsWith('/export/handoff/status')) return serve(input, init);
+      if (held || !input.endsWith('/export/handoff/status?episode=1')) return serve(input, init);
       const answer = serve(input, init);
       held = new Promise<Response>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('the held handoff status response was not released within 10 s')), 10_000);
@@ -1338,7 +1338,7 @@ describe('delivery checks', () => {
   });
 
   it('reports a failed handoff check, then recovers after a production rebuild', async () => {
-    const api = await open(review, 'episode', 'normal', (fake) => fake.failNext(/^GET .*\/export\/handoff\/status$/));
+    const api = await open(review, 'episode', 'normal', (fake) => fake.failNext(/^GET .*\/export\/handoff\/status\?episode=1$/));
     const list = await screen.findByRole('list', { name: 'Delivery checks' });
     const download = screen.getByRole('button', { name: 'Download handoff package' });
     await waitFor(() => expect(download).toHaveAccessibleDescription(/the export check did not answer/i));
@@ -1361,7 +1361,7 @@ describe('delivery checks', () => {
     fireEvent.click(screen.getByRole('button', { name: /Rebuild edit/ }));
     // The reload after starting assembly still sees the previous, downloadable cut.
     await screen.findByRole('link', { name: 'Download handoff package' });
-    api.failNext(/^GET .*\/export\/handoff\/status$/);
+    api.failNext(/^GET .*\/export\/handoff\/status\?episode=1$/);
     api.finishJobs();
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Download handoff package' })).toBeDisabled(), poll);
