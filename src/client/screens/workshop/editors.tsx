@@ -313,7 +313,7 @@ export function addShotAfter(shots: ShotListInput['shots'], i: number): ShotList
   const lengths = shots.map((shot) => shot.durationSeconds).sort((a, b) => a - b);
   next.splice(i + 1, 0, {
     ordinal, durationSeconds: lengths[Math.floor(lengths.length / 2)] ?? 4, castSlugs: [...before.castSlugs], propSlugs: [...(before.propSlugs ?? [])], locationSlug: before.locationSlug,
-    ...(before.propStates?.length ? { propStates: structuredClone(before.propStates) } : {}),
+    ...(before.propStates?.length ? { propStates: before.propStates.map(({ slug, state, endState }) => ({ slug, state: endState ?? state })) } : {}),
     framing: before.framing, action: '', continuityNotes: 'Continues from the previous shot.', imagePrompt: '', motionPrompt: DEFAULT_MOTION_PROMPT,
   });
   next.forEach((shot, index) => { shot.ordinal = index + 1; });
