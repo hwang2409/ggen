@@ -739,6 +739,18 @@ describe('production board', () => {
     expect(writes(api, /^POST .*assemble$/)).toHaveLength(1);
   });
 
+  it('keeps Watch episode in the header while a done shot is inspected, and a new clip there is not the primary', async () => {
+    await open(`${board}?shot=${shotId(4)}`, 'episode');
+    const panel = await screen.findByRole('complementary');
+    const newClip = await within(panel).findByRole('button', { name: /^New clip/ });
+    expect(newClip, 'a done shot whose clip is in the cut has nothing filled to do').not.toHaveClass('primary');
+    const watch = screen.getByRole('link', { name: 'Watch episode' });
+    expect(watch).toHaveAttribute('href', review);
+    expect(watch, 'one filled primary per view: the inspector owns it').not.toHaveClass('primary');
+    fireEvent.click(within(panel).getByRole('button', { name: /close/i }));
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Watch episode' })).toHaveClass('primary'));
+  });
+
   it('offers a primary rebuild once a change stales the edit, and no watch step for an out-of-date cut', async () => {
     await open(board, 'episode', 'normal', (api) => { api.assets.find((a) => a.id === episodeId)!.staleAt = new Date(start).toISOString(); });
     const rebuild = await screen.findByRole('button', { name: /^Rebuild/ });
