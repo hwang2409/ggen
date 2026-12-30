@@ -3,10 +3,10 @@
 import {
   AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
   type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem, type ListedShot,
-  type ShotListInput, type SubtitleMode, type UpdateSpendSettingsRequest, scriptHookLine,
+  type ShotListInput, type StalenessImpact, type SubtitleMode, type UpdateSpendSettingsRequest, scriptHookLine,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
-import { assetUrl as fileUrl, call, episodeQuery, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs, listShots } from './api';
+import { assetUrl as fileUrl, call, episodeQuery, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs, listShots, shotAssetImpact } from './api';
 
 export { isActive } from '../../shared/progress';
 
@@ -90,6 +90,7 @@ export type ProductionApi = {
   generate(request: ShotGenerateRequest): Promise<GenerateResponse>;
   /** `POST /api/projects/:id/assemble {}`: a $0 ffmpeg cut. Returns the running assembly when one exists; 409 when a shot has no approved clip. */
   assemble(subtitleMode: SubtitleMode): Promise<Job>;
+  shotAssetImpact(shotId: string, assetId: string): Promise<StalenessImpact>;
   /**
    * `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId, expectedApprovedId?}`: one write; the server marks what goes stale.
    * With `expectedApprovedId` it writes only while that is still the approved one (null: none), else 409 `approval changed`.
@@ -261,6 +262,7 @@ export function createProductionApi(projectId: string, episode: number): Product
       const { job } = await call(`/projects/${p}/assemble`, AssembleResponse, { method: 'POST', body: { episode, subtitleMode } });
       return jobView(job)!;
     },
+    shotAssetImpact: (shotId, assetId) => shotAssetImpact(projectId, shotId, assetId),
     async useVersion(shotId, kind, assetId, expectedApprovedId) {
       await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId } });
     },

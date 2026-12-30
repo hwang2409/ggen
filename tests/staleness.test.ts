@@ -906,6 +906,32 @@ describe('staleness impact planning', () => {
     }
   });
 
+  it('refuses to preview approval of a clip from an older keyframe', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, shots, storage, keyframes, request } = fixture;
+      const shot = shots[0];
+      const previousSource = await storage.put(Buffer.from('old keyframe'), {
+        kind: 'keyframe', projectId: project.id, shotId: shot.id, provider: 'mock', mime: 'image/png',
+        metadata: keyframes.get(shot.ordinal)!.metadata,
+      });
+      const candidate = await storage.put(Buffer.from('old source'), {
+        kind: 'clip', projectId: project.id, shotId: shot.id, provider: 'mock', mime: 'video/mp4',
+        metadata: { sourceAssetId: previousSource.id },
+      });
+      const target = { shotId: shot.id, assetId: candidate.id };
+      const preview = await request(`/projects/${project.id}/impact`, impactRequest(target));
+      const approval = await request(`/shots/${shot.id}/approved-clip`, {
+        method: 'PATCH', body: JSON.stringify({ assetId: candidate.id }),
+      });
+      expect(preview.status, 'a stale-source preview is refused').toBe(409);
+      expect(approval.status).toBe(409);
+      expect(await preview.json()).toEqual(await approval.json());
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('rejects incomplete and mixed impact queries without changing document listing', async () => {
     const fixture = await createFixture();
     try {

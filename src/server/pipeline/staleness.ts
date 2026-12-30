@@ -394,13 +394,14 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
 }
 
 /** Plan before changing the approval pointer so current and historical assets are classified from the same state as the preview. */
-export function planShotAssetStaleness(db: Database.Database, projectId: string, shotId: string, assetId: string): StalenessImpact | undefined {
+export function planShotAssetStaleness(db: Database.Database, projectId: string, shotId: string, assetId: string): StalenessImpact | 'stale_source' | undefined {
   const target = db.prepare(`SELECT s.episode_id, a.kind,
       CASE a.kind WHEN 'keyframe' THEN s.approved_keyframe_asset_id ELSE s.approved_clip_asset_id END AS approved_id
     FROM shots s JOIN assets a ON a.shot_id = s.id AND a.project_id = s.project_id
     WHERE s.project_id = ? AND s.id = ? AND a.id = ? AND a.kind IN ('keyframe', 'clip')`)
     .get(projectId, shotId, assetId) as { episode_id: string; kind: 'keyframe' | 'clip'; approved_id: string | null } | undefined;
   if (!target) return undefined;
+  if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
   const impact = emptyImpact();
   if (target.approved_id === assetId) return finishImpact(db, projectId, impact, []);
   if (target.kind === 'keyframe') addAssets(db, impact, "shot_id = ? AND kind = 'clip'", [shotId]);
@@ -572,12 +573,13 @@ export function approveShotAsset(
       return 'invalid';
     }
     const previous = kind === 'keyframe' ? shot.approved_keyframe_asset_id : shot.approved_clip_asset_id;
-    if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
+    const impact = planShotAssetStaleness(db, shot.project_id, shotId, assetId);
+    if (impact === 'stale_source') return impact;
+    if (!impact) return 'invalid';
     if (expectedApprovedId !== undefined && previous !== expectedApprovedId) {
       return { conflict: true, currentApprovedId: previous };
     }
 
-    const impact = planShotAssetStaleness(db, shot.project_id, shotId, assetId)!;
     const timestamp = now();
     const column = kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';
     db.prepare(`UPDATE shots SET ${column} = ?, stale_at = NULL, updated_at = ? WHERE id = ?`)

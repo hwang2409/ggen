@@ -80,6 +80,27 @@ describe('production writes', () => {
     expect(api.generate).toHaveBeenCalledTimes(1);
   });
 
+  it('previews downstream clips before approving a replacement keyframe', async () => {
+    const api = fixture('board', (server) => {
+      keyframesReady(server);
+      // The replacement was drawn after the currently approved v1.
+      server.shots[0].updatedAt = '2026-12-28T08:44:00.000Z';
+    });
+    board(api, `${board_}?shot=${shotId(1)}`);
+    fireEvent.click(await screen.findByRole('button', { name: /Approve keyframe v2/ }));
+
+    const impactText = 'Approving shot 01 keyframe v2 will make 1 clip stale.';
+    const preview = (await screen.findByText(impactText)).closest('dialog')!;
+    expect(api.useVersion).not.toHaveBeenCalled();
+    fireEvent.click(within(preview).getByText('Cancel'));
+    expect(api.useVersion).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve keyframe v2/ }));
+    fireEvent.click(await screen.findByText('Confirm approval'));
+    await waitFor(() => expect(screen.queryByText(impactText)).not.toBeInTheDocument());
+    expect(api.useVersion).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a committed write whose reload failed, and its retry only reloads', async () => {
     const api = fixture('board');
     board(api, `/projects/${ninetyDaysId}/board?shot=${shotId(7)}`);

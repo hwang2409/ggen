@@ -585,7 +585,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
       if (what === 'impact' && method === 'POST') {
-        const preview = body as { documentId?: string; content?: Document['content']; characterId?: string; assetId?: string };
+        const preview = body as { documentId?: string; content?: Document['content']; characterId?: string; shotId?: string; assetId?: string };
         // the planner's rules (src/server/pipeline/staleness.ts), coarse: shots and descriptions compare as JSON
         const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
@@ -632,6 +632,21 @@ export function createFakeServer({ seed = true, concepts = false, production, se
           if (character.approvedAssetId !== preview.assetId) {
             for (const shot of shots) if ([...((shot.content as { castSlugs?: string[] }).castSlugs ?? []), ...((shot.content as { propSlugs?: string[] }).propSlugs ?? [])].includes(character.slug)) outputsOf(shot.id);
             episodes();
+          }
+        } else if (preview.shotId) {
+          const shot = shots.find((row) => row.id === preview.shotId);
+          const asset = api.assets.find((row) => row.id === preview.assetId && row.shotId === shot?.id && row.projectId === projectId);
+          if (!shot || !asset || (asset.kind !== 'keyframe' && asset.kind !== 'clip')) return json(404, { error: 'not found' });
+          const source = (asset.metadata as { sourceAssetId?: string } | null)?.sourceAssetId;
+          if (asset.staleAt !== null || (asset.kind === 'clip' && source && source !== shot.approvedKeyframeAssetId)) {
+            return json(409, { error: 'asset source is no longer current' });
+          }
+          const approved = asset.kind === 'keyframe' ? shot.approvedKeyframeAssetId : shot.approvedClipAssetId;
+          if (approved !== asset.id) {
+            for (const output of projectAssets) {
+              if ((asset.kind === 'keyframe' && output.kind === 'clip' && output.shotId === shot.id)
+                || (output.episodeId === shot.episodeId && (output.kind === 'episode' || output.kind === 'subtitle'))) assetIds.add(output.id);
+            }
           }
         } else return json(400, { error: 'validation failed' });
         const bucket = (ids: string[]) => ({ count: ids.length, ids });
