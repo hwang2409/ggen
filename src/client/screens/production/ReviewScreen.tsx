@@ -76,6 +76,7 @@ export function ReviewScreen({ project, selection, nextEpisode, api, spend, onSp
             {assembling ? `The approved clips are being cut together on this computer${assembling.subtitleMode === 'none' ? ' without subtitles' : ' and burning in subtitles'}. This takes a few seconds and costs $0.`
               : `Assembly cuts the approved clips into one 9:16 MP4 with subtitles. ${withClip} of ${views.length} shots have a clip.`}
           </p>
+          {!assembling && handoff?.available === false && <p role="status" className="text-fg-3">Handoff unavailable: {handoff.reason.replace(/\.$/, '')}.</p>}
           {assembling ? <StatusMarker tone="generating">assembling</StatusMarker>
             : <Link href={href('board')} className="btn primary no-underline">Open production<ArrowRightIcon /></Link>}
         </EmptyState>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type ToggleEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { hasReadableCaption, type Asset, type EstimateResponse, type Project, type ProviderMode, type SubtitleMode } from '../../../shared';
+import { hasReadableCaption, type Asset, type EstimateResponse, type Project, type ProviderMode, type StalenessImpact, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { isActive, type Job, type Production, type ProductionApi, type ShotGenerateRequest } from '../../data/production';
 import { Link, stagePath, useSearchParam, useStagePath } from '../../route';
@@ -10,6 +10,7 @@ import { EmptyState } from '../../ui/EmptyState';
 import { ArrowRightIcon, CheckIcon, CrossIcon, LockIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
+import { hasImpact, ImpactSheet } from '../workshop/impact';
 import { Inspector } from './Inspector';
 import { JobRow } from './JobRow';
 import { batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
@@ -100,9 +101,17 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, r
       const outcome = await run('assemble', () => api.assemble(subtitleMode), () => 'Assembly started');
       if (outcome.status === 'failed' && outcome.failure.status === 409) await reload().catch(() => undefined);
     },
-    useVersion: (shotId: string, asset: Asset) => {
+    useVersion: ({ shotId, asset, expectedApprovedId }: VersionChoice, confirmed = false) => {
       const kind = asset.kind === 'clip' ? 'clip' : 'keyframe';
-      return run(`version:${shotId}:${kind}`, () => api.useVersion(shotId, kind, asset.id), () => `Now using ${kind} v${asset.version}`);
+      return run(versionKey(shotId, kind), async (signal) => {
+        if (!confirmed) {
+          const impact = await api.shotAssetImpact(shotId, asset.id);
+          if (hasImpact(impact)) return impact;
+        }
+        if (signal.aborted) return;
+        await api.useVersion(shotId, kind, asset.id, expectedApprovedId);
+        return null;
+      }, (impact) => impact === null ? `Now using ${kind} v${asset.version}` : null);
     },
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
     // each item is checked against a fresh read first (`ready` of the reloaded production), so the batch never approves over a newer choice
@@ -110,6 +119,8 @@ function boardWrites(api: ProductionApi, writes: ReturnType<typeof useWrites>, r
       run(BATCH, (signal) => approveEach(noun, items, async () => ready(await reload()), signal), (r) => `Approved ${r.approved} of ${r.total} ${noun}s`),
   };
 }
+type VersionChoice = { shotId: string; asset: Asset; expectedApprovedId: string | null; subject: string };
+const versionKey = (shotId: string, kind: string) => `version:${shotId}:${kind}`;
 type BoardWrites = ReturnType<typeof boardWrites>;
 /**
  * Mock fast review: per kind, the shots whose newest version is newer than the approved one (none approved, or a redo after a story change).
@@ -220,6 +231,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   // the contact sheet's review mode: the kind under review and the versions picked (`pickKey`); only what is still ready counts
   const [sheet, setSheet] = useState<{ noun: Noun; picked: ReadonlySet<string> } | null>(null);
   const { busy, failure } = writes;
+  const [impactPreview, setImpactPreview] = useState<{ choice: VersionChoice; impact: StalenessImpact } | null>(null);
   const provider = project.providerMode;
   const fast = useFastReview((noun: Noun, items) => writes.approveAll(noun, items, (d) => readyApprovals(shotViews(d), provider, api)[noun]), writes.batching);
   const start = writes.generate;
@@ -229,8 +241,11 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const index = views.findIndex((v) => v.shot.id === selected);
   const open = index >= 0 ? views[index] : null;
 
+  const approvalError = open && [versionKey(open.shot.id, 'keyframe'), versionKey(open.shot.id, 'clip')].some((key) => key === failure?.key)
+    ? failure?.message : undefined;
+
   // Esc closes the inspector; ←/→ step shots while it is open, except while typing
-  useShortcuts(open ? (key) => {
+  useShortcuts(open && !impactPreview ? (key) => {
     if (key === 'Escape') { onClose(); return true; }
     const next = key === 'ArrowRight' || key === 'ArrowLeft' ? views[index + (key === 'ArrowRight' ? 1 : -1)] : undefined;
     if (next) onSelect(next.shot.id);
@@ -350,7 +365,15 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const actions = (view: ShotView) => ({
     generate: (kind: 'keyframe' | 'clip') => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id } }]),
     estimate: (kind: 'keyframe' | 'clip') => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id } }),
-    useVersion: (asset: Asset) => void writes.useVersion(view.shot.id, asset),
+    useVersion: async (asset: Asset) => {
+      const { shot } = view;
+      const choice = {
+        shotId: shot.id, asset, expectedApprovedId: asset.kind === 'clip' ? shot.approvedClipAssetId : shot.approvedKeyframeAssetId,
+        subject: `Approving shot ${pad2(shot.ordinal)} ${asset.kind} v${asset.version}`,
+      };
+      const outcome = await writes.useVersion(choice);
+      if (outcome.status === 'written' && outcome.result) setImpactPreview({ choice, impact: outcome.result });
+    },
   });
   const bulk = (plan: BatchPlan, step: Step, onBlocked?: (reason: string | null) => void) => plan.shots.length > 0 && (
     <BulkAction plan={plan} provider={provider} spend={data.spend} variant={primary === step ? 'primary' : 'secondary'} busy={busy} api={api} onStart={start} onBlocked={onBlocked} />
@@ -423,7 +446,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
                 })()}
               </div>
             </div>
-          ) : failure && (
+          ) : failure && !approvalError && (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
               <div className="flex-1 flex flex-col gap-0.5"><span className="what">That did not start.</span><span className="text-13 text-fg-2">{failure.message}</span></div>
@@ -504,9 +527,15 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       {open && (
         <>
           <button type="button" className="scrim" data-backdrop aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
-          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} waits={{ keyframe: jobLock(views, open.shot, 'keyframe', castChips(data.bible!)), clip: jobLock(views, open.shot, 'clip', castChips(data.bible!)) }} busy={busy} storyHref={href('story', open.shot.id)} onClose={onClose} actions={actions(open)} />
+          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} waits={{ keyframe: jobLock(views, open.shot, 'keyframe', castChips(data.bible!)), clip: jobLock(views, open.shot, 'clip', castChips(data.bible!)) }} busy={busy} approvalError={approvalError} storyHref={href('story', open.shot.id)} onClose={onClose} actions={actions(open)} />
         </>
       )}
+      <ImpactSheet impact={impactPreview?.impact ?? null} subject={impactPreview?.choice.subject ?? ''} writing={busy}
+        onCancel={() => setImpactPreview(null)} onConfirm={async () => {
+          if (!impactPreview) return;
+          const result = await writes.useVersion(impactPreview.choice, true);
+          if (result.status !== 'busy') setImpactPreview(null);
+        }} />
     </div>
   );
 }
