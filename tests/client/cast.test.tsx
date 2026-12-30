@@ -61,13 +61,18 @@ describe('cast & look', () => {
     if (hasOverride) list.content.shots[0].propStates = [{ slug: prop.slug, state: 'lit' }];
     const row = { ...api.characters[0], ...prop, description: prop, kind, id: uid(593), approvedAssetId: uid(594) };
     api.characters.push(row);
-    api.assets.push({ ...api.assets[0], id: row.approvedAssetId, characterId: row.id, version: 1, provider, prompt, metadata: rule === undefined ? {} : { propReferenceRule: rule } });
+    api.assets.push({ ...api.assets[0], id: row.approvedAssetId, characterId: row.id, version: 1, provider, prompt, metadata: rule === undefined ? {} : { propReferenceRule: rule, ...(rule === 3 ? { neutralAppearance: 'Red case with clear glass.' } : {}) } });
 
     await renderAt('/projects/ninety-days/cast', api);
     const lantern = within(await screen.findByRole('article', { name: prop.name }, slow));
     const advice = lantern.queryByText('Generate a new reference for consistent prop states across shots.');
     if (hint) expect(advice).toBeInTheDocument();
     else expect(advice).not.toBeInTheDocument();
+    if (rule === 3) {
+      expect(lantern.getByText('Neutral look used for the reference: Red case with clear glass.')).toBeInTheDocument();
+      fireEvent.click(lantern.getByRole('link', { name: 'Edit neutral appearance in the guide' }));
+      expect(await screen.findByLabelText('Prop 1 neutral appearance')).toBeInTheDocument();
+    }
   });
 
   it('replaces an approved reference only on request and keeps every version', async () => {

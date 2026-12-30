@@ -475,8 +475,32 @@ describe('generic generation routes',() => {
         expect(versions.filter((asset) => asset.characterId === id)).toHaveLength(2);
         for (const version of versions) expect(version.metadata).toHaveProperty('neutralAppearance', used);
       }
-      const guides = await (await app.request(`/projects/${project.id}/documents?kind=bible`)).json() as Document[];
+      const guides = await (await app.request(`/projects/${project.id}/documents?episode=1&kind=bible`)).json() as Document[];
       expect(guides).toEqual([expect.objectContaining({ id: bibleId, status: 'approved', content: expect.objectContaining({ props: [prop] }) })]);
+    } finally { await app.close(); }
+  });
+
+  it('stops after an invalid neutral writer result and releases the unused image reservation', async () => {
+    const provider = new PricedMockProvider({ invalidOutputFor: (request) => request.kind === 'neutralAppearance'
+      ? { invalidOutput: '', issues: ['empty description'], repairAllowed: false } : undefined });
+    const submit = vi.spyOn(provider, 'submit');
+    const app = await setup(provider);
+    try {
+      const project = await (await post(app.request, '/projects', { logline: 'A keeper hides a lamp.' })).json() as { id: string };
+      const guide = await (await post(app.request, `/projects/${project.id}/documents`, {
+        kind: 'bible', content: { ...sampleBible, props: [{ slug: 'lamp', name: 'Lamp', description: 'A lamp that glows.' }] },
+      })).json() as { id: string };
+      expect((await patch(app.request, `/documents/${guide.id}/status`, { status: 'approved' })).status).toBe(200);
+      const subjects = await (await app.request(`/projects/${project.id}/characters`)).json() as Array<{ id: string; slug: string }>;
+      const { id } = subjects.find(({ slug }) => slug === 'lamp')!;
+      const response = await post(app.request, `/projects/${project.id}/generate`, { kind: 'character_ref', target: { scope: 'character', characterId: id } });
+      expect(response.status).toBe(202);
+      const { jobId } = GenerateResponse.parse(await response.json());
+      expect(await app.worker.runOnce()).toBe(true);
+      expect(getJob(app.db, jobId)?.status).toBe('failed');
+      expect(await app.worker.runOnce()).toBe(false);
+      expect(submit.mock.calls.map(([request]) => request.kind)).toEqual(['neutralAppearance']);
+      expect(getSpendSummary(app.db).reservedUsdMicros).toBe(0);
     } finally { await app.close(); }
   });
 
