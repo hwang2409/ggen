@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
-import type { Asset, Character, Document, Shot, StalenessImpact } from '../src/shared/schema';
+import type { Asset, Character, Document, ListedShot, Shot, StalenessImpact } from '../src/shared/schema';
 import { styleFromSeed } from '../src/shared/style';
 import { shotViews } from '../src/shared/progress';
 import type { Production } from '../src/client/data/production';
@@ -650,7 +650,7 @@ describe('staleness impact planning', () => {
         expectImpact(fixture, before, impact);
       };
       const board = async () => shotViews({
-        shots: await json<Shot[]>(`/projects/${project.id}/shots`),
+        shots: await json<ListedShot[]>(`/projects/${project.id}/shots`),
         assets: await json<Asset[]>(`/projects/${project.id}/assets`),
         jobs: [],
       } as unknown as Production);
@@ -662,6 +662,8 @@ describe('staleness impact planning', () => {
       expect({ keyframe: added.keyframe?.id ?? null, clip: added.clip?.id ?? null, approvedKeyframe: added.shot.approvedKeyframeAssetId }, 'the board shows no frame or clip of the retired shot')
         .toEqual({ keyframe: null, clip: null, approvedKeyframe: null });
       expect(added.shot.id, 'the new shot does not take the retired row').not.toBe(retired.id);
+      expect(added.clipCurrent, 'the server does not count the retired shot\'s clip for the new shot').toBe(false);
+      expect((await board()).filter(({ shot }) => shot.ordinal !== 3).every(({ clipCurrent }) => clipCurrent), 'untouched shots keep their current clips').toBe(true);
       expect((await board()).map(({ shot }) => shot.ordinal), 'one board card per ordinal').toEqual(shotList.shots.map(({ ordinal }) => ordinal));
 
       // the same shot coming back reuses its retired row and frames, which stay stale until regenerated
@@ -671,6 +673,7 @@ describe('staleness impact planning', () => {
       const returned = (await board()).find(({ shot }) => shot.ordinal === 4)!;
       expect({ id: returned.shot.id, keyframe: returned.keyframe?.id, stale: returned.stale }, 'a returning shot keeps its row and frame, marked stale')
         .toEqual({ id: kept.id, keyframe: fixture.keyframes.get(4)!.id, stale: true });
+      expect(returned.clipCurrent, 'a returning stale shot\'s old clip is not current').toBe(false);
     } finally {
       await fixture.close();
     }
