@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import type { Asset, AssetKind } from '../../../shared/schema';
+import { DriftCheck, type Asset, type AssetKind } from '../../../shared/schema';
 import { episodeRows } from './episodes';
 
 export type AssetInsert = {
@@ -7,8 +7,10 @@ export type AssetInsert = {
   sourceUrl?:string; mime:string; width?:number; height?:number; durationSeconds?:number; prompt?:string;
   seed?:number; costUsdMicros?:number; metadata?:unknown;
 };
-export type AssetRow = { id:string; project_id:string; character_id:string|null; shot_id:string|null; episode_id:string|null; kind:AssetKind; version:number; provider:string; model:string|null; local_path:string; source_url:string|null; mime_type:string; width:number|null; height:number|null; duration_seconds:number|null; prompt:string|null; seed:number|null; cost_usd_micros:number; metadata_json:string|null; stale_at:string|null; created_at:string };
-export const mapAsset = (row:AssetRow):Asset => ({ id:row.id, projectId:row.project_id, episodeId:row.episode_id, characterId:row.character_id, shotId:row.shot_id, kind:row.kind, version:row.version, provider:row.provider, model:row.model, sourceUrl:row.source_url, mime:row.mime_type, width:row.width, height:row.height, durationSeconds:row.duration_seconds, prompt:row.prompt, seed:row.seed, costUsdMicros:row.cost_usd_micros, metadata:row.metadata_json ? JSON.parse(row.metadata_json) : {}, staleAt:row.stale_at, createdAt:row.created_at });
+export type AssetRow = { id:string; project_id:string; character_id:string|null; shot_id:string|null; episode_id:string|null; kind:AssetKind; version:number; provider:string; model:string|null; local_path:string; source_url:string|null; mime_type:string; width:number|null; height:number|null; duration_seconds:number|null; prompt:string|null; seed:number|null; cost_usd_micros:number; metadata_json:string|null; drift_check_json:string|null; stale_at:string|null; created_at:string };
+// A stored check that no longer parses reads as no check, so the asset list always loads.
+const readDriftCheck = (json:string|null) => json === null ? null : DriftCheck.safeParse(JSON.parse(json)).data ?? null;
+export const mapAsset = (row:AssetRow):Asset => ({ id:row.id, projectId:row.project_id, episodeId:row.episode_id, characterId:row.character_id, shotId:row.shot_id, kind:row.kind, version:row.version, provider:row.provider, model:row.model, sourceUrl:row.source_url, mime:row.mime_type, width:row.width, height:row.height, durationSeconds:row.duration_seconds, prompt:row.prompt, seed:row.seed, costUsdMicros:row.cost_usd_micros, metadata:row.metadata_json ? JSON.parse(row.metadata_json) : {}, driftCheck:readDriftCheck(row.drift_check_json), staleAt:row.stale_at, createdAt:row.created_at });
 
 export function createAssetRepository(db:Database.Database) {
   function readAsset(row: AssetRow): Asset {
@@ -55,6 +57,11 @@ export function createAssetRepository(db:Database.Database) {
   return {
     row,
     get,
+    /** The only write to an asset after insert besides `stale_at`. */
+    setDriftCheck(id:string, check:DriftCheck) {
+      const changed = db.prepare('UPDATE assets SET drift_check_json = ? WHERE id = ?').run(JSON.stringify(DriftCheck.parse(check)), id);
+      if (!changed.changes) throw new Error(`asset ${id} not found`);
+    },
     insertNext,
     insertGroup,
     list(projectId: string, episodeId: string | null, kind?: AssetKind): Asset[] {

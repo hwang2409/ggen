@@ -37,7 +37,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
     const row: Asset = {
       id, projectId, episodeId: null, characterId: null, shotId: shotId(ordinal), kind, version, provider: 'mock', model: kind === 'clip' ? 'mock/ffmpeg-push' : 'mock/keyframe',
       sourceUrl: null, mime: kind === 'clip' ? 'video/mp4' : 'image/svg+xml', width: 720, height: 1280, durationSeconds: kind === 'clip' ? shot.durationSeconds : null,
-      prompt: kind === 'clip' ? shot.motionPrompt : shot.imagePrompt, seed: null, costUsdMicros: 0, metadata: null, staleAt: null, createdAt: at(time),
+      prompt: kind === 'clip' ? shot.motionPrompt : shot.imagePrompt, seed: null, costUsdMicros: 0, metadata: null, driftCheck: null, staleAt: null, createdAt: at(time),
     };
     assets.push(row);
     return row;
@@ -61,7 +61,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
     const output = (id: string, kind: 'episode' | 'subtitle', mime: string): Asset => ({
       id, projectId, episodeId: ninetyDaysProject.latestEpisode.id, characterId: null, shotId: null, kind, version: 1, provider: 'local', model: 'ffmpeg', sourceUrl: null, mime,
       width: kind === 'episode' ? 720 : null, height: kind === 'episode' ? 1280 : null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0,
-      metadata: kind === 'episode' ? { subtitleMode: 'required' } : null, staleAt: null, createdAt: at('08:52'),
+      metadata: kind === 'episode' ? { subtitleMode: 'required' } : null, driftCheck: null, staleAt: null, createdAt: at('08:52'),
     });
     assets.push(output(episodeId, 'episode', 'video/mp4'), output(subtitleId, 'subtitle', 'application/x-subrip'));
     jobs.push(assembleJob(uid(700), 'complete', shots.length, { episodeAssetId: episodeId, subtitleAssetId: subtitleId }));

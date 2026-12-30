@@ -12,9 +12,10 @@ import type {
 import { FalImageProvider } from './images.js';
 import { FalLlmProvider } from './llm.js';
 import { FalClipProvider } from './video.js';
+import { FalVisionProvider } from './vision.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
-type Children = { llm: GenerationProvider; image: GenerationProvider; clip: GenerationProvider };
+type Children = { llm: GenerationProvider; image: GenerationProvider; clip: GenerationProvider; vision: GenerationProvider };
 
 export class FalProvider implements GenerationProvider {
   readonly name = 'fal' as const;
@@ -25,6 +26,7 @@ export class FalProvider implements GenerationProvider {
       llm: new FalLlmProvider(),
       image: new FalImageProvider(storage),
       clip: new FalClipProvider(storage),
+      vision: new FalVisionProvider(),
     };
   }
 
@@ -47,6 +49,7 @@ export class FalProvider implements GenerationProvider {
   private child(request: GenerationRequest): GenerationProvider {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions' || request.kind === 'neutralAppearance') return this.children.llm;
     if (request.kind === 'characterReference' || request.kind === 'keyframe') return this.children.image;
+    if (request.kind === 'clipCheck') return this.children.vision;
     return this.children.clip;
   }
 
@@ -60,6 +63,7 @@ export class FalProvider implements GenerationProvider {
 export { FalClipProvider } from './video.js';
 export { FalImageProvider } from './images.js';
 export { FalLlmProvider } from './llm.js';
+export { FalVisionProvider } from './vision.js';
 
 type FirstPassInput = { targetSeconds: number; castCount: number; maxShots: number };
 type FalEstimator = Pick<GenerationProvider, 'estimate'>;
@@ -71,6 +75,11 @@ const bibleFixture = (): BibleInput => ({
   props: [],
   relationships: [], locations: [{ slug: 'place', name: 'place', description: 'place' }], promises: [], continuityNotes: [],
 });
+
+const checkShotFixture = {
+  ordinal: 1, durationSeconds: 2, castSlugs: ['lead'], locationSlug: 'place', framing: 'medium shot',
+  action: 'concept estimate', continuityNotes: 'same', imagePrompt: 'estimate', motionPrompt: 'estimate', propSlugs: [],
+} satisfies ShotListInput['shots'][number];
 
 type WritingInput = {
   logline: string;
@@ -123,6 +132,8 @@ export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeco
     ...Array.from({ length: castCount }, () => ({ kind: 'characterReference', input: { mediaProfile, character: bible.characters[0], visualRules: bible.visualRules } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, () => ({ kind: 'keyframe', input: { mediaProfile, shot: { castSlugs: ['lead'] } as ShotListInput['shots'][number], referenceAssets: [{ assetId: 'estimate', localPath: 'estimate' }], visualRules: bible.visualRules } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'clip', input: { mediaProfile, shot: {} as ShotListInput['shots'][number], keyframe: { assetId: 'estimate', localPath: 'estimate' }, durationSeconds: Math.floor(targetSeconds / maxShots) + (index < targetSeconds % maxShots ? 1 : 0) } } as GenerationRequest)),
+    // every paid clip is checked once in the same job
+    ...Array.from({ length: maxShots }, () => ({ kind: 'clipCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, keyframe: { assetId: 'estimate', localPath: 'estimate' }, clip: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
   ];
   return requests.reduce((sum, request) => sum + provider.estimate(request).usdMicros, 0);
 }

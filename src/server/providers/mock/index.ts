@@ -668,6 +668,8 @@ export class MockProvider implements GenerationProvider {
 
   async submit(request: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId) throw new Error('mock generation requires an active reservation');
+    // the pipeline marks free preview clips skipped and never submits a check
+    if (request.kind === 'clipCheck') throw new Error('free preview clips are not checked');
     const requestId = randomUUID();
     this.pending.set(requestId, { request });
     return { provider: this.name, requestId, kind: request.kind, reservationId: options.reservationId, request };
@@ -691,6 +693,7 @@ export class MockProvider implements GenerationProvider {
   }
 
   private async generate(request: GenerationRequest, providerRequestId: string): Promise<GenerationResult> {
+    if (request.kind === 'clipCheck') throw new Error('free preview clips are not checked');
     if (request.kind === 'neutralAppearance') return { kind: 'neutralAppearance', neutralAppearance: 'A simple, solid object with a matte finish.', actualUsdMicros: 0, model: MODEL, providerRequestId };
     if (request.kind === 'bible') return { kind: 'bible', content: resolveMockBible(request.input, providerRequestId), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'script') return { kind: 'script', content: parseMockDocument(Script, makeScript(request.input.bible, request.input.targetSeconds, request.input.series), providerRequestId, !request.input.repair), actualUsdMicros: 0, model: 'mock', providerRequestId };

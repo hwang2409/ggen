@@ -9,20 +9,11 @@ import { HOOK_SECONDS_MAX, maxShotListSeconds, SHOT_SECONDS_MIN, SHOT_SECONDS_MA
 import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, LlmUsage, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
+import { FalEnvelopeError, hitOutputLimit, ROUTER_MODEL, routerData, routerMaximumUsdMicros, routerStatus, stripFence, type FalResult, type FalStatus } from './router.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
 import { buildPrompt } from './prompts.js';
 
 const ENDPOINT = 'openrouter/router';
-const WRITING_MODEL = 'google/gemini-3.8-flash';
-// fal bills per input/completion token: https://fal.ai/models/openrouter/router/llms.txt
-// Live fal usage.cost: 594 input / 2270 completion = $0.017916;
-// 594 input / 28 completion = $0.001101. These are fal rates, not the upstream list price.
-const INPUT_USD_PER_MILLION = 1.50;
-const COMPLETION_USD_PER_MILLION = 7.50;
-// Both probes billed 594 prompt tokens for 2,634 app-sent UTF-8 bytes. Subtracting
-// the byte bound leaves no positive residual: max(594 - 2_634, 0) + 512 = 512.
-// This is headroom for fal/OpenRouter framing, not a measured provider guarantee.
-const ROUTER_FRAMING_TOKENS = 512;
 // New writer output must supply neutral design; stored guides still use the legacy-compatible Bible schema.
 const WrittenBible = Bible.safeExtend({ props: z.array(BibleProp.required()).max(5).default([]) });
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? WrittenBible : kind === 'script' ? Script : ShotList;
@@ -105,7 +96,7 @@ function routerInput(request: LlmRequest) {
     maxTokens: NEUTRAL_APPEARANCE_CAP,
   } : buildPrompt(request.kind, request.input);
   return {
-    model: WRITING_MODEL, prompt, system_prompt: systemPrompt, temperature,
+    model: ROUTER_MODEL, prompt, system_prompt: systemPrompt, temperature,
     // max_tokens includes billed reasoning; no separate reasoning budget or web search.
     // https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#reasoning-tokens-and-max_tokens
     max_tokens: maxTokens, reasoning: true, enable_web_search: false, enable_safety_checker: true,
@@ -113,49 +104,7 @@ function routerInput(request: LlmRequest) {
 }
 
 function modeledMaximum(input: ReturnType<typeof routerInput>): number {
-  // Each text token covers at least one UTF-8 byte. All app-sent model text, including
-  // JSON examples and format instructions, is in these two fields.
-  const sentBytes = Buffer.byteLength(input.prompt, 'utf8') + Buffer.byteLength(input.system_prompt, 'utf8');
-  return Math.ceil((sentBytes + ROUTER_FRAMING_TOKENS) * INPUT_USD_PER_MILLION + input.max_tokens * COMPLETION_USD_PER_MILLION);
-}
-
-type FalUsage = {
-  cost?: number | null;
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  total_tokens?: number;
-  reasoning_tokens?: number;
-  completion_tokens_details?: { reasoning_tokens?: number };
-  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
-};
-type FalResult = { requestId?: string; data?: {
-  output?: string; partial?: boolean; error?: string | null; usage?: FalUsage;
-  finish_reason?: string | null; stop_reason?: string | null;
-} };
-
-function hitOutputLimit(data: NonNullable<FalResult['data']>, usage: LlmUsage, cap: number): boolean {
-  const reasons = [data.finish_reason, data.stop_reason].flatMap((reason) => typeof reason === 'string' ? [reason.toLowerCase()] : []);
-  if (reasons.some((reason) => ['length', 'max_tokens', 'max_output_tokens'].includes(reason))) return true;
-  const tokens = usage.completionTokens ?? 0;
-  if (tokens >= cap) return true;
-  // The paid script repair stopped mid-string at 2,196 of 2,200 tokens with no announced reason.
-  // Only infer a cutoff within that small margin when JSON parsing also ends inside the document.
-  if (reasons.length || tokens < cap - 4 || typeof data.output !== 'string') return false;
-  try {
-    JSON.parse(stripFence(data.output));
-    return false;
-  } catch (error) {
-    return error instanceof SyntaxError && /unexpected end of json input|unterminated string/i.test(error.message);
-  }
-}
-type FalStatus = { status: string; logs?: Array<{ message?: string }> };
-
-export class FalEnvelopeError extends Error {
-  constructor(message: string) { super(message); this.name = 'FalEnvelopeError'; }
-}
-
-export class FalUsageCostError extends Error {
-  constructor() { super('fal returned an absent, null, negative, or non-finite usage.cost'); this.name = 'FalUsageCostError'; }
+  return routerMaximumUsdMicros({ systemPrompt: input.system_prompt, prompt: input.prompt, maxTokens: input.max_tokens });
 }
 
 type SchemaErrorContext = { actualUsdMicros: number; providerRequestId: string; model: string; usage: LlmUsage };
@@ -172,11 +121,6 @@ export class LlmSchemaError extends GenerationOutputError {
   get invalidOutput(): string { return this.repair!.invalidOutput; }
   get issues(): string[] { return this.repair!.issues; }
   get repairAllowed(): boolean { return this.repair!.repairAllowed; }
-}
-
-function stripFence(output: string): string {
-  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(output.trim());
-  return match ? match[1] : output.trim();
 }
 
 function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
@@ -324,25 +268,6 @@ function parseCaptions(output: string, request: Extract<GenerationRequest, { kin
   return parsed.data.captions;
 }
 
-function readUsage(raw: FalUsage | undefined): LlmUsage {
-  const cost = raw?.cost;
-  if (typeof cost !== 'number' || !Number.isSafeInteger(Math.ceil(cost * 1_000_000)) || cost < 0) throw new FalUsageCostError();
-  const usage: LlmUsage = { costUsd: cost };
-  const counts = {
-    promptTokens: raw?.prompt_tokens,
-    completionTokens: raw?.completion_tokens,
-    totalTokens: raw?.total_tokens,
-    reasoningTokens: raw?.completion_tokens_details?.reasoning_tokens ?? raw?.reasoning_tokens,
-    cachedPromptTokens: raw?.prompt_tokens_details?.cached_tokens,
-    cacheWriteTokens: raw?.prompt_tokens_details?.cache_write_tokens,
-  };
-  for (const key of Object.keys(counts) as Array<keyof typeof counts>) {
-    const count = counts[key];
-    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) usage[key] = count;
-  }
-  return usage;
-}
-
 export class FalLlmProvider implements GenerationProvider {
   readonly name = 'fal' as const;
 
@@ -350,7 +275,7 @@ export class FalLlmProvider implements GenerationProvider {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions' || request.kind === 'neutralAppearance') {
       if (request.kind === 'shotList') requiredShotCount(request.input.targetSeconds);
       const repair = 'repair' in request.input && Boolean(request.input.repair);
-      return { usdMicros: modeledMaximum(routerInput(request)), model: WRITING_MODEL, operation: request.kind, repair };
+      return { usdMicros: modeledMaximum(routerInput(request)), model: ROUTER_MODEL, operation: request.kind, repair };
     }
     throw new Error(`fal llm adapter does not support ${request.kind}`);
   }
@@ -367,40 +292,31 @@ export class FalLlmProvider implements GenerationProvider {
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
     const response = await falCall('status', () => getFalClient().queue.status(ENDPOINT, { requestId: submitted.requestId, logs: true })) as unknown as FalStatus;
-    if (response.status === 'COMPLETED') return { state: 'completed', progress: 1, logs: response.logs?.map((log) => log.message ?? String(log)) };
-    if (response.status === 'IN_QUEUE') return { state: 'queued', logs: response.logs?.map((log) => log.message ?? String(log)) };
-    if (response.status === 'IN_PROGRESS') return { state: 'running', logs: response.logs?.map((log) => log.message ?? String(log)) };
-    return { state: 'failed', error: `fal request status: ${response.status}` };
+    return routerStatus(response);
   }
 
   async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
     if (status.state !== 'completed') throw new Error(status.error ?? 'fal generation is not complete');
     const result = await falCall('result', () => getFalClient().queue.result(ENDPOINT, { requestId: submitted.requestId })) as unknown as FalResult;
-    const data = result.data;
-    if (!data) throw new FalEnvelopeError('fal returned a partial or missing result');
-    if (data.error != null) throw new FalEnvelopeError(`fal returned an error: ${data.error}`);
-    // A partial result without usage cannot be charged or classified by token count.
-    if (data.partial === true && !data.usage) throw new FalEnvelopeError('fal returned a partial or missing result');
-    const usage = readUsage(data.usage);
-    const actualUsdMicros = Math.ceil(usage.costUsd * 1_000_000);
+    const { data, usage, actualUsdMicros } = routerData(result);
     const request = submitted.request as LlmRequest;
-    const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: WRITING_MODEL, usage };
+    const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: ROUTER_MODEL, usage };
     // Older persisted requests used the historical stage cap even for repair.
     const cap = submitted.maxCompletionTokens ?? (request.kind === 'neutralAppearance' ? LEGACY_NEUTRAL_APPEARANCE_CAP : LEGACY_WRITING_CAP[request.kind]);
     // Partial prose may look complete. If fal flags it as partial and reports usage,
     // settle it as truncated output rather than accepting it for an image prompt.
     if (hitOutputLimit(data, usage, cap) || (request.kind === 'neutralAppearance' && data.partial === true)) {
-      throw new GenerationOutputError(actualUsdMicros, context.providerRequestId, WRITING_MODEL, undefined, usage, 'truncated');
+      throw new GenerationOutputError(actualUsdMicros, context.providerRequestId, ROUTER_MODEL, undefined, usage, 'truncated');
     }
     if (data.partial === true) throw new FalEnvelopeError('fal returned a partial or missing result');
     if (request.kind === 'neutralAppearance') {
       const appearance = z.string().trim().min(1).max(DOCUMENT_TEXT_MAX).safeParse(data.output);
-      if (!appearance.success) throw new GenerationOutputError(actualUsdMicros, context.providerRequestId, WRITING_MODEL, undefined, usage);
+      if (!appearance.success) throw new GenerationOutputError(actualUsdMicros, context.providerRequestId, ROUTER_MODEL, undefined, usage);
       return { kind: 'neutralAppearance', neutralAppearance: appearance.data, ...context };
     }
     if (typeof data.output !== 'string') throw new FalEnvelopeError('fal returned no complete output');
     if (request.kind === 'captions') {
-      return { kind: 'captions', captions: parseCaptions(data.output, request, context), actualUsdMicros, model: WRITING_MODEL, providerRequestId: context.providerRequestId, usage };
+      return { kind: 'captions', captions: parseCaptions(data.output, request, context), actualUsdMicros, model: ROUTER_MODEL, providerRequestId: context.providerRequestId, usage };
     }
     return { ...parseDocument(request, data.output, context), ...context };
   }

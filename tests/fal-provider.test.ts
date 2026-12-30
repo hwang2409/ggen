@@ -28,9 +28,11 @@ describe('FalProvider', () => {
   it('sums the child estimates for a concept first pass using the new-project media profile', () => {
     const estimator = child('estimate');
     const total = estimateFalConceptFirstPass(estimator, { targetSeconds: 13, castCount: 2, maxShots: 6 });
-    expect(total).toBe(17);
-    expect(estimator.estimate).toHaveBeenCalledTimes(3 + 2 + 6 + 6);
-    for (const [request] of vi.mocked(estimator.estimate).mock.calls.slice(3)) {
+    // writing, cast references, keyframes, clips, and one check per clip
+    expect(total).toBe(23);
+    expect(estimator.estimate).toHaveBeenCalledTimes(3 + 2 + 6 + 6 + 6);
+    expect(vi.mocked(estimator.estimate).mock.calls.slice(17).map(([request]) => request.kind)).toEqual(Array(6).fill('clipCheck'));
+    for (const [request] of vi.mocked(estimator.estimate).mock.calls.slice(3, 17)) {
       expect(request.input).toMatchObject({ mediaProfile: 'anime' });
     }
   });
@@ -39,8 +41,9 @@ describe('FalProvider', () => {
     const llm = child('llm');
     const image = child('image');
     const clip = child('clip');
+    const vision = child('vision');
     const storage = {} as ConstructorParameters<typeof FalProvider>[0];
-    const provider = new FalProvider(storage, { llm, image, clip });
+    const provider = new FalProvider(storage, { llm, image, clip, vision });
     const expected = kind === 'bible' || kind === 'script' || kind === 'shotList' ? llm : kind === 'characterReference' || kind === 'keyframe' ? image : clip;
     expect(provider.estimate(request).model).toBe(expected === llm ? 'llm' : expected === image ? 'image' : 'clip');
     const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
@@ -57,7 +60,7 @@ describe('FalProvider', () => {
     const llm = child('llm');
     const image = child('image');
     const clip = child('clip');
-    const provider = new FalProvider({} as ConstructorParameters<typeof FalProvider>[0], { llm, image, clip });
+    const provider = new FalProvider({} as ConstructorParameters<typeof FalProvider>[0], { llm, image, clip, vision: child('vision') });
     const request = requests[0];
     const submitted = { provider: 'mock' as const, requestId: 'x', kind: request.kind, reservationId: 'r', request };
     expect(() => provider.poll(submitted)).toThrow('non-fal');

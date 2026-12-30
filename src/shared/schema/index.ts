@@ -367,6 +367,26 @@ export function shotAssetImpactFingerprint(impact: StalenessImpact): string {
   ]);
 }
 
+const DriftFinding = z.object({
+  kind: z.enum(['unexpected', 'cast', 'prop', 'action']),
+  // where the defect starts: a keyframe finding needs a new keyframe, not a new clip
+  source: z.enum(['keyframe', 'clip']),
+  text: text(400),
+}).strict();
+/** A model's check of one asset against its shot. The verdict and wording come from app code, never from the model. */
+export const DriftCheck = z.object({
+  state: z.enum(['done', 'failed', 'skipped']),
+  verdict: z.enum(['matches', 'review', 'differs']).optional(),
+  findings: z.array(DriftFinding).max(24).optional(),
+  observed: text(600).optional(),
+  model: text(200).optional(),
+  costUsdMicros: z.number().int().nonnegative().optional(),
+  shotFingerprint: text(200).optional(),
+  checkedAt: timestamp,
+  reason: text(600).optional(),
+}).strict();
+export type DriftCheck = z.infer<typeof DriftCheck>;
+
 export const Asset = z.object({
   episodeId: Id.nullable(),
   id: Id,
@@ -387,6 +407,7 @@ export const Asset = z.object({
   seed: z.number().int().nullable(),
   costUsdMicros: z.number().int(),
   metadata: z.unknown(),
+  driftCheck: DriftCheck.nullable(),
   staleAt: timestamp.nullable(),
   createdAt: timestamp,
 }).strict();
