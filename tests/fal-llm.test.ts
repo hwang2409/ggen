@@ -376,7 +376,7 @@ describe('fal llm provider', () => {
   it.each([
     ['estimate', { kind: 'shot_list', episode: 1, target: { scope: 'project' } }],
     ['generate', { kind: 'shot_list', episode: 1, target: { scope: 'project' } }],
-    ['actions/shot-list', {}],
+    ['actions/shot-list', { episode: 1 }],
   ])('rejects an impossible stored target through %s before provider construction or spend', async (route, body) => {
     const { db, constructProvider, url } = await infeasibleShotListApp();
     const response = await fetch(`${url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
