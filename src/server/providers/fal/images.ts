@@ -5,7 +5,7 @@ import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shotComposition } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shotComposition, stripTrailingPeriod } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -49,7 +49,7 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
 }
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
-  const appearance = prop.neutralAppearance ?? prop.description;
+  const appearance = stripTrailingPeriod(prop.neutralAppearance ?? prop.description);
   const neutral = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
   const state = prop.neutralAppearance ? neutral : `${neutral} The neutral state takes priority over conflicting details in the description; keep its physical design, not any active effects.`;
   const style = effectiveStyle(visualRules);

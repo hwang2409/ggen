@@ -80,7 +80,7 @@ export function BibleDoc(props: Props<BibleInput> & { styleActions?: ReactNode }
     const used = new Set([...d.characters, ...(d.props ?? [])].map((subject) => subject.slug));
     let n = 1;
     while (used.has(`prop-${n}`)) n += 1;
-    (d.props ??= []).push({ name: '', slug: `prop-${n}`, description: '', neutralAppearance: undefined });
+    (d.props ??= []).push({ name: '', slug: `prop-${n}`, description: '' });
   });
   const style = bible.visualRules.style;
   const { mode, brief: renderBrief } = effectiveStyle(bible.visualRules);
@@ -336,18 +336,17 @@ export function shotListRules(shots: ShotListInput['shots'], targetSeconds: numb
   return rules;
 }
 
-function setPropState(shot: ShotListInput['shots'][number], slug: string, state: string) {
+function setPropState(shot: ShotListInput['shots'][number], slug: string, state: string, endState?: string) {
   const states = shot.propStates ?? [];
-  const entry = states.find((entry) => entry.slug === slug);
-  if (!state.trim()) {
-    const remaining = states.filter((entry) => entry.slug !== slug);
-    if (remaining.length) shot.propStates = remaining;
-    else delete shot.propStates;
-  } else if (entry) {
-    entry.state = state;
-  } else {
-    shot.propStates = [...states, { slug, state }];
+  const index = states.findIndex((entry) => entry.slug === slug);
+  if (!state.trim() && !endState?.trim()) {
+    if (index >= 0) states.splice(index, 1);
+    if (!states.length) delete shot.propStates;
+    return;
   }
+  const entry = { slug, state, ...(endState?.trim() ? { endState } : {}) };
+  if (index >= 0) states[index] = entry;
+  else shot.propStates = [...states, entry];
 }
 
 export function ShotListDoc(props: ShotListProps) {
@@ -452,13 +451,10 @@ export function ShotListDoc(props: ShotListProps) {
                   const path = `shots.${i}.propStates.${slug}`;
                   return <div key={slug} className="flex flex-col gap-1">
                     {field(path, `Shot ${n}: ${name} state`, current?.state ?? '',
-                      (d, v) => setPropState(d.shots[i], slug, v),
+                      (d, v) => setPropState(d.shots[i], slug, v, current?.endState),
                       { look: 'small', caption: `${name} before`, placeholder: 'Optional · e.g. unlit', maxLength: PROP_STATE_MAX })}
-                    {current && (!props.readOnly || current.endState) && field(`${path}.endState`, `Shot ${n}: ${name} end state`, current.endState ?? '', (d, v) => {
-                      const entry = d.shots[i].propStates!.find((state) => state.slug === slug)!;
-                      if (v.trim()) entry.endState = v;
-                      else delete entry.endState;
-                    }, { look: 'small', caption: `${name} after`, placeholder: 'Only if it changes during the shot', maxLength: PROP_STATE_MAX })}
+                    {current && (!props.readOnly || current.endState) && field(`${path}.endState`, `Shot ${n}: ${name} end state`, current.endState ?? '', (d, v) => setPropState(d.shots[i], slug, current.state, v),
+                      { look: 'small', caption: `${name} after`, placeholder: 'Only if it changes during the shot', maxLength: PROP_STATE_MAX })}
                   </div>;
                 })}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}

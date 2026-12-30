@@ -29,6 +29,17 @@ describe.each(['anime', 'photoreal'] as const)('%s series media prompts', (mode)
     expect(propPrompt(lamp, rules)).toContain(lamp.neutralAppearance);
   });
 
+  it('adds just one sentence-ending period to prop reference text', () => {
+    for (const [prop, appearance] of [[lamp, lamp.neutralAppearance], [legacyLamp, legacyLamp.description]] as const) {
+      const punctuated = 'neutralAppearance' in prop
+        ? { ...prop, neutralAppearance: `${appearance}.` }
+        : { ...prop, description: `${appearance}.` };
+      const expected = propPrompt(prop, rules);
+      expect(expected).toContain(`${appearance}. Show the prop`);
+      expect(propPrompt(punctuated, rules)).toBe(expected);
+    }
+  });
+
   it('keeps legacy bible design detail while directing a neutral reference', () => {
     const [prop] = Bible.parse({ ...sampleBible, props: [legacyLamp] }).props;
     const prompt = propPrompt(prop, rules);
@@ -63,16 +74,22 @@ describe.each(['anime', 'photoreal'] as const)('%s series media prompts', (mode)
     expect(clip(parsed)).toContain(changing.action);
   });
 
+  it('uses single punctuation around prop states in still and clip prompts', () => {
+    const changing = { ...shot, propStates: [{ slug: lamp.slug, state: `${dim}.`, endState: `${bright}.` }] };
+    expect(frame(changing)).toContain(`Signal Lamp: ${dim}. For any listed override`);
+    expect(clip(changing)).toContain(`Signal Lamp: start with ${dim}, then change on screen to ${bright}. Preserve`);
+  });
+
   it('keeps ferry coverage to one full frame and only permits listed extras', () => {
     const ferry = { ...shot, castSlugs: [], propSlugs: [], imagePrompt: 'The ferry clears the floodgate.' };
-    const withExtras = { ...ferry, extras: ['two deckhands in the distance'] };
+    const withExtras = { ...ferry, extras: ['two deckhands in the distance.'] };
     for (const build of [frame, clip]) {
       const empty = build(ferry);
       expect(empty).toMatch(/one continuous.*single.frame/i);
       expect(empty).toMatch(/no split panels, collage, comic panels.*inset faces/i);
       expect(empty).toContain('The frame stays empty of people.');
       const populated = build(ShotListShot.parse(withExtras));
-      expect(populated).toContain('Allowed extras: two deckhands in the distance.');
+      expect(populated).toMatch(/Allowed extras: two deckhands in the distance\.(?!\.)/);
       expect(populated).toMatch(/no unnamed people except.*listed extras/i);
       expect(populated).not.toContain('The frame stays empty of people.');
     }

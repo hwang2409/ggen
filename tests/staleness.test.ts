@@ -1,6 +1,5 @@
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { isAssetSourceCurrent, shotFingerprint } from '../src/server/pipeline/staleness';
-import type { BibleInput } from '../src/shared/schema';
 import fs from 'node:fs';
 import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
@@ -10,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
-import type { Asset, Character, Document, ListedShot, Shot, StalenessImpact } from '../src/shared/schema';
+import { referenceSlugs, type Asset, type BibleInput, type Character, type Document, type ListedShot, type Shot, type ShotListShot, type StalenessImpact } from '../src/shared/schema';
 import { styleFromSeed } from '../src/shared/style';
 import { shotViews } from '../src/shared/progress';
 import type { Production } from '../src/client/data/production';
@@ -70,7 +69,7 @@ const impactRequest = (body: object): RequestInit => ({ method: 'POST', body: JS
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
-async function createFixture(content = bible) {
+async function createFixture(content = bible, list = shotList) {
   const app = await setup();
   const json = async <T>(route: string, init?: RequestInit) => {
     const response = await app.request(route, init);
@@ -97,7 +96,7 @@ async function createFixture(content = bible) {
   expect(characters.map(({ slug }) => slug)).toEqual(['ava', 'ben', ...content.props.map(({ slug }) => slug)]);
   const script = await postDocument(project.id, 'script', sampleScript);
   await approveDocument(script.id);
-  const firstShotList = await postDocument(project.id, 'shot_list', shotList);
+  const firstShotList = await postDocument(project.id, 'shot_list', list);
   await approveDocument(firstShotList.id);
   const shots = await json<Shot[]>(`/projects/${project.id}/shots?episode=1`);
   expect(shots).toHaveLength(7);
@@ -128,7 +127,7 @@ async function createFixture(content = bible) {
       kind: 'keyframe',
       mime: 'image/png',
       provider: 'mock',
-      metadata: { referenceAssetIds: (shot.content as { castSlugs: string[] }).castSlugs.map((slug) => characterRefs.get(slug)!.id) },
+      metadata: { referenceAssetIds: referenceSlugs(shot.content as ShotListShot).map((slug) => characterRefs.get(slug)!.id) },
     });
     keyframes.set(shot.ordinal, keyframe);
     await json(`/shots/${shot.id}/approved-keyframe`, {
@@ -537,6 +536,36 @@ describe('staleness impact planning', () => {
       expect(impact.stale.shots.ids).toEqual(castChanged ? fixture.shots.filter(({ ordinal }) => ordinal !== 2).map(({ id }) => id) : []);
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, impact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('stales only the edited prop reference and its dependents when neutral appearance changes', async () => {
+    const watch = { slug: 'watch', name: 'Watch', description: 'A watch conceals a message.', neutralAppearance: 'Brass case, blue dial' };
+    const lamp = { slug: 'lamp', name: 'Lamp', description: 'A brass lantern' };
+    const content = { ...bible, props: [watch, lamp] };
+    const fixture = await createFixture(content, {
+      shots: shotList.shots.map((shot) => ({ ...shot, propSlugs: shot.ordinal === 1 ? ['watch'] : ['lamp'] })),
+    });
+    try {
+      const candidate = await fixture.postDocument(fixture.project.id, 'bible', {
+        ...content, props: [{ ...watch, neutralAppearance: 'Steel case, cream dial' }, lamp],
+      });
+      await fixture.approveDocument(candidate.id);
+      expect(staleIds(fixture)).toEqual({
+        documents: [fixture.script.id, fixture.firstShotList.id].sort(),
+        characters: [fixture.characters.find(({ slug }) => slug === 'watch')!.id],
+        shots: [fixture.shots.find(({ ordinal }) => ordinal === 1)!.id],
+        assets: {
+          character_ref: [fixture.characterRefs.get('watch')!.id],
+          keyframe: [fixture.keyframes.get(1)!.id],
+          clip: [fixture.clips.get(1)!.id],
+          episode: [fixture.episode.id],
+          subtitle: [],
+        },
+        retired: { characters: [], shots: [] },
+      });
     } finally {
       await fixture.close();
     }

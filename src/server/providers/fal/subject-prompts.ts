@@ -19,9 +19,11 @@ export function characterAnchors(character: BibleCharacter, limit: number): stri
   return `${compactIdentity}; ${shortAnchor(character.wardrobe, limit - Array.from(compactIdentity).length - 2)}`;
 }
 
+export const stripTrailingPeriod = (text: string): string => text.replace(/\.$/, '');
+
 export function shotComposition(shot: ShotListShot): string {
   const people = shot.extras?.length
-    ? `No unnamed people except the listed extras. Allowed extras: ${shot.extras.join('; ')}.`
+    ? `No unnamed people except the listed extras. Allowed extras: ${shot.extras.map(stripTrailingPeriod).join('; ')}.`
     : `No unnamed people; only the listed cast may appear.${shot.castSlugs.length ? '' : ' The frame stays empty of people.'}`;
   return `Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. ${people}`;
 }
@@ -36,7 +38,8 @@ export function propStateBlock(shot: ShotListShot, moment: 'opening' | 'clip', p
   if (!shot.propStates?.length) return '';
   const names = new Map(props.map(({ slug, name }) => [slug, name]));
   const states = shot.propStates.map(({ slug, state, endState }) => {
-    const visibleState = moment === 'clip' && endState ? `start with ${state}, then change on screen to ${endState}` : state;
+    const opening = stripTrailingPeriod(state);
+    const visibleState = moment === 'clip' && endState ? `start with ${opening}, then change on screen to ${stripTrailingPeriod(endState)}` : opening;
     return `${shortAnchor(names.get(slug) ?? slug, 40)}: ${visibleState}`;
   });
   return `Prop states for this shot (for each prop, this state overrides the reference image): ${states.join('; ')}.`;
