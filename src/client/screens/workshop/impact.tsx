@@ -65,8 +65,31 @@ const shotChanges = (impact: StalenessImpact) => {
  * episode, or a shot is added to, replaced in, or given a new line in an episode that already has shots. The first shot list,
  * and an approval that changes nothing downstream, ask nothing.
  */
-export const hasImpact = (impact: StalenessImpact) => staleParts(impact).some(([, count]) => count > 0) || retiredParts(impact).length > 0
+export const hasImpact = (impact: StalenessImpact) => impact.continuity.episodes.length > 0 || staleParts(impact).some(([, count]) => count > 0) || retiredParts(impact).length > 0
   || impact.added.shots.length > 0 || impact.lines.shots.length > 0;
+
+function shotBreakdown(impact: StalenessImpact) {
+  if (impact.episodeCount === 1) return '';
+  const counts = new Map<number, number>();
+  for (const id of notRetired(impact.stale.shots, impact.retired.shots)) {
+    const subject = impact.subjects[id];
+    if (subject?.kind === 'shot') counts.set(subject.episode, (counts.get(subject.episode) ?? 0) + 1);
+  }
+  const groups = [...counts].sort(([a], [b]) => a - b).map(([episode, count]) => `episode ${episode}: ${plural(count, 'shot')}`);
+  return groups.length ? ` (${groups.join(', ')})` : '';
+}
+
+export function continuityLine(episodes: number[]) {
+  if (episodes.length === 0) return null;
+  if (episodes.length === 1) return `Episode ${episodes[0]}: written before this change; it keeps its media.`;
+  const ranges: Array<[number, number]> = [];
+  for (const episode of episodes) {
+    const last = ranges.at(-1);
+    if (last && episode === last[1] + 1) last[1] = episode;
+    else ranges.push([episode, episode]);
+  }
+  return `Episodes ${join(ranges.map(([first, last]) => first === last ? String(first) : `${first}–${last}`))}: written before this change; they keep their media.`;
+}
 
 /** "This approval will replace shot 07, add shot 06, change shot 03's line, make 1 shot, 1 keyframe and 1 episode cut stale and take shot 03 out of the episode (kept in history)." */
 export function impactSentence(subject: string, impact: StalenessImpact) {
@@ -77,8 +100,8 @@ export function impactSentence(subject: string, impact: StalenessImpact) {
   const added = numbered(shots.added);
   const lines = impact.lines.shots;
   const relined = lines.length === 0 ? null : lines.length === 1 ? `change shot ${pad(lines[0])}'s line` : `change the lines of ${numbered(lines)}`;
-  const body = join([replaced && `replace ${replaced}`, added && `add ${added}`, relined, stale && `make ${stale} stale`, retired && `take ${retired} out of the episode (kept in history)`].filter((part): part is string => Boolean(part)));
-  return `${subject} will ${body}${impact.episodeHasPath ? '; the current episode stays playable' : ''}.`;
+  const body = join([replaced && `replace ${replaced}`, added && `add ${added}`, relined, stale && `make ${stale} stale${shotBreakdown(impact)}`, retired && `take ${retired} out of the episode (kept in history)`].filter((part): part is string => Boolean(part)));
+  return body ? `${subject} will ${body}${impact.episodeHasPath ? '; the current episode stays playable' : ''}.` : null;
 }
 
 /** The one confirmation before an approval with downstream impact. Esc or Cancel writes nothing; Confirm runs the caller's approval. */
@@ -86,10 +109,13 @@ export function ImpactSheet({ impact, subject, after, writing, onCancel, onConfi
   impact: StalenessImpact | null; subject: string; after?: string; writing: boolean; onCancel: () => void; onConfirm: () => void;
 }) {
   const confirm = useRef<HTMLButtonElement | null>(null);
+  const sentence = impact && impactSentence(subject, impact);
+  const continuity = impact && continuityLine(impact.continuity.episodes);
   return (
     <SideSheet open={Boolean(impact)} title="Confirm approval impact" busy={writing} initialFocus={confirm} onClose={() => { if (!writing) onCancel(); }}>
       {impact && <div className="flex flex-col gap-5">
-        <p className="text-14 text-fg-2">{impactSentence(subject, impact)}</p>
+        {sentence && <p className="text-14 text-fg-2">{sentence}</p>}
+        {continuity && <p className="text-14 text-fg-2">{continuity}</p>}
         <p className="text-13 text-fg-3">Every version stays. {after ?? 'Nothing regenerates on its own, and approving costs nothing.'}</p>
         <div className="flex gap-2 justify-end">
           <Button variant="text" disabled={writing} onClick={onCancel}>Cancel</Button>

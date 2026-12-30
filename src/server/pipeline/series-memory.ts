@@ -59,26 +59,39 @@ export function foldSeriesMemory(entries: ReadonlyArray<{ number: number; script
   return { episodes, openThreads, characterState, previousCliffhanger };
 }
 
-export function seriesMemory(db: Database.Database, projectId: string, number: number): SeriesMemory {
-  if (number <= 1) return emptySeriesMemory();
-  const rows = db.prepare(`SELECT e.number, d.content_json
+/** Guide staleness does not unwrite a script's story. Keep its last approved content in the fold until replaced. */
+export function memoryScripts(db: Database.Database, projectId: string, before = Infinity) {
+  const rows = db.prepare(`SELECT e.number, d.status, d.content_json
     FROM episodes e
-    JOIN documents d ON d.episode_id = e.id
-      AND d.project_id = e.project_id
-      AND d.kind = 'script'
-      AND d.status = 'approved'
+    JOIN documents d ON d.id = (
+      SELECT id FROM documents
+      WHERE project_id = e.project_id AND episode_id = e.id AND kind = 'script'
+        AND (status = 'approved' OR approved_at IS NOT NULL)
+      ORDER BY status = 'approved' DESC, approved_at DESC, version DESC LIMIT 1
+    )
     WHERE e.project_id = ? AND e.number < ?
-    ORDER BY e.number ASC, d.version DESC`)
-    .all(projectId, number) as Array<{ number: number; content_json: string }>;
+    ORDER BY e.number`)
+    .all(projectId, before) as Array<{ number: number; status: string; content_json: string }>;
+  return rows.filter(({ status }) => status === 'approved' || status === 'stale').map(({ number, status, content_json }) => ({
+    number, approved: status === 'approved', script: JSON.parse(content_json) as ScriptInput,
+  }));
+}
 
-  const seen = new Set<number>();
-  const entries: Array<{ number: number; script: ScriptInput }> = [];
-  for (const row of rows) {
-    if (seen.has(row.number)) continue;
-    seen.add(row.number);
-    entries.push({ number: row.number, script: JSON.parse(row.content_json) as ScriptInput });
-  }
-  return foldSeriesMemory(entries);
+export function seriesMemory(db: Database.Database, projectId: string, number: number): SeriesMemory {
+  return number <= 1 ? emptySeriesMemory() : foldSeriesMemory(memoryScripts(db, projectId, number));
+}
+
+/** Compare the old input and the candidate input, not the digest the later episode has accepted. */
+export function continuityImpact(db: Database.Database, candidate: { projectId: string; episodeId: string; content: ScriptInput }): number[] {
+  const episode = db.prepare('SELECT number FROM episodes WHERE project_id = ? AND id = ?').get(candidate.projectId, candidate.episodeId) as { number: number } | undefined;
+  if (!episode) return [];
+  const entries = memoryScripts(db, candidate.projectId);
+  const replacement = { number: episode.number, script: candidate.content };
+  return entries.filter(({ number, approved }) => approved && number > episode.number).flatMap(({ number }) => {
+    const before = entries.filter((entry) => entry.number < number);
+    const after = [...before.filter((entry) => entry.number !== episode.number), replacement];
+    return memoryDigest(foldSeriesMemory(before)) === memoryDigest(foldSeriesMemory(after)) ? [] : [number];
+  });
 }
 
 export function canonicalJson(value: unknown): string {

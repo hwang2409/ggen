@@ -641,8 +641,8 @@ export function createFakeServer({ seed = true, concepts = false, production, se
           assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
         }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, added: { shots: addedShots }, lines: { shots: lineShots }, history: { documents: [], assets: [] }, subjects: Object.fromEntries([
           ...api.characters.filter((c) => [...characterIds, ...retiredCharacters].includes(c.id)).map((c) => [c.id, { kind: c.kind, name: c.name }]),
-          ...shots.filter((shot) => [...shotIds, ...retiredShots].includes(shot.id)).map((shot) => [shot.id, { kind: 'shot', ordinal: shot.ordinal }]),
-        ]), episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
+          ...shots.filter((shot) => [...shotIds, ...retiredShots].includes(shot.id)).map((shot) => [shot.id, { kind: 'shot', ordinal: shot.ordinal, episode: api.episodes.find((e) => e.id === shot.episodeId)!.number }]),
+        ]), continuity: { episodes: [] }, episodeCount: api.episodes.filter((ep) => ep.projectId === projectId).length, episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
       }
       if (what === 'documents' && method === 'POST') {
         const input = CreateDocument.safeParse(body);

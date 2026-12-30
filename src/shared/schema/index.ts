@@ -334,8 +334,11 @@ export const StalenessImpact = z.object({
   // what each character and shot id above is, so a sentence can say "the prop Amber scarf" or "shot 05", not "1 character"
   subjects: z.record(Id, z.discriminatedUnion('kind', [
     z.object({ kind: z.enum(['character', 'prop']), name: z.string() }).strict(),
-    z.object({ kind: z.literal('shot'), ordinal: z.number().int().positive() }).strict(),
+    z.object({ kind: z.literal('shot'), ordinal: z.number().int().positive(), episode: z.number().int().positive() }).strict(),
   ])),
+  // Later episodes whose memory input would change, without any staleness writes.
+  continuity: z.object({ episodes: z.array(z.number().int().positive()) }).strict(),
+  episodeCount: z.number().int().positive(),
   episodeHasPath: z.boolean(),
 }).strict();
 export type StalenessImpact = z.infer<typeof StalenessImpact>;
