@@ -49,9 +49,9 @@ describe('versionDiff', () => {
     const v2 = [shot(1), shot(2), { ...shot(4), ordinal: 3 }, added, { ...shot(5), ordinal: 5, durationSeconds: 4, propSlugs: ['amber-scarf'] }];
     const { changed, unchanged } = versionDiff({ shots: v1 } as never, { shots: v2 } as never);
     expect(changed).toEqual([
-      { label: 'Shot 04 added', before: '—', after: 'Duration: 2 s\nCast: maya\nProps: —\nAction: a new shot' },
-      { label: 'Shot 05', before: 'Duration: 3 s\nProps: —', after: 'Duration: 4 s\nProps: amber-scarf' },
-      { label: 'Shot 03 removed', before: 'Duration: 3 s\nCast: maya\nProps: —\nAction: action 3', after: '—' },
+      { label: 'Shot 04 added', before: '—', after: 'Duration: 2 s\nCast: Maya\nProps: —\nAction: a new shot' },
+      { label: 'Shot 05', before: 'Duration: 3 s\nProps: —', after: 'Duration: 4 s\nProps: Amber scarf' },
+      { label: 'Shot 03 removed', before: 'Duration: 3 s\nCast: Maya\nProps: —\nAction: action 3', after: '—' },
     ]);
     expect(unchanged.map((row) => row.label), 'shot 04 only moved to 03').toEqual(['Shot 01', 'Shot 02', 'Shot 03']);
     // an older version saved before keys: its shots match the keyed ones by content

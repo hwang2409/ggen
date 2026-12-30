@@ -35,7 +35,9 @@ const shotNumber = (item: Item) => String(item.ordinal).padStart(2, '0');
 
 /** A shot as the editor shows it, without its number: names for slugs, seconds with a unit, and its burned-in line as one "Line on screen" field. */
 function shown(item: Item, bible: BibleInput | undefined): Item {
-  const name = (list: { slug: string; name: string }[] | undefined) => (slug: unknown) => list?.find((entry) => entry.slug === slug)?.name ?? slug;
+  // a slug the guide no longer lists still reads as words ("amber-scarf" as "Amber scarf")
+  const name = (list: { slug: string; name: string }[] | undefined) => (slug: unknown) => list?.find((entry) => entry.slug === slug)?.name
+    ?? String(slug).replace(/[-_]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
   let lined = false;
   return Object.fromEntries(Object.entries(item).flatMap(([key, value]): [string, unknown][] => {
     if (key === 'dialogue' || key === 'subtitle') { if (lined) return []; lined = true; return [['lineOnScreen', readableCaption(item)]]; }
