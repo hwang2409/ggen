@@ -9,6 +9,7 @@ const nullableText = (max = 2_000) => text(max).nullable();
 const timestamp = z.string().datetime();
 
 export const Id = z.string().refine((value) => z.string().uuid().safeParse(value).success || /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value), 'expected a UUID or ULID');
+export { EpisodeNumber } from './episode.js';
 export const ProviderMode = z.enum(['mock', 'fal']);
 export type ProviderMode = z.infer<typeof ProviderMode>;
 
@@ -62,6 +63,7 @@ export const ProjectSummary = z.object({
 export type ProjectSummary = z.infer<typeof ProjectSummary>;
 
 export const Project = z.object({
+  latestEpisode: z.object({ id: Id, number: z.number().int().positive() }).strict(),
   id: Id,
   title: text(200),
   logline: text(),
@@ -209,16 +211,16 @@ const DocumentBase = z.object({
   updatedAt: timestamp,
 }).strict();
 export const Document = z.discriminatedUnion('kind', [
-  DocumentBase.extend({ kind: z.literal('bible'), content: Bible }).strict(),
-  DocumentBase.extend({ kind: z.literal('script'), content: Script }).strict(),
-  DocumentBase.extend({ kind: z.literal('shot_list'), content: ShotList }).strict(),
+  DocumentBase.extend({ episodeId: z.null(), kind: z.literal('bible'), content: Bible }).strict(),
+  DocumentBase.extend({ episodeId: Id, kind: z.literal('script'), content: Script }).strict(),
+  DocumentBase.extend({ episodeId: Id, kind: z.literal('shot_list'), content: ShotList }).strict(),
 ]);
 export type Document = z.infer<typeof Document>;
 
 export const CreateDocument = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('bible'), content: bible(text), sourceDocumentId: Id.nullable().optional() }).strict(),
-  z.object({ kind: z.literal('script'), content: script(text), sourceDocumentId: Id.nullable().optional() }).strict(),
-  z.object({ kind: z.literal('shot_list'), content: shotList(text), sourceDocumentId: Id.nullable().optional() }).strict(),
+  z.object({ kind: z.literal('script'), episodeId: Id, content: script(text), sourceDocumentId: Id.nullable().optional() }).strict(),
+  z.object({ kind: z.literal('shot_list'), episodeId: Id, content: shotList(text), sourceDocumentId: Id.nullable().optional() }).strict(),
 ]);
 export type CreateDocumentInput = z.infer<typeof CreateDocument>;
 /** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
@@ -243,6 +245,7 @@ export const Character = z.object({
 export type Character = z.infer<typeof Character>;
 
 export const Shot = z.object({
+  episodeId: Id,
   id: Id,
   projectId: Id,
   ordinal: z.number().int().positive(),
@@ -288,6 +291,7 @@ export const StalenessImpact = z.object({
 export type StalenessImpact = z.infer<typeof StalenessImpact>;
 
 export const Asset = z.object({
+  episodeId: Id.nullable(),
   id: Id,
   projectId: Id,
   characterId: Id.nullable(),
@@ -311,8 +315,6 @@ export const Asset = z.object({
 }).strict();
 export type Asset = z.infer<typeof Asset>;
 
-export const AssetQuery = z.object({ kind: AssetKind.optional() }).strict();
-export type AssetQueryInput = z.infer<typeof AssetQuery>;
 
 export const ApiProject = Project;
 export const CreateProjectRequest = NewProject;

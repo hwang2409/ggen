@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project, ProviderMode } from '../../shared';
-import { listJobs, writingEstimate } from '../data/api';
+import { listSeriesJobs, writingEstimate } from '../data/api';
 import type { SpendSummary } from '../data/fixtures';
 import { navigate, stagePath, useRoute } from '../route';
 import { Button } from '../ui/Button';
@@ -58,15 +58,15 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
   useEffect(() => {
     if (!open || !toPaid) return;
     let current = true;
-    writingEstimate(project.id).then((e) => current && setWriting({ projectId: project.id, usd: e.maxReservationUsdMicros }), () => current && setWriting({ projectId: project.id, usd: null }));
+    writingEstimate(project.id, project.latestEpisode.number).then((e) => current && setWriting({ projectId: project.id, usd: e.maxReservationUsdMicros }), () => current && setWriting({ projectId: project.id, usd: null }));
     return () => { current = false; };
-  }, [open, toPaid, project.id]);
+  }, [open, toPaid, project.id, project.latestEpisode.number]);
   const price = writing?.projectId === project.id ? writing.usd : null;
   // back to free: a paid job already running keeps its provider, so it finishes and is charged; the sheet says so
   useEffect(() => {
     if (!open || toPaid) return;
     let current = true;
-    listJobs(project.id).then((jobs) => current && setPaidRunning({ projectId: project.id, count: jobs.filter((j) => j.provider === 'fal' && !['complete', 'failed', 'cancelled'].includes(j.status)).length }), () => undefined);
+    listSeriesJobs(project.id).then((jobs) => current && setPaidRunning({ projectId: project.id, count: jobs.filter((j) => j.provider === 'fal' && !['complete', 'failed', 'cancelled'].includes(j.status)).length }), () => undefined);
     return () => { current = false; };
   }, [open, toPaid, project.id]);
   const running = paidRunning?.projectId === project.id ? paidRunning.count : 0;

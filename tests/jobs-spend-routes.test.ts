@@ -7,7 +7,7 @@ import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp } from '../src/server/index.js';
 import { markSubmitted, reserve, settle } from '../src/server/spend/index.js';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
-import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
+import { createDocumentRepository, createEpisodeRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
 import { serve, type Served } from './support/listen.js';
 
 vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
@@ -59,7 +59,8 @@ describe('jobs and spend routes', () => {
       reservedUsdMicros: 10,
       buckets: [{ stage: 'story', model: 'fake', settledUsdMicros: 0, reservedUsdMicros: 10 }],
     });
-    const finishResponse = await fetch(`${server.url}/api/projects/project-1/finish-estimate`);
+    createEpisodeRepository(db).createNext('project-1');
+    const finishResponse = await fetch(`${server.url}/api/projects/project-1/finish-estimate?episode=1`);
     expect(finishResponse.status, 'GET /api/projects/:id/finish-estimate must expose a read-only estimate').toBe(200);
     expect(await finishResponse.json()).toMatchObject({ projectId: 'project-1', maxReservationUsdMicros: 0, complete: false });
 
@@ -101,8 +102,8 @@ describe('jobs and spend routes', () => {
     const project = createProjectRepository(db).create({ logline: 'A microdrama.', providerMode: 'mock', targetSeconds: 12 });
     const documents = createDocumentRepository(db);
     const bible = documents.create(project.id, { kind: 'bible', content: sampleBible });
-    const script = documents.create(project.id, { kind: 'script', content: sampleScript, sourceDocumentId: bible.id });
-    const shotList = documents.create(project.id, { kind: 'shot_list', content: sampleShotList, sourceDocumentId: script.id });
+    const script = documents.create(project.id, { kind: 'script', episodeId: project.latestEpisode.id, content: sampleScript, sourceDocumentId: bible.id });
+    const shotList = documents.create(project.id, { kind: 'shot_list', episodeId: project.latestEpisode.id, content: sampleShotList, sourceDocumentId: script.id });
     for (const document of [bible, script, shotList]) documents.setStatus(document.id, 'approved');
     const now = new Date().toISOString();
     const characterIds = [randomUUID(), randomUUID()];
@@ -119,8 +120,8 @@ describe('jobs and spend routes', () => {
     const shotIds = [randomUUID(), randomUUID()];
     const shotContent = (castSlug: string) => JSON.stringify({ ...sampleShotList.shots[0], castSlugs: [castSlug] });
     for (const [index, castSlug] of ['ava', 'bob'].entries()) {
-      db.prepare("INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?)")
-        .run(shotIds[index], project.id, index + 1, 3, shotContent(castSlug), now, now);
+      db.prepare("INSERT INTO shots (id,project_id, episode_id,ordinal,duration_seconds,content_json,created_at,updated_at) VALUES (?,?, ?,?,?,?,?,?)")
+        .run(shotIds[index], project.id, project.latestEpisode.id, index + 1, 3, shotContent(castSlug), now, now);
     }
     if (action === 'clips') {
       db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run('keyframe-1', shotIds[0]);
@@ -131,13 +132,13 @@ describe('jobs and spend routes', () => {
     if (active) {
       const jobId = randomUUID();
       const itemIds = allInFlight ? shotIds : [shotIds[0]];
-      db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,progress_total,input_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
-        .run(jobId, project.id, 'pipeline', 'mock', 'running', itemIds.length, JSON.stringify({ action, intent: 'default', itemIds, requests: itemIds.map(() => ({ kind: action === 'clips' ? 'clip' : 'keyframe' })), estimates: itemIds.map(() => ({ usdMicros: 7 })) }), now, now);
+      db.prepare("INSERT INTO jobs (id,project_id,episode_id,type,provider,status,progress_total,input_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+        .run(jobId, project.id, project.latestEpisode.id, 'pipeline', 'mock', 'running', itemIds.length, JSON.stringify({ action, intent: 'default', itemIds, requests: itemIds.map(() => ({ kind: action === 'clips' ? 'clip' : 'keyframe' })), estimates: itemIds.map(() => ({ usdMicros: 7 })) }), now, now);
       reserve(db, { jobId, model: 'mock', operation: action, kind: action === 'clips' ? 'clip' : 'keyframe', estimateUsdMicros: 7 });
     }
     const server = await serve(createApp({ db, assetsRoot }));
     servers.push(server);
-    const response = await fetch(`${server.url}/api/projects/${project.id}/finish-estimate`);
+    const response = await fetch(`${server.url}/api/projects/${project.id}/finish-estimate?episode=1`);
     expect(response.status, 'finish estimates must accept stored jobs without a profile').toBe(200);
     const body = await response.json() as { stages: Array<{ stage: string; itemCount: number; inFlightItemCount: number; inFlightReservationUsdMicros: number; maxReservationUsdMicros: number | null; unavailableReason: string | null }> };
     const stage = body.stages.find((entry) => entry.stage === (action === 'clips' ? 'clips' : 'keyframes'))!;
@@ -158,7 +159,7 @@ describe('writing estimate', () => {
     const server = await serve(createApp({ db }));
     servers.push(server);
     const price = async () => {
-      const response = await fetch(`${server.url}/api/projects/${project.id}/writing-estimate`);
+      const response = await fetch(`${server.url}/api/projects/${project.id}/writing-estimate?episode=1`);
       expect(response.status, 'GET /api/projects/:id/writing-estimate is a read-only estimate').toBe(200);
       return await response.json() as { projectId: string; maxReservationUsdMicros: number; model: string; byKind: Record<'bible' | 'script' | 'shot_list', number> };
     };
@@ -171,7 +172,7 @@ describe('writing estimate', () => {
     createDocumentRepository(db).create(project.id, { kind: 'bible', content: { ...sampleBible, premise: 'A long premise. '.repeat(100) } });
     expect((await price()).maxReservationUsdMicros, 'priced from this project\'s own longer guide').toBeGreaterThan(empty.maxReservationUsdMicros);
     expect(db.prepare('SELECT count(*) AS n FROM spend_entries').get(), 'nothing is reserved').toEqual({ n: 0 });
-    expect((await fetch(`${server.url}/api/projects/missing/writing-estimate`)).status).toBe(404);
+    expect((await fetch(`${server.url}/api/projects/missing/writing-estimate?episode=1`)).status).toBe(404);
   });
 });
 

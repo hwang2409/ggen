@@ -52,9 +52,28 @@ export function createEpisodeRepository(db: Database.Database) {
   return { list, get, createNext };
 }
 
-// interim until S2
-export function firstEpisodeId(db: Database.Database, projectId: string): string {
-  const episode = createEpisodeRepository(db).list(projectId)[0];
-  if (!episode) throw new Error(`project ${projectId} has no episodes`);
-  return episode.id;
+export class EpisodeScopeError extends Error {
+  readonly status = 400;
+}
+
+export function episodeScope(db: Database.Database, projectId: string, number: number): Episode {
+  const episode = createEpisodeRepository(db).get(projectId, number);
+  if (!episode) throw new EpisodeScopeError(`episode ${number} does not belong to this project`);
+  return episode;
+}
+
+// All scoped list reads use these predicates. Named parameters allow one episode id per query.
+export const episodeRows = {
+  documents: "(episode_id = @episodeId OR kind = 'bible')",
+  shots: 'episode_id = @episodeId',
+  assets: "(episode_id = @episodeId OR shot_id IN (SELECT id FROM shots WHERE episode_id = @episodeId) OR kind = 'character_ref')",
+  jobs: '(episode_id = @episodeId OR episode_id IS NULL)',
+} as const;
+
+/** Latest episode selector for correlated reads such as project summaries. */
+export const latestEpisodeId = (project: string) =>
+  `(SELECT e.id FROM episodes e WHERE e.project_id = ${project} ORDER BY e.number DESC LIMIT 1)`;
+
+export function latestEpisodeRows(table: keyof typeof episodeRows) {
+  return episodeRows[table].replaceAll('@episodeId', latestEpisodeId(`${table}.project_id`));
 }

@@ -18,6 +18,7 @@ import { removeDownloadedFile } from '../providers/fal/media.js';
 import { REFERENCES_MAX, requiredShotCount, withNamedCast } from './shot-list.js';
 import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
 import { effectiveStyle, styleFingerprint, styleFromSeed } from '../../shared/style.js';
+import { EpisodeScopeError, episodeScope } from '../db/repositories/episodes.js';
 import { listed } from '../db/repositories/listed.js';
 
 export const PipelineActionSchema = z.enum([
@@ -42,6 +43,7 @@ const PipelineInput = z.object({
 }).strict();
 type PipelineInput = z.infer<typeof PipelineInput>;
 export type PipelinePlan = Readonly<{
+  episodeId: string | null;
   provider: GenerationProvider;
   resolvedItemIds: readonly string[];
   requests: readonly GenerationRequest[];
@@ -58,8 +60,8 @@ type ApprovedDocument<K extends Document['kind']> = Extract<Document, { kind: K 
 type CharacterRow = { id: string; slug: string; kind: CharacterKind; description_json: string; approved_asset_id: string | null; stale_at: string | null };
 type ShotRow = { id: string; ordinal: number; duration_seconds: number; content_json: string; approved_keyframe_asset_id: string | null; approved_clip_asset_id: string | null; stale_at: string | null };
 
-function approvedDocument<K extends Document['kind']>(db: Database.Database, projectId: string, kind: K): ApprovedDocument<K> {
-  const document = createDocumentRepository(db).list(projectId, kind).find((item) => item.status === 'approved');
+function approvedDocument<K extends Document['kind']>(db: Database.Database, projectId: string, kind: K, ...scope: K extends 'bible' ? [] : [episodeId: string]): ApprovedDocument<K> {
+  const document = createDocumentRepository(db).list(projectId, scope[0] ?? null, kind).find((item) => item.status === 'approved');
   if (!document) throw new Error(`${kind.replace('_', ' ')} must be approved first`);
   return document as ApprovedDocument<K>;
 }
@@ -69,9 +71,9 @@ function characters(db: Database.Database, projectId: string): CharacterRow[] {
     .all(projectId) as CharacterRow[];
 }
 
-function shots(db: Database.Database, projectId: string): ShotRow[] {
-  return db.prepare(`SELECT id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at FROM shots WHERE project_id = ? AND ${listed()} ORDER BY ordinal`)
-    .all(projectId) as ShotRow[];
+function shots(db: Database.Database, projectId: string, episodeId: string): ShotRow[] {
+  return db.prepare(`SELECT id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at FROM shots WHERE project_id = ? AND episode_id = ? AND ${listed()} ORDER BY ordinal`)
+    .all(projectId, episodeId) as ShotRow[];
 }
 
 function currentAssetExists(db: Database.Database, column: 'character_id' | 'shot_id', id: string, kind: string): boolean {
@@ -119,9 +121,12 @@ function validateKeyframeGate(db: Database.Database, projectId: string, shot: Sh
   }
 }
 
-function resolveShotIds(db: Database.Database, projectId: string, action: 'keyframes' | 'clips', requested: string[] | undefined): string[] {
-  approvedDocument(db, projectId, 'shot_list');
-  const rows = shots(db, projectId);
+function resolveShotIds(db: Database.Database, projectId: string, episodeId: string, action: 'keyframes' | 'clips', requested: string[] | undefined): string[] {
+  const rows = shots(db, projectId, episodeId);
+  if (requested?.some((id) => !rows.some((shot) => shot.id === id))) {
+    throw new EpisodeScopeError('itemIds must be listed shots in this episode');
+  }
+  approvedDocument(db, projectId, 'shot_list', episodeId);
   const ids = selectIds(rows.map(({ id }) => id), requested, (id) => currentAssetExists(db, 'shot_id', id, action === 'keyframes' ? 'keyframe' : 'clip'));
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
     if (action === 'clips') validateClipGate(db, shot);
@@ -134,24 +139,33 @@ function validateAndResolveItems(
   db: Database.Database,
   projectId: string,
   action: Exclude<PipelineAction, 'assembly'>,
+  episodeId: string | null,
   requested: string[] | undefined,
 ): string[] | undefined {
+  if (requested && (action === 'bible' || action === 'script' || action === 'shot-list' || action === 'captions')) {
+    throw new EpisodeScopeError(`${action} does not accept itemIds`);
+  }
   if (action === 'bible') return undefined;
   if (action === 'script') { approvedDocument(db, projectId, 'bible'); return undefined; }
+  if (action === 'character-references') return resolveCharacterReferenceIds(db, projectId, requested);
+  const scopedId = requireEpisodeId(episodeId);
   if (action === 'shot-list') {
     approvedDocument(db, projectId, 'bible');
-    approvedDocument(db, projectId, 'script');
+    approvedDocument(db, projectId, 'script', scopedId);
     return undefined;
   }
   if (action === 'captions') {
-    if (requested) throw new Error('captions is a project-wide action');
-    approvedDocument(db, projectId, 'script');
-    approvedDocument(db, projectId, 'shot_list');
-    if (!shots(db, projectId).length) throw new Error('current shots are required');
+    approvedDocument(db, projectId, 'script', scopedId);
+    approvedDocument(db, projectId, 'shot_list', scopedId);
+    if (!shots(db, projectId, scopedId).length) throw new Error('current shots are required');
     return undefined;
   }
-  if (action === 'character-references') return resolveCharacterReferenceIds(db, projectId, requested);
-  return resolveShotIds(db, projectId, action, requested);
+  return resolveShotIds(db, projectId, scopedId, action, requested);
+}
+
+function requireEpisodeId(episodeId: string | null): string {
+  if (!episodeId) throw new EpisodeScopeError('episode is required');
+  return episodeId;
 }
 
 function immediate<T>(db: Database.Database, work: () => T): T {
@@ -168,7 +182,7 @@ function immediate<T>(db: Database.Database, work: () => T): T {
   }
 }
 
-/** A different job of the same action is queued or running: the project runs one per action, so this one must wait for it. */
+/** A different job of the same action is queued or running: the scope runs one per action, so this one must wait for it. */
 export class PipelineJobRunningError extends Error {
   constructor(readonly action: Exclude<PipelineAction, 'assembly'>, readonly activeJobId: string) {
     super(`another ${action} job is running for this project; retry after it finishes`);
@@ -178,14 +192,14 @@ export class PipelineJobRunningError extends Error {
 
 export type ActivePipelineItems = { jobId: string; itemIds: readonly string[]; intent: 'default' | 'explicit'; requests: readonly GenerationRequest[] };
 
-export function activePipelineItems(db: Database.Database, projectId: string, action: Exclude<PipelineAction, 'assembly'>): ActivePipelineItems | null {
+export function activePipelineItems(db: Database.Database, projectId: string, action: Exclude<PipelineAction, 'assembly'>, episodeId: string | null): ActivePipelineItems | null {
   const active = db.prepare(`
     SELECT id, input_json FROM jobs
-    WHERE project_id = ? AND type = 'pipeline'
+    WHERE project_id = ? AND episode_id IS ? AND type = 'pipeline'
       AND status IN ('queued', 'running', 'recovering', 'cancel_requested')
       AND json_extract(input_json, '$.action') = ?
     ORDER BY created_at LIMIT 1
-  `).get(projectId, action) as { id: string; input_json: string } | undefined;
+  `).get(projectId, episodeId, action) as { id: string; input_json: string } | undefined;
   if (!active) return null;
   const input = PipelineInput.parse(JSON.parse(active.input_json));
   return { jobId: active.id, itemIds: Object.freeze([...input.itemIds]), intent: input.intent, requests: Object.freeze([...input.requests]) };
@@ -202,7 +216,7 @@ export function enqueuePipelinePlan(
     const project = createProjectRepository(db).get(projectId);
     if (!project) throw new Error('project not found');
     const resolved = [...plan.resolvedItemIds];
-    const active = activePipelineItems(db, projectId, action);
+    const active = activePipelineItems(db, projectId, action, plan.episodeId);
     if (active) {
       const coversRequest = action === 'captions'
         ? captionSourcesEqual(active.requests[0], plan.requests[0])
@@ -214,6 +228,7 @@ export function enqueuePipelinePlan(
     return createJob(db, {
       type: 'pipeline',
       projectId,
+      episodeId: plan.episodeId,
       provider: project.providerMode,
       input: {
         action,
@@ -227,9 +242,9 @@ export function enqueuePipelinePlan(
   });
 }
 
-export function enqueueAssemblyAction(db: Database.Database, projectId: string, itemIds?: string[]): Job {
+export function enqueueAssemblyAction(db: Database.Database, projectId: string, episode: number, itemIds?: string[]): Job {
   if (itemIds !== undefined) throw new Error('assembly does not accept itemIds');
-  return enqueueAssemblyJob(db, projectId);
+  return enqueueAssemblyJob(db, projectId, episodeScope(db, projectId, episode).id);
 }
 
 function mediaPrompt(request: GenerationRequest): string {
@@ -243,11 +258,11 @@ function mediaPrompt(request: GenerationRequest): string {
   throw new Error('document requests do not have media prompts');
 }
 
-function existingPublishedAsset(db: Database.Database, projectId: string, jobId: string, itemKey: string, providerRequestId: string) {
-  return createAssetRepository(db).list(projectId)
+function existingPublishedAsset(db: Database.Database, job: Job, itemKey: string, providerRequestId: string) {
+  return createAssetRepository(db).list(job.projectId, job.episodeId)
     .find((asset) => {
       const metadata = asset.metadata as Record<string, unknown>;
-      return metadata.jobId === jobId && metadata.itemKey === itemKey && metadata.providerRequestId === providerRequestId;
+      return metadata.jobId === job.id && metadata.itemKey === itemKey && metadata.providerRequestId === providerRequestId;
     });
 }
 
@@ -262,7 +277,7 @@ async function publishMedia(
   identity: { characterId?: string; shotId?: string },
 ) {
   try {
-    const existing = existingPublishedAsset(context.db, job.projectId, job.id, itemKey, result.providerRequestId);
+    const existing = existingPublishedAsset(context.db, job, itemKey, result.providerRequestId);
     if (existing) {
       finalizeAssetSourceCurrency(context.db, existing.id);
       return createAssetRepository(context.db).get(existing.id)!;
@@ -312,7 +327,7 @@ function styleDraftRequest(db: Database.Database, projectId: string, seed: Proje
   return { kind: 'bible', input: { logline: styleOnly.premise, targetSeconds: project.targetSeconds, style: styleFromSeed(seed), styleOnly, resolveStyle: true } };
 }
 
-function documentRequest(db: Database.Database, projectId: string, action: 'bible' | 'script' | 'shot-list'): GenerationRequest {
+function documentRequest(db: Database.Database, projectId: string, action: 'bible' | 'script' | 'shot-list', episodeId: string | null): GenerationRequest {
   const project = createProjectRepository(db).get(projectId)!;
   if (action === 'bible') {
     const approved = approvedBible(db, projectId);
@@ -327,7 +342,7 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
   const storyBible = { ...bible, visualRules };
   return action === 'script'
     ? { kind: 'script', input: { bible: storyBible, targetSeconds: project.targetSeconds } }
-    : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script').content, targetSeconds: project.targetSeconds } };
+    : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script', requireEpisodeId(episodeId)).content, targetSeconds: project.targetSeconds } };
 }
 
 function retryAnimeBible(db: Database.Database, projectId: string, request: GenerationRequest): GenerationRequest {
@@ -348,10 +363,10 @@ function retryAnimeBible(db: Database.Database, projectId: string, request: Gene
   return { ...request, input: { ...request.input, afterTruncation: true } };
 }
 
-function captionRequest(db: Database.Database, projectId: string): Extract<GenerationRequest, { kind: 'captions' }> {
-  const script = approvedDocument(db, projectId, 'script');
-  const shotList = approvedDocument(db, projectId, 'shot_list');
-  const currentShots = shots(db, projectId);
+function captionRequest(db: Database.Database, projectId: string, episodeId: string): Extract<GenerationRequest, { kind: 'captions' }> {
+  const script = approvedDocument(db, projectId, 'script', episodeId);
+  const shotList = approvedDocument(db, projectId, 'shot_list', episodeId);
+  const currentShots = shots(db, projectId, episodeId);
   if (!currentShots.length) throw new Error('current shots are required');
   return {
     kind: 'captions',
@@ -373,9 +388,9 @@ function captionSourcesEqual(left: GenerationRequest | undefined, right: Generat
   return left?.kind === 'captions' && right?.kind === 'captions' && JSON.stringify(left.input) === JSON.stringify(right.input);
 }
 
-function captionSourceIsCurrent(db: Database.Database, projectId: string, request: Extract<GenerationRequest, { kind: 'captions' }>): boolean {
+function captionSourceIsCurrent(db: Database.Database, job: Job, request: Extract<GenerationRequest, { kind: 'captions' }>): boolean {
   try {
-    return captionSourcesEqual(captionRequest(db, projectId), request);
+    return captionSourcesEqual(captionRequest(db, job.projectId, requireEpisodeId(job.episodeId)), request);
   } catch {
     return false;
   }
@@ -391,11 +406,11 @@ async function runCaptions(
   const itemKey = 'document:captions:initial';
   if (context.completedItemIds().has(itemKey)) return;
   const attempt = latestAttempt(context.db, job.id, itemKey);
-  if ((!attempt || attempt.state === 'released') && !captionSourceIsCurrent(context.db, job.projectId, request)) throw new Error('caption source changed before submission');
+  if ((!attempt || attempt.state === 'released') && !captionSourceIsCurrent(context.db, job, request)) throw new Error('caption source changed before submission');
   const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
   if (result.kind !== 'captions') throw new Error('caption generation returned the wrong result kind');
   return context.db.transaction(() => {
-    if (!captionSourceIsCurrent(context.db, job.projectId, request)) throw new Error('caption source changed during generation');
+    if (!captionSourceIsCurrent(context.db, job, request)) throw new Error('caption source changed during generation');
     const byId = new Map(result.captions.map((caption) => [caption.shotId, caption]));
     const update = context.db.prepare('UPDATE shots SET content_json = ?, updated_at = ? WHERE id = ?');
     const timestamp = new Date().toISOString();
@@ -413,7 +428,7 @@ async function runCaptions(
         update.run(contentJson, timestamp, shot.id);
       }
     }
-    if (changed) context.db.prepare("UPDATE assets SET stale_at = ? WHERE project_id = ? AND kind IN ('episode', 'subtitle') AND stale_at IS NULL").run(timestamp, job.projectId);
+    if (changed) context.db.prepare("UPDATE assets SET stale_at = ? WHERE project_id = ? AND episode_id = ? AND kind IN ('episode', 'subtitle') AND stale_at IS NULL").run(timestamp, job.projectId, job.episodeId);
     const saved = { shotIds: request.input.shots.map(({ id }) => id) };
     context.saveItemResult(itemKey, saved);
     return saved;
@@ -447,14 +462,14 @@ async function runDocument(
   const kind = documentResult.kind === 'shotList' ? 'shot_list' : documentResult.kind;
   const sourceDocumentId = action === 'script'
     ? approvedDocument(context.db, job.projectId, 'bible').id
-    : action === 'shot-list' ? approvedDocument(context.db, job.projectId, 'script').id : null;
+    : action === 'shot-list' ? approvedDocument(context.db, job.projectId, 'script', requireEpisodeId(job.episodeId)).id : null;
   return context.db.transaction(() => {
     const content = documentResult.kind === 'bible' && request.kind === 'bible' && !request.input.resolveStyle
       ? Bible.parse({ ...documentResult.content, visualRules: { ...documentResult.content.visualRules, style: request.input.style } })
       : documentResult.kind === 'shotList' && request.kind === 'shotList' ? withNamedCast(documentResult.content, request.input.bible)
       : documentResult.content;
-    const document = documents.create(job.projectId, { kind, content, sourceDocumentId } as never, documentResult.storyWarnings);
-    const saved = { documentId: document.id };
+    const document = documents.create(job.projectId, { kind, content, sourceDocumentId, ...(kind === 'bible' ? {} : { episodeId: requireEpisodeId(job.episodeId) }) } as never, documentResult.storyWarnings);
+    const saved = { documentId: document.id, version: document.version };
     context.saveItemResult(initialItemKey, saved);
     if (repairItemKey) context.saveItemResult(repairItemKey, saved);
     return saved;
@@ -566,8 +581,9 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
     if (plannedRules ? styleFingerprint(plannedRules) !== styleFingerprint(bible.visualRules)
       : effectiveStyle(bible.visualRules).mode !== 'photoreal') return false;
     const characterRows = characters(db, job.projectId);
-    if (planned.kind !== 'characterReference') approvedDocument(db, job.projectId, 'shot_list');
-    const current = mediaWork(input.action, id, deps, bible, characterRows, shots(db, job.projectId));
+    const episodeId = planned.kind === 'characterReference' ? null : requireEpisodeId(job.episodeId);
+    if (episodeId) approvedDocument(db, job.projectId, 'shot_list', episodeId);
+    const current = mediaWork(input.action, id, deps, bible, characterRows, episodeId ? shots(db, job.projectId, episodeId) : []);
     // the shot list may have changed this shot since the plan
     if (current.request.kind !== 'characterReference' && planned.kind !== 'characterReference'
       && shotFingerprint(current.request.input.shot) !== shotFingerprint(planned.input.shot)) return false;
@@ -626,30 +642,36 @@ export function planPipelineAction(
   deps: PipelineDeps,
   projectId: string,
   action: Exclude<PipelineAction, 'assembly'>,
+  episode: number | undefined,
   itemIds?: string[],
   styleDraft?: Project['styleSeed'],
 ): PipelinePlan | null {
   const project = createProjectRepository(db).get(projectId);
   if (!project) return null;
+  const seriesWide = action === 'bible' || action === 'character-references';
+  if (episode === undefined && !seriesWide) throw new EpisodeScopeError('episode is required');
+  if (episode !== undefined && seriesWide) throw new EpisodeScopeError('episode is not allowed for this action');
+  const episodeId = episode === undefined ? null : episodeScope(db, projectId, episode).id;
   if (styleDraft && (action !== 'bible' || !styleDraft.reference)) throw new Error('style resolution requires a bible action and a title');
   if (action === 'shot-list') {
     const stored = db.prepare('SELECT target_seconds FROM projects WHERE id = ?').get(projectId) as { target_seconds: number };
     requiredShotCount(stored.target_seconds);
   }
-  const resolvedItemIds = validateAndResolveItems(db, projectId, action, itemIds) ?? [];
+  const resolvedItemIds = validateAndResolveItems(db, projectId, action, episodeId, itemIds) ?? [];
   const provider = pipelineProvider(deps, project.providerMode);
   const baseRequests = action === 'bible' || action === 'script' || action === 'shot-list'
-    ? [styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action)]
-    : action === 'captions' ? [captionRequest(db, projectId)]
+    ? [styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action, episodeId)]
+    : action === 'captions' ? [captionRequest(db, projectId, requireEpisodeId(episodeId))]
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const characterRows = characters(db, projectId);
-        const shotRows = shots(db, projectId);
+        const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
         return resolvedItemIds.map((id) => mediaWork(action, id, deps, bible, characterRows, shotRows).request);
       })();
   const requests = action === 'bible' && provider.name === 'fal'
     ? baseRequests.map((request) => retryAnimeBible(db, projectId, request)) : baseRequests;
   return Object.freeze({
+    episodeId,
     provider,
     resolvedItemIds: Object.freeze([...resolvedItemIds]),
     requests: Object.freeze([...requests]),
@@ -675,7 +697,7 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
           const current = approvedDocument(context.db, job.projectId, 'bible').content;
           if (JSON.stringify(current) !== JSON.stringify(request.input.styleOnly)) throw new Error('the approved bible changed; start a new style draft');
         } else {
-          const current = documentRequest(context.db, job.projectId, input.action);
+          const current = documentRequest(context.db, job.projectId, input.action, job.episodeId);
           if (current.kind === 'bible' && request.kind === 'bible' && request.input.afterTruncation) {
             current.input.afterTruncation = request.input.afterTruncation;
           }

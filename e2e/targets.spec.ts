@@ -66,7 +66,7 @@ const startMissingClips = async (page: Page) => {
 };
 // a clip job for shot 08 that the provider rejected, shown in its inspector
 const failedClip = async (page: Page, server: Server) => {
-  server.handle('POST', `/api/projects/${ninetyDaysId}/generate`, { kind: 'clip', target: { scope: 'shot', shotId: shotId(8) } });
+  server.handle('POST', `/api/projects/${ninetyDaysId}/generate`, { kind: 'clip', episode: 1, target: { scope: 'shot', shotId: shotId(8) } });
   server.failItem(shotId(8), false);
   await page.reload();
   await page.getByRole('button', { name: /^Shot 08,/ }).click();

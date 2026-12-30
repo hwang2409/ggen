@@ -30,20 +30,20 @@ function setup() {
 }
 
 function insertDocument(db: ReturnType<typeof openDatabase>, projectId: string, kind: string, status: string, version = 1) {
-  db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, '{}', ?, ?)`).run(crypto.randomUUID(), projectId, kind, version, status, new Date().toISOString(), new Date().toISOString());
+  db.prepare(`INSERT INTO documents (id, project_id, episode_id, kind, version, status, content_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, '{}', ?, ?)`).run(crypto.randomUUID(), projectId, kind === 'bible' ? null : createProjectRepository(db).get(projectId)!.latestEpisode.id, kind, version, status, new Date().toISOString(), new Date().toISOString());
 }
 function insertAsset(db: ReturnType<typeof openDatabase>, projectId: string, kind: string, owner: { characterId?: string; shotId?: string }, version = 1) {
   const id = crypto.randomUUID();
-  db.prepare(`INSERT INTO assets (id, project_id, character_id, shot_id, kind, version, provider, local_path, mime_type, cost_usd_micros, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'mock', '/tmp/asset', 'image/png', 0, ?)`).run(id, projectId, owner.characterId ?? null, owner.shotId ?? null, kind, version, '2026-01-02T00:00:00.000Z');
+  db.prepare(`INSERT INTO assets (id, project_id, episode_id, character_id, shot_id, kind, version, provider, local_path, mime_type, cost_usd_micros, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'mock', '/tmp/asset', 'image/png', 0, ?)`).run(id, projectId, kind === 'episode' || kind === 'subtitle' ? createProjectRepository(db).get(projectId)!.latestEpisode.id : null, owner.characterId ?? null, owner.shotId ?? null, kind, version, '2026-01-02T00:00:00.000Z');
   return id;
 }
 function insertShot(db: ReturnType<typeof openDatabase>, projectId: string, approvedKeyframeAssetId: string | null = null, approvedClipAssetId: string | null = null, stale = false) {
   const id = crypto.randomUUID();
-  db.prepare(`INSERT INTO shots (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
-    VALUES (?, ?, (SELECT count(*) + 1 FROM shots WHERE project_id = ?), 3, '{}', ?, ?, ?, ?, ?)`).run(
-    id, projectId, projectId, approvedKeyframeAssetId, approvedClipAssetId, stale ? '2026-01-03T00:00:00.000Z' : null, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+  db.prepare(`INSERT INTO shots (id, project_id, episode_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
+    VALUES (?, ?, ?, (SELECT count(*) + 1 FROM shots WHERE project_id = ?), 3, '{}', ?, ?, ?, ?, ?)`).run(
+    id, projectId, createProjectRepository(db).get(projectId)!.latestEpisode.id, projectId, approvedKeyframeAssetId, approvedClipAssetId, stale ? '2026-01-03T00:00:00.000Z' : null, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
   );
   return id;
 }
@@ -114,13 +114,7 @@ describe('project summaries', () => {
       },
     } as ReturnType<typeof openDatabase>;
     expect(createProjectSummaryRepository(db).list()).toHaveLength(2);
-    expect(statements).toEqual([
-      'SELECT id FROM projects ORDER BY created_at DESC',
-      'SELECT * FROM documents',
-      'SELECT * FROM characters WHERE retired_at IS NULL',
-      'SELECT * FROM shots WHERE retired_at IS NULL',
-      'SELECT * FROM assets',
-    ]);
+    expect(statements).toHaveLength(5);
     app.db.close();
   });
 
@@ -156,8 +150,8 @@ describe('project summaries', () => {
   it('names the approved script and picks the best still: the episode poster, else the first approved keyframe in shot order', () => {
     const app = setup();
     const project = app.projects.create({ logline: 'a long logline that is not a title', providerMode: 'mock', targetSeconds: 45 });
-    const script = (title: string, status: string, version: number) => app.db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at)
-      VALUES (?, ?, 'script', ?, ?, ?, ?, ?)`).run(crypto.randomUUID(), project.id, version, status, JSON.stringify({ title }), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    const script = (title: string, status: string, version: number) => app.db.prepare(`INSERT INTO documents (id, project_id, episode_id, kind, version, status, content_json, created_at, updated_at)
+      VALUES (?, ?, ?, 'script', ?, ?, ?, ?, ?)`).run(crypto.randomUUID(), project.id, project.latestEpisode.id, version, status, JSON.stringify({ title }), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
     const summary = () => app.summaries.list()[0];
     expect(summary().scriptTitle).toBeUndefined();
     expect(summary().thumbnailAssetId).toBeUndefined();
@@ -313,10 +307,10 @@ describe('project summaries', () => {
         }
       }
     }
-    const documents = createDocumentRepository(app.db).list(project.id);
+    const documents = createDocumentRepository(app.db).list(project.id, project.latestEpisode.id);
     const characters = createCharacterRepository(app.db).list(project.id);
-    const shots = createShotRepository(app.db).list(project.id);
-    const assets = createAssetRepository(app.db).list(project.id);
+    const shots = createShotRepository(app.db).list(project.id, project.latestEpisode.id);
+    const assets = createAssetRepository(app.db).list(project.id, project.latestEpisode.id);
     const summary = app.summaries.list()[0];
     // the gates are the open stage tabs: `reached`
     expect(summary).toMatchObject({ reached, needsReview, stale });

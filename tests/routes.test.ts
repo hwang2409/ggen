@@ -36,10 +36,10 @@ describe('generation routes', () => {
       const estimate=await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'bible',target:{scope:'project'}})});
       expect(estimate.status).toBe(200);
       expect(await estimate.json()).toMatchObject({kind:'bible',provider:'mock',calls:1,maxReservationUsdMicros:0,wouldExceedCap:false});
-      const blocked=await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'script',target:{scope:'project'}})});
+      const blocked=await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'script',episode: 1, target:{scope:'project'}})});
       expect(blocked.status).toBe(200);
       expect(await blocked.json()).toMatchObject({kind:'script',blockedReason:'an approved bible is required'});
-      expect((await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'clip',target:{scope:'project'}})})).status).toBe(400);
+      expect((await app.request(`/projects/${project.id}/estimate`,{method:'POST',body:JSON.stringify({kind:'clip',episode: 1, target:{scope:'project'}})})).status).toBe(400);
     } finally { await app.close(); }
   });
 });
@@ -86,7 +86,7 @@ describe('slice 1 routes', () => {
       const secondResponse=await app.request(`/projects/${project.id}/documents`,{method:'POST',body:JSON.stringify({kind:'bible',content:{...sampleBible,premise:'A second premise.'}})});
       const second=CreateDocumentResponse.parse(await secondResponse.json());
       expect(second.version).toBe(2);
-      const listed=ListDocumentsResponse.parse(await (await app.request(`/projects/${project.id}/documents?kind=bible`)).json());
+      const listed=ListDocumentsResponse.parse(await (await app.request(`/projects/${project.id}/documents?episode=1&kind=bible`)).json());
       expect(listed.map(({version}) => version)).toEqual([1,2]);
       expect(listed[0].content).toEqual(sampleBible);
       const statusResponse=await app.request(`/documents/${document.id}/status`,{method:'PATCH',body:JSON.stringify({status:'approved'})});
@@ -99,7 +99,7 @@ describe('slice 1 routes', () => {
     const app=await setup();
     try {
       const id=crypto.randomUUID();
-      for (const route of [`/projects/${id}/documents`,`/projects/${id}/characters`,`/projects/${id}/shots`,`/projects/${id}/assets`]) {
+      for (const route of [`/projects/${id}/documents?episode=1`,`/projects/${id}/characters`,`/projects/${id}/shots?episode=1`,`/projects/${id}/assets?episode=1`]) {
         expect((await app.request(route)).status,route).toBe(404);
       }
     } finally { await app.close(); }
@@ -110,12 +110,12 @@ describe('slice 1 routes', () => {
     try {
       const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).json());
       expect(ListCharactersResponse.parse(await (await app.request(`/projects/${project.id}/characters`)).json())).toEqual([]);
-      expect(ListShotsResponse.parse(await (await app.request(`/projects/${project.id}/shots`)).json())).toEqual([]);
+      expect(ListShotsResponse.parse(await (await app.request(`/projects/${project.id}/shots?episode=1`)).json())).toEqual([]);
       const storage=createAssetStorage(app.db,app.assetsRoot);
-      const asset=await storage.put(Buffer.from('0123456789'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'});
-      const listed=ListAssetsResponse.parse(await (await app.request(`/projects/${project.id}/assets?kind=episode`)).json());
+      const asset=await storage.put(Buffer.from('0123456789'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+      const listed=ListAssetsResponse.parse(await (await app.request(`/projects/${project.id}/assets?episode=1&kind=episode`)).json());
       expect(listed.map(({id}) => id)).toEqual([asset.id]);
-      expect((await app.request(`/projects/${project.id}/assets?kind=nope`)).status).toBe(400);
+      expect((await app.request(`/projects/${project.id}/assets?episode=1&kind=nope`)).status).toBe(400);
     } finally { await app.close(); }
   });
 
@@ -123,7 +123,7 @@ describe('slice 1 routes', () => {
     const app=await setup();
     try {
       const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'A dangerous title: yes!'})})).json());
-      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('1\\n00:00:00,000 --> 00:00:01,000\\nhello\\n'),{projectId:project.id,kind:'subtitle',mime:'application/x-subrip',provider:'local'});
+      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('1\\n00:00:00,000 --> 00:00:01,000\\nhello\\n'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'subtitle',mime:'application/x-subrip',provider:'local'});
       const response=await app.request(`/assets/${asset.id}?download=1`);
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toContain('application/x-subrip');
@@ -135,9 +135,9 @@ describe('slice 1 routes', () => {
     const app=await setup();
     try {
       const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'A courier has one last secret.'})})).json());
-      app.db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at) VALUES (?, ?, 'script', 1, 'approved', ?, ?, ?)`)
-        .run(crypto.randomUUID(),project.id,JSON.stringify({title:'Café: Last Delivery'}),new Date().toISOString(),new Date().toISOString());
-      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('mp4'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+      app.db.prepare(`INSERT INTO documents (id, project_id, episode_id, kind, version, status, content_json, created_at, updated_at) VALUES (?, ?, ?, 'script', 1, 'approved', ?, ?, ?)`)
+        .run(crypto.randomUUID(),project.id,project.latestEpisode.id,JSON.stringify({title:'Café: Last Delivery'}),new Date().toISOString(),new Date().toISOString());
+      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('mp4'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'});
       const filename=async () => (await app.request(`/assets/${asset.id}?download=1`)).headers.get('content-disposition');
       expect(await filename()).toBe('attachment; filename="cafe-last-delivery-v1.mp4"');
       await app.request(`/projects/${project.id}`,{method:'PATCH',body:JSON.stringify({title:'Night Shift'})});
@@ -149,7 +149,7 @@ describe('slice 1 routes', () => {
     const app=await setup();
     try {
       const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'x'})})).json());
-      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('0123456789'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('0123456789'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'});
       const partial=await app.request(`/assets/${asset.id}`,{headers:{range:'bytes=2-4'}});
       expect(partial.status).toBe(206);
       expect(partial.headers.get('content-range')).toBe('bytes 2-4/10');

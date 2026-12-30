@@ -1,3 +1,5 @@
+import { queryEpisode } from './episode.js';
+import type { Episode } from '../db/repositories/episodes.js';
 import { Router } from 'express';
 import type Database from 'better-sqlite3';
 import { UpdateSpendSettingsRequest } from '../../shared/schema/spend.js';
@@ -12,28 +14,30 @@ import { FalLlmProvider } from '../providers/fal/llm.js';
 import { WritingEstimateResponse } from '../../shared/schema/spend.js';
 import type { BibleInput, ScriptInput } from '../../shared/schema/index.js';
 
-type FinishStage = { stage: 'references' | 'keyframes' | 'clips'; action: Exclude<PipelineAction, 'assembly'>; missingItemIds: (db: Database.Database, projectId: string) => string[] };
+type FinishStage = { stage: 'references' | 'keyframes' | 'clips'; action: Exclude<PipelineAction, 'assembly'>; missingItemIds: (db: Database.Database, projectId: string, episodeId: string) => string[] };
 
 const finishStages: FinishStage[] = [
   { stage: 'references', action: 'character-references', missingItemIds: (db, projectId) => (db.prepare(`SELECT c.id FROM characters c WHERE c.project_id = ? AND ${listed('c')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.character_id = c.id AND a.kind = 'character_ref' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
-  { stage: 'keyframes', action: 'keyframes', missingItemIds: (db, projectId) => (db.prepare(`SELECT s.id FROM shots s WHERE s.project_id = ? AND ${listed('s')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'keyframe' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) },
-  { stage: 'clips', action: 'clips', missingItemIds: (db, projectId) => (db.prepare(`SELECT s.id FROM shots s WHERE s.project_id = ? AND ${listed('s')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'clip' AND a.stale_at IS NULL)`).all(projectId) as Array<{ id: string }>).map(({ id }) => id) }, 
+  { stage: 'keyframes', action: 'keyframes', missingItemIds: (db, projectId, episodeId) => (db.prepare(`SELECT s.id FROM shots s WHERE s.project_id = ? AND s.episode_id = ? AND ${listed('s')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'keyframe' AND a.stale_at IS NULL)`).all(projectId, episodeId) as Array<{ id: string }>).map(({ id }) => id) },
+  { stage: 'clips', action: 'clips', missingItemIds: (db, projectId, episodeId) => (db.prepare(`SELECT s.id FROM shots s WHERE s.project_id = ? AND s.episode_id = ? AND ${listed('s')} AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.shot_id = s.id AND a.kind = 'clip' AND a.stale_at IS NULL)`).all(projectId, episodeId) as Array<{ id: string }>).map(({ id }) => id) },
 ];
 
 function estimateFinishStage(
   db: Database.Database,
   generation: GenerationRuntime,
-  projectId: string,
+  episode: Episode,
   { stage, action, missingItemIds }: FinishStage,
 ) {
-  const missing = missingItemIds(db, projectId);
-  const active = activePipelineItems(db, projectId, action);
+  const { projectId, id, number } = episode;
+  const missing = missingItemIds(db, projectId, id);
+  const seriesWide = stage === 'references';
+  const active = activePipelineItems(db, projectId, action, seriesWide ? null : id);
   const activeIds = new Set(active?.itemIds ?? []);
   const inFlightItemCount = active?.itemIds.length ?? 0;
   const inFlightReservationUsdMicros = active ? activeReservationsForJob(db, active.jobId).reduce((sum, reservation) => sum + reservation.estimateUsdMicros, 0) : 0;
   const remaining = missing.filter((id) => !activeIds.has(id));
   try {
-    const plan = planPipelineAction(db, { storage: generation.storage, providers: generation.providers }, projectId, action, remaining);
+    const plan = planPipelineAction(db, { storage: generation.storage, providers: generation.providers }, projectId, action, seriesWide ? undefined : number, remaining);
     if (!plan) return { stage, itemCount: remaining.length, inFlightItemCount, inFlightReservationUsdMicros, maxReservationUsdMicros: null, model: null, unavailableReason: 'project not found' };
     return {
       stage,
@@ -81,7 +85,8 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
   });
   router.get('/projects/:id/finish-estimate', (request, response) => {
     if (!projects.exists(request.params.id)) return response.status(404).json({ error: 'not found' });
-    const stages = finishStages.map((stage) => estimateFinishStage(db, generation, request.params.id, stage));
+    const episode = queryEpisode(db, request.params.id, request.query.episode);
+    const stages = finishStages.map((stage) => estimateFinishStage(db, generation, episode, stage));
     const complete = stages.every((stage) => stage.maxReservationUsdMicros !== null);
     return response.json({ projectId: request.params.id, maxReservationUsdMicros: stages.reduce((sum, stage) => sum + (stage.maxReservationUsdMicros ?? 0), 0), complete, stages });
   });
@@ -89,7 +94,8 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
   router.get('/projects/:id/writing-estimate', (request, response) => {
     const project = projects.get(request.params.id);
     if (!project) return response.status(404).json({ error: 'not found' });
-    const latest = (kind: 'bible' | 'script') => documents.list(project.id, kind).at(-1)?.content;
+    const episode = queryEpisode(db, project.id, request.query.episode);
+    const latest = (kind: 'bible' | 'script') => documents.list(project.id, episode.id, kind).at(-1)?.content;
     const estimate = estimateFalWritingPass(writingEstimator ??= new FalLlmProvider(), {
       logline: project.logline, targetSeconds: project.targetSeconds, bible: latest('bible') as BibleInput | undefined, script: latest('script') as ScriptInput | undefined,
     });

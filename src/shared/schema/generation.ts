@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EpisodeNumber } from './episode.js';
 
 const Kind = z.enum(['bible', 'script', 'shot_list', 'captions', 'character_ref', 'keyframe', 'clip']);
 const Target = z.discriminatedUnion('scope', [
@@ -10,7 +11,11 @@ const Target = z.discriminatedUnion('scope', [
   z.object({ scope: z.literal('shots'), shotIds: z.array(z.string().min(1)).min(1) }).strict(),
 ]);
 
-export const GenerateRequest = z.object({ kind: Kind, target: Target }).strict().superRefine((value, context) => {
+export const GenerateRequest = z.object({ kind: Kind, target: Target, episode: EpisodeNumber.optional() }).strict().superRefine((value, context) => {
+  const seriesWide = value.kind === 'bible' || value.kind === 'character_ref';
+  if (seriesWide === (value.episode !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['episode'], message: seriesWide ? 'episode is not allowed' : 'episode is required' });
+  }
   const valid = value.kind === 'bible' || value.kind === 'script' || value.kind === 'shot_list' || value.kind === 'captions'
     ? value.target.scope === 'project'
     : value.kind === 'character_ref'

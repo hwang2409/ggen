@@ -17,7 +17,7 @@ export class EpisodeAssemblyError extends Error {
 }
 
 export type EpisodeDeps = {
-  shots: { list(projectId: string): Shot[] };
+  shots: { list(projectId: string, episodeId: string): Shot[] };
   projects: { get(projectId: string): Project | undefined };
   assets: { get(id: string): Asset | undefined };
   storage: Pick<ReturnType<typeof createAssetStorage>, 'putGroup' | 'pathForTrustedAsset'>;
@@ -34,10 +34,11 @@ const subtitleText = (shot: Shot): string => onScreenCaption(shot.content) ?? ''
 function changedSnapshotOrdinals(
   deps: EpisodeDeps,
   projectId: string,
+  episodeId: string,
   snapshot: Array<{ shot: Shot; clipAssetId: string; captionText: string }>,
   subtitleMode: SubtitleMode,
 ): number[] {
-  const current = deps.shots.list(projectId);
+  const current = deps.shots.list(projectId, episodeId);
   const currentById = new Map(current.map((shot) => [shot.id, shot]));
   const changed = snapshot.filter(({ shot, clipAssetId, captionText }) => {
     const latest = currentById.get(shot.id);
@@ -54,10 +55,11 @@ function changedSnapshotOrdinals(
 export async function assembleEpisode(
   deps: EpisodeDeps,
   projectId: string,
-  options: { episodeId?: string; onProgress?: AssemblyProgress; subtitleMode?: SubtitleMode } = {},
+  options: { episodeId: string; onProgress?: AssemblyProgress; subtitleMode?: SubtitleMode },
 ): Promise<AssembleEpisodeResult> {
+  const { episodeId } = options;
   const subtitleMode = options.subtitleMode ?? 'required';
-  const shots = deps.shots.list(projectId).sort((left, right) => left.ordinal - right.ordinal);
+  const shots = deps.shots.list(projectId, episodeId).sort((left, right) => left.ordinal - right.ordinal);
   if (subtitleMode === 'required' && !hasReadableCaption(shots.map(({ content }) => content))) throw new Error('assembly requires at least one readable subtitle or dialogue line');
   const clips = shots.map((shot) => ({
     shot,
@@ -83,23 +85,22 @@ export async function assembleEpisode(
         if (current < total) options.onProgress?.({ phase: 'assembling', current, total });
       },
     );
-    const changedBeforePublication = changedSnapshotOrdinals(deps, projectId, snapshot, subtitleMode);
+    const changedBeforePublication = changedSnapshotOrdinals(deps, projectId, episodeId, snapshot, subtitleMode);
     if (changedBeforePublication.length) throw new EpisodeAssemblyError(changedBeforePublication);
     const sourceClipAssetIds = clips.map(({ asset }) => asset!.id);
     const durations = shots.map((shot) => shot.durationSeconds);
     const metadata = { sourceClipAssetIds, durations, subtitleMode };
-    const episodeId = options.episodeId;
     const published = await deps.storage.putGroup([
       { input: await readFile(result.videoPath), meta: {
-        projectId, ...(episodeId ? { episodeId } : {}), kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4',
+        projectId, episodeId, kind: 'episode', provider: 'local', model: 'ffmpeg', mime: 'video/mp4',
         width: 720, height: 1280, durationSeconds, metadata,
       } },
       { input: await readFile(result.srtPath), meta: {
-        projectId, ...(episodeId ? { episodeId } : {}), kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip',
+        projectId, episodeId, kind: 'subtitle', provider: 'local', model: 'ffmpeg', mime: 'application/x-subrip',
         durationSeconds, metadata,
       } },
     ], { finalize: (assets) => {
-      if (changedSnapshotOrdinals(deps, projectId, snapshot, subtitleMode).length) deps.markAssetsStale(assets.map(({ id }) => id));
+      if (changedSnapshotOrdinals(deps, projectId, episodeId, snapshot, subtitleMode).length) deps.markAssetsStale(assets.map(({ id }) => id));
     } });
     const [episodeAsset, subtitleAsset] = published;
     if (published.length !== 2 || !episodeAsset || !subtitleAsset) throw new Error('episode publication must return exactly two assets');

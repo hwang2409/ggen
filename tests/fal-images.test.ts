@@ -67,7 +67,8 @@ it('round-trips a server-built anime keyframe prompt through the asset list sche
   expect(prompt.length).toBeGreaterThan(2_800);
   const asset = {
     id: '00000000-0000-4000-8000-000000000001', projectId: '00000000-0000-4000-8000-000000000002',
-    characterId: null, shotId: '00000000-0000-4000-8000-000000000003', kind: 'keyframe', version: 1,
+    episodeId: '00000000-0000-4000-8000-000000000004', characterId: null,
+    shotId: '00000000-0000-4000-8000-000000000003', kind: 'keyframe', version: 1,
     provider: 'fal', model: 'seedream', sourceUrl: null, mime: 'image/png', width: 720, height: 1280,
     durationSeconds: null, prompt, seed: 42, costUsdMicros: 40_000, metadata: {}, staleAt: null,
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -102,7 +103,7 @@ describe('fal image provider', () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
     const request = { kind: 'characterReference' as const, input: { character, visualRules } };
-    const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+    const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', new FalImageProvider(storage));
     fal.queue.status.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }));
@@ -158,7 +159,7 @@ describe('fal image provider', () => {
         return new Response(new Uint8Array(bytes), { headers: { 'content-type': 'image/png' } });
       });
       fal.queue.result.mockResolvedValueOnce({ data: { images: [{ url: sourceUrl }], seed: 42 } });
-      const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+      const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
       const result = await runGeneration(db, job.id, provider, request, { plannedEstimate: estimate });
       if (!('file' in result)) throw new Error('expected an image file');
       try {
@@ -193,7 +194,7 @@ describe('fal image provider', () => {
     try {
       for (const referenceAssets of [[], eleven]) {
         const request = { kind: 'keyframe', input: { mediaProfile: 'anime', shot, referenceAssets, visualRules } } as const;
-        const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+        const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
         await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow(referenceAssets.length ? 'at most 10 reference assets' : 'at least one reference per cast member and prop');
       }
       expect(db.prepare('SELECT COUNT(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });
@@ -207,7 +208,7 @@ describe('fal image provider', () => {
   it('accepts exactly ten references and uploads them in order', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
-    const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const asset = await storage.put(pngBytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
     const references = Array.from({ length: 10 }, () => ({ assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }));
     await new FalImageProvider(storage).submit({ kind: 'keyframe', input: { shot, referenceAssets: references, visualRules } }, { reservationId: 'reservation-1' });
     expect(fal.storage.upload).toHaveBeenCalledTimes(10);
@@ -227,7 +228,7 @@ describe('fal image provider', () => {
   it('uploads only the trusted asset path and downloads a checked png', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
-    const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const asset = await storage.put(pngBytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
     const provider = new FalImageProvider(storage);
     const request = { kind: 'keyframe' as const, input: { shot, referenceAssets: [{ assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) }], visualRules } };
     const submitted = await provider.submit(request, { reservationId: 'reservation-1' });
@@ -252,8 +253,8 @@ describe('fal image provider', () => {
   it('uses the edit endpoint and binds shot prompt, location, and ordered references', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
-    const first = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
-    const second = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const first = await storage.put(pngBytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const second = await storage.put(pngBytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
     const provider = new FalImageProvider(storage);
     const twoCastShot = { ...shot, castSlugs: ['maya', 'alex'], imagePrompt: 'hold the evidence', locationSlug: 'vault' };
     await provider.submit({ kind: 'keyframe', input: { shot: twoCastShot, referenceAssets: [{ assetId: first.id, localPath: storage.pathForTrustedAsset(first.id) }, { assetId: second.id, localPath: storage.pathForTrustedAsset(second.id) }, { assetId: first.id, localPath: storage.pathForTrustedAsset(first.id) }], visualRules } }, { reservationId: 'reservation-1' });
@@ -268,7 +269,7 @@ describe('fal image provider', () => {
   it('rejects a raw reference path even when the asset id is valid', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
-    const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const asset = await storage.put(pngBytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
     const provider = new FalImageProvider(storage);
     await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: [{ assetId: asset.id, localPath: '/tmp/not-trusted.png' }], visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow('does not match trusted asset');
     expect(fal.storage.upload).not.toHaveBeenCalled();
@@ -366,7 +367,7 @@ describe('fal image provider', () => {
   it('validates every trusted reference before starting any upload', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
-    const asset = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const asset = await storage.put(pngBytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
     const request = { kind: 'keyframe' as const, input: { shot: { ...shot, castSlugs: ['maya', 'alex'] }, referenceAssets: [
       { assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) },
       { assetId: asset.id, localPath: '/untrusted/ref.png' },
@@ -389,9 +390,9 @@ describe('fal image provider', () => {
   it('sends cast then prop image_urls and binds the 2nd line to the prop name and description', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
-    const marenRef = await storage.put(pngBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const marenRef = await storage.put(pngBytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
     const watchBytes = Buffer.concat([pngBytes, Buffer.from('watch')]);
-    const watchRef = await storage.put(watchBytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const watchRef = await storage.put(watchBytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
     // uploads run in parallel; name each url by the bytes it received, not by call order.
     const urlForBytes = async (...args: unknown[]) => ((args[0] as Blob).size === watchBytes.length ? 'https://upload.invalid/watch.png' : 'https://upload.invalid/maren.png');
     fal.storage.upload.mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes);
@@ -434,7 +435,7 @@ describe('fal image provider', () => {
     try {
       const watch = { slug: 'watch', name: 'Watch', description: 'steel case' };
       const referenceAssets = await Promise.all([pngBytes, Buffer.concat([pngBytes, Buffer.from('watch')])].map(async (bytes) => {
-        const asset = await storage.put(bytes, { projectId: project.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+        const asset = await storage.put(bytes, { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
         return { assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) };
       }));
       const upload = async (...args: unknown[]) => (args[0] as Blob).size === pngBytes.length ? 'https://upload.invalid/cast' : 'https://upload.invalid/prop';
@@ -444,7 +445,7 @@ describe('fal image provider', () => {
         : { kind, input: { mediaProfile: 'anime' as const, character, visualRules } };
       const endpoint = `fal-ai/bytedance/seedream/v4.5/${kind === 'keyframe' ? 'edit' : 'text-to-image'}`;
       const estimate = provider.estimate(request);
-      const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+      const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
       const result = await runGeneration(db, job.id, provider, request);
       if (!('file' in result)) throw new Error('expected an image file');
       try {

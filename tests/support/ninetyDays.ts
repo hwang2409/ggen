@@ -10,6 +10,7 @@ export const falCallUsdMicros: number = 10_000;
 
 export const ninetyDaysProject: Project = {
   id: ninetyDaysId,
+  latestEpisode: { id: uid(2), number: 1 },
   title: 'Ninety Days a Wife',
   logline: 'A broke pastry chef signs a 90-day marriage contract with the heir whose family ruined her father — and on the wedding night she finds her father’s ledger in his safe.',
   tropes: ['contract marriage', 'revenge', 'heir'],
@@ -80,11 +81,11 @@ export function ninetyDays() {
     ],
   };
   const doc = (id: string, kind: DocumentKind, version: number, status: DocumentStatus, content: unknown, sourceDocumentId: string | null, time: string) =>
-    ({ id, projectId, kind, version, status, content, sourceDocumentId, approvedAt: status === 'approved' ? at(time) : null, createdAt: at(time), updatedAt: at(time) }) as Document;
+    ({ id, projectId, episodeId: kind === 'bible' ? null : ninetyDaysProject.latestEpisode.id, kind, version, status, content, sourceDocumentId, approvedAt: status === 'approved' ? at(time) : null, createdAt: at(time), updatedAt: at(time) }) as Document;
   const char = (id: string, slug: string, name: string, approvedAssetId: string | null): Character =>
     ({ id, projectId, slug, name, kind: 'character', description: null, approvedAssetId, staleAt: null, createdAt: at('21:00'), updatedAt: at('21:00') });
   const ref = (id: string, characterId: string, version: number, time: string): Asset =>
-    ({ id, projectId, characterId, shotId: null, kind: 'character_ref', version, provider: 'fal', model: 'flux-3/klein/text-to-image', costUsdMicros: 9_000, createdAt: at(time),
+    ({ id, projectId, episodeId: null, characterId, shotId: null, kind: 'character_ref', version, provider: 'fal', model: 'flux-3/klein/text-to-image', costUsdMicros: 9_000, createdAt: at(time),
       sourceUrl: null, mime: 'image/png', width: 720, height: 1280, durationSeconds: null, prompt: null, seed: null, metadata: null, staleAt: null });
   return {
     project: ninetyDaysProject,

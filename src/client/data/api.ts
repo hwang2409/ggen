@@ -38,6 +38,7 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
 }
 
 export const id = (value: string) => encodeURIComponent(value);
+export const episodeQuery = (episode: number) => `?episode=${episode}`;
 
 const HealthResponse = z.object({ falKeyPresent: z.boolean(), media: z.object({ ready: z.boolean(), error: z.string().nullable() }) });
 export const loadHealth = () => call('/health', HealthResponse);
@@ -49,7 +50,7 @@ export const updateProject = (projectId: string, input: UpdateProjectRequest) =>
 export const createProject = (input: CreateProjectRequest) => call('/projects', CreateProjectResponse, { method: 'POST', body: input });
 export const createStyleDraft = (projectId: string, seed: Project['styleSeed']) => call(`/projects/${id(projectId)}/style-draft`,
   z.union([z.object({ documentId: z.string() }), z.object({ jobId: z.string() })]), { method: 'POST', body: seed });
-export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
+export const listDocuments = (projectId: string, episode: number) => call(`/projects/${id(projectId)}/documents${episodeQuery(episode)}`, ListDocumentsResponse);
 /** Plans what approving a document would mark stale; `candidate` is unsaved content to plan instead of the stored one. Nothing is written. */
 export const documentImpact = (projectId: string, documentId: string, candidate?: unknown) =>
   call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { documentId, content: candidate } });
@@ -66,8 +67,8 @@ export const setDocumentStatus = (documentId: string, status: DocumentStatus, ex
 export const approveCharacterAsset = (characterId: string, assetId: string, expectedApprovedId?: string | null) =>
   call(`/characters/${id(characterId)}/approved-asset`, Character, { method: 'PATCH', body: { assetId, expectedApprovedId } });
 export const listCharacters = (projectId: string) => call(`/projects/${id(projectId)}/characters`, ListCharactersResponse);
-export const listShots = (projectId: string) => call(`/projects/${id(projectId)}/shots`, ListShotsResponse);
-export const listAssets = (projectId: string, kind?: AssetKind) => call(`/projects/${id(projectId)}/assets${kind ? `?kind=${kind}` : ''}`, ListAssetsResponse);
+export const listShots = (projectId: string, episode: number) => call(`/projects/${id(projectId)}/shots${episodeQuery(episode)}`, ListShotsResponse);
+export const listAssets = (projectId: string, episode: number, kind?: AssetKind) => call(`/projects/${id(projectId)}/assets${episodeQuery(episode)}${kind ? `&kind=${kind}` : ''}`, ListAssetsResponse);
 /** Streams a stored asset file (images, clips) by id. */
 export const assetUrl = (assetId: string) => `/api/assets/${id(assetId)}`;
 
@@ -78,13 +79,16 @@ export const estimateGeneration = (projectId: string, input: GenerateRequest) =>
 /** Queues one generation job; the server reserves its spend when the job runs. */
 export const generate = (projectId: string, input: GenerateRequest) => call(`/projects/${id(projectId)}/generate`, GenerateResponse, { method: 'POST', body: input });
 export const getJob = (jobId: string) => call(`/jobs/${id(jobId)}`, GetJobResponse);
-export const listJobs = (projectId: string) => call(`/projects/${id(projectId)}/jobs`, ListJobsResponse);
+export const listJobs = (projectId: string, episode: number) => call(`/projects/${id(projectId)}/jobs${episodeQuery(episode)}`, ListJobsResponse);
+export const listSeriesJobs = (projectId: string) => call(`/projects/${id(projectId)}/jobs`, ListJobsResponse);
 
 /** What a project has spent by stage, and the most finishing its missing work could reserve. Both are read-only. */
-export const loadProjectSpend = (projectId: string) => Promise.all([
+export const loadProjectSpend = (projectId: string, episode: number) => Promise.all([
   call(`/projects/${id(projectId)}/spend`, ProjectSpendResponse),
-  call(`/projects/${id(projectId)}/finish-estimate`, FinishEstimateResponse),
+  call(`/projects/${id(projectId)}/finish-estimate${episodeQuery(episode)}`, FinishEstimateResponse),
 ]).then(([spent, finish]) => ({ spent, finish }));
 export type ProjectSpend = Awaited<ReturnType<typeof loadProjectSpend>>;
 /** The most a paid AI writing pass would reserve for this project, also in free mode; read-only. */
-export const writingEstimate = (projectId: string) => call(`/projects/${id(projectId)}/writing-estimate`, WritingEstimateResponse);
+export const writingEstimate = (projectId: string, episode: number) => call(`/projects/${id(projectId)}/writing-estimate${episodeQuery(episode)}`, WritingEstimateResponse);
+
+export const handoffUrl = (projectId: string, episode: number) => `/api/projects/${id(projectId)}/export/handoff${episodeQuery(episode)}`;

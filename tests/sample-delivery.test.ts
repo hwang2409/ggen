@@ -33,7 +33,7 @@ it('passes every delivery check when freshly imported, and its mp4 and srt cut w
   // the checklist's module reads the browser URL when it loads; the real server needs node, not jsdom
   vi.stubGlobal('window', { location: { pathname: '/', search: '' } });
   const { deliveryChecks } = await import('../src/client/screens/production/ReviewScreen.js');
-  const api = createProductionApi(sampleId);
+  const api = createProductionApi(sampleId, 1);
   const [data, handoff] = await Promise.all([api.load(), api.handoffStatus()]);
   const views = shotViews(data);
   const episode = data.assets.find((a) => a.kind === 'episode')!;

@@ -31,12 +31,13 @@ describe('shared schemas', () => {
     const shotList = { shots: [shot, ...sampleShotList.shots.slice(1)] };
     expect(StyleResolution.parse(resolution)).toEqual(resolution);
     expect(ProjectSummary.shape.scriptTitle.parse(script.title)).toBe(long);
-    for (const edit of [{ kind: 'bible', content: bible }, { kind: 'script', content: script }, { kind: 'shot_list', content: shotList }]) {
-      const id = '00000000-0000-4000-8000-000000000001';
+    const id = '00000000-0000-4000-8000-000000000001';
+    for (const edit of [{ kind: 'bible', content: bible }, { kind: 'script', episodeId: id, content: script }, { kind: 'shot_list', episodeId: id, content: shotList }]) {
       const at = '2026-01-01T00:00:00.000Z';
-      const document = { ...edit, id, projectId: id, version: 1, status: 'draft', sourceDocumentId: null, approvedAt: null, createdAt: at, updatedAt: at };
+      const document = { episodeId: null, ...edit, id, projectId: id, version: 1, status: 'draft', sourceDocumentId: null, approvedAt: null, createdAt: at, updatedAt: at };
       expect(Document.parse(document)).toEqual(document);
-      expect(CreateDocument.safeParse(edit).success).toBe(false);
+      const result = CreateDocument.safeParse(edit);
+      expect(result.error?.issues.map((issue) => issue.code)).toContain('too_big');
     }
   });
 
@@ -79,8 +80,8 @@ describe('shared schemas', () => {
 
   it('ties document content to its discriminant', () => {
     const base={id:crypto.randomUUID(),projectId:crypto.randomUUID(),version:1,status:'draft',sourceDocumentId:null,approvedAt:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
-    expect(() => Document.parse({...base,kind:'bible',content:{not:'a bible'}})).toThrow();
-    expect(Document.parse({...base,kind:'script',content:sampleScript}).kind).toBe('script');
+    expect(() => Document.parse({...base,episodeId:null,kind:'bible',content:{not:'a bible'}})).toThrow();
+    expect(Document.parse({...base,episodeId:crypto.randomUUID(),kind:'script',content:sampleScript}).kind).toBe('script');
   });
 
   it('requires a promotion response to carry a whole project', () => {
@@ -88,7 +89,7 @@ describe('shared schemas', () => {
     const id = '00000000-0000-4000-8000-000000000001';
     const concept = { id, logline: 'x', tropes: [], hookSentence: null, castCount: null, locationCount: null, targetSeconds: 45, status: 'promoted', promotedProjectId: id,
       createdAt: at, updatedAt: at, estimatedFirstEpisodeUsdMicros: null, estimateBasis: null };
-    const project = { id, title: 'x', logline: 'x', tropes: [], providerMode: 'mock', styleSeed: { mode: 'photoreal' }, targetSeconds: 45, status: 'active', createdAt: at, updatedAt: at };
+    const project = { id, latestEpisode: { id: crypto.randomUUID(), number: 1 }, title: 'x', logline: 'x', tropes: [], providerMode: 'mock', styleSeed: { mode: 'photoreal' }, targetSeconds: 45, status: 'active', createdAt: at, updatedAt: at };
     expect(PromoteConceptResponse.safeParse({ concept, project }).success).toBe(true);
     expect(PromoteConceptResponse.safeParse({ concept, project: { id } }).success, 'a partial project is refused').toBe(false);
   });

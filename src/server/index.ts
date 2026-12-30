@@ -17,6 +17,7 @@ import { type GenerationRuntime, type ProviderRegistry } from './generation/stag
 import { MockProvider } from './providers/mock/index';
 import { FalProvider } from './providers/fal/index';
 import { registerPipelineHandler } from './pipeline/orchestrator';
+import { EpisodeScopeError } from './db/repositories/episodes.js';
 import { createProjectRepository } from './db/repositories/projects';
 import { createDocumentRepository } from './db/repositories/documents';
 import { downloadFilename } from './export/handoff';
@@ -102,7 +103,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
       }
       if (request.query.download === '1') {
         const project = projects.get(asset.projectId);
-        const title = project && projectTitle(project, scriptTitleOf(documents.list(project.id, 'script')));
+        const title = project && projectTitle(project, scriptTitleOf(documents.list(project.id, asset.episodeId, 'script')));
         response.set('Content-Disposition', `attachment; filename="${downloadFilename(title, asset.version, asset.mime === 'video/mp4' ? '.mp4' : '.srt')}"`);
       }
       response.set('Content-Type', asset.mime).set('Accept-Ranges','bytes');
@@ -121,6 +122,10 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
     } catch {
       if (!response.headersSent) response.status(404).json({error:'not found'});
     }
+  });
+  app.use((error: unknown, _request: express.Request, response: express.Response, next: express.NextFunction) => {
+    if (error instanceof EpisodeScopeError) return response.status(error.status).json({ error: error.message });
+    return next(error);
   });
   return app;
 }
