@@ -91,23 +91,19 @@ function materializeBible(db: Database.Database, document: Extract<Document, { k
 type StoredShot = { id: string; shot_key: string; ordinal: number; duration_seconds: number; content_json: string; retired_at: string | null };
 type ListedShot = Extract<Document, { kind: 'shot_list' }>['content']['shots'][number];
 
-const sameShot = (row: StoredShot, shot: ListedShot) => {
-  const stored = JSON.parse(normalizeStoredJson(ShotListShot, row.content_json)) as Record<string, unknown>;
-  const next = JSON.parse(normalizeElement(ShotListShot, shot)) as Record<string, unknown>;
-  delete stored.shotKey;
-  delete next.shotKey;
-  return row.duration_seconds === shot.durationSeconds && JSON.stringify(stored) === JSON.stringify(next);
-};
+const sameShot = (row: StoredShot, shot: ListedShot) =>
+  row.duration_seconds === shot.durationSeconds && shotFingerprint(JSON.parse(row.content_json)) === shotFingerprint(shot);
 
 /** Match by the stable key. The ordinal fallback is only for the first approval of a legacy document. */
-const rowFor = <T extends StoredShot>(rows: T[], shot: ListedShot): T | undefined =>
+const rowFor = <T extends StoredShot>(rows: T[], shot: ListedShot, occupiedKeys = new Set<string>()): T | undefined =>
   (shot.shotKey ? rows.find((row) => row.shot_key === shot.shotKey) : undefined)
-  ?? rows.find((row) => row.ordinal === shot.ordinal && row.retired_at === null && (!shot.shotKey || sameShot(row, shot)));
+  ?? rows.find((row) => row.ordinal === shot.ordinal && row.retired_at === null && !occupiedKeys.has(row.shot_key) && (!shot.shotKey || sameShot(row, shot)));
 
 function withShotKeys(db: Database.Database, document: Extract<Document, { kind: 'shot_list' }>): Extract<Document, { kind: 'shot_list' }> {
   const current = db.prepare('SELECT id, shot_key, ordinal, duration_seconds, content_json, retired_at FROM shots WHERE project_id = ?')
     .all(document.projectId) as StoredShot[];
-  const shots = document.content.shots.map((shot, index) => ({ ...shot, shotKey: shot.shotKey ?? rowFor(current, shot)?.shot_key ?? randomUUID(), ordinal: index + 1 }));
+  const occupiedKeys = new Set(document.content.shots.flatMap((shot) => shot.shotKey ? [shot.shotKey] : []));
+  const shots = document.content.shots.map((shot, index) => ({ ...shot, shotKey: shot.shotKey ?? rowFor(current, shot, occupiedKeys)?.shot_key ?? randomUUID(), ordinal: index + 1 }));
   return { ...document, content: { shots } };
 }
 
