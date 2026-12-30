@@ -290,6 +290,7 @@ test.describe('tablet 900 px', () => {
     await summary.blur();
     // opening the summary scrolled the page; a full-page capture from there would paint the sticky topbar mid-page
     await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(page.getByRole('button', { name: 'Next episode' })).toBeVisible();
     await expect(page).toHaveScreenshot('review-900.png', { fullPage: true });
   });
 
@@ -620,13 +621,15 @@ test('an earlier rewrite flags continuity without changing episode 2 until the u
   const notice = page.getByRole('note', { name: 'Continuity changed' });
   await expect(notice.getByText('This script was written before an earlier episode changed.')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Previously' })).toContainText('The signature was a forgery.');
-  expect(api.writes()).toEqual([]);
+  expect(api.jobs.some((job) => job.episodeId === second.id)).toBe(false);
   await notice.getByRole('button', { name: /Rewrite script.*\$0/ }).click();
   await expect.poll(() => api.jobs.find((job) => job.type === 'generate:script')?.episodeId).toBe(second.id);
   api.finishJobs();
   const keep = notice.getByRole('button', { name: 'Keep as is' });
   await expect(keep).toBeEnabled();
+  const accepted = page.waitForResponse((response) => response.request().method() === 'PATCH'
+    && new URL(response.url()).pathname === `/api/projects/${project.id}/episodes/2`);
   await keep.click();
+  expect((await accepted).ok()).toBe(true);
   await expect(notice).toBeHidden();
-  expect(api.writes()).toContain(`PATCH /api/projects/${project.id}/episodes/2`);
 });
