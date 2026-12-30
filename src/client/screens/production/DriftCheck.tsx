@@ -1,0 +1,131 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import type { Asset, DriftCheck, EstimateResponse, ProviderMode } from '../../../shared';
+import type { SpendSummary } from '../../data/fixtures';
+import { Button } from '../../ui/Button';
+import { AlertIcon, CheckIcon, LockIcon } from '../../ui/icons';
+import { estimateLabel, paidLock, type ShotView } from './model';
+
+/**
+ * The model's check of a shot's keyframe or clip against the shot (`Asset.driftCheck`). It is advice: it never blocks an
+ * approval or a cut, and the check of an asset the shot no longer uses never shows (the board already names it stale).
+ */
+export type DriftSubject = 'keyframe' | 'clip';
+type Verdict = NonNullable<DriftCheck['verdict']>;
+
+/** The asset of `subject` the shot shows now, and its check; null when there is none or it is stale. */
+export function currentCheck(view: ShotView, subject: DriftSubject): { asset: Asset; check: DriftCheck | null } | null {
+  if (view.stale) return null;
+  // the clip shown is the one under review, else the approved one, as the inspector's player picks
+  const asset = subject === 'keyframe' ? view.keyframe : view.pendingClip ?? view.clip;
+  if (!asset || asset.staleAt !== null) return null;
+  if (asset === view.clip && !view.pendingClip && !view.clipCurrent) return null;
+  return { asset, check: asset.driftCheck };
+}
+
+const subjectName = (subject: DriftSubject) => (subject === 'clip' ? 'Clip' : 'Keyframe');
+
+/** The header of a done check, and the card marker's accessible name. */
+export function verdictTitle(subject: DriftSubject, verdict: Verdict): string {
+  if (verdict === 'review') return subject === 'clip' ? 'Check the action' : 'Check the keyframe action';
+  return `${subjectName(subject)} ${verdict === 'differs' ? 'differs from' : 'matches'} the shot`;
+}
+
+/** A done check that asks for a look: `differs`, or `review` when only the action is unclear. Matches and other states show nothing on the card. */
+export function cardDrift(view: ShotView): { subject: DriftSubject; verdict: 'differs' | 'review'; text: string; title: string }[] {
+  return (['keyframe', 'clip'] as const).flatMap((subject) => {
+    const verdict = currentCheck(view, subject)?.check;
+    if (verdict?.state !== 'done' || (verdict.verdict !== 'differs' && verdict.verdict !== 'review')) return [];
+    const differs = verdict.verdict === 'differs';
+    const text = subject === 'clip' ? (differs ? 'differs' : 'check action') : differs ? 'keyframe differs' : 'check keyframe';
+    return [{ subject, verdict: verdict.verdict, text, title: verdictTitle(subject, verdict.verdict) }];
+  });
+}
+
+/** One priced action the panel offers: the inspector's own keyframe or clip generate, with its estimate and lock. */
+export type DriftAction = { label: string; estimate: string | undefined; disabled: boolean; onClick: () => void };
+
+type Props = {
+  subject: DriftSubject;
+  asset: Asset;
+  check: DriftCheck | null;
+  /** "Redraw keyframe": the inspector's keyframe generate; null when it cannot run here. */
+  redraw: DriftAction | null;
+  /** "New clip": the inspector's clip generate; null when the keyframe is not approved. */
+  reclip: DriftAction | null;
+  /** The on-demand clip check (`clip-checks`), offered on an unchecked or failed clip; null on a keyframe. */
+  recheck: { estimate: () => Promise<EstimateResponse>; run: () => void } | null;
+  provider: ProviderMode;
+  spend: SpendSummary;
+  busy: boolean;
+};
+
+const footer: Record<DriftSubject, string> = {
+  clip: 'A model checked 3 frames. It can be wrong.',
+  keyframe: 'A model checked the keyframe. It can be wrong.',
+};
+
+/** Under the shot's media in the inspector: the verdict, its findings, what the model saw, and the step that fixes it. */
+export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy }: Props) {
+  const label = `${subjectName(subject)} v${asset.version} check`;
+  if (check?.state === 'skipped') {
+    return <p className="drift-note" aria-label={label}>Not checked{asset.provider === 'mock' ? ': free preview.' : check.reason ? `: ${check.reason.replace(/\.?$/, '.')}` : '.'}</p>;
+  }
+  if (check === null && !recheck) return null;
+  if (check === null || check.state === 'failed') {
+    // a keyframe has no check of its own to start: it is checked when it is made
+    if (subject === 'keyframe') return check ? <Panel label={label} title="Check failed" mark={<AlertIcon className="i text-fg-3" />}>{check.reason && <p className="text-13 text-fg-2">{check.reason}</p>}</Panel> : null;
+    return (
+      <Panel label={label} title={check ? 'Check failed' : 'Not checked'} mark={check ? <AlertIcon className="i text-fg-3" /> : <span className="d" />}>
+        {check && <p className="text-13 text-fg-2">{check.reason ?? 'No reason was recorded.'}</p>}
+        {recheck && <RecheckAction key={asset.id} recheck={recheck} provider={provider} spend={spend} busy={busy} />}
+      </Panel>
+    );
+  }
+  const verdict = check.verdict ?? 'matches';
+  const findings = check.findings ?? [];
+  // a defect that starts in the keyframe needs a new keyframe first; a new clip from the same keyframe repeats it
+  const fromKeyframe = findings.some((finding) => finding.source === 'keyframe');
+  const actions = verdict === 'matches' ? [] : subject === 'keyframe' ? [redraw] : fromKeyframe ? [redraw, reclip] : [reclip];
+  const mark = verdict === 'differs' ? <AlertIcon className="i text-amber" /> : verdict === 'review' ? <span className="d" /> : <CheckIcon className="i text-lime" />;
+  return (
+    <Panel label={label} title={verdictTitle(subject, verdict)} mark={mark} verdict={verdict}>
+      {findings.length > 0 && <ul className="drift-findings">{findings.map((finding, index) => <li key={index}>{finding.text}</li>)}</ul>}
+      {check.observed && <p className="text-13 text-fg-2">Seen: {check.observed}</p>}
+      {actions.some(Boolean) && (
+        <div className="flex flex-wrap gap-2">
+          {actions.map((action) => action && (
+            <Button key={action.label} size="sm" estimate={action.estimate} disabled={busy || action.disabled} onClick={action.onClick}>{action.label}</Button>
+          ))}
+        </div>
+      )}
+      <p className="text-12 text-fg-3">{footer[subject]}</p>
+    </Panel>
+  );
+}
+
+function Panel({ label, title, mark, verdict, children }: { label: string; title: string; mark: ReactNode; verdict?: Verdict; children: ReactNode }) {
+  return (
+    <section className="drift" aria-label={label} data-verdict={verdict}>
+      <h3 className="drift-h"><span className="drift-mark" aria-hidden="true">{mark}</span>{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+/** "Check clip": asks the estimate route for its price first, as every paid action does; a refusal names its reason. */
+function RecheckAction({ recheck, provider, spend, busy }: { recheck: NonNullable<Props['recheck']>; provider: ProviderMode; spend: SpendSummary; busy: boolean }) {
+  const [estimate, setEstimate] = useState<EstimateResponse | null>(null);
+  const { estimate: ask } = recheck;
+  useEffect(() => {
+    let live = true;
+    void ask().then((answer) => { if (live) setEstimate(answer); }, () => undefined);
+    return () => { live = false; };
+  }, [ask, spend.settledUsdMicros, spend.reservedUsdMicros]);
+  const lock = estimate?.blockedReason ?? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null);
+  return (
+    <>
+      {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
+      <div className="flex"><Button size="sm" estimate={estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider)} disabled={busy || !estimate || Boolean(lock)} onClick={recheck.run}>Check clip</Button></div>
+    </>
+  );
+}

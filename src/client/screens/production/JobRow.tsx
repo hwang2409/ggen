@@ -7,12 +7,13 @@ import { clock, modelLabel, pad2, type ShotView } from './model';
 
 const nouns: Record<Job['type'], [string, string]> = {
   bible: ['bible', 'bibles'], script: ['script', 'scripts'], shot_list: ['shot list', 'shot lists'], captions: ['caption set', 'caption sets'], character_ref: ['reference', 'references'],
-  keyframe: ['keyframe', 'keyframes'], clip: ['clip', 'clips'], clip_check: ['clip check', 'clip checks'], assemble: ['episode', 'episodes'],
+  keyframe: ['keyframe', 'keyframes'], clip: ['clip', 'clips'], clip_check: ['clip', 'clips'], assemble: ['episode', 'episodes'],
 };
 const title = (job: Job) => {
   const n = job.progressTotal;
   if (job.type === 'assemble') return <>Assembling episode<span className="text-fg-3"> · local cut · $0</span></>;
-  const what = job.type === 'captions' ? 'Writing captions' : `${job.type === 'keyframe' ? 'Draw' : 'Generate'} ${n} ${nouns[job.type][n === 1 ? 0 : 1]}`;
+  const verb = job.type === 'keyframe' ? 'Draw' : job.type === 'clip_check' ? 'Check' : 'Generate';
+  const what = job.type === 'captions' ? 'Writing captions' : `${verb} ${n} ${nouns[job.type][n === 1 ? 0 : 1]}`;
   const detail = job.provider === 'mock' ? 'free local preview · $0' : job.type === 'clip' ? 'wan 2.7 image-to-video · 720p' : job.type === 'keyframe' || job.type === 'character_ref' ? 'flux-3 klein · 1K' : modelLabel(job.model);
   return <>{what}<span className="text-fg-3"> · {detail}</span></>;
 };
@@ -34,7 +35,7 @@ export function JobRow({ job, views, now, locked, onCancelQueued }: { job: Job; 
   const phase = job.type === 'assemble'
     ? `now: cutting approved clips${job.subtitleMode === 'none' ? ' without subtitles' : ' and burning subtitles'}`
     : inFlight.length > 0
-      ? `now: ${inFlight.map((i) => { const v = shot(i.shotId); return `${v ? `shot ${pad2(v.shot.ordinal)} ` : ''}${i.status}`; }).join(', ')}`
+      ? `now: ${inFlight.map((i) => { const v = shot(i.shotId); return `${v ? `shot ${pad2(v.shot.ordinal)} ` : ''}${job.type === 'clip_check' && i.status === 'generating' ? 'checking' : i.status}`; }).join(', ')}`
       : started ? (next ? `next: shot ${pad2(next.shot.ordinal)}` : 'finishing')
       : 'waiting for the worker';
   const total = Math.max(1, job.progressTotal);

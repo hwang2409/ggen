@@ -170,7 +170,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
     const has = (k: DocumentKind) => Boolean(approved(project.id, k, episodeId));
     let items: { key: string; usd: number }[];
     let prerequisite: string | null;
-    if (kind === 'keyframe' || kind === 'clip') {
+    if (kind === 'keyframe' || kind === 'clip' || kind === 'clip_check') {
       const all = api.shots.filter((x) => x.projectId === project.id && x.episodeId === episodeId);
       const requested = target.scope === 'shot' ? [target.shotId] : target.scope === 'shots' ? target.shotIds : [];
       if (requested.some((id) => !all.some((shot) => shot.id === id))) return { error: json(400, { error: 'shot not in this episode' }) };
@@ -182,8 +182,9 @@ export function createFakeServer({ seed = true, concepts = false, production, se
         : target.scope === 'shot' && shots.length === 0 ? 'shot not found'
         : target.scope === 'shots' && shots.length !== new Set(target.shotIds).size ? 'itemIds must be unique ids in this project'
         : target.scope === 'missing' && shots.length === 0 ? `no missing ${kind} items`
-        : kind === 'clip' && shots.some((x) => !x.approvedKeyframeAssetId) ? 'an approved keyframe is required for every clip' : null;
-      items = shots.map((x) => ({ key: x.id, usd: !fal ? 0 : kind === 'keyframe' ? 9_000 : x.durationSeconds * 100_000 }));
+        : kind === 'clip' && shots.some((x) => !x.approvedKeyframeAssetId) ? 'an approved keyframe is required for every clip'
+        : kind === 'clip_check' && shots.some((x) => !x.approvedClipAssetId) ? `shot ${shots.find((x) => !x.approvedClipAssetId)!.ordinal} has no current clip to check` : null;
+      items = shots.map((x) => ({ key: x.id, usd: !fal ? 0 : kind === 'keyframe' ? 9_000 : kind === 'clip_check' ? 21_000 : x.durationSeconds * 100_000 }));
     } else {
       prerequisite = kind === 'script' ? (!has('bible') ? 'an approved bible is required' : null)
         : kind === 'shot_list' ? (!has('script') ? 'an approved script is required' : !has('bible') ? 'an approved bible is required' : null)
@@ -222,6 +223,13 @@ export function createFakeServer({ seed = true, concepts = false, production, se
     const kind = job.type.slice('generate:'.length);
     const at = now();
     const file = { episodeId: null, sourceUrl: null, width: 720, height: 1280, prompt: null, seed: null, metadata: null, driftCheck: null, staleAt: null, createdAt: at, costUsdMicros: usd, provider: job.provider };
+    if (kind === 'clip_check') {
+      // the check of the shot's approved clip, as src/server/pipeline/orchestrator.ts runClipChecks saves it
+      const clip = api.assets.find((a) => a.id === api.shots.find((x) => x.id === itemKey)?.approvedClipAssetId);
+      if (clip) clip.driftCheck = job.provider === 'mock' ? { state: 'skipped', reason: 'free preview clips are not checked', checkedAt: at }
+        : { state: 'done', verdict: 'matches', findings: [], observed: 'The clip shows the shot.', checkedAt: at };
+      return;
+    }
     if (kind === 'keyframe' || kind === 'clip') {
       const shot = api.shots.find((x) => x.id === itemKey)!;
       const version = api.assets.filter((a) => a.shotId === shot.id && a.kind === kind).length + 1;

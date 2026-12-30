@@ -663,3 +663,57 @@ test('an earlier rewrite flags continuity without changing episode 2 until the u
   expect((await accepted).ok()).toBe(true);
   await expect(notice).toBeHidden();
 });
+
+// the `checked` fixture: one shot per check state (tests/support/ninetyDaysProduction.ts withDriftChecks)
+test.describe('drift checks', () => {
+  const inspect = async (page: Page, ordinal: number) => {
+    await open(page, `${board}?shot=${shotId(ordinal)}`, 'checked');
+    await expect(page.getByRole('heading', { name: `Shot ${String(ordinal).padStart(2, '0')}` })).toBeVisible();
+    return page.getByRole('complementary');
+  };
+
+  test('approve stays open on a clip the check says differs', async ({ page }) => {
+    const sheet = await inspect(page, 9);
+    await expect(sheet.getByRole('region', { name: 'Clip v2 check' })).toContainText('Clip differs from the shot');
+    await expect(sheet.getByRole('button', { name: /Approve clip v2/ })).toBeEnabled();
+  });
+
+  test('the review checklist names the shots whose clip differs', async ({ page }) => {
+    await open(page, review, 'checked');
+    const row = page.getByRole('list', { name: 'Delivery checks' }).locator('li', { hasText: 'Clips match shots' });
+    await expect(row).toHaveAttribute('data-state', 'warn');
+    await expect(row).toContainText('shot 02');
+    await expect(page.locator('.checks')).toHaveScreenshot('drift-review-checks.png');
+  });
+
+  for (const [width, height] of [[900, 1100], [390, 844]] as const) {
+    test.describe(`${width} px`, () => {
+      test.use({ viewport: { width, height } });
+      test('cards mark the checks that ask for a look', async ({ page }) => {
+        await open(page, board, 'checked');
+        await expect(page.getByRole('button', { name: /^Shot 02,.*Keyframe differs from the shot, Clip differs from the shot$/ })).toBeVisible();
+        await expect(page.getByRole('button', { name: /^Shot 03,.*Check the action$/ })).toBeVisible();
+        await expect(page.locator('.shot-grid')).toHaveScreenshot(`drift-cards-${width}.png`);
+      });
+      test('the inspector leads a keyframe defect with Redraw keyframe', async ({ page }) => {
+        const sheet = await inspect(page, 2);
+        const clip = sheet.getByRole('region', { name: 'Clip v2 check' });
+        await expect(clip.getByRole('button')).toHaveText([/^Redraw keyframe/, /^New clip/]);
+        await expect(clip).toContainText('Seen: Julian stands at the counter');
+        await clip.scrollIntoViewIfNeeded();
+        await expect(sheet).toHaveScreenshot(`drift-inspector-differs-${width}.png`);
+      });
+    });
+  }
+
+  for (const [ordinal, state] of [[1, 'matches'], [3, 'review'], [4, 'failed'], [5, 'skipped'], [6, 'unchecked'], [7, 'keyframe-review']] as const) {
+    test(`inspector check panel: ${state}`, async ({ page }) => {
+      const sheet = await inspect(page, ordinal);
+      const panels = sheet.locator('.drift, .drift-note');
+      await expect(panels.first()).toBeVisible();
+      if (state === 'failed' || state === 'unchecked') await expect(sheet.getByRole('button', { name: /^Check clip/ })).toBeEnabled();
+      await panels.first().scrollIntoViewIfNeeded();
+      await expect(sheet).toHaveScreenshot(`drift-inspector-${state}.png`);
+    });
+  }
+});

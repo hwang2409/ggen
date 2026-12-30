@@ -1,5 +1,5 @@
 import { CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { onScreenCaption, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
@@ -10,11 +10,12 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
 import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, timecode, type CastReference, type ShotView } from './model';
 import { ContentRejectedPanel } from './ContentRejectedPanel';
+import { currentCheck, DriftPanel, type DriftAction } from './DriftCheck';
 import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
-  generate: (kind: 'keyframe' | 'clip') => void;
-  estimate: (kind: 'keyframe' | 'clip') => Promise<EstimateResponse>;
+  generate: (kind: 'keyframe' | 'clip' | 'clip_check') => void;
+  estimate: (kind: 'keyframe' | 'clip' | 'clip_check') => Promise<EstimateResponse>;
   useVersion: (asset: Asset) => void;
 };
 
@@ -75,6 +76,19 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   const error = failure?.item.error ?? null;
   const contentRejected = error?.contentRejected || lock?.startsWith(CONTENT_REJECTION_TITLE);
 
+  // the check's own fixes are the inspector's keyframe and clip generates, at the same price and under the same locks
+  const redraw: DriftAction = { label: 'Redraw keyframe', estimate: estimateLabel(keyframeEstimate?.maxReservationUsdMicros ?? null, provider), onClick: () => actions.generate('keyframe'),
+    disabled: Boolean(active) || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(waits.keyframe) };
+  const clipEstimate = animatable ? current?.clip ?? null : null;
+  const reclip: DriftAction | null = animatable ? { label: 'New clip', estimate: estimateLabel(clipEstimate?.maxReservationUsdMicros ?? null, provider), onClick: () => actions.generate('clip'),
+    disabled: Boolean(active) || !clipEstimate || Boolean(lockOf(clipEstimate)) || Boolean(waits.clip) } : null;
+  const clipCheck = currentCheck(view, 'clip');
+  const keyframeCheck = currentCheck(view, 'keyframe');
+  const estimateCheck = useCallback(() => estimate('clip_check'), [estimate]);
+  // the server checks the approved clip, else the newest current one; a check is offered only on that clip
+  const checkable = clip && clip.staleAt === null ? clip : view.clips.find((c) => c.staleAt === null) ?? null;
+  const recheckable = !active && clipCheck !== null && clipCheck.asset === checkable && (clipCheck.check === null || clipCheck.check.state === 'failed');
+
   return (
     <aside className="inspector" aria-labelledby={`${shot.id}-h`}>
       <div className="inspector-h">
@@ -131,6 +145,10 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
             </dd></div>}
           </dl>
         </div>
+
+        {clipCheck && <DriftPanel subject="clip" asset={clipCheck.asset} check={clipCheck.check} redraw={redraw} reclip={reclip} provider={provider} spend={spend} busy={busy}
+          recheck={recheckable ? { estimate: estimateCheck, run: () => actions.generate('clip_check') } : null} />}
+        {keyframeCheck && <DriftPanel subject="keyframe" asset={keyframeCheck.asset} check={keyframeCheck.check} redraw={redraw} reclip={reclip} recheck={null} provider={provider} spend={spend} busy={busy} />}
 
         <section aria-labelledby={`${shot.id}-text`} className="flex flex-col gap-3">
           <div className="flex items-center justify-between pb-2 border-b border-line">

@@ -94,7 +94,7 @@ function useBoardWrites(api: ProductionApi, reload: () => Promise<Production>) {
         setFailure({ message: `Started ${outcome.result.started} of ${requests.length}. The rest did not start: ${outcome.result.error}` });
       } else if (outcome.status === 'failed' && requests.length > 0) {
         const kind = requests[0].kind;
-        setFailure({ ...outcome.failure, ...(kind !== 'captions' && { kind }) });
+        setFailure({ ...outcome.failure, ...((kind === 'keyframe' || kind === 'clip') && { kind }) });
       }
     },
     // a 409 means the board's read is behind the server (a clip went missing meanwhile): reload, so the board names the shots
@@ -380,8 +380,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   ].filter(Boolean).join(' · ');
 
   const actions = (view: ShotView) => ({
-    generate: (kind: 'keyframe' | 'clip') => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id } }]),
-    estimate: (kind: 'keyframe' | 'clip') => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id } }),
+    generate: (kind: 'keyframe' | 'clip' | 'clip_check') => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id } }]),
+    estimate: (kind: 'keyframe' | 'clip' | 'clip_check') => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id } }),
     useVersion: async (asset: Asset) => {
       const { shot } = view;
       const choice = {

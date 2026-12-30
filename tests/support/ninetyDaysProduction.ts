@@ -1,14 +1,15 @@
 import { ninetyDaysProject } from './ninetyDays';
 // Production state of the design sample "Ninety Days a Wife", shaped like the /api responses (shots, assets, jobs,
 // spend). Used by the client tests' fake server and the e2e route mocks, next to ninetyDays.ts.
-import type { Asset, Document, FinishEstimateResponse, Job, ProjectSpendResponse, Shot, ShotListInput, SpendSummaryResponse } from '../../src/shared';
+import type { Asset, Document, DriftCheck, FinishEstimateResponse, Job, ProjectSpendResponse, Shot, ShotListInput, SpendSummaryResponse } from '../../src/shared';
 import { ninetyDays, ninetyDaysId, uid } from './ninetyDays';
 
 /**
  * `board`: every shot has a keyframe (07, 08 two versions; 09 not approved yet), clips for 01–05 (02 two versions), 10 stale.
  * `ready`: every shot has an approved clip. `episode`: ready plus an assembled cut. `empty`: the shot list is not approved.
+ * `checked`: episode plus the model's checks (`driftCheck`) of keyframes and clips, one shot per state; see `withDriftChecks`.
  */
-export type ProductionVariant = 'board' | 'ready' | 'episode' | 'empty';
+export type ProductionVariant = 'board' | 'ready' | 'episode' | 'checked' | 'empty';
 /**
  * `stop`: the ledger is at the planned $22, with a reservation, so settled alone reads under the cap.
  * `paused`: $5.38 settled and nothing reserved, well under the cap, but the server's safety pause is on.
@@ -56,7 +57,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
     };
   });
   const jobs: Job[] = [];
-  if (variant === 'episode') {
+  if (variant === 'episode' || variant === 'checked') {
     const seconds = shots.reduce((sum, s) => sum + s.durationSeconds, 0);
     const output = (id: string, kind: 'episode' | 'subtitle', mime: string): Asset => ({
       id, projectId, episodeId: ninetyDaysProject.latestEpisode.id, characterId: null, shotId: null, kind, version: 1, provider: 'local', model: 'ffmpeg', sourceUrl: null, mime,
@@ -66,7 +67,44 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
     assets.push(output(episodeId, 'episode', 'video/mp4'), output(subtitleId, 'subtitle', 'application/x-subrip'));
     jobs.push(assembleJob(uid(700), 'complete', shots.length, { episodeAssetId: episodeId, subtitleAssetId: subtitleId }));
   }
+  if (variant === 'checked') withDriftChecks(assets, asset);
   return { documents, shots, assets, jobs };
+}
+
+/**
+ * The checks as the server stores them (src/server/pipeline/clip-check.ts words them): 01 clip matches; 02 keyframe and clip
+ * differ, the clip on a defect that starts in its keyframe; 03 clip asks to check the action; 04 clip check failed; 05 a free
+ * preview clip, not checked; 06 a clip from before checks; 07 keyframe asks to check the action; 08 and 10 match; 09 has a
+ * clip v2 waiting for review that differs.
+ */
+function withDriftChecks(assets: Asset[], add: (id: string, ordinal: number, kind: 'keyframe' | 'clip', version: number, time: string) => Asset) {
+  const checkedAt = at('08:35');
+  const done = (verdict: 'matches' | 'review' | 'differs', observed: string, findings: NonNullable<DriftCheck['findings']> = []): DriftCheck =>
+    ({ state: 'done', verdict, findings, observed, model: 'google/gemini-3.8-flash', costUsdMicros: 4_000, checkedAt });
+  const keyframeOf = (ordinal: number) => assets.filter((a) => a.shotId === shotId(ordinal) && a.kind === 'keyframe').sort((a, b) => b.version - a.version)[0];
+  const clipOf = (ordinal: number) => assets.filter((a) => a.shotId === shotId(ordinal) && a.kind === 'clip').sort((a, b) => b.version - a.version)[0];
+  const rollingPin = { kind: 'unexpected' as const, source: 'keyframe' as const, text: 'A rolling pin is in the keyframe. The shot does not name it.' };
+  for (const clip of assets.filter((a) => a.kind === 'clip')) Object.assign(clip, { provider: 'fal', model: 'fal-ai/wan/v2.7/image-to-video', costUsdMicros: 500_000 });
+  const checks: [Asset, DriftCheck | null][] = [
+    [clipOf(1), done('matches', 'Mara pipes pink sugar roses; flour covers her wrists.')],
+    [keyframeOf(2), done('differs', 'Julian and Mara at a marble counter. A rolling pin lies by her hand.', [rollingPin])],
+    [clipOf(2), done('differs', 'Julian stands at the counter and does not move the paper. A rolling pin lies by the cake.', [
+      rollingPin, { kind: 'action', source: 'clip', text: 'Not visible: Julian slides the contract across the marble.' }])],
+    [clipOf(3), done('review', 'A pen hovers over a page.', [{ kind: 'action', source: 'clip', text: 'The action is not clear in these frames.' }])],
+    [clipOf(4), { state: 'failed', reason: 'The check model did not answer in time.', checkedAt }],
+    [Object.assign(clipOf(5), { provider: 'mock', model: 'mock/ffmpeg-push', costUsdMicros: 0 }), { state: 'skipped', reason: 'free preview clips are not checked', checkedAt }],
+    [clipOf(6), null],
+    [keyframeOf(7), done('review', 'Mara stands by a painting on a wall.', [{ kind: 'action', source: 'keyframe', text: 'Not visible: the safe stands open.' }])],
+    [clipOf(7), done('matches', 'Mara swings a painting aside; an open safe is behind it.')],
+    [clipOf(8), done('matches', 'A ledger lies open on a desk.')],
+    [clipOf(9), done('matches', 'Mara shuts a safe door.')],
+    [clipOf(10), done('matches', 'Julian stands in a lit doorway and pulls at his tie.')],
+  ];
+  for (const [asset, check] of checks) asset.driftCheck = check;
+  // made after the shot's last approval, so it waits for review; approving it stays open whatever the check says
+  const waiting = add(clipId(9, 2), 9, 'clip', 2, '08:45');
+  Object.assign(waiting, { provider: 'fal', model: 'fal-ai/wan/v2.7/image-to-video', costUsdMicros: 400_000, driftCheck: done('differs', 'Mara stands by a closed safe. A man walks past behind her.', [
+    { kind: 'unexpected', source: 'clip', text: 'A person appears in the middle of the clip. The shot names only Mara.' }]) });
 }
 
 /** An assembly job as `POST /api/projects/:id/assemble` and `GET /api/jobs/:id` return it. */
