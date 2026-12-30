@@ -1,5 +1,4 @@
-import { effectiveStyle } from '../../../shared/style.js';
-import type { BibleInput, ShotListInput } from '../../../shared/schema/index.js';
+import { referenceSlugs } from '../../../shared/schema/index.js';
 import type {
   CostEstimate,
   GenerationProvider,
@@ -24,11 +23,43 @@ function clipRequest(request: GenerationRequest): ClipRequest {
   return request;
 }
 
-export function motionPrompt(shot: ShotListInput['shots'][number], durationSeconds: number, visualRules?: BibleInput['visualRules']): string {
-  if (visualRules && effectiveStyle(visualRules).mode === 'anime') {
-    return `Animate this keyframe for ${durationSeconds} seconds. Make one small movement early, then hold: ${shot.motionPrompt}. Keep the subject, wardrobe, props, background, and composition unchanged. Keep clean line art and flat cel shading stable; no morphing, cuts, text, or audio.`;
-  }
-  return `Animate the supplied keyframe as one continuous ${durationSeconds}-second shot. Preserve the exact composition, character identity, facial geometry, wardrobe, props, location, lighting, and 9:16 framing. Subject motion only: ${shot.motionPrompt}. Camera motion: locked off or one subtle move. Keep motion slow, physically plausible, and low amplitude. Maintain eyelines and screen direction. End in a stable clean pose for editing. No cut, transition, new person, face change, wardrobe change, object morph, location change, camera whip, zoom jump, text, subtitle, logo, lip-sync, speech, music, or audio.`;
+// Wan 2.7 documents 5,000 characters. Turbo publishes no prompt limit; use the same ceiling.
+const MAX_CLIP_PROMPT = 5_000;
+
+function shortAnchor(text: string, limit: number): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (compact.length <= limit) return compact;
+  const excerpt = compact.slice(0, limit - 1);
+  return `${excerpt.replace(/\s+\S*$/, '')}…`;
+}
+
+export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: Pick<ClipRequest['input'], 'shot' | 'durationSeconds' | 'mediaProfile' | 'subjects'>): string {
+  const action = `Action: ${shot.action}`;
+  const constraints = [
+    `Animate the keyframe as one continuous ${durationSeconds}-second vertical shot. Only the action specified above takes place; keep everything else in place. Keep motion slow and the camera locked unless the action calls for movement.`,
+    'No new people or objects enter the frame.',
+    ...(shot.castSlugs.length ? [] : ['The frame stays empty of people.']),
+    'Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.',
+    ...(mediaProfile === 'anime' ? ['Keep clean line art and flat cel shading stable.'] : []),
+  ].join(' ');
+
+  const slugs = [...new Set(referenceSlugs(shot))];
+  if (!slugs.length) return `${action}\n${constraints}`;
+
+  const inFrame = 'In frame (cast and props): ';
+  const separator = '; ';
+  // Budget only the optional detail; never drop the action, constraints, or a subject.
+  const perSubject = Math.min(160, Math.floor((MAX_CLIP_PROMPT - action.length - constraints.length - inFrame.length - 2 - separator.length * (slugs.length - 1)) / slugs.length));
+  const characters = new Map(subjects?.characters.map((character) => [character.slug, character]));
+  const props = new Map(subjects?.props.map((prop) => [prop.slug, prop]));
+  const anchors = slugs.map((slug) => {
+    const character = characters.get(slug);
+    const prop = props.get(slug);
+    const name = shortAnchor(character?.name ?? prop?.name ?? slug, Math.min(40, perSubject));
+    const detail = character ? `${character.identityRules[0]}; ${character.wardrobe}` : prop?.description;
+    return detail ? `${name} (${shortAnchor(detail, perSubject - name.length - 3)})` : name;
+  });
+  return `${action}\n${inFrame}${anchors.join(separator)}\n${constraints}`;
 }
 
 function requestId(value: unknown): string {
@@ -61,7 +92,7 @@ export class FalClipProvider implements GenerationProvider {
     const params = {
       ...route.params(clip.input.durationSeconds),
       image_url: imageUrl,
-      prompt: motionPrompt(clip.input.shot, clip.input.durationSeconds, clip.input.visualRules),
+      prompt: motionPrompt(clip.input),
     };
     const submitted = await falCall('submit', () => getFalClient().queue.submit(route.endpoint, { input: params as never }));
     return {

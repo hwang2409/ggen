@@ -17,7 +17,7 @@ export const falMediaProfiles = {
     clip: {
       endpoint: 'fal-ai/wan/v2.7/image-to-video',
       params: (duration: number) => ({
-        negative_prompt: 'identity drift, face distortion, extra limbs, extra people, wardrobe change, object morphing, camera shake, fast motion, cut, transition, text, subtitles, logo',
+        negative_prompt: 'identity drift, face distortion, extra limbs, new people, new objects, wardrobe change, object transformation, camera shake, fast motion, cut, transition, text, subtitles, logo',
         resolution: '720p', duration, enable_prompt_expansion: false, enable_safety_checker: true,
       }),
       billing: (seconds: number) => ({ unit: 'second', units: seconds, usdMicros: 100_000 * seconds }),

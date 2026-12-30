@@ -156,7 +156,7 @@ describe('anime writing and media prompts', () => {
     if (drafted.kind !== 'bible') throw new Error('expected bible');
     const visual = drafted.content.visualRules;
     const shot = sampleShotList.shots[0];
-    const prompts = [characterPrompt(drafted.content.characters[0], visual), propPrompt({ slug: 'watch', name: 'Watch', description: 'Brass case' }, visual), keyframePrompt(shot, visual), motionPrompt(shot, 3, visual)];
+    const prompts = [characterPrompt(drafted.content.characters[0], visual), propPrompt({ slug: 'watch', name: 'Watch', description: 'Brass case' }, visual), keyframePrompt(shot, visual), motionPrompt({ shot, durationSeconds: 3, mediaProfile: visual.style?.mode })];
     for (const prompt of prompts) for (const term of [reference, ...avoidTerms]) expect(prompt.toLowerCase()).not.toContain(term.toLowerCase());
     for (const prompt of prompts.slice(0, 3)) expect(prompt).toContain(resolution.brief.linework);
     for (const prompt of [prompts[0], prompts[2]]) expect(prompt).toContain(resolution.brief.characterDesign);
