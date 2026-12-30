@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { EpisodeNumber } from './episode.js';
 
-const Kind = z.enum(['bible', 'script', 'shot_list', 'captions', 'character_ref', 'keyframe', 'clip']);
+const Kind = z.enum(['bible', 'script', 'shot_list', 'captions', 'character_ref', 'keyframe', 'clip', 'clip_check']);
 const Target = z.discriminatedUnion('scope', [
   z.object({ scope: z.literal('project') }).strict(),
   z.object({ scope: z.literal('character'), characterId: z.string().min(1) }).strict(),

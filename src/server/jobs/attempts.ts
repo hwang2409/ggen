@@ -88,6 +88,12 @@ export function jobAttempts(db: Database.Database, jobId: string): GenerationAtt
   return (db.prepare('SELECT * FROM generation_attempts WHERE job_id = ? ORDER BY item_key, attempt').all(jobId) as AttemptRow[]).map(mapAttempt);
 }
 
+/**
+ * An advisory call (`<item>:check`) judges work its job already finished. Its refusal is recorded on that
+ * work by the handler and never fails the job; its spend is still settled or released like any attempt.
+ */
+export const isAdvisoryItem = (itemKey: string): boolean => itemKey.endsWith(':check');
+
 export type JobOutcome = {
   status: 'queued' | 'recovering' | 'cancel_requested' | 'cancelled' | 'complete' | 'failed';
   phase: 'queued' | 'recovering' | 'complete' | 'failed';
@@ -113,7 +119,7 @@ export function deriveJobOutcome(
       error: failure === undefined ? submitted.error : normalizeError(failure),
     };
   }
-  const failed = latest.find((attempt) => attempt.state === 'failed');
+  const failed = latest.find((attempt) => attempt.state === 'failed' && !isAdvisoryItem(attempt.itemKey));
   if (failed) return { status: 'failed', phase: 'failed', error: failed.error };
   if (failure !== undefined && !recoverable) return { status: 'failed', phase: 'failed', error: normalizeError(failure) };
   const hasUnsavedSettlement = latest.some((attempt) => attempt.state === 'settled' && !savedItemIds.has(attempt.itemKey));

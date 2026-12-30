@@ -86,7 +86,7 @@ export function ninetyDays() {
     ({ id, projectId, slug, name, kind: 'character', description: null, approvedAssetId, staleAt: null, createdAt: at('21:00'), updatedAt: at('21:00') });
   const ref = (id: string, characterId: string, version: number, time: string): Asset =>
     ({ id, projectId, episodeId: null, characterId, shotId: null, kind: 'character_ref', version, provider: 'fal', model: 'flux-3/klein/text-to-image', costUsdMicros: 9_000, createdAt: at(time),
-      sourceUrl: null, mime: 'image/png', width: 720, height: 1280, durationSeconds: null, prompt: null, seed: null, metadata: null, staleAt: null });
+      sourceUrl: null, mime: 'image/png', width: 720, height: 1280, durationSeconds: null, prompt: null, seed: null, metadata: null, driftCheck: null, staleAt: null });
   return {
     project: ninetyDaysProject,
     documents: [

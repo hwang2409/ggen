@@ -1,0 +1,196 @@
+[
+ {
+  "case": "a1",
+  "source": "a1 (four separate images)",
+  "verdict": "differs",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "locationSlug": "alley",
+   "continuityNotes": "same",
+   "imagePrompt": "still",
+   "motionPrompt": "slow",
+   "framing": "establishing shot",
+   "castSlugs": [],
+   "propSlugs": [],
+   "action": "An empty concrete delivery alley stretches quietly between utility boxes toward an unaddressed wooden crate resting on the ground."
+  },
+  "subjects": {
+   "characters": [],
+   "props": []
+  },
+  "output": "{\"observed\":\"A person walks down the alley away from the crate.\",\n \"action\":{\"verdict\":\"partly\",\"missing\":\"empty alley\"},\n \"cast\":[],\n \"props\":[],\n \"unexpected\":[{\"what\":\"walking person\",\"first\":\"middle\"}]}",
+  "usage": {
+   "prompt_tokens": 4819,
+   "completion_tokens": 422,
+   "total_tokens": 5241,
+   "cost": 0.0103935,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 0
+   }
+  }
+ },
+ {
+  "case": "b3",
+  "source": "b3-strip",
+  "verdict": "differs",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "locationSlug": "alley",
+   "continuityNotes": "same",
+   "imagePrompt": "still",
+   "motionPrompt": "slow",
+   "framing": "close-up",
+   "castSlugs": [
+    "emi",
+    "nao"
+   ],
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "glowing brilliant emerald green"
+    }
+   ],
+   "action": "Emi sweeps the red signal lamp in an arc as Nao leans beside her watching the water."
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "lead",
+     "description": "harbor keeper",
+     "wardrobe": "teal-blue hooded raincoat",
+     "identityRules": [
+      "long silver braid"
+     ]
+    },
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "sister",
+     "description": "harbor keeper",
+     "wardrobe": "mustard-yellow hooded raincoat",
+     "identityRules": [
+      "black jaw-length bob"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Signal lamp",
+     "description": "compact red rectangular metal lamp, top carry handle, toggle switch on side, round glass pane"
+    }
+   ]
+  },
+  "output": "{\"observed\":\"Emi reaches forward with a broom toward the water while the signal lamp sits stationary beside them.\",\"action\":{\"verdict\":\"partly\",\"missing\":\"sweeping the lamp itself\"},\"cast\":[{\"slug\":\"emi\",\"verdict\":\"present\",\"note\":\"teal raincoat and braid visible\"},{\"slug\":\"nao\",\"verdict\":\"present\",\"note\":\"yellow raincoat and bob visible\"}],\"props\":[{\"slug\":\"signal_lamp\",\"verdict\":\"matches\",\"note\":\"glowing green on the walkway\"}],\"unexpected\":[{\"what\":\"broom\",\"first\":\"keyframe\"}]}",
+  "usage": {
+   "prompt_tokens": 1616,
+   "completion_tokens": 810,
+   "total_tokens": 2426,
+   "cost": 0.008499,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 0
+   }
+  }
+ },
+ {
+  "case": "t5",
+  "source": "t5-strip (reasoning on)",
+  "verdict": "review",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "locationSlug": "alley",
+   "continuityNotes": "same",
+   "imagePrompt": "still",
+   "motionPrompt": "slow",
+   "framing": "close-up",
+   "castSlugs": [
+    "emi"
+   ],
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "Off; clear uncolored glass, no glow or light spill.",
+     "endState": "On; glass shines bright emerald green with light spill."
+    }
+   ],
+   "action": "Emi forces the rusted toggle downward, switching the lamp into a bright green glow."
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "lead",
+     "description": "harbor keeper",
+     "wardrobe": "teal-blue hooded raincoat",
+     "identityRules": [
+      "long silver braid"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Signal lamp",
+     "description": "compact red rectangular metal lamp, top carry handle, toggle switch on side, round glass pane"
+    }
+   ]
+  },
+  "output": "{\"observed\":\"Emi holds the top handle of the lamp while its face switches from faint light to a bright green glow.\",\"action\":{\"verdict\":\"partly\",\"missing\":\"forcing the rusted toggle downward with her hand\"},\"cast\":[{\"slug\":\"emi\",\"verdict\":\"present\",\"note\":\"appearance matches\"}],\"props\":[{\"slug\":\"signal_lamp\",\"verdict\":\"matches\",\"note\":\"emits bright green glow at the end\"}],\"unexpected\":[]}",
+  "usage": {
+   "prompt_tokens": 1613,
+   "completion_tokens": 503,
+   "total_tokens": 2116,
+   "cost": 0.006192,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 0
+   }
+  }
+ },
+ {
+  "case": "c1",
+  "source": "c1-strip",
+  "verdict": "review",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "locationSlug": "alley",
+   "continuityNotes": "same",
+   "imagePrompt": "still",
+   "motionPrompt": "slow",
+   "framing": "establishing shot",
+   "castSlugs": [],
+   "propSlugs": [],
+   "action": "An empty concrete delivery alley stretches quietly between utility boxes toward an unaddressed wooden crate resting on the ground."
+  },
+  "subjects": {
+   "characters": [],
+   "props": []
+  },
+  "output": "{\"observed\":\"The camera remains still on the alleyway where the wooden crate rests on the pavement.\",\"action\":{\"verdict\":\"partly\",\"missing\":\"forward movement down the alley\"},\"cast\":[],\"props\":[],\"unexpected\":[]}",
+  "usage": {
+   "prompt_tokens": 1533,
+   "completion_tokens": 1051,
+   "total_tokens": 2584,
+   "cost": 0.010182,
+   "prompt_tokens_details": {
+    "cached_tokens": 0,
+    "cache_write_tokens": 0
+   }
+  }
+ }
+]

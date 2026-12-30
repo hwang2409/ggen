@@ -1,0 +1,199 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), status: vi.fn(), result: vi.fn(), config: vi.fn() }));
+vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
+vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
+
+import type { ShotListShot } from '../src/shared/schema';
+import { createAssetStorage } from '../src/server/assets/storage';
+import { migrate, openDatabase } from '../src/server/db';
+import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
+import { JobRegistry, JobWorker, getJob, requestCancellation } from '../src/server/jobs';
+import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
+import { judgeClipCheck, type ClipCheckSubjects } from '../src/server/pipeline/clip-check';
+import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
+import { estimateGeneration } from '../src/server/generation/enqueue';
+import { getProjectSpend } from '../src/server/spend';
+import { resetFalClientForTests } from '../src/server/providers/fal/client';
+import { CLIP_CHECK_SYSTEM_PROMPT, FalVisionProvider } from '../src/server/providers/fal/vision';
+import { MockProvider } from '../src/server/providers/mock';
+import type { GenerationProvider, GenerationRequest } from '../src/server/providers/types';
+
+type Recorded = { case: string; verdict: string; shot: ShotListShot; subjects: ClipCheckSubjects; output: string; usage: { cost: number; completion_tokens: number } };
+const recorded = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'clip-check', 'recorded.json'), 'utf8')) as Recorded[];
+const strip = vi.fn(async () => Buffer.from('strip'));
+
+const roots: string[] = [];
+const databases: Array<ReturnType<typeof openDatabase>> = [];
+beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; });
+afterEach(async () => {
+  for (const db of databases.splice(0)) db.close();
+  await Promise.all(roots.splice(0).map((root) => fsp.rm(root, { recursive: true, force: true })));
+});
+
+/** fal replies with one recorded router result for every vision request. */
+function falReplies(data: Record<string, unknown>) {
+  submit.mockResolvedValue({ request_id: 'check-1' });
+  status.mockResolvedValue({ status: 'COMPLETED' });
+  result.mockResolvedValue({ requestId: 'check-1', data });
+}
+
+/** Paid clips come from the mock renderer under the fal name; checks go through the real vision adapter and a stubbed fal client. */
+function paidClips(options: { afterClip?: () => void } = {}): GenerationProvider {
+  const mock = new MockProvider();
+  const vision = new FalVisionProvider(strip);
+  const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck';
+  return {
+    name: 'fal',
+    estimate: (request) => isCheck(request) ? vision.estimate(request) : { usdMicros: 100_000, model: 'test-clip', operation: request.kind, repair: false },
+    submit: async (request, reservation) => isCheck(request) ? vision.submit(request, reservation) : { ...await mock.submit(request, reservation), provider: 'fal' },
+    poll: (submitted) => isCheck(submitted.request) ? vision.poll(submitted) : mock.poll(submitted),
+    async collect(submitted, state) {
+      if (isCheck(submitted.request)) return vision.collect(submitted, state);
+      const clip = await mock.collect(submitted, state);
+      if (submitted.kind === 'clip') options.afterClip?.();
+      return clip;
+    },
+  };
+}
+
+function setup(providerMode: 'mock' | 'fal', fal?: GenerationProvider) {
+  const root = path.join(os.tmpdir(), `clip-check-${crypto.randomUUID()}`);
+  roots.push(root);
+  const db = openDatabase(path.join(root, 'db.sqlite'));
+  databases.push(db);
+  migrate(db);
+  const project = createProjectRepository(db).create({ logline: 'A detective meets her double at midnight.', providerMode: 'mock', targetSeconds: 12 });
+  const storage = createAssetStorage(db, path.join(root, 'assets'));
+  const pipeline = { providers: { mock: new MockProvider(), ...(fal ? { fal } : {}) }, storage };
+  const registry = new JobRegistry();
+  registerPipelineHandler(registry, pipeline);
+  return { db, project, storage, pipeline, providerMode, worker: new JobWorker(db, registry) };
+}
+type Context = ReturnType<typeof setup>;
+
+function enqueue(context: Context, action: Exclude<PipelineAction, 'assembly'>, itemIds?: string[]) {
+  const plan = planPipelineAction(context.db, context.pipeline, context.project.id, action, action === 'bible' || action === 'character-references' ? undefined : 1, itemIds)!;
+  return enqueuePipelinePlan(context.db, context.project.id, action, plan, itemIds ? 'explicit' : 'default');
+}
+
+/** A free preview through the approved keyframe of shot 1; the project then switches to its configured provider. */
+async function readyForClips(context: Context) {
+  const { db, project } = context;
+  const latest = (kind: 'bible' | 'script' | 'shot_list') => createDocumentRepository(db).list(project.id, project.latestEpisode.id, kind).at(-1)!;
+  for (const [action, kind] of [['bible', 'bible'], ['script', 'script'], ['shot-list', 'shot_list']] as const) {
+    enqueue(context, action);
+    expect(await context.worker.runOnce()).toBe(true);
+    setDocumentStatus(db, latest(kind).id, 'approved');
+  }
+  enqueue(context, 'character-references');
+  expect(await context.worker.runOnce()).toBe(true);
+  for (const asset of createAssetRepository(db).list(project.id, null, 'character_ref')) approveCharacterAsset(db, asset.characterId!, asset.id);
+  const shot = db.prepare('SELECT id FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 1').get(project.id) as { id: string };
+  enqueue(context, 'keyframes', [shot.id]);
+  expect(await context.worker.runOnce()).toBe(true);
+  const keyframe = createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe')[0];
+  approveShotAsset(db, shot.id, keyframe.id, 'keyframe');
+  db.prepare('UPDATE projects SET provider_mode = ? WHERE id = ?').run(context.providerMode, project.id);
+  return shot.id;
+}
+
+async function runClip(context: Context, shotId: string) {
+  const job = enqueue(context, 'clips', [shotId]);
+  expect(await context.worker.runOnce()).toBe(true);
+  const clip = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip').at(-1);
+  const ledger = context.db.prepare('SELECT state, operation, estimated_usd_micros AS estimated, actual_usd_micros AS actual FROM spend_entries WHERE job_id = ? ORDER BY created_at')
+    .all(job.id) as Array<{ state: string; operation: string; estimated: number; actual: number | null }>;
+  return { job: getJob(context.db, job.id)!, clip, ledger };
+}
+
+describe('clip check verdicts', () => {
+  it.each(recorded.map((item) => [item.case, item] as const))('maps the recorded %s output to its app verdict', async (_, item) => {
+    falReplies({ output: item.output, usage: item.usage });
+    const vision = new FalVisionProvider(strip);
+    const request = { kind: 'clipCheck', input: { shot: item.shot, subjects: item.subjects, keyframe: { assetId: 'key', localPath: 'key.png' }, clip: { assetId: 'clip', localPath: 'clip.mp4' } } } as const;
+    const submitted = await vision.submit(request, { reservationId: 'r' });
+    const collected = await vision.collect(submitted, await vision.poll(submitted));
+
+    expect(submit).toHaveBeenCalledExactlyOnceWith('openrouter/router/vision', { input: expect.objectContaining({
+      model: 'google/gemini-3.8-flash', reasoning: true, system_prompt: CLIP_CHECK_SYSTEM_PROMPT,
+      image_urls: [`data:image/jpeg;base64,${Buffer.from('strip').toString('base64')}`],
+      prompt: expect.stringMatching(/^Written shot \(data\):\n\{"action":/),
+    }) });
+    expect(collected).toMatchObject({ kind: 'clipCheck', actualUsdMicros: Math.ceil(item.usage.cost * 1_000_000) });
+    if (collected.kind !== 'clipCheck') throw new Error('expected a clip check');
+    const judged = judgeClipCheck(collected.check, item.shot, item.subjects);
+    expect(judged.verdict).toBe(item.verdict);
+    if (item.case === 'b3') {
+      expect(judged.findings).toContainEqual({ kind: 'unexpected', source: 'keyframe', text: 'A broom is in the keyframe. The shot does not name it.' });
+    }
+    if (item.case === 'a1') expect(judged.findings[0]).toEqual({ kind: 'unexpected', source: 'clip', text: 'A walking person appears in the middle of the clip. This shot has no people.' });
+  });
+});
+
+describe('automatic clip check', () => {
+  it('prices one clip as two calls: the clip and its check', async () => {
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    const estimate = estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'clip', target: { scope: 'shot', shotId }, episode: 1 })!;
+    expect(estimate).toMatchObject({ calls: 2, perCallUsdMicros: [100_000, expect.any(Number)] });
+    // modeled maximum: sent bytes, framing, the strip image bound, and 2,000 completion tokens
+    expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(20_000);
+    expect(estimate.perCallUsdMicros[1]).toBeLessThan(25_000);
+  });
+
+  it.each([
+    { label: 'malformed', data: { output: '{"observed":"x","action":{"verdict":"maybe"}}', usage: { cost: 0.0062, completion_tokens: 400 } }, reason: /could not read/ },
+    { label: 'truncated', data: { output: '{"observed":"Emi', finish_reason: 'length', usage: { cost: 0.0171, completion_tokens: 2000 } }, reason: /cut off/ },
+    // a content-check refusal does not confirm billing: it settles at the reservation
+    { label: 'refused', data: null, reason: /content check/ },
+  ])('saves a $label check as failed at its settled cost and keeps the clip and job green', async ({ data, reason }) => {
+    if (data) falReplies(data);
+    else {
+      submit.mockResolvedValue({ request_id: 'check-1' });
+      status.mockResolvedValue({ status: 'COMPLETED' });
+      result.mockRejectedValue(Object.assign(new Error('unprocessable'), { status: 422, body: { detail: [{ type: 'content_policy_violation' }] } }));
+    }
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    const { job, clip, ledger } = await runClip(context, shotId);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    expect((job.result as { savedItemIds: string[] }).savedItemIds).toContain(`shot:${shotId}:clip`);
+    const reserve = ledger.find(({ state, operation }) => state === 'reserved' && operation === 'clipCheck')!.estimated;
+    const cost = data ? Math.ceil(data.usage.cost * 1_000_000) : reserve;
+    expect(clip?.driftCheck).toMatchObject({ state: 'failed', reason: expect.stringMatching(reason), costUsdMicros: cost });
+    expect(ledger).toContainEqual(expect.objectContaining({ state: 'settled', operation: 'clipCheck', actual: cost }));
+    const clips = getProjectSpend(context.db, context.project.id).buckets.filter(({ stage }) => stage === 'clips');
+    expect(clips.reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(cost);
+  });
+
+  it('releases the check reservation when the job is cancelled after the clip settles', async () => {
+    let jobId = '';
+    const context = setup('fal', paidClips({ afterClip: () => requestCancellation(context.db, jobId) }));
+    const shotId = await readyForClips(context);
+    jobId = enqueue(context, 'clips', [shotId]).id;
+    expect(await context.worker.runOnce()).toBe(true);
+
+    expect(submit).not.toHaveBeenCalled();
+    expect(getJob(context.db, jobId)?.status).toBe('cancelled');
+    const check = context.db.prepare("SELECT state FROM spend_entries WHERE job_id = ? AND operation = 'clipCheck' ORDER BY created_at").all(jobId);
+    expect(check).toEqual([{ state: 'reserved' }, { state: 'released' }]);
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip')[0].driftCheck).toBeNull();
+  });
+
+  it('marks free preview clips skipped without a check call', async () => {
+    const context = setup('mock');
+    const shotId = await readyForClips(context);
+    const { job, clip, ledger } = await runClip(context, shotId);
+
+    expect(job.status).toBe('complete');
+    expect(clip?.driftCheck).toMatchObject({ state: 'skipped', reason: 'free preview clips are not checked', costUsdMicros: 0 });
+    expect(submit).not.toHaveBeenCalled();
+    expect(ledger.map(({ operation }) => operation)).not.toContain('clipCheck');
+  });
+});

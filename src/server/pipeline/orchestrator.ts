@@ -1,9 +1,11 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
+import { CLIP_CHECK_REJECTED, checksClip, clipCheckRequest, clipNeedsCheck, FREE_PREVIEW_SKIPPED, judgeClipCheck, type ClipCheckRequest } from './clip-check.js';
+import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { Bible, referenceSlugs, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type Project, type ShotListInput } from '../../shared/schema/index.js';
+import { Bible, referenceSlugs, type Asset, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type DriftCheck, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
 import { NEUTRAL_PROP_REFERENCE_RULE_VERSION } from '../../shared/prop-reference.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import {
@@ -12,8 +14,8 @@ import {
   createProjectRepository,
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
-import { createJob, ensureAttempts, getJob, latestAttempt, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
-import { GenerationOutputError, MediaProfileSchema, WritingRepairNeededError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
+import { createJob, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, releaseReservedAttempts, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
+import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
 import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
@@ -25,7 +27,7 @@ import { seriesMemory } from './series-memory.js';
 import { listed } from '../db/repositories/listed.js';
 
 export const PipelineActionSchema = z.enum([
-  'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'clips', 'assembly',
+  'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'clips', 'clip-checks', 'assembly',
 ]);
 export type PipelineAction = z.infer<typeof PipelineActionSchema>;
 
@@ -140,6 +142,34 @@ function resolveShotIds(db: Database.Database, projectId: string, episodeId: str
   return ids;
 }
 
+/** The clip of a shot a check judges: the approved clip while it is current, else the newest current clip. */
+function checkableClip(db: Database.Database, shot: ShotRow): Asset | undefined {
+  const assets = createAssetRepository(db);
+  const approved = shot.approved_clip_asset_id ? assets.get(shot.approved_clip_asset_id) : undefined;
+  if (approved && !approved.staleAt) return approved;
+  const newest = db.prepare("SELECT id FROM assets WHERE shot_id = ? AND kind = 'clip' AND stale_at IS NULL ORDER BY version DESC LIMIT 1").get(shot.id) as { id: string } | undefined;
+  return newest ? assets.get(newest.id) : undefined;
+}
+
+function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId: string, requested: string[] | undefined): string[] {
+  const rows = shots(db, projectId, episodeId);
+  if (requested?.some((id) => !rows.some((shot) => shot.id === id))) throw new EpisodeScopeError('itemIds must be listed shots in this episode');
+  approvedDocument(db, projectId, 'shot_list', episodeId);
+  const ids = selectIds(rows.map(({ id }) => id), requested, (id) => {
+    const clip = checkableClip(db, rows.find((shot) => shot.id === id)!);
+    return !clip || !clipNeedsCheck(clip.driftCheck);
+  });
+  for (const shot of rows.filter(({ id }) => ids.includes(id))) {
+    const clip = checkableClip(db, shot);
+    if (!clip) throw new Error(`shot ${shot.ordinal} has no current clip to check`);
+    if (clip.driftCheck?.state === 'failed' && clip.driftCheck.reason === CLIP_CHECK_REJECTED) {
+      throw new Error(`${CONTENT_REJECTION_TITLE}. Edit the shot or make a new clip before checking it again.`);
+    }
+    if (!clipNeedsCheck(clip.driftCheck)) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
+  }
+  return ids;
+}
+
 function validateAndResolveItems(
   db: Database.Database,
   projectId: string,
@@ -165,6 +195,7 @@ function validateAndResolveItems(
     if (!shots(db, projectId, scopedId).length) throw new Error('current shots are required');
     return undefined;
   }
+  if (action === 'clip-checks') return resolveClipCheckIds(db, projectId, scopedId, requested);
   return resolveShotIds(db, projectId, scopedId, action, requested);
 }
 
@@ -741,16 +772,124 @@ async function deriveNeutralReference(
   return { ...request, input: { ...request.input, prop: { ...request.input.prop, neutralAppearance: result.neutralAppearance } } };
 }
 
+function skippedClipCheck(shot: ShotListShot): DriftCheck {
+  return { state: 'skipped', reason: FREE_PREVIEW_SKIPPED, costUsdMicros: 0, shotFingerprint: shotFingerprint(shot), checkedAt: new Date().toISOString() };
+}
+
+function settledUsdMicros(db: Database.Database, reservationId: string): number {
+  const row = db.prepare("SELECT actual_usd_micros AS value FROM spend_entries WHERE reservation_id = ? AND state = 'settled'").get(reservationId) as { value: number | null } | undefined;
+  return row?.value ?? 0;
+}
+
+function failureReason(error: unknown, attemptError: unknown): string {
+  if (isContentRejection(error) || isContentRejection(attemptError)) return CLIP_CHECK_REJECTED;
+  if (error instanceof GenerationOutputError) {
+    return error.outputErrorKind === 'truncated' ? 'The check output was cut off at its token limit.' : 'The check returned output that the app could not read.';
+  }
+  if (error instanceof ProviderTerminalError) return shortAnchor(error.message, 600);
+  return 'The check call failed.';
+}
+
+/** The check lands on its clip. A paid check also saves its item, so the job knows the settled attempt is handled. */
+function saveClipCheck(db: Database.Database, assetId: string, check: DriftCheck, item?: { context: Pick<JobContext, 'saveItemResult'>; itemKey: string }): void {
+  db.transaction(() => {
+    createAssetRepository(db).setDriftCheck(assetId, check);
+    item?.context.saveItemResult(item.itemKey, { assetId, state: check.state });
+  })();
+}
+
+/**
+ * One paid check of a published clip, on an attempt that may already be reserved. Every outcome the ledger
+ * has closed (a verdict, invalid or cut-off output, a refusal) is saved on the clip; a check never fails the clip or its job.
+ * A cancelled, unconfirmed, or still-running call saves nothing: cancellation, reconcile, or recovery owns it.
+ */
+async function runClipCheck(
+  job: Job,
+  context: JobContext,
+  provider: GenerationProvider,
+  itemKey: string,
+  request: ClipCheckRequest,
+  estimate?: CostEstimate,
+): Promise<void> {
+  const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), checkedAt: new Date().toISOString() });
+  let check: DriftCheck;
+  try {
+    const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
+    if (result.kind !== 'clipCheck') throw new Error('the clip check returned the wrong result kind');
+    check = {
+      state: 'done',
+      ...judgeClipCheck(result.check, request.input.shot, request.input.subjects),
+      ...(result.check.observed ? { observed: shortAnchor(result.check.observed, 600) } : {}),
+      model: result.model, costUsdMicros: result.actualUsdMicros, ...base(),
+    };
+  } catch (error) {
+    if (error instanceof GenerationCancelledError) return;
+    const attempt = latestAttempt(context.db, job.id, itemKey);
+    if (!attempt || (attempt.state !== 'settled' && attempt.state !== 'failed')) return;
+    check = { state: 'failed', reason: failureReason(error, attempt.error), costUsdMicros: settledUsdMicros(context.db, attempt.reservationId), ...base() };
+  }
+  saveClipCheck(context.db, request.input.clip.assetId, check, { context, itemKey });
+}
+
+/** The check of a shot's current clip, against the keyframe that clip was animated from. */
+function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], id: string): ClipCheckRequest {
+  const { row, content } = shotForWork(id, shotRows);
+  const clip = checkableClip(db, row);
+  const keyframeId = (clip?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
+  if (!clip || typeof keyframeId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
+  return { kind: 'clipCheck', input: {
+    shot: content, subjects: mediaSubjects(content, bible),
+    keyframe: { assetId: keyframeId, localPath: deps.storage.pathForTrustedAsset(keyframeId) },
+    clip: { assetId: clip.id, localPath: deps.storage.pathForTrustedAsset(clip.id) },
+  } };
+}
+
+async function runClipChecks(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput) {
+  const assets = createAssetRepository(context.db);
+  for (const [index, id] of input.itemIds.entries()) {
+    if (context.isCancellationRequested()) break;
+    const request = input.requests[index];
+    if (request.kind !== 'clipCheck') throw new Error('clip-checks plan contains a request that is not a clip check');
+    const itemKey = `shot:${id}:clip:check`;
+    if (context.completedItemIds().has(itemKey)) continue;
+    const attempt = latestAttempt(context.db, job.id, itemKey);
+    const clip = assets.get(request.input.clip.assetId);
+    // a new clip, a stale clip, or a check written meanwhile makes this claim void
+    const needsClaim = !attempt || attempt.state === 'reserved' || attempt.state === 'released';
+    if (needsClaim && (!clip || clip.staleAt || !clipNeedsCheck(clip.driftCheck))) continue;
+    if (provider.name === 'mock') saveClipCheck(context.db, request.input.clip.assetId, skippedClipCheck(request.input.shot));
+    else await runClipCheck(job, context, provider, itemKey, request, input.estimates[index]);
+  }
+  return { completedItemIds: [...context.completedItemIds()] };
+}
+
+/** The published clip as the check reads it. */
+function publishedClip(deps: PipelineDeps, request: Extract<MediaRequest, { kind: 'clip' }>, asset: Pick<Asset, 'id'>): ClipCheckRequest {
+  return clipCheckRequest(request, { assetId: asset.id, localPath: deps.storage.pathForTrustedAsset(asset.id) });
+}
+
 async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, provider: GenerationProvider, input: PipelineInput) {
   const failures: Array<{ itemId: string; error: string }> = [];
-  let writerEstimateIndex = input.requests.length;
+  // chained calls (prop writer, clip check) follow the primary estimates in item order
+  let chainedEstimateIndex = input.requests.length;
   for (const [index, id] of input.itemIds.entries()) {
     if (context.isCancellationRequested()) break;
     const work = mediaItem(input.action, id);
     let request = input.requests[index];
     const derive = neutralAppearanceRequest(request);
-    const writerEstimate = derive ? input.estimates[writerEstimateIndex++] : undefined;
-    if (context.completedItemIds().has(work.itemKey)) continue;
+    const writerEstimate = derive ? input.estimates[chainedEstimateIndex++] : undefined;
+    // Clip jobs planned before the check have no check estimate; their clips are checked on demand.
+    const checkEstimate = checksClip(request, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
+    const checkKey = `${work.itemKey}:check`;
+    if (context.completedItemIds().has(work.itemKey)) {
+      // Recovery after the clip was saved: finish a check that was reserved or already sent.
+      const saved = (getJob(context.db, job.id)?.result as { items?: Record<string, { assetId?: string }> } | null)?.items?.[work.itemKey];
+      const asset = saved?.assetId ? createAssetRepository(context.db).get(saved.assetId) : undefined;
+      if (checkEstimate && request.kind === 'clip' && asset && !context.completedItemIds().has(checkKey) && latestAttempt(context.db, job.id, checkKey)) {
+        await runClipCheck(job, context, provider, checkKey, publishedClip(deps, request, asset), checkEstimate);
+      }
+      continue;
+    }
     const attempt = latestAttempt(context.db, job.id, work.itemKey);
     const needsClaim = !attempt || attempt.state === 'reserved' || attempt.state === 'released';
     const claimIsCurrent = () => mediaClaimIsCurrent(context.db, job, deps, input, index);
@@ -758,6 +897,13 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
       if (needsClaim && !claimIsCurrent()) continue;
       if (!isMediaRequest(request)) throw new Error('media plan contains a non-media request');
       if (provider.name === 'fal' && needsClaim) assertMediaNotRejected(context.db, job.projectId, work.itemKey, request);
+      // Reserve the clip and its check before spending on either. On recovery reuse the same attempts.
+      if (checkEstimate && needsClaim) {
+        ensureAttempts(context.db, job.id, provider.name, [
+          { itemKey: work.itemKey, estimate: input.estimates[index] },
+          { itemKey: checkKey, estimate: checkEstimate },
+        ]);
+      }
       if (derive && request.kind === 'characterReference') {
         const neutral = await deriveNeutralReference(job, context, provider, {
           itemKey: work.itemKey, request, derive, imageEstimate: input.estimates[index], writerEstimate, needsClaim, claimIsCurrent,
@@ -769,7 +915,11 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
       if (!('file' in result)) throw new Error('media generation returned a document');
       const asset = await publishMedia(job, context, deps, provider, request, result, work.itemKey, work.identity);
       context.saveItemResult(work.itemKey, { assetId: asset.id });
+      if (request.kind === 'clip' && checkEstimate) await runClipCheck(job, context, provider, checkKey, publishedClip(deps, request, asset), checkEstimate);
+      else if (request.kind === 'clip' && provider.name === 'mock') saveClipCheck(context.db, asset.id, skippedClipCheck(request.input.shot));
     } catch (error) {
+      // A clip that did not complete is not checked: free its check reservation now.
+      if (latestAttempt(context.db, job.id, checkKey)?.state === 'reserved') releaseReservedAttempts(context.db, job.id, 'the clip did not complete');
       failures.push({ itemId: id, error: error instanceof Error ? error.message : String(error) });
     }
   }
@@ -814,6 +964,11 @@ export function planPipelineAction(
         return [writing.request];
       })()
     : action === 'captions' ? [captionRequest(db, projectId, requireEpisodeId(episodeId))]
+    : action === 'clip-checks' ? (() => {
+        const bible = approvedDocument(db, projectId, 'bible').content;
+        const shotRows = shots(db, projectId, requireEpisodeId(episodeId));
+        return resolvedItemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, id));
+      })()
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const characterRows = characters(db, projectId);
@@ -832,10 +987,12 @@ export function planPipelineAction(
     requests: Object.freeze([...requests]),
     estimates: Object.freeze([
       ...requests.map((request) => provider.estimate(request)),
-      // Keep primary estimates aligned with their requests, then add writer calls in item order.
+      // Keep primary estimates aligned with their requests, then add chained calls in item order:
+      // the legacy prop writer, and the check of every paid clip.
       ...requests.flatMap((request) => {
         const derive = neutralAppearanceRequest(request);
-        return derive ? [provider.estimate(derive)] : [];
+        if (derive) return [provider.estimate(derive)];
+        return checksClip(request, provider) ? [provider.estimate(clipCheckRequest(request))] : [];
       }),
     ]),
   });
@@ -871,6 +1028,8 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
       // Queued fal writing jobs may carry estimates from before a token cap change.
       const estimate = provider.name === 'fal' ? provider.estimate(request) : input.estimates[0];
       await runDocument(job, context, provider, input.action, request, estimate, input.writingRetry);
+    } else if (input.action === 'clip-checks') {
+      await runClipChecks(job, context, provider, input);
     } else {
       await runMediaBatch(job, context, deps, provider, input);
     }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { BibleStyle } from '../../shared/style.js';
 import type { CaptionLine } from '../../shared/captions.js';
 import type { BibleCharacter, BibleInput, BibleProp, ScriptInput, SeriesMemory, ShotListInput } from '../../shared/schema/index.js';
+import type { ClipCheckOutput } from '../pipeline/clip-check.js';
 
 export class ProviderTerminalError extends Error {
   constructor(
@@ -112,6 +113,17 @@ export type GenerationRequest =
         visualRules?: BibleInput['visualRules'];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
       };
+    }
+  | {
+      // One vision call: the approved keyframe beside three frames of the published clip.
+      kind: 'clipCheck';
+      input: {
+        shot: ShotListInput['shots'][number];
+        subjects?: Pick<BibleInput, 'characters' | 'props'>;
+        keyframe: { assetId: string; localPath: string };
+        // the published (trimmed) clip asset
+        clip: { assetId: string; localPath: string };
+      };
     };
 
 export type GenerationKind = GenerationRequest['kind'];
@@ -171,7 +183,8 @@ type MediaResult = {
   file: MediaFile;
 } & ResultMeta;
 
-export type GenerationResult = DocumentResult | CaptionResult | MediaResult | ({ kind: 'neutralAppearance'; neutralAppearance: string } & ResultMeta);
+export type GenerationResult = DocumentResult | CaptionResult | MediaResult | ({ kind: 'neutralAppearance'; neutralAppearance: string } & ResultMeta)
+  | ({ kind: 'clipCheck'; check: ClipCheckOutput } & ResultMeta);
 
 export interface GenerationProvider {
   readonly name: 'mock' | 'fal';

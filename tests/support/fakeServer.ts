@@ -104,7 +104,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
         const seconds = api.shots.filter((x) => x.projectId === job.projectId && x.episodeId === job.episodeId).reduce((sum, x) => sum + x.durationSeconds, 0);
         const output = (kind: 'episode' | 'subtitle', mime: string): Asset => ({ id: id(), projectId: job.projectId, episodeId: job.episodeId, characterId: null, shotId: null, kind, version, provider: 'local', model: 'ffmpeg',
           sourceUrl: null, mime, width: null, height: null, durationSeconds: seconds, prompt: null, seed: null, costUsdMicros: 0,
-          metadata: { subtitleMode: (job.input as { subtitleMode?: unknown }).subtitleMode === 'none' ? 'none' : 'required' }, staleAt: null, createdAt: now() });
+          metadata: { subtitleMode: (job.input as { subtitleMode?: unknown }).subtitleMode === 'none' ? 'none' : 'required' }, driftCheck: null, staleAt: null, createdAt: now() });
         const episode = output('episode', 'video/mp4');
         const subtitle = output('subtitle', 'application/x-subrip');
         api.assets.push(episode, subtitle);
@@ -221,7 +221,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
     const project = api.projects.find((p) => p.id === job.projectId)!;
     const kind = job.type.slice('generate:'.length);
     const at = now();
-    const file = { episodeId: null, sourceUrl: null, width: 720, height: 1280, prompt: null, seed: null, metadata: null, staleAt: null, createdAt: at, costUsdMicros: usd, provider: job.provider };
+    const file = { episodeId: null, sourceUrl: null, width: 720, height: 1280, prompt: null, seed: null, metadata: null, driftCheck: null, staleAt: null, createdAt: at, costUsdMicros: usd, provider: job.provider };
     if (kind === 'keyframe' || kind === 'clip') {
       const shot = api.shots.find((x) => x.id === itemKey)!;
       const version = api.assets.filter((a) => a.shotId === shot.id && a.kind === kind).length + 1;
