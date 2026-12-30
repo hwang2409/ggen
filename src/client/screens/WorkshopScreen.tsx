@@ -228,6 +228,9 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     if (resumed.current) return;
     resumed.current = true;
     const job = data.jobs.find((j) => j.kind !== 'character_ref');
+    // a new free project has one thing to do, and it costs $0: start writing its guide instead of asking for a click
+    const guide = data.estimates.documents.bible;
+    if (!job && data.documents.length === 0 && guide.provider === 'mock' && !blockedBy(guide)) void generate('bible', guide);
     if (!job) return;
     const k = job.kind as DocumentKind;
     setKind(k);

@@ -798,14 +798,16 @@ describe('mock project from logline to approved cast', () => {
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
     fireEvent.click(screen.getByRole('button', { name: /Start a new episode/ }));
 
-    expect(await screen.findByRole('heading', { name: 'No series guide yet' }, slow)).toBeInTheDocument();
-    // the cast stage is empty until the bible is approved
+    // a new free project starts writing its $0 guide on its own: no "Write series guide" click
+    const approveGuide = await screen.findByRole('button', { name: priced('Approve & write episode script', mock) }, slow);
+    expect(screen.queryByRole('button', { name: /^Write series guide/ })).toBeNull();
+    expect(api.writes().filter((r) => r.endsWith('/generate')), 'one guide job, queued by opening the story').toHaveLength(1);
+    // the cast stage is empty until the bible is approved, and coming back to the story queues nothing more
     fireEvent.click(screen.getByRole('link', { name: /cast/ }));
     expect(await screen.findByRole('heading', { name: 'No cast yet' }, slow)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: 'Open story workshop' }));
-    fireEvent.click(await screen.findByRole('button', { name: priced('Write series guide', mock) }, slow));
-
     fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write episode script', mock) }, slow));
+    expect(approveGuide, 'the story remounted').not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Episode script v1'), slow);
     fireEvent.click(await screen.findByRole('button', { name: priced('Approve & write shot list', mock) }, slow));
     await waitFor(() => expect(screen.getByRole('article')).toHaveAccessibleName('Shot list v1'), slow);
