@@ -115,7 +115,16 @@ export function ImpactSheet({ impact, subject, after, writing, onCancel, onConfi
     <SideSheet open={Boolean(impact)} title="Confirm approval impact" busy={writing} initialFocus={confirm} onClose={() => { if (!writing) onCancel(); }}>
       {impact && <div className="flex flex-col gap-5">
         {sentence && <p className="text-14 text-fg-2">{sentence}</p>}
-        {continuity && <p className="text-14 text-fg-2">{continuity}</p>}
+        {continuity && <section className="flex flex-col gap-2">
+          <p className="text-14 text-fg-2">{continuity}</p>
+          {impact.continuity.changes.length > 0 && <>
+            <p className="text-13 text-fg-3">Memory changes for Episode {impact.continuity.episodes[0]}:</p>
+            <ul className="list-disc pl-5 text-14 text-fg-2 wrap-anywhere">
+              {impact.continuity.changes.map((change) => <li key={change}>{change}</li>)}
+            </ul>
+          </>}
+          <p className="text-13 text-fg-3">You can rewrite or keep each later episode from its story page.</p>
+        </section>}
         <p className="text-13 text-fg-3">Every version stays. {after ?? 'Nothing regenerates on its own, and approving costs nothing.'}</p>
         <div className="flex gap-2 justify-end">
           <Button variant="text" disabled={writing} onClick={onCancel}>Cancel</Button>

@@ -186,11 +186,12 @@ it('previews continuity changes without staling later scripts or media; acceptin
     const preview = async (content: unknown) => (await (await request('impact', { documentId: first.script.id, content })).json()) as StalenessImpact;
     if (first.script.kind !== 'script') throw new Error('expected script');
     const original = first.script.content;
-    const edited = { ...original, title: 'A Different Delivery' };
+    const edited = { ...original, memory: { happened: ['The courier delivers the wrong package.'], openThreads: [], stateChanges: [] } };
     expect(await notices()).toEqual([]);
-    expect((await preview({ ...original, beats: original.beats.map((beat) => ({ ...beat, dialogue: 'A different line' })) })).continuity).toEqual({ episodes: [] });
+    expect((await preview({ ...original, beats: original.beats.map((beat) => ({ ...beat, dialogue: 'A different line' })) })).continuity).toEqual({ episodes: [], changes: [] });
     const plan = await preview(edited);
-    expect(plan.continuity).toEqual({ episodes: [2, 3] });
+    expect(plan.continuity.episodes).toEqual([2, 3]);
+    expect(plan.continuity.changes).toContain('Added: Episode 1 — The courier delivers the wrong package.');
     expect(plan.stale.documents.ids).toEqual([first.list.id]);
     expect(plan.stale.assets.episode.ids).toEqual([first.cut.id]);
     expect(await notices()).toEqual([]);
@@ -208,7 +209,7 @@ it('previews continuity changes without staling later scripts or media; acceptin
 
     expect((await request('episodes/2', { acceptMemory: true }, 'PATCH')).status).toBe(200);
     expect(await notices()).toEqual([3]);
-    expect((await preview(original)).continuity).toEqual({ episodes: [2, 3] });
+    expect((await preview(original)).continuity.episodes).toEqual([2, 3]);
     expect(setDocumentStatus(db, first.script.id, 'approved', draft.id)).toMatchObject({ status: 'approved' });
     expect(await notices()).toEqual([2]); // episode 2 accepted the edit; episode 3 still has the original digest
   });

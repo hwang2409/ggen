@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { ScriptInput, SeriesMemory, SeriesMemoryEpisode } from '../../shared/schema';
+import type { ScriptInput, SeriesMemory, SeriesMemoryEpisode, StalenessImpact } from '../../shared/schema';
 
 export const MAX_MEMORY_HAPPENED_EPISODES = 8;
 
@@ -81,17 +81,45 @@ export function seriesMemory(db: Database.Database, projectId: string, number: n
   return number <= 1 ? emptySeriesMemory() : foldSeriesMemory(memoryScripts(db, projectId, number));
 }
 
-/** Compare the old input and the candidate input, not the digest the later episode has accepted. */
-export function continuityImpact(db: Database.Database, candidate: { projectId: string; episodeId: string; content: ScriptInput }): number[] {
+function memoryLines(memory: SeriesMemory): Set<string> {
+  return new Set([
+    ...memory.episodes.flatMap(({ number, happened }) => (happened ?? []).map((line) => `Episode ${number} — ${line}`)),
+    ...memory.openThreads.map((line) => `Open thread — ${line}`),
+    ...Object.entries(memory.characterState).map(([slug, state]) => `Character state (${slug}) — ${state}`),
+  ]);
+}
+
+function memoryChanges(before: SeriesMemory, after: SeriesMemory): string[] {
+  const oldLines = memoryLines(before);
+  const newLines = memoryLines(after);
+  const removed = [...oldLines].filter((line) => !newLines.has(line));
+  const added = [...newLines].filter((line) => !oldLines.has(line));
+  // Leave room for both sides of an edit, even when many memory lines change.
+  const changes: string[] = [];
+  for (let i = 0; changes.length < 4 && (i < removed.length || i < added.length); i++) {
+    if (removed[i]) changes.push(`Removed: ${removed[i]}`);
+    if (added[i] && changes.length < 4) changes.push(`Added: ${added[i]}`);
+  }
+  return changes;
+}
+
+/** Compare the current and candidate memory inputs, not the digest a later episode accepted. */
+export function continuityImpact(db: Database.Database, candidate: { projectId: string; episodeId: string; content: ScriptInput }): StalenessImpact['continuity'] {
+  const impact: StalenessImpact['continuity'] = { episodes: [], changes: [] };
   const episode = db.prepare('SELECT number FROM episodes WHERE project_id = ? AND id = ?').get(candidate.projectId, candidate.episodeId) as { number: number } | undefined;
-  if (!episode) return [];
+  if (!episode) return impact;
   const entries = memoryScripts(db, candidate.projectId);
   const replacement = { number: episode.number, script: candidate.content };
-  return entries.filter(({ number, approved }) => approved && number > episode.number).flatMap(({ number }) => {
-    const before = entries.filter((entry) => entry.number < number);
-    const after = [...before.filter((entry) => entry.number !== episode.number), replacement];
-    return memoryDigest(foldSeriesMemory(before)) === memoryDigest(foldSeriesMemory(after)) ? [] : [number];
-  });
+  for (const { number, approved } of entries) {
+    if (!approved || number <= episode.number) continue;
+    const prior = entries.filter((entry) => entry.number < number);
+    const before = foldSeriesMemory(prior);
+    const after = foldSeriesMemory([...prior.filter((entry) => entry.number !== episode.number), replacement]);
+    if (memoryDigest(before) === memoryDigest(after)) continue;
+    if (impact.episodes.length === 0) impact.changes = memoryChanges(before, after);
+    impact.episodes.push(number);
+  }
+  return impact;
 }
 
 export function canonicalJson(value: unknown): string {

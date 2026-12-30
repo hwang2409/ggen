@@ -337,7 +337,7 @@ export const StalenessImpact = z.object({
     z.object({ kind: z.literal('shot'), ordinal: z.number().int().positive(), episode: z.number().int().positive() }).strict(),
   ])),
   // Later episodes whose memory input would change, without any staleness writes.
-  continuity: z.object({ episodes: z.array(z.number().int().positive()) }).strict(),
+  continuity: z.object({ episodes: z.array(z.number().int().positive()), changes: z.array(z.string()).max(4) }).strict(),
   episodeCount: z.number().int().positive(),
   episodeHasPath: z.boolean(),
 }).strict();

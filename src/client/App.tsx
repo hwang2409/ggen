@@ -12,6 +12,8 @@ import { StageScreen } from './screens/StageScreen';
 import { StartScreen, type ProjectsLoad } from './screens/StartScreen';
 import { Shell } from './shell/Shell';
 import { projectTitle } from '../shared/progress';
+import { NextEpisode } from './ui/NextEpisode';
+import { ArrowRightIcon } from './ui/icons';
 
 // progress is extra: when the summary read fails, the rows still list and open every project
 const fetchProjects = () => Promise.all([listProjects(), listProjectSummaries().catch(() => null)])
@@ -140,7 +142,13 @@ function ProjectWorkspace({ route, project, summary, spend, onSpend, mediaError,
       <main className="flex-1 p-6">
         {error ? <div role="alert" className="flex items-center gap-3"><p>Episodes did not load. {error}</p><button type="button" className="btn secondary" onClick={() => void refreshEpisodes()}>Try again</button></div>
           : !episodes ? <p role="status" className="text-fg-3">Loading…</p>
-            : <><h1 className="serif text-32">Episode not found</h1><Link className="btn secondary" href={stagePath(projectId, latest?.stage ?? 'story')}>Open latest episode</Link></>}
+            : <div className="flex flex-col items-start gap-3">
+              <h1 className="serif text-32">{route.episode === null ? 'No episodes in this series.' : `Episode ${route.episode} does not exist in this series.`}</h1>
+              <div className="flex flex-wrap gap-2">
+                <Link className="btn secondary" href={stagePath(projectId, 'episodes')}>All episodes</Link>
+                {latest && <Link className="btn secondary" href={stagePath(projectId, latest.stage)}>Latest episode</Link>}
+              </div>
+            </div>}
       </main>
     </Shell>
   );
@@ -154,9 +162,14 @@ function ProjectWorkspace({ route, project, summary, spend, onSpend, mediaError,
     void refreshEpisodes();
     onEpisodesChanged();
   };
-  const screen = stage === 'episodes' ? <SeriesScreen project={project} episodes={episodes} onCreated={onCreated} />
+  const next = episodes.find((item) => item.number === selected.number + 1);
+  const isLatest = selected.id === latest.id;
+  const nextEpisode = next ? <Link className="btn secondary" href={stagePath(projectId, next.stage, next.number)}>Next episode<ArrowRightIcon /></Link>
+    : isLatest && (selected.scriptApproved || stage === 'episodes') ? <NextEpisode projectId={projectId} onCreated={onCreated} refreshEpisodes={refreshEpisodes}
+      reason={selected.scriptApproved ? undefined : `Approve episode ${selected.number}’s script first.`} /> : null;
+  const screen = stage === 'episodes' ? <SeriesScreen project={project} episodes={episodes} nextEpisode={nextEpisode} createsEpisode={isLatest && selected.scriptApproved} />
     : stage === 'board' ? <BoardScreen key={selected.id} project={project} api={production} spend={spend} onSpend={onSpend} />
-      : stage === 'review' ? <ReviewScreen key={selected.id} project={project} selection={selected} onCreated={onCreated} api={production} spend={spend} onSpend={onSpend} />
+      : stage === 'review' ? <ReviewScreen key={selected.id} project={project} selection={selected} nextEpisode={nextEpisode} api={production} spend={spend} onSpend={onSpend} />
         : <StageScreen key={selected.id} project={project} episode={selected} episodeCount={episodes.length} stage={stage} />;
   const title = projectTitle(project, latest.scriptTitle ?? summary?.scriptTitle);
   return <Shell spend={spend} onSpend={onSpend} mediaError={mediaError} project={{ project, title, stage, episode: selected, episodes, refreshEpisodes }}

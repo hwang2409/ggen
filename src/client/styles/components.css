@@ -423,7 +423,10 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .series-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr)); gap: 12px; margin: 20px 0 0; }
 .series-grid > li { min-width: 0; }
 .series-tile { height: 100%; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--ink-1); text-decoration: none; }
-a.series-tile:hover { border-color: var(--gray); }
+.series-tile:has(> .series-open:hover) { border-color: var(--gray); }
+.series-open { flex: 1; text-decoration: none; }
+.series-open:focus-visible { outline: 2px solid var(--lime); outline-offset: -2px; }
+.series-continuity { padding: 0 14px 14px; }
 .series-poster { width: 100%; height: 144px; object-fit: cover; object-position: center 40%; border-bottom: 1px solid var(--line); background: var(--ink-2); }
 .series-details { display: flex; flex-direction: column; gap: 8px; padding: 14px; }
 .series-next { align-items: flex-start; justify-content: center; min-height: 116px; }

@@ -1,13 +1,12 @@
 import { handoffUrl } from '../../data/api';
 import { clock } from '../../ui/clock';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type Episode, EpisodeSummary, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
+import { hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type EpisodeSummary, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath, useStagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
-import { NextEpisode } from '../../ui/NextEpisode';
 import { EmptyState } from '../../ui/EmptyState';
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronDownIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
@@ -19,7 +18,7 @@ import { subtitleMax } from '../workshop/validate';
 import { useProduction } from './useProduction';
 import { useWrites, type WriteFailure } from './useWrites';
 
-type Props = { project: Project; selection: EpisodeSummary; onCreated: (episode: Episode) => void; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
+type Props = { project: Project; selection: EpisodeSummary; nextEpisode: ReactNode; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
 const assetSubtitleMode = (asset: Asset): SubtitleMode | null => {
   const mode = (asset.metadata as { subtitleMode?: unknown } | null)?.subtitleMode;
@@ -27,7 +26,7 @@ const assetSubtitleMode = (asset: Asset): SubtitleMode | null => {
 };
 
 /** Episode review: watch the assembled 9:16 cut, see what each shot cost, and jump back to any shot. */
-export function ReviewScreen({ project, selection, onCreated, api, spend, onSpend }: Props) {
+export function ReviewScreen({ project, selection, nextEpisode, api, spend, onSpend }: Props) {
   const href = useStagePath(project.id);
   const { load, reload, retry } = useProduction(api, spend, onSpend);
   const writes = useWrites(reload);
@@ -83,10 +82,10 @@ export function ReviewScreen({ project, selection, onCreated, api, spend, onSpen
       </main>
     );
   }
-  return <Review project={project} selection={selection} onCreated={onCreated} data={data} views={views} episode={episode} assemblyMode={assembling?.subtitleMode} handoff={handoff} handoffFailed={handoffFailed} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
+  return <Review project={project} selection={selection} nextEpisode={nextEpisode} data={data} views={views} episode={episode} assemblyMode={assembling?.subtitleMode} handoff={handoff} handoffFailed={handoffFailed} assembling={Boolean(assembling) || rebuilding} captionReady={hasReadableCaption(views.map((view) => view.shot.content))} onRebuild={rebuild} notice={<>{writes.refreshAlert}{writes.failure && <RebuildFailure failure={writes.failure} views={views} project={project} />}</>} />;
 }
 
-type ReviewProps = Pick<Props, 'project' | 'selection' | 'onCreated'> & { data: Production; views: ShotView[]; episode: Asset; assemblyMode?: SubtitleMode; handoff: HandoffStatusResponse | null; handoffFailed: boolean; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode };
+type ReviewProps = Pick<Props, 'project' | 'selection' | 'nextEpisode'> & { data: Production; views: ShotView[]; episode: Asset; assemblyMode?: SubtitleMode; handoff: HandoffStatusResponse | null; handoffFailed: boolean; assembling: boolean; captionReady: boolean; onRebuild: (subtitleMode: SubtitleMode) => void; notice: ReactNode };
 
 /** A refused rebuild: 409 names the shots without a clip and opens the first; anything else is shown as is. */
 function RebuildFailure({ failure, views, project }: { failure: WriteFailure; views: ShotView[]; project: Project }) {
@@ -263,7 +262,7 @@ function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project
   );
 }
 
-function Review({ project, selection, onCreated, data, views, episode, assemblyMode, handoff, handoffFailed, assembling, captionReady, onRebuild, notice }: ReviewProps) {
+function Review({ project, selection, nextEpisode, data, views, episode, assemblyMode, handoff, handoffFailed, assembling, captionReady, onRebuild, notice }: ReviewProps) {
   const href = useStagePath(project.id);
   // the cut holds the shots that had a clip; their order and durations place every segment
   const cut = views.filter((v) => v.clip);
@@ -457,7 +456,7 @@ function Review({ project, selection, onCreated, data, views, episode, assemblyM
           <div className="flex items-start flex-wrap gap-2">
             {!handoffFailed && handoff?.available ? <a className="btn secondary" href={handoffUrl(project.id, selection.number)} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
               : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
-            {selection.scriptApproved && <NextEpisode projectId={project.id} onCreated={onCreated} />}
+            {nextEpisode}
           </div>
           <p id="handoff-note" className="text-12 text-fg-3">{handoffFailed ? 'The export check did not answer. Reload the page to try again.' : !handoff ? 'Checking the package…' : handoff.available ? `ZIP · episode.mp4${subtitleMode === 'required' ? ', subtitles.srt' : ''}, a poster image, metadata.json · $0`
             : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>
