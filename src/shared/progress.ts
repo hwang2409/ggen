@@ -23,9 +23,20 @@ export const scriptTitleOf = (documents: Document[]): string | undefined => {
   return typeof title === 'string' && title.trim() ? title.trim() : undefined;
 };
 
+/**
+ * A script title that is the logline cut short (older free-preview scripts cut it mid-word: "…on the Wedding N") ends at its last
+ * whole word with an ellipsis; a title that ends where the logline's clause ends ("In a Small Town") is whole and kept.
+ */
+function wholeTitle(title: string, logline: string) {
+  const rest = logline.slice(title.length);
+  if (!rest || logline.slice(0, title.length).toLowerCase() !== title.toLowerCase() || /^\s*[,.!?;:]/.test(rest)) return title;
+  const words = /^\s/.test(rest) ? title : title.replace(/\S*$/, '');
+  return `${words.replace(/[\s—–-]+$/, '')}…`;
+}
+
 /** The name a project shows: a title the user gave it, else its script's title, else its logline. */
 export const projectTitle = (project: Pick<Project, 'title' | 'logline'>, scriptTitle: string | undefined) =>
-  project.title === loglineTitle(project.logline) ? scriptTitle ?? project.title : project.title;
+  project.title === loglineTitle(project.logline) ? (scriptTitle ? wholeTitle(scriptTitle, project.logline) : project.title) : project.title;
 
 /**
  * The current episode's poster (the keyframe its first clip was made from), else the first approved keyframe in shot order.
