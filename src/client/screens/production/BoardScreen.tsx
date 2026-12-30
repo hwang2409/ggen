@@ -256,7 +256,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     );
   }
 
-  const { missingKeyframes, staleKeyframes, missingClips, staleClips } = batchPlans(views);
+  const { keyframes, clips } = batchPlans(views);
   const shotJobs = running.filter(shotJob);
   const batch = shotJobs[0];
   // what every running shot job still makes, by kind: one shot's request is its own job
@@ -284,7 +284,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   // one filled primary per view: the inspector's when open, else the board's next step
   const { primary, review, assembleWait } = nextStep({
     inspecting: Boolean(open), reviewing: sheet !== null, retry: Boolean(partialBatch && !retryLock), castBlocked: Boolean(keyframesBlocked),
-    toDraw: missingKeyframes.shots.length, toRedraw: staleKeyframes.shots.length, toAnimate: missingClips.shots.length, toReanimate: staleClips.shots.length, paidLocked: Boolean(paidLock(data.spend, provider, null)),
+    toDraw: keyframes.shots.length, toAnimate: clips.shots.length, paidLocked: Boolean(paidLock(data.spend, provider, null)),
     generating: { keyframe: shotJobs.some((j) => j.type === 'keyframe'), clip: shotJobs.some((j) => j.type === 'clip') },
     ready: { keyframe: ready.keyframe.length, clip: ready.clip.length }, uncut: missing, captionReady,
     episode: episode && { version: episode.version, current: episode.staleAt === null },
@@ -355,8 +355,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             <Button busy>{making('clip') > 0 ? `Generating ${making('clip')} ${making('clip') === 1 ? 'clip' : 'clips'}` : `Drawing ${making('keyframe')} ${making('keyframe') === 1 ? 'keyframe' : 'keyframes'}`}</Button>
           ) : (
             <>
-              {bulk(missingKeyframes, 'keyframes', setKeyframesBlocked)}
-              {bulk(missingClips, 'clips')}
+              {bulk(keyframes, 'keyframes', setKeyframesBlocked)}
+              {bulk(clips, 'clips')}
             </>
           )}
           <ReviewActions ready={ready} offered={review} primary={primary === 'review'} reviewing={reviewing?.noun ?? null} disabled={busy}
@@ -405,8 +405,13 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
             <div className="banner" role="status">
               <LockIcon className="i size-[18px] text-fg-3" />
               <div className="flex-1 flex flex-col gap-0.5">
-                <span className="what">{failure.kind ? `Waiting for the running ${failure.kind} job.` : batch ? `Waiting for the running ${batch.type} job.` : 'The other job has finished.'}</span>
-                <span className="text-13 text-fg-2">{batch ? 'One job of each kind runs at a time, so this one did not start. It opens again when that job is done. Nothing was reserved.' : 'Start it again now. Nothing was reserved.'}</span>
+                {(() => {
+                  const waitKind = failure.kind ?? batch?.type;
+                  return <>
+                    <span className="what">{waitKind ? `Waiting for the running ${waitKind} job.` : 'The other job has finished.'}</span>
+                    <span className="text-13 text-fg-2">{waitKind ? 'One job of each kind runs at a time, so this one did not start. It opens again when that job is done. Nothing was reserved.' : 'Start it again now. Nothing was reserved.'}</span>
+                  </>;
+                })()}
               </div>
             </div>
           ) : failure && (

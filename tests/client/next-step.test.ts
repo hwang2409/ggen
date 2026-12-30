@@ -3,7 +3,7 @@ import { nextStep, type StepInput } from '../../src/client/screens/production/mo
 
 // The board's header derives its one next step from current data only (BoardScreen).
 const base: StepInput = {
-  inspecting: false, reviewing: false, retry: false, castBlocked: false, toDraw: 0, toRedraw: 0, toAnimate: 0, toReanimate: 0, paidLocked: false,
+  inspecting: false, reviewing: false, retry: false, castBlocked: false, toDraw: 0, toAnimate: 0, paidLocked: false,
   generating: { keyframe: false, clip: false }, ready: { keyframe: 0, clip: 0 }, uncut: 0, captionReady: true, episode: null,
 };
 const rows: Array<[string, Partial<StepInput>, ReturnType<typeof nextStep>]> = [
@@ -22,10 +22,10 @@ const rows: Array<[string, Partial<StepInput>, ReturnType<typeof nextStep>]> = [
     { primary: null, review: [], assembleWait: '4 clips to go' }],
   ['the spend stop hands the lead to review', { toAnimate: 3, paidLocked: true, ready: { keyframe: 0, clip: 2 }, uncut: 5 },
     { primary: 'review', review: ['clip'], assembleWait: '5 clips to go' }],
-  ['after a story change: redo the stale keyframes, a filled primary', { toRedraw: 11, uncut: 11 }, { primary: 'redraw', review: [], assembleWait: '11 clips to go' }],
-  ['redone keyframes approved: redo the stale clips', { toReanimate: 11, uncut: 11 }, { primary: 'reanimate', review: [], assembleWait: '11 clips to go' }],
-  ['missing keyframes lead over stale ones', { toDraw: 1, toRedraw: 2, uncut: 3 }, { primary: 'keyframes', review: [], assembleWait: '3 clips to go' }],
-  ['missing clips lead over stale ones', { toAnimate: 1, toReanimate: 2, uncut: 3 }, { primary: 'clips', review: [], assembleWait: '3 clips to go' }],
+  ['after a story change: redo the stale keyframes, a filled primary', { uncut: 11 }, { primary: null, review: [], assembleWait: '11 clips to go' }],
+  ['redone keyframes approved: redo the stale clips', { uncut: 11 }, { primary: null, review: [], assembleWait: '11 clips to go' }],
+  ['missing keyframes lead over stale ones', { toDraw: 1, uncut: 3 }, { primary: 'keyframes', review: [], assembleWait: '3 clips to go' }],
+  ['missing clips lead over stale ones', { toAnimate: 1, uncut: 3 }, { primary: 'clips', review: [], assembleWait: '3 clips to go' }],
   ['a failed batch retry leads', { retry: true, toDraw: 2, uncut: 4 }, { primary: 'retry', review: [], assembleWait: '4 clips to go' }],
   ['cast blocks keyframes', { castBlocked: true, toDraw: 2, uncut: 4 }, { primary: 'cast', review: [], assembleWait: '4 clips to go' }],
   ['a current edit: watch it, and the rebuild waits until something changes', { episode: { version: 1, current: true } },

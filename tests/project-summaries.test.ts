@@ -339,7 +339,7 @@ describe('project summaries', () => {
     if (kind === 'bible' && state !== 'draft' && state !== 'stale') expect(approvedBible).toBeDefined();
     if (state === 'source_changed') {
       expect(views[0]).toMatchObject({ keyframe: expect.objectContaining({ version: 2 }), keyframeApproved: false, stale: true });
-      expect(plans.staleKeyframes.shots).toEqual([]);
+      expect(plans.keyframes.shots).toEqual([]);
     }
     if (kind === 'character_ref') expect(summary).toMatchObject({ shots: 0 });
     if (kind === 'keyframe') expect(summary).toMatchObject({ keyframesApproved: state === 'draft' ? 0 : 1, clipsApproved: 0 });

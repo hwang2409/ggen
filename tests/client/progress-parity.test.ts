@@ -93,7 +93,7 @@ describe('shared progress keeps dev client behavior', () => {
     expect(sharedViews).toEqual(clientViews);
     expect(clientViews[0]).toMatchObject({ keyframe: { id: v2, version: 2 }, keyframeApproved: false, stale: true });
     expect(batchPlans(sharedViews)).toEqual(clientBatchPlans(clientViews));
-    expect(clientBatchPlans(clientViews).staleKeyframes.shots).toEqual([]);
+    expect(clientBatchPlans(clientViews).keyframes.shots).toEqual([]);
     expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ needsReview: 1, stale: 1, keyframesApproved: 1 });
     db.close();
   });
@@ -107,6 +107,6 @@ describe('shared progress keeps dev client behavior', () => {
     ];
     const views = shotViews({ shots: [shot], assets, jobs: [] } as unknown as Production);
     expect(views[0].clipCurrent, 'the board follows the server, not the stale mark').toBe(false);
-    expect(batchPlans(views).missingClips.shots.map((s) => s.id)).toEqual(['shot-1']);
+    expect(batchPlans(views).clips.shots.map((s) => s.id)).toEqual(['shot-1']);
   });
 });

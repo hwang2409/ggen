@@ -320,6 +320,19 @@ describe('production board', () => {
     for (const n of ['06', '07']) expect(card(n)).not.toHaveAccessibleName(/not started/);
   });
 
+  it('unions one missing and one stale keyframe into one request', async () => {
+    const api = await open(board, 'board', 'normal', (server) => {
+      server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+      withoutKeyframe(server);
+    });
+    const bulk = await screen.findByRole('button', { name: /^Generate 2 keyframes/ });
+    await waitFor(() => expect(bulk).toBeEnabled());
+    fireEvent.click(bulk);
+    await screen.findByRole('region', { name: 'Running job' });
+    expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1);
+    expect(api.jobs.at(-1)!.items.map((item) => item.itemKey)).toEqual([shotId(6), shotId(10)]);
+  });
+
   it('keeps the mock one-click batch off until its estimate answers, so a fast click meets the lock reason, not a refusal', async () => {
     let release = () => {};
     const held = new Promise<void>((resolve, reject) => {
@@ -337,7 +350,7 @@ describe('production board', () => {
           return serve(input, init);
         });
       });
-      const bulk = await screen.findByRole('button', { name: /Generate \d+ (?:missing )?keyframes?/ });
+      const bulk = await screen.findByRole('button', { name: /^Generate 2 keyframes/ });
       expect(bulk, 'a click before the estimate answers would skip the blocked reason').toBeDisabled();
       fireEvent.click(bulk);
       release();
@@ -356,7 +369,7 @@ describe('production board', () => {
       withoutKeyframe(server);
       server.failNext(/estimate$/);
     });
-    const bulk = await screen.findByRole('button', { name: /Generate \d+ (?:missing )?keyframes?/ });
+    const bulk = await screen.findByRole('button', { name: /^Generate 2 keyframes/ });
     await waitFor(() => expect(bulk, 'a failed estimate must not leave the free batch off with no reason').toBeEnabled());
     fireEvent.click(bulk);
     await screen.findByRole('region', { name: 'Running job' });
@@ -387,7 +400,7 @@ describe('production board', () => {
     expect(banner.closest('.banner')).toHaveTextContent('an approved character reference is required for Sora');
     expect(screen.getByRole('link', { name: /Open cast & look/ })).toHaveAttribute('href', `/projects/${ninetyDaysId}/cast`);
     expect(screen.getByRole('link', { name: /Open cast & look/ })).toHaveClass('primary');
-    const bulk = screen.getByRole('button', { name: /Generate \d+ (?:missing )?keyframes?/ });
+    const bulk = screen.getByRole('button', { name: /^Generate 2 keyframes/ });
     expect(bulk).toBeDisabled();
     expect(bulk).toHaveAccessibleDescription('an approved character reference is required for Sora');
     expect(writes(api, /^POST .*\/generate$/)).toHaveLength(0);
@@ -460,6 +473,8 @@ describe('production board', () => {
     await waitFor(() => expect(animate).toBeEnabled());
     fireEvent.click(animate);
     expect(await screen.findByText('Waiting for the running clip job.')).toBeInTheDocument();
+    expect(screen.getByText('One job of each kind runs at a time, so this one did not start. It opens again when that job is done. Nothing was reserved.')).toBeInTheDocument();
+    expect(screen.queryByText('Start it again now. Nothing was reserved.')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(api.jobs.filter((j) => j.status === 'queued')).toHaveLength(0);
   });

@@ -119,17 +119,16 @@ export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing' | 
  * The bulk actions the board offers: keyframes never drawn, stale keyframes to redo, and clips behind a current approved keyframe:
  * never made, or approved but no longer current (`clipCurrent`). Each plan starts as one job for its shots.
  */
-export function batchPlans(views: ShotView[]): { missingKeyframes: BatchPlan; staleKeyframes: BatchPlan; missingClips: BatchPlan; staleClips: BatchPlan } {
+export function batchPlans(views: ShotView[]): { keyframes: BatchPlan; clips: BatchPlan } {
   const idle = views.filter((v) => !v.active && !v.failure);
   const animatable = idle.filter((v) => !v.stale && v.keyframeApproved && !v.clipCurrent && !v.pendingClip);
-  const combine = (type: BatchPlan['type'], missing: BoardShot[], stale: BoardShot[]): [BatchPlan, BatchPlan] => {
-    const shots = [...missing, ...stale];
-    const why = missing.length > 0 && stale.length > 0 ? 'all' : missing.length > 0 ? 'missing' : 'stale';
-    return [{ type, why, shots }, { type, why: 'stale', shots: [] }];
+  const combine = (type: BatchPlan['type'], missing: BoardShot[], stale: BoardShot[]): BatchPlan => ({
+    type, why: missing.length > 0 && stale.length > 0 ? 'all' : missing.length > 0 ? 'missing' : 'stale', shots: [...missing, ...stale],
+  });
+  return {
+    keyframes: combine('keyframe', idle.filter((v) => !v.keyframe).map((v) => v.shot), idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot)),
+    clips: combine('clip', animatable.filter((v) => !v.clip).map((v) => v.shot), animatable.filter((v) => v.clip).map((v) => v.shot)),
   };
-  const [missingKeyframes, staleKeyframes] = combine('keyframe', idle.filter((v) => !v.keyframe).map((v) => v.shot), idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot));
-  const [missingClips, staleClips] = combine('clip', animatable.filter((v) => !v.clip).map((v) => v.shot), animatable.filter((v) => v.clip).map((v) => v.shot));
-  return { missingKeyframes, staleKeyframes, missingClips, staleClips };
 }
 
 export type StageCounts = Pick<ProjectSummary, 'episodeReady' | 'shots' | 'clipsApproved' | 'keyframesApproved'> & { bibleApproved: boolean; scriptApproved: boolean; shotListApproved: boolean; characters: number; charactersApproved: number; documents: number };
