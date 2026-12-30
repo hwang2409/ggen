@@ -126,7 +126,7 @@ function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: 
   );
 }
 
-// Keep all six decimal places when editing; a round trip must not change a cap.
+// Show stored caps exactly, even if they predate the editor's two-decimal limit.
 function dollars(micros: number, minDecimals = 0): string {
   const digits = String(micros).padStart(7, '0');
   const fraction = digits.slice(-6).replace(/0+$/, '').padEnd(minDecimals, '0');
@@ -136,8 +136,8 @@ function dollars(micros: number, minDecimals = 0): string {
 const capLabel = (micros: number, minDecimals = micros % 1_000_000 ? 2 : 0) => `$${dollars(micros, minDecimals)}`;
 
 function toMicros(value: FormDataEntryValue | null): number {
-  const match = /^(\d*)(?:[.,](\d{1,6}))?$/.exec(String(value).trim());
-  return match ? Number(match[1] + (match[2] ?? '').padEnd(6, '0')) : NaN;
+  const match = /^\$?(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(String(value).trim());
+  return match ? Number(match[1].replaceAll(',', '') + (match[2] ?? '').padEnd(6, '0')) : NaN;
 }
 
 function SpendCapEditor({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: SpendSummary) => void }) {
@@ -159,7 +159,7 @@ function SpendCapEditor({ spend, onSpend }: { spend: SpendSummary; onSpend: (spe
     setNotice('');
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.code === 'custom' ? parsed.error.issues[0].message
-        : 'Enter two amounts above $0, with up to six decimal places.');
+        : 'Enter both caps above $0, using a period for cents (up to two digits), like $1,000.25.');
       return;
     }
     setError('');
@@ -182,7 +182,7 @@ function SpendCapEditor({ spend, onSpend }: { spend: SpendSummary; onSpend: (spe
         {editing ? 'Close cap editor' : 'Edit spend caps'}
       </Button>
       {editing && (
-        <form id={formId} onSubmit={save} className="flex flex-col gap-2" aria-label="Spend caps" aria-describedby={`${formId}-used`}>
+        <form id={formId} onSubmit={save} noValidate className="flex flex-col gap-2" aria-label="Spend caps" aria-describedby={`${formId}-used`}>
           <p id={`${formId}-used`} className="text-13 text-fg-2">Current spend: {capLabel(used, 2)} (settled + reserved)</p>
           <fieldset disabled={saving} className="grid grid-cols-2 gap-2 min-w-0 border-0 m-0 p-0">
             <label className="field"><span className="flabel">Planned cap (USD)</span>
