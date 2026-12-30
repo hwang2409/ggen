@@ -499,7 +499,7 @@ describe('staleness impact planning', () => {
     } finally { await fixture.close(); }
   });
 
-  it.each(['brief', 'story conventions only', 'title', 'exact no-op', 'narrative and brief'] as const)('matches bible approval for a %s edit', async (edit) => {
+  it.each(['brief', 'story conventions only', 'title', 'exact no-op', 'cast and brief'] as const)('matches bible approval for a %s edit', async (edit) => {
     const style = styleFromSeed({ mode: 'anime', reference: 'Cowboy Bebop' });
     const approved = {
       ...bible,
@@ -508,11 +508,11 @@ describe('staleness impact planning', () => {
     };
     const fixture = await createFixture(approved);
     try {
-      const styleChanged = edit === 'brief' || edit === 'narrative and brief';
-      const narrativeChanged = edit === 'narrative and brief';
+      const styleChanged = edit === 'brief' || edit === 'cast and brief';
+      const castChanged = edit === 'cast and brief';
       const content = {
         ...approved,
-        characters: narrativeChanged ? [{ ...approved.characters[0], wardrobe: 'green coat' }, approved.characters[1]] : approved.characters,
+        characters: castChanged ? [{ ...approved.characters[0], wardrobe: 'green coat' }, approved.characters[1]] : approved.characters,
         visualRules: { ...approved.visualRules, style: {
           ...style,
           ...(styleChanged ? { brief: { ...style.brief!, characterDesign: 'Angular features and tall silhouettes.' } } : {}),
@@ -532,9 +532,9 @@ describe('staleness impact planning', () => {
       expect(impact.stale.assets.clip.ids).toEqual(styleChanged ? ids(fixture.clips) : []);
       expect(impact.stale.assets.episode.ids).toEqual(styleChanged ? [fixture.episode.id] : []);
       expect(impact.stale.assets.subtitle.ids).toEqual([]);
-      expect(impact.stale.documents.ids).toEqual(narrativeChanged ? [fixture.script.id, fixture.firstShotList.id].sort() : []);
-      expect(impact.stale.characters.ids).toEqual(narrativeChanged ? [fixture.characters[0].id] : []);
-      expect(impact.stale.shots.ids).toEqual(narrativeChanged ? fixture.shots.map(({ id }) => id) : []);
+      expect(impact.stale.documents.ids).toEqual(castChanged ? [fixture.script.id, fixture.firstShotList.id].sort() : []);
+      expect(impact.stale.characters.ids).toEqual(castChanged ? [fixture.characters[0].id] : []);
+      expect(impact.stale.shots.ids).toEqual(castChanged ? fixture.shots.filter(({ ordinal }) => ordinal !== 2).map(({ id }) => id) : []);
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, impact);
     } finally {
