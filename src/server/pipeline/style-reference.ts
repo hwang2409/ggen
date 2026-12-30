@@ -1,4 +1,4 @@
-import { StyleResolution } from '../../shared/schema/index.js';
+import { Bible, StyleResolution } from '../../shared/schema/index.js';
 import type { BibleInput, ShotListInput } from '../../shared/schema/index.js';
 import { styleFromSeed, type BibleStyle } from '../../shared/style.js';
 
@@ -54,6 +54,10 @@ export function applyStyleResolution(bible: BibleInput, seed: BibleStyle, value:
     avoidTerms: avoidTerms ?? [],
     ...(status === 'resolved' ? { brief: result.data.brief } : {}),
   };
-  const content = { ...bible, visualRules: { ...bible.visualRules, style } };
-  return { content, issues: styleReferenceIssues(style, content) };
+  // A style-only request may start from a previously stored snapshot, not a fresh parse.
+  const candidate = Bible.safeParse({ ...bible, visualRules: { ...bible.visualRules, style } });
+  if (!candidate.success) return {
+    issues: candidate.error.issues.map(({ path, message }) => `/${path.join('/')}: ${message}`),
+  };
+  return { content: candidate.data, issues: styleReferenceIssues(style, candidate.data) };
 }

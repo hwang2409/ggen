@@ -67,7 +67,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
       <div className="inspector-h">
         <div className="flex flex-col gap-1 min-w-0">
           <h2 id={`${shot.id}-h`} ref={heading} tabIndex={-1} className="serif text-22 font-normal focus-visible:shadow-none">Shot {pad2(shot.ordinal)}</h2>
-          <span className="text-12 text-fg-3 num">{seconds(shot.durationSeconds)} · {shot.content.framing}{location && ` · ${location}`}</span>
+          <span className="inspector-context text-12 text-fg-3 num">{seconds(shot.durationSeconds)} · {shot.content.framing}{location && ` · ${location}`}</span>
         </div>
         <span className="text-12 text-fg-3 num ml-auto">{index + 1} of {total}</span>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Close inspector (Esc)"><CrossIcon /></button>

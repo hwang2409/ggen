@@ -147,6 +147,36 @@ describe('anime writing and media prompts', () => {
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('/characters/0/wardrobe') });
   });
 
+  const styledBible = { ...bible, visualRules: { ...bible.visualRules, style: resolution } };
+  it.each([
+    ['/characters/0/description', { ...styledBible, characters: [{ ...bible.characters[0], description: 'x'.repeat(2_001) }] }],
+    ['/visualRules/style/brief/linework', { ...bible, visualRules: { ...bible.visualRules, style: { ...resolution, brief: { ...resolution.brief, linework: 'x'.repeat(301) } } } }],
+  ])('repairs over-limit output at %s before storing a draft', async (issue, invalid) => {
+    const db = openDatabase(':memory:');
+    databases.push(db);
+    migrate(db);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-length-repair-'));
+    temporaryDirectories.push(directory);
+    const documents = createDocumentRepository(db);
+    const project = createProjectRepository(db).create({ ...request.input, providerMode: 'fal', styleReference: reference });
+    const valid = styledBible;
+    submit.mockResolvedValueOnce({ request_id: 'too-long' }).mockResolvedValueOnce({ request_id: 'repaired' });
+    status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValueOnce({ data: { output: JSON.stringify(invalid), usage: { cost: 0 } } })
+      .mockResolvedValueOnce({ data: { output: JSON.stringify(valid), usage: { cost: 0 } } });
+    const generation = createGenerationRuntime(createAssetStorage(db, path.join(directory, 'assets')), { fal: new FalLlmProvider() });
+    const registry = new JobRegistry();
+    registerPipelineHandler(registry, generation);
+    const job = enqueuePipelinePlan(db, project.id, 'bible', planPipelineAction(db, generation, project.id, 'bible', undefined)!, 'default');
+    await new JobWorker(db, registry).runOnce();
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls[1][1].input.prompt).toContain(issue);
+    expect(getJob(db, job.id)?.status).toBe('complete');
+    const stored = documents.list(project.id, project.latestEpisode.id, 'bible');
+    expect(stored).toHaveLength(1);
+    expect(stored[0].content).toEqual({ ...valid, visualRules: { ...valid.visualRules, style: { ...style, ...resolution } } });
+  });
+
   it('uses the brief rather than title or avoid terms in all media prompt builders', async () => {
     submit.mockResolvedValue({ request_id: 'style-output' });
     result.mockResolvedValue({ data: { output: JSON.stringify({ ...bible, visualRules: { ...bible.visualRules, style: resolution } }), usage: { cost: 0 } } });
