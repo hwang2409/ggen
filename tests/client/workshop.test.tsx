@@ -275,6 +275,11 @@ describe('story workshop', () => {
     expect(after).toHaveValue('on');
     fireEvent.change(before, { target: { value: '' } });
     expect(row.getByRole('textbox', { name: 'Shot 01: Lamp end state' })).toHaveValue('on');
+    const requestCount = api.requests.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Save v2' }));
+    expect(before).toHaveAccessibleDescription('Write the before state, or clear after.');
+    expect(before).toHaveFocus();
+    expect(api.requests).toHaveLength(requestCount);
     fireEvent.change(after, { target: { value: '' } });
     expect(row.queryByRole('textbox', { name: 'Shot 01: Lamp end state' })).not.toBeInTheDocument();
     fireEvent.change(before, { target: { value: 'unlit' } });

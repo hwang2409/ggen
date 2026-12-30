@@ -19,7 +19,7 @@ export function characterAnchors(character: BibleCharacter, limit: number): stri
   return `${compactIdentity}; ${shortAnchor(character.wardrobe, limit - Array.from(compactIdentity).length - 2)}`;
 }
 
-export const stripTrailingPeriod = (text: string): string => text.replace(/\.$/, '');
+export const stripTrailingPeriod = (text: string): string => text.replace(/[.…]+$/, '');
 
 export function shotComposition(shot: ShotListShot): string {
   const people = shot.extras?.length

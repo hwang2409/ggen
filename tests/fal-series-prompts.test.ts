@@ -74,8 +74,8 @@ describe.each(['anime', 'photoreal'] as const)('%s series media prompts', (mode)
     expect(clip(parsed)).toContain(changing.action);
   });
 
-  it('uses single punctuation around prop states in still and clip prompts', () => {
-    const changing = { ...shot, propStates: [{ slug: lamp.slug, state: `${dim}.`, endState: `${bright}.` }] };
+  it.each(['.', '...', '…'])('uses single punctuation around prop states ending in %s', (suffix) => {
+    const changing = { ...shot, propStates: [{ slug: lamp.slug, state: `${dim}${suffix}`, endState: `${bright}${suffix}` }] };
     expect(frame(changing)).toContain(`Signal Lamp: ${dim}. For any listed override`);
     expect(clip(changing)).toContain(`Signal Lamp: start with ${dim}, then change on screen to ${bright}. Preserve`);
   });
