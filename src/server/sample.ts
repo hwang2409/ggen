@@ -70,8 +70,8 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
       for (let ordinal = 1; ordinal <= sampleShotSeconds.length; ordinal++) {
         const shotId = `00000000-0000-4000-8000-${String(ordinal + 10).padStart(12, '0')}`;
         const clipId = `00000000-0000-4000-8000-${String(ordinal + 30).padStart(12, '0')}`;
-        db.prepare(`INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,approved_keyframe_asset_id,approved_clip_asset_id,created_at,updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`)
-          .run(shotId, projectId, ordinal, sampleShotSeconds[ordinal - 1], shotContent(ordinal), clipId, at, at);
+        db.prepare(`INSERT INTO shots (id,project_id,shot_key,ordinal,duration_seconds,content_json,approved_keyframe_asset_id,approved_clip_asset_id,created_at,updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`)
+          .run(shotId, projectId, shotId, ordinal, sampleShotSeconds[ordinal - 1], shotContent(ordinal), clipId, at, at);
         db.prepare(`INSERT INTO assets (id,project_id,shot_id,kind,version,provider,model,local_path,mime_type,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, 'clip', 1, 'mock', 'mock fixture', ?, 'video/mp4', ?, 0, '{}', ?)`)
           .run(clipId, projectId, shotId, path.relative(assetsRoot, video), sampleShotSeconds[ordinal - 1], at);
       }

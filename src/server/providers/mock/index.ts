@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
 import { getMediaTools } from '../../media/tools.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
-import { HOOK_SECONDS_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits.js';
+import { DEFAULT_MOTION_PROMPT, HOOK_SECONDS_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits.js';
 import { READING_CHARS_PER_SECOND_MAX } from '../../../shared/captions.js';
 import { GenerationOutputError } from '../types.js';
 import type {
@@ -434,7 +434,7 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
       action: scene.visual, dialogue: scene.dialogue, subtitle: scene.caption,
       continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
       imagePrompt: bible.visualRules.style?.mode === 'anime' ? scene.visual : `vertical microdrama frame, ${bible.visualRules.palette.join(', ')}, ${scene.visual}`,
-      motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition',
+      motionPrompt: DEFAULT_MOTION_PROMPT,
     };
   }) });
 }

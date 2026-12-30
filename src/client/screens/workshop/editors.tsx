@@ -2,7 +2,7 @@ import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { captionField, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
-import { SHOT_COUNT_FLOOR, SHOT_COUNT_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits';
+import { DEFAULT_MOTION_PROMPT, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits';
 import { DocField } from '../../ui/DocField';
 import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
 import { Chip, initials, Tag } from '../../ui/Tag';
@@ -53,17 +53,17 @@ const edited = (a: unknown, b: unknown) => (JSON.stringify(a) === JSON.stringify
 /** Focuses a field after the edit that created or removed its row has rendered. */
 const focusField = (path: string) => document.getElementById(fieldId(path))?.focus();
 
-/** The right margin of a beat or shot row: the "edited" mark, then "Add after" and "Remove" (shown on hover or focus with a mouse). */
+/** The right margin of a beat or shot row: "Add after" and "Remove" on the row's first line, always visible, then the "edited" mark below them. */
 function RowSide({ mark, noun, n, onAdd, onRemove, addDisabled, removeDisabled, readOnly }: {
   mark: ReactNode; noun: string; n: string; onAdd: () => void; onRemove: () => void; addDisabled: boolean; removeDisabled: boolean; readOnly?: boolean;
 }) {
   return (
     <div className="row-side">
-      {mark}
       {!readOnly && <>
         <button type="button" className="row-act" aria-label={`Add a ${noun} after ${noun} ${n}`} disabled={addDisabled} onClick={onAdd}>Add after</button>
         <button type="button" className="row-act" aria-label={`Remove ${noun} ${n}`} disabled={removeDisabled} onClick={onRemove}>Remove</button>
       </>}
+      {mark}
     </div>
   );
 }
@@ -242,8 +242,9 @@ type ShotListProps = Props<ShotListInput> & {
 };
 
 /**
- * A shot keeps its number when another shot is removed, so only the removed shot leaves the episode and the others keep their
- * keyframes and clips. A shot added after shot n takes n + 1; the shots right after it move up one number until a free one.
+ * A new shot after shot n: it takes n + 1 and the shots after it move up one number. The number is only the position; each shot
+ * keeps its key, so the others keep their keyframes and clips. Its image prompt follows its action until the user edits it, and
+ * its motion prompt is the writer's default, so the action is the one field the user must write.
  */
 export function addShotAfter(shots: ShotListInput['shots'], i: number): ShotListInput['shots'] {
   const next = structuredClone(shots);
@@ -251,7 +252,7 @@ export function addShotAfter(shots: ShotListInput['shots'], i: number): ShotList
   const ordinal = i + 2;
   next.splice(i + 1, 0, {
     ordinal, durationSeconds: SHOT_SECONDS_MIN, castSlugs: [...before.castSlugs], propSlugs: [...(before.propSlugs ?? [])], locationSlug: before.locationSlug,
-    framing: before.framing, action: '', continuityNotes: `Continues from shot ${String(before.ordinal).padStart(2, '0')}.`, imagePrompt: before.action, motionPrompt: 'subtle push-in, restrained movement, preserve identity and wardrobe.',
+    framing: before.framing, action: '', continuityNotes: `Continues from shot ${String(before.ordinal).padStart(2, '0')}.`, imagePrompt: '', motionPrompt: DEFAULT_MOTION_PROMPT,
   });
   next.forEach((shot, index) => { shot.ordinal = index + 1; });
   return next;
@@ -282,7 +283,9 @@ export function ShotListDoc(props: ShotListProps) {
   };
   const total = content.shots.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
   const rules = props.readOnly ? [] : shotListRules(content.shots, targetSeconds);
-  const savedShot = (ordinal: number) => saved.shots.find((s) => s.ordinal === ordinal);
+  // the stored shot with the same key (by number for a version without keys); its number alone is no edit
+  const savedShot = (shot: ShotListInput['shots'][number]) => saved.shots.find((s) => (shot.shotKey ? s.shotKey === shot.shotKey : s.ordinal === shot.ordinal));
+  const editedShot = (shot: ShotListInput['shots'][number]) => { const before = savedShot(shot); return edited({ ...shot, ordinal: 0 }, before && { ...before, ordinal: 0 }); };
   const addShot = (i: number) => {
     const ordinal = content.shots[i].ordinal + 1;
     flushSync(() => {
@@ -311,21 +314,21 @@ export function ShotListDoc(props: ShotListProps) {
           const location = locations.findIndex((l) => l.slug === shot.locationSlug);
           if (collapsed(shot.ordinal, i)) {
             return (
-              <div key={shot.ordinal} className="doc-row -my-2.5" aria-label={`Shot ${n}`} role="group">
+              <div key={shot.shotKey ?? shot.ordinal} className="doc-row -my-2.5" aria-label={`Shot ${n}`} role="group">
                 <span className="n !leading-[44px]">{n}</span>
                 <button type="button" className="min-h-[var(--target)] min-w-0 flex items-center gap-4 rounded-[var(--r-1)] text-left text-13 text-on-paper-2 hover:text-on-paper transition-colors"
                   onClick={() => open(shot.ordinal, i)}>
                   <span className="truncate">{shot.action}</span>
                   <span className="num ml-auto flex-none">{shot.durationSeconds} s</span>
                 </button>
-                {edited(shot, savedShot(shot.ordinal))}
+                {editedShot(shot)}
               </div>
             );
           }
           const focused = shot.ordinal === focus;
           const lineField = captionField(shot) ?? 'subtitle';
           return (
-            <div key={shot.ordinal} id={shotRowId(shot.ordinal)} tabIndex={focused ? -1 : undefined} className="doc-row scroll-mt-[calc(var(--topbar-h)+68px)] focus-visible:shadow-none" aria-label={`Shot ${n}`} role="group">
+            <div key={shot.shotKey ?? shot.ordinal} id={shotRowId(shot.ordinal)} tabIndex={focused ? -1 : undefined} className="doc-row scroll-mt-[calc(var(--topbar-h)+68px)] focus-visible:shadow-none" aria-label={`Shot ${n}`} role="group">
               <span className="n">{n}</span>
               <div className="flex flex-col gap-1 min-w-0">
                 <div className="flex items-center gap-3 flex-wrap text-12 text-on-paper-2">
@@ -362,7 +365,7 @@ export function ShotListDoc(props: ShotListProps) {
                   </div>
                 )}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
-                {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { if (!d.shots[i].action && d.shots[i].imagePrompt === shot.imagePrompt) d.shots[i].imagePrompt = v; d.shots[i].action = v; }, { placeholder: 'Describe what happens in this shot' })}
+                {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { if (d.shots[i].imagePrompt === d.shots[i].action) d.shots[i].imagePrompt = v; d.shots[i].action = v; }, { placeholder: 'Describe what happens in this shot' })}
                 {/* the one line burned in for this shot (subtitle, else dialogue); clearing it leaves the shot silent */}
                 {field(`shots.${i}.line`, `Shot ${n} line on screen`, shot[lineField] ?? '', (d, v) => {
                   if (v.trim()) d.shots[i][lineField] = v;
@@ -378,7 +381,7 @@ export function ShotListDoc(props: ShotListProps) {
                   </div>
                 </details>
               </div>
-              <RowSide mark={edited(shot, savedShot(shot.ordinal))} noun="shot" n={n} readOnly={props.readOnly}
+              <RowSide mark={editedShot(shot)} noun="shot" n={n} readOnly={props.readOnly}
                 onAdd={() => addShot(i)} onRemove={() => removeShot(i)}
                 addDisabled={Boolean(props.disabled) || content.shots.length >= SHOT_COUNT_MAX} removeDisabled={Boolean(props.disabled) || content.shots.length <= SHOT_COUNT_FLOOR} />
             </div>
