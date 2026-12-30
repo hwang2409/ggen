@@ -15,7 +15,7 @@ import { GenerationOutputError, MediaProfileSchema, type CostEstimate, type Gene
 import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
-import { requiredShotCount, withNamedCast } from './shot-list.js';
+import { REFERENCES_MAX, requiredShotCount, withNamedCast } from './shot-list.js';
 import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
 import { effectiveStyle, styleFingerprint, styleFromSeed } from '../../shared/style.js';
 import { listed } from '../db/repositories/listed.js';
@@ -101,7 +101,7 @@ function validateClipGate(db: Database.Database, shot: ShotRow): void {
 function validateKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow): void {
   const content = JSON.parse(shot.content_json) as ShotListInput['shots'][number];
   const slugs = referenceSlugs(content);
-  if (slugs.length > 10) throw new Error(`shot ${shot.ordinal} has ${slugs.length} references; at most 10 are supported`);
+  if (slugs.length > REFERENCES_MAX) throw new Error(`shot ${shot.ordinal} has ${slugs.length} references; at most ${REFERENCES_MAX} are supported`);
   const bySlug = new Map(characters(db, projectId).map((character) => [character.slug, character]));
   const propSet = new Set(content.propSlugs ?? []);
   for (const slug of slugs) {
