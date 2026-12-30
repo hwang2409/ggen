@@ -1,6 +1,6 @@
 import { clock } from '../../ui/clock';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { hasReadableCaption, hookLineOffScreen, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
+import { hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath } from '../../route';
@@ -172,7 +172,7 @@ function deliveryState({ episode, subtitleMode, views, cut, spend, handoff, hand
     vertical: width === null || height === null ? null : width * 16 === height * 9,
     mp4: episode.mime === 'video/mp4',
     exact: episode.durationSeconds !== null && Math.abs(episode.durationSeconds - planned) <= 5,
-    hookFails: hook ? [cut[0] !== hook && `Shot ${n(hook)} has no clip in the cut, so the hook is not at 0:00.`, hook.shot.durationSeconds > 3 && `Shot ${n(hook)} runs ${seconds(hook.shot.durationSeconds)}; the hook must land within 3 s.`, !line(hook) && `Shot ${n(hook)} has no line to carry the hook.`, ((gone) => Boolean(gone) && `The script’s hook line “${gone}” is no longer on screen: no shot in the first 3 s says it.`)(hookLineOffScreen(hookLine, views.filter((_, i) => views.slice(0, i).reduce((t, w) => t + w.shot.durationSeconds, 0) < 3).map((v) => v.shot.content)))] : ['There are no shots.'],
+    hookFails: hook ? [cut[0] !== hook && `Shot ${n(hook)} has no clip in the cut, so the hook is not at 0:00.`, hook.shot.durationSeconds > 3 && `Shot ${n(hook)} runs ${seconds(hook.shot.durationSeconds)}; the hook must land within 3 s.`, !line(hook) && `Shot ${n(hook)} has no line to carry the hook.`, ((gone) => Boolean(gone) && `The script’s hook line “${gone}” is no longer on screen: no shot in the first 3 s says it.`)(hookLineOffScreen(hookLine, hookWindow(views.map((v) => v.shot)).onScreen.map((shot) => shot.content)))] : ['There are no shots.'],
     lastFails: last ? [cut.at(-1) !== last && `Shot ${n(last)} has no clip, so the cut does not end on it.`, !line(last) && `Shot ${n(last)} has no line to carry the cliffhanger.`] : ['There are no shots.'],
     subtitle: subtitlePolicy({ subtitleMode, subtitleUnknown: handoffFailed || handoff === null, subtitleFailure, long, fast, lines, n, line }),
     plannedBreach: spent > spend.plannedCapUsdMicros,

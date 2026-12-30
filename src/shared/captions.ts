@@ -64,6 +64,23 @@ export function scriptHookLine(script: { hook: { text: string }; beats: Readonly
   return script!.beats.some((beat) => [beat.dialogue, beat.caption].some((line) => line !== undefined && bare(line) === bare(hook))) ? hook : null;
 }
 
+/** The hook must land within this many seconds of the start. */
+export const HOOK_SECONDS = 3;
+
+/** Every shot proven to start before second 3 is on screen in the hook window; an unknown duration (at index `unknown`) hides the rest. */
+export function hookWindow<T extends { durationSeconds?: unknown }>(shots: readonly T[]): { onScreen: T[]; unknown?: number } {
+  const onScreen: T[] = [];
+  let start = 0;
+  for (const [i, shot] of shots.entries()) {
+    if (start >= HOOK_SECONDS) break;
+    onScreen.push(shot);
+    const seconds = Number(shot.durationSeconds);
+    if (!(Number.isFinite(seconds) && seconds > 0)) return { onScreen, unknown: i };
+    start += seconds;
+  }
+  return { onScreen };
+}
+
 /** The hook line when none of the opening shots (those on screen in the first 3 s) says it any more, else null. */
 export function hookLineOffScreen(hookLine: string | null, opening: readonly unknown[]): string | null {
   if (!hookLine) return null;
