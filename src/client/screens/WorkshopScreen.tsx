@@ -23,7 +23,7 @@ import { hasImpact, ImpactSheet } from './workshop/impact';
 import { usd } from '../ui/SpendMeter';
 import { useOpenModeSwitch } from '../shell/ModeSwitch';
 import { acceptEpisodeMemory } from '../data/api';
-import { Previously } from './workshop/Previously';
+import { Previously, useEpisodeMemory } from './workshop/Previously';
 import { clock } from '../ui/clock';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
@@ -70,6 +70,7 @@ type Failure = { kind: DocumentKind; title: string; detail: string; retry: () =>
 
 function Workshop({ project, api, episode, episodeCount, data, refresh, repricing }: Props & { data: WorkshopData; refresh: () => Promise<WorkshopData>; repricing: string | null }) {
   const href = useStagePath(project.id);
+  const previous = useEpisodeMemory(project.id, episode.number);
   const railName = (k: DocumentKind) => episodeCount < 2 ? names[k].rail
     : k === 'bible' ? 'Series guide' : `Episode ${episode.number} ${k === 'script' ? 'script' : 'shots'}`;
   const [acceptingMemory, setAcceptingMemory] = useState(false);
@@ -466,7 +467,7 @@ function Workshop({ project, api, episode, episodeCount, data, refresh, repricin
   const cause = doc?.status === 'stale' ? staleCause(doc) : null;
 
   const continuity = <>
-    {episode.number > 1 && <Previously projectId={project.id} episode={episode.number} bible={bible?.content} />}
+    {episode.number > 1 && <Previously data={previous} bible={bible?.content} />}
     <Continuity bible={bible?.content} />
   </>;
 

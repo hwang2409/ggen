@@ -186,7 +186,7 @@ test('mock mode finishes episode 1 and starts episode 2 without regenerating ref
   await expect(write).toBeVisible();
   expect((await jobs()).map((job) => job.id).sort()).toEqual(before.map((job) => job.id).sort());
   await write.click();
-  await expect(page.getByText('The Subway Violinist · Ep 2', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('textbox', { name: 'Episode title' })).toHaveValue('The Subway Violinist · Ep 2', { timeout: 30_000 });
   await approveDocument(page, /approve & write shot list/i);
   await approveDocument(page, /approve shot list/i);
 

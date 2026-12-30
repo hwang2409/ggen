@@ -3,11 +3,12 @@ import type { BibleInput, SeriesMemory } from '../../../shared';
 import { loadEpisodeMemory } from '../../data/api';
 import { Button } from '../../ui/Button';
 
-export function Previously({ projectId, episode, bible }: { projectId: string; episode: number; bible?: BibleInput }) {
+export function useEpisodeMemory(projectId: string, episode: number) {
   const [memory, setMemory] = useState<SeriesMemory | null>(null);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
+    if (episode < 2) return;
     let active = true;
     loadEpisodeMemory(projectId, episode).then(
       (result) => { if (active) setMemory(result); },
@@ -15,9 +16,13 @@ export function Previously({ projectId, episode, bible }: { projectId: string; e
     );
     return () => { active = false; };
   }, [projectId, episode, retry]);
+  return { memory, error, retry: () => { setError(false); setRetry((n) => n + 1); } };
+}
+
+export function Previously({ data: { memory, error, retry }, bible }: { data: ReturnType<typeof useEpisodeMemory>; bible?: BibleInput }) {
   return <section className="ctx-group wrap-anywhere" aria-label="Previously">
     <h2 className="sec-h">Previously</h2>
-    {error ? <><p className="text-13 text-fg-2" role="alert">Continuity did not load.</p><Button size="sm" onClick={() => { setError(false); setRetry((n) => n + 1); }}>Try again</Button></>
+    {error ? <><p className="text-13 text-fg-2" role="alert">Continuity did not load.</p><Button size="sm" onClick={retry}>Try again</Button></>
       : !memory ? <p className="text-13 text-fg-3" role="status">Loading previous episodes…</p>
         : <>
           {memory.episodes.length === 0 && <p className="text-13 text-fg-3">No earlier scripts are approved.</p>}

@@ -455,9 +455,9 @@ function Review({ project, selection, onCreated, data, views, episode, assemblyM
           <Link href="/" className="btn text sm no-underline -ml-2">Start an episode<ArrowRightIcon /></Link>
         </div> : <div className="review-handoff">
           <div className="flex items-start flex-wrap gap-2">
-          {!handoffFailed && handoff?.available ? <a className="btn secondary" href={handoffUrl(project.id, selection.number)} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
-            : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
-          {!project.isSample && selection.scriptApproved && <NextEpisode projectId={project.id} onCreated={onCreated} />}
+            {!handoffFailed && handoff?.available ? <a className="btn secondary" href={handoffUrl(project.id, selection.number)} download aria-describedby="handoff-note"><DownloadIcon />Download handoff package</a>
+              : <Button disabled aria-describedby="handoff-note"><DownloadIcon />Download handoff package</Button>}
+            {selection.scriptApproved && <NextEpisode projectId={project.id} onCreated={onCreated} />}
           </div>
           <p id="handoff-note" className="text-12 text-fg-3">{handoffFailed ? 'The export check did not answer. Reload the page to try again.' : !handoff ? 'Checking the package…' : handoff.available ? `ZIP · episode.mp4${subtitleMode === 'required' ? ', subtitles.srt' : ''}, a poster image, metadata.json · $0`
             : `Not ready: ${handoff.reason.replace(/\.$/, '')}. Rebuild the edit, then download.`}</p>

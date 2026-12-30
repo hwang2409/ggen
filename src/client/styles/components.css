@@ -59,25 +59,25 @@ svg.i { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none;
   .stage[aria-current="page"]::after { left: 10px; right: 10px; }
 }
 /* These screens fit smaller widths; collapse their top bar to match. */
-body:has(.app:is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]), main.start) { min-width: 0; }
+body:has(.app[data-stage], main.start) { min-width: 0; }
 @media (max-width: 899px) {
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .topbar { padding-right: 16px; }
+  [data-stage] .topbar { padding-right: 16px; }
   /* the project stays named: up to two lines of title in whatever room the bar has left; a tap shows all of it */
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .crumb { flex: 1 1 0; min-width: 0; max-width: none; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .crumb > button { padding: 0 12px; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .crumb .s { display: none; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .crumb-full { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .stages { margin-left: 0; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .stage { padding: 0 12px; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .stage[aria-current="page"]::after { left: 12px; right: 12px; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .topbar .right { gap: 12px; }
+  [data-stage] .crumb { flex: 1 1 0; min-width: 0; max-width: none; }
+  [data-stage] .crumb > button { padding: 0 12px; }
+  [data-stage] .crumb .s { display: none; }
+  [data-stage] .crumb .t { font-size: 14px; line-height: 18px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  [data-stage] .crumb-full { position: fixed; top: calc(var(--topbar-h) + 8px); left: 16px; right: 16px; width: auto; max-width: none; }
+  [data-stage] .stages { margin-left: 0; }
+  [data-stage] .stage { padding: 0 12px; }
+  [data-stage] .stage[aria-current="page"]::after { left: 12px; right: 12px; }
+  [data-stage] .topbar .right { gap: 12px; }
   /* Stack the amounts so the denominator does not take width from the project title. */
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .meter { width: auto; padding-block: 4px; gap: 4px; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .meter .row { align-items: center; line-height: 14px; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .meter .cap { display: block; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .meter .cap-word { display: none; }
-  :is([data-stage="review"], [data-stage="board"], [data-stage="cast"], [data-stage="story"], [data-stage="episodes"]) .popover { right: 16px; max-width: calc(100vw - 32px); }
+  [data-stage] .meter { width: auto; padding-block: 4px; gap: 4px; }
+  [data-stage] .meter .row { align-items: center; line-height: 14px; }
+  [data-stage] .meter .cap { display: block; }
+  [data-stage] .meter .cap-word { display: none; }
+  [data-stage] .popover { right: 16px; max-width: calc(100vw - 32px); }
 }
 /* phone: two rows. the home mark, the title, the mode, and the spend meter on top; all four stages, one tap each, under them */
 @media (max-width: 699px) {
