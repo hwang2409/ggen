@@ -9,10 +9,12 @@ import { READING_CHARS_PER_SECOND_MAX } from '../../../shared/captions.js';
 
 const PROMPT_CONFIG = {
   bible: { temperature: 0.5, maxTokens: 2800 },
-  script: { temperature: 0.55, maxTokens: 2600 },
+  script: { temperature: 0.55, maxTokens: 6000 },
   shotList: { temperature: 0.4, maxTokens: 8000 },
   captions: { temperature: 0.4, maxTokens: 4000 },
 } as const;
+
+const TRUNCATION_RETRY_CAP = 10_000;
 
 export const initialWritingCap = (kind: keyof typeof PROMPT_CONFIG) => PROMPT_CONFIG[kind].maxTokens;
 
@@ -120,7 +122,7 @@ Brief fields:
 - castConventions: recurring character archetypes and roles, not particular members of the cast.
 - characterDesign: typical faces, eyes, hair, proportions, and wardrobe conventions; no signature combinations.`;
 const withoutStyle = ({ visualRules: { aspect, palette, lensLighting }, ...bible }: BibleInput): BibleInput => ({ ...bible, visualRules: { aspect, palette, lensLighting } });
-type PromptInput = BiblePromptInput | { bible: BibleInput; targetSeconds: number; series?: SeriesContext; repair?: { invalidOutput: string; issues: string[] } } | { bible: BibleInput; script: ScriptInput; targetSeconds: number; series?: SeriesContext; anime?: boolean; repair?: { invalidOutput: string; issues: string[] } } | { script: ScriptInput; shots: Array<{ id: string; ordinal: number; durationSeconds: number; content: ShotListInput['shots'][number] }> };
+type PromptInput = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' | 'captions' }>['input'] & { anime?: boolean };
 function bibleStylePrompt(input: BiblePromptInput) {
   const config = PROMPT_CONFIG.bible;
   if (input.style?.mode !== 'anime') return;
@@ -147,7 +149,7 @@ function bibleStylePrompt(input: BiblePromptInput) {
   // Live replay (Gemini through fal): 7,000 completed at 2,559 tokens;
   // 4,500 cut off at 4,496. Reasoning shares this cap and varies between calls.
   const maxTokens = input.styleOnly ? 2_000 : 7_000;
-  return { systemPrompt, prompt, temperature: input.repair ? 0 : config.temperature, maxTokens: input.repair ? 2 * maxTokens : input.afterTruncation ? 10_000 : maxTokens };
+  return { systemPrompt, prompt, temperature: input.repair ? 0 : config.temperature, maxTokens: input.repair ? 2 * maxTokens : input.afterTruncation ? TRUNCATION_RETRY_CAP : maxTokens };
 }
 
 export function buildPrompt(kind: 'bible' | 'script' | 'shotList' | 'captions', input: unknown): { systemPrompt: string; prompt: string; temperature: number; maxTokens: number } {
@@ -169,5 +171,6 @@ export function buildPrompt(kind: 'bible' | 'script' | 'shotList' | 'captions', 
     // Leave room to rewrite a full first response plus the reasoning needed to correct it.
     return { systemPrompt: repairSystem, temperature: 0, maxTokens: 2 * config.maxTokens, prompt: `Document kind: ${kind}\n${shotRules ? `\nShot list requirements:\n${shotRules}\n` : ''}\nInvalid model output:\n${repairOutput(String(value.repair.invalidOutput))}\n\nValidation issues (JSON Pointer-like paths):\n${JSON.stringify(value.repair.issues).slice(0, 10_000)}\n\nAuthoritative source documents, if any:\n${source ? JSON.stringify(source) : 'none'}\n\n${lineRequirements}\n${animeShots ? 'For imagePrompt, preserve only blocking, subjects, action pose, and setting; omit palette, lens, lighting, and other rendering.' : ''}\n${formatGuides[kind]}\n\nReturn the complete corrected object only.` };
   }
-  return { systemPrompt: systems[kind], prompt: users[kind](promptValue as never), temperature: config.temperature, maxTokens: config.maxTokens };
+  const maxTokens = 'afterTruncation' in value && value.afterTruncation ? TRUNCATION_RETRY_CAP : config.maxTokens;
+  return { systemPrompt: systems[kind], prompt: users[kind](promptValue as never), temperature: config.temperature, maxTokens };
 }
