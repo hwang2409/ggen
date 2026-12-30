@@ -485,7 +485,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               const on = item ? reviewing!.picked.has(pickKey(item)) : false;
               return (
                 <li key={view.shot.id} data-unpicked={item && !on ? true : undefined}>
-                  <ShotCard view={view} total={views.length} cast={castChips(data.bible!)} provider={provider} spend={data.spend} now={now} selected={view.shot.id === selected} sharedNote={note} onOpen={() => onSelect(view.shot.id)} />
+                  <ShotCard view={view} total={views.length} cast={castChips(data.bible!)} provider={provider} spend={data.spend} now={now} selected={view.shot.id === selected} sharedNote={note} candidate={Boolean(item)} onOpen={() => onSelect(view.shot.id)} />
                   {item && <ShotPick label={`Select ${item.label.toLowerCase()}, ${reviewing!.noun} v${data.assets.find((a) => a.id === item.assetId)?.version}`} checked={on} disabled={busy} onChange={() => togglePick(item)} />}
                 </li>
               );

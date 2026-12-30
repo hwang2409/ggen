@@ -94,9 +94,11 @@ describe('story workshop', () => {
     const changes = within(panel).getByRole('list', { name: 'Changes from v1 to v2' });
     expect(within(changes).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Beat 03']);
     expect(changes).toHaveTextContent('Girls like her never do, darling');
-    // both sides name their version, status, source and time
-    expect(changes).toHaveTextContent(/v1 · approved · from series guide v3 · \d\d:\d\d/);
-    expect(changes).toHaveTextContent(/v2 latest · draft · from series guide v\d · \d\d:\d\d/);
+    // each column names its version, status, source and time once, above the rows; a cell keeps only the short name
+    expect(within(panel).getAllByText(/^v1 · approved · from series guide v3 · \d\d:\d\d$/)).toHaveLength(1);
+    expect(within(panel).getAllByText(/^v2 latest · draft · from series guide v\d · \d\d:\d\d$/)).toHaveLength(1);
+    expect(changes, 'no cell repeats the version line').not.toHaveTextContent('from series guide');
+    expect(within(changes).getByText('v2 latest')).toBeInTheDocument();
     expect(within(panel).getByText(/^\d+ unchanged fields$/)).toBeInTheDocument();
     expect(api.writes(before)).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
@@ -563,7 +565,8 @@ describe('story structure edits', { timeout: 20_000 }, () => {
     expect(await toolbarState('v2 · draft')).toBeInTheDocument();
     const saved = api.documents.find((d) => d.kind === 'shot_list' && d.version === 2) as Extract<typeof api.documents[number], { kind: 'shot_list' }>;
     expect(saved.content.shots.map((shot) => shot.ordinal)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-    expect(saved.content.shots[5]).toMatchObject({ action: 'Mara pockets the pen.', imagePrompt: 'Mara pockets the pen.', motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition', continuityNotes: 'Continues from shot 05.', durationSeconds: 2 });
+    expect(saved.content.shots[5]).toMatchObject({ action: 'Mara pockets the pen.', imagePrompt: 'Mara pockets the pen.', motionPrompt: 'subtle push-in, restrained movement, preserve identity and composition', continuityNotes: 'Continues from the previous shot.', durationSeconds: 4 });
+    // a typical length (the list's median), so one normal line is readable; a number in the note would go wrong on a renumber
     expect(saved.content.shots[6].action).toBe(sixth);
   });
 

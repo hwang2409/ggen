@@ -437,3 +437,54 @@ describe('migration 0015 on a database built by migrations 0001-0014', () => {
     }
   }, 30_000);
 });
+
+describe('migration 0016 on a database built by migrations 0001-0015', () => {
+  it('rewords "Continues from shot NN." as the previous shot, so a renumber cannot point it at itself, and keeps the frames current', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-continuity-migration-'));
+    cleanup.push(directory);
+    const before0016 = path.join(directory, 'migrations-0001-0015');
+    fs.mkdirSync(before0016);
+    const migrations = path.resolve('src/server/db/migrations');
+    for (const file of fs.readdirSync(migrations).filter((entry) => entry.endsWith('.sql') && entry < '0016')) fs.copyFileSync(path.join(migrations, file), path.join(before0016, file));
+    const legacy = new Database(path.join(directory, 'db.sqlite'));
+    migrate(legacy, before0016);
+
+    // the Fired Maid after "Add after shot 04" and then "remove shot 01": the added shot is 05 and reads "Continues from shot 05."
+    const at = '2026-12-01T00:00:00.000Z';
+    const projectId = randomUUID();
+    legacy.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,created_at,updated_at) VALUES (?, 'The Fired Maid', 'A maid returns.', 'mock', 21, ?, ?)").run(projectId, at, at);
+    legacy.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at,approved_at) VALUES (?, ?, 'bible', 1, 'approved', ?, ?, ?, ?)").run(randomUUID(), projectId, JSON.stringify(sampleBible), at, at, at);
+    const notes = ['rain', 'Same dress as shot 2.', 'rain', 'rain', 'Continues from shot 05.', 'Continues from shot 05.'];
+    const ids = notes.map(() => randomUUID());
+    const shots = notes.map((continuityNotes, index) => ({ ...sampleShotList.shots[0], ordinal: index + 1, shotKey: ids[index], castSlugs: [], propSlugs: [], action: `action ${index + 1}`, continuityNotes }));
+    legacy.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at) VALUES (?, ?, 'shot_list', 1, 'stale', ?, ?, ?)").run(randomUUID(), projectId, JSON.stringify({ shots }), at, at);
+    legacy.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at,approved_at) VALUES (?, ?, 'shot_list', 2, 'approved', ?, ?, ?, ?)").run(randomUUID(), projectId, JSON.stringify({ shots }), at, at, at);
+    // c45c1cc's shotFingerprint: without captions, ordinal, and key
+    const fingerprint = (shot: unknown) => {
+      const visual: Partial<ShotListInput['shots'][number]> = ShotListShot.parse(shot);
+      delete visual.dialogue; delete visual.subtitle; delete visual.ordinal; delete visual.shotKey;
+      return createHash('sha256').update(JSON.stringify(visual)).digest('hex');
+    };
+    for (const [index, shot] of shots.entries()) {
+      const keyframe = randomUUID(); const clip = randomUUID();
+      legacy.prepare('INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,approved_keyframe_asset_id,approved_clip_asset_id,created_at,updated_at,shot_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(ids[index], projectId, shot.ordinal, shot.durationSeconds, JSON.stringify(shot), keyframe, clip, at, at, ids[index]);
+      const asset = legacy.prepare("INSERT INTO assets (id,project_id,shot_id,kind,version,provider,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, ?, 1, 'mock', ?, ?, 0, ?, ?)");
+      asset.run(keyframe, projectId, ids[index], 'keyframe', `${keyframe}.png`, 'image/png', JSON.stringify({ referenceAssetIds: [], shotFingerprint: fingerprint(shot) }), at);
+      asset.run(clip, projectId, ids[index], 'clip', `${clip}.mp4`, 'video/mp4', JSON.stringify({ sourceAssetId: keyframe, shotFingerprint: fingerprint(shot) }), at);
+    }
+    legacy.close();
+
+    const app = await start(directory);
+    try {
+      const expected = ['rain', 'Same dress as shot 2.', 'rain', 'rain', 'Continues from the previous shot.', 'Continues from the previous shot.'];
+      const listed = await app.json<ListedShot[]>(`/projects/${projectId}/shots`);
+      expect(listed.map((shot) => (shot.content as Shots[number]).continuityNotes), 'the shot rows the prompt is built from name no number').toEqual(expected);
+      expect(listed.map(({ clipCurrent, staleAt }) => ({ clipCurrent, stale: staleAt !== null })), 'every frame stays current').toEqual(shots.map(() => ({ clipCurrent: true, stale: false })));
+      const versions = await app.json<Document[]>(`/projects/${projectId}/documents?kind=shot_list`);
+      expect(versions.map((version) => (version.content as ShotListInput).shots.map(({ continuityNotes }) => continuityNotes)), 'every version reads the same, so compare shows no change').toEqual([expected, expected]);
+    } finally {
+      await app.close();
+    }
+  }, 30_000);
+});

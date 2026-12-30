@@ -1,9 +1,9 @@
 import type { ContentOf } from '../../data/workshop';
-import type { DocumentKind } from '../../../shared';
+import { readableCaption, type BibleInput, type DocumentKind } from '../../../shared';
 
 export type DiffRow = { label: string; before: string; after: string };
 
-const labels: Record<string, string> = { visualRules: 'Visual rules', continuityNotes: 'Continuity notes', targetSeconds: 'Target length', castSlugs: 'Cast', propSlugs: 'Props', locationSlug: 'Location', durationSeconds: 'Duration', imagePrompt: 'Image prompt', motionPrompt: 'Motion prompt' };
+const labels: Record<string, string> = { visualRules: 'Visual rules', continuityNotes: 'Continuity notes', targetSeconds: 'Target length', castSlugs: 'Cast', propSlugs: 'Props', locationSlug: 'Location', durationSeconds: 'Duration', imagePrompt: 'Image prompt', motionPrompt: 'Motion prompt', lineOnScreen: 'Line on screen' };
 const label = (key: string) => labels[key] ?? key.replace(/([A-Z])/g, ' $1').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 type Item = Record<string, unknown>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -33,32 +33,70 @@ const itemLabel = (key: string, item: Item | undefined, index: number) => {
 const unplaced = (item: Item) => ({ ...item, ordinal: undefined, shotKey: undefined });
 const shotNumber = (item: Item) => String(item.ordinal).padStart(2, '0');
 
+/** A shot as the editor shows it, without its number: names for slugs, seconds with a unit, and its burned-in line as one "Line on screen" field. */
+function shown(item: Item, bible: BibleInput | undefined): Item {
+  // a slug the guide no longer lists still reads as words ("amber-scarf" as "Amber scarf")
+  const name = (list: { slug: string; name: string }[] | undefined) => (slug: unknown) => list?.find((entry) => entry.slug === slug)?.name
+    ?? String(slug).replace(/[-_]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  let lined = false;
+  return Object.fromEntries(Object.entries(item).flatMap(([key, value]): [string, unknown][] => {
+    if (key === 'dialogue' || key === 'subtitle') { if (lined) return []; lined = true; return [['lineOnScreen', readableCaption(item)]]; }
+    if (key === 'castSlugs' && Array.isArray(value)) return [[key, value.map(name(bible?.characters))]];
+    if (key === 'propSlugs' && Array.isArray(value)) return [[key, value.map(name(bible?.props))]];
+    if (key === 'locationSlug') return [[key, name(bible?.locations)(value)]];
+    if (key === 'durationSeconds' && typeof value === 'number') return [[key, `${value} s`]];
+    // the row label carries the number
+    if (key === 'ordinal' || key === 'shotKey') return [];
+    return [[key, value]];
+  }));
+}
+
+/** How alike two shots are: the share of their fields that hold the same value. */
+const likeness = (a: Item, b: Item) => {
+  const keys = Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).filter((key) => key !== 'ordinal' && key !== 'shotKey');
+  return keys.filter((key) => same(a[key], b[key])).length / Math.max(1, keys.length);
+};
+
 /**
- * Shots matched by key ("Shot 06 added", "Shot 03 removed"); a shot without a key (a version saved before keys) takes the key of
- * an identical shot on the other side, else of the unmatched shot at its number (a display match only; frames never use it).
+ * Shots matched by key ("Shot 06 added", "Shot 03 removed"). A shot without a key (a version saved before keys) takes the key of
+ * the most alike unmatched shot on the other side with the same action, else it pairs with the unmatched shot at its number (a
+ * display match only; frames never use it).
  */
-function shotRows(before: Item[], after: Item[], add: (row: DiffRow, equal: boolean) => void) {
-  const keyOf = (item: Item, others: Item[]) => (item.shotKey ?? others.find((other) => same(unplaced(other), unplaced(item)))?.shotKey ?? `#${String(item.ordinal)}`) as string;
-  const old = new Map(before.map((item) => [keyOf(item, after), item]));
-  const next = new Map(after.map((item) => [keyOf(item, before), item]));
+function shotRows(before: Item[], after: Item[], bible: BibleInput | undefined, add: (row: DiffRow, equal: boolean) => void) {
+  const keyed = (list: Item[]) => list.filter((item) => typeof item.shotKey === 'string');
+  const keyless = [...before.filter((item) => typeof item.shotKey !== 'string').map((item) => ({ item, others: keyed(after) })),
+    ...after.filter((item) => typeof item.shotKey !== 'string').map((item) => ({ item, others: keyed(before) }))];
+  const keys = new Map<Item, string>();
+  // a key on both sides is already a pair
+  const taken = new Set(keyed(before).map((item) => item.shotKey as string).filter((key) => keyed(after).some((item) => item.shotKey === key)));
+  const pairs = keyless.flatMap(({ item, others }) => others.filter((other) => same(other.action, item.action))
+    .map((other) => ({ item, key: other.shotKey as string, score: likeness(item, other) }))).sort((a, b) => b.score - a.score);
+  for (const { item, key } of pairs) {
+    if (keys.has(item) || taken.has(key)) continue;
+    keys.set(item, key); taken.add(key);
+  }
+  const keyOf = (item: Item) => (item.shotKey ?? keys.get(item) ?? `#${String(item.ordinal)}`) as string;
+  const old = new Map(before.map((item) => [keyOf(item), item]));
+  const next = new Map(after.map((item) => [keyOf(item), item]));
   for (const [key, item] of [...old]) {
     const twin = key.startsWith('#') ? [...next].find(([other, shot]) => shot.ordinal === item.ordinal && !old.has(other)) : undefined;
     if (twin) { old.delete(key); old.set(twin[0], item); }
   }
+  const sides = (previous: Item | undefined, item: Item | undefined) => itemSides(previous && shown(previous, bible), item && shown(item, bible));
   for (const [key, item] of next) {
     const previous = old.get(key);
-    if (!previous) { add({ label: `Shot ${shotNumber(item)} added`, before: '—', after: readable(item) }, false); continue; }
+    if (!previous) { add({ label: `Shot ${shotNumber(item)} added`, ...sides(undefined, item) }, false); continue; }
     const equal = same(unplaced(previous), unplaced(item));
-    add({ label: `Shot ${shotNumber(item)}`, ...(equal ? { before: readable(previous), after: readable(item) } : itemSides(previous, item)) }, equal);
+    add({ label: `Shot ${shotNumber(item)}`, ...(equal ? { before: readable(shown(previous, bible)), after: readable(shown(item, bible)) } : sides(previous, item)) }, equal);
   }
-  for (const [key, item] of old) if (!next.has(key)) add({ label: `Shot ${shotNumber(item)} removed`, before: readable(item), after: '—' }, false);
+  for (const [key, item] of old) if (!next.has(key)) add({ label: `Shot ${shotNumber(item)} removed`, ...sides(item, undefined) }, false);
 }
 
 /**
  * A readable field-by-field comparison of two versions of one workshop document. Lists of records (characters, locations, beats,
  * shots) compare item by item: by slug when the items have one, shots by key, else by position (a reordered shot shows as changed in place).
  */
-export function versionDiff(before: ContentOf<DocumentKind>, after: ContentOf<DocumentKind>): { changed: DiffRow[]; unchanged: DiffRow[] } {
+export function versionDiff(before: ContentOf<DocumentKind>, after: ContentOf<DocumentKind>, bible?: BibleInput): { changed: DiffRow[]; unchanged: DiffRow[] } {
   const changed: DiffRow[] = [];
   const unchanged: DiffRow[] = [];
   const add = (row: DiffRow, equal: boolean) => (equal ? unchanged : changed).push(row);
@@ -67,7 +105,7 @@ export function versionDiff(before: ContentOf<DocumentKind>, after: ContentOf<Do
     const newValue = (after as Item)[key];
     if (Array.isArray(oldValue) && Array.isArray(newValue) && [...oldValue, ...newValue].length > 0 && [...oldValue, ...newValue].every(isItem)) {
       if (key === 'shots' && [...oldValue, ...newValue].some((item) => typeof (item as Item).shotKey === 'string')) {
-        shotRows(oldValue as Item[], newValue as Item[], add);
+        shotRows(oldValue as Item[], newValue as Item[], bible, add);
         continue;
       }
       const bySlug = [...oldValue, ...newValue].every((item) => typeof (item as Item).slug === 'string');

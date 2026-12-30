@@ -86,6 +86,17 @@ describe('read-only sample', () => {
 });
 
 describe('production board', () => {
+  it('shows the keyframe and clip in use on a finished card, and names a newer keyframe that waits for review', async () => {
+    // "New keyframe" on finished shot 03: v2 waits; the episode still cuts keyframe v1 and clip v1
+    await open(board, 'board', 'normal', (api) => {
+      const v1 = api.assets.find((a) => a.shotId === shotId(3) && a.kind === 'keyframe')!;
+      api.assets.push({ ...v1, id: '00000000-0000-4000-8000-000000009991', version: 2, createdAt: '2026-12-28T08:50:00.000Z' });
+    });
+    await screen.findByRole('button', { name: /^Shot 03,/ });
+    expect(card('03')).toHaveAccessibleName(/clip v1, keyframe v2 waiting$/);
+    expect(within(card('03')).getByRole('img'), 'the frame is the one in use').toHaveAccessibleName(/^Shot 03 keyframe v1:/);
+  });
+
   it('gives every card its full continuity note as its description and hover title, even when two lines cut it short', async () => {
     const note = 'Keep the amber scarf and rose pin visible when they face each other, and match the rain on the window from shot 02 so the cut does not jump.';
     await open(board, 'board', 'normal', (api) => { Object.assign(api.shots.find((s) => s.id === shotId(3))!.content as object, { continuityNotes: note }); });
@@ -823,18 +834,19 @@ describe('production board', () => {
     const clipUrl = (version: number) => `/api/assets/${api.assets.find((a) => a.shotId === shotId(2) && a.kind === 'clip' && a.version === version)!.id}`;
     const clipRadio = within(panel).queryByRole('radio', { name: 'Clip' });
     expect(clipRadio, 'a shot with a clip offers a Keyframe / Clip switch').toBeInTheDocument();
-    // the keyframe is settled, so the shot opens on its clip: paused, with controls, on a 9:16 poster
+    // the keyframe is settled, so the shot opens on its clip: paused, on a 9:16 poster, with the review player's controls, not the native bar
     const player = () => within(inspector()).getByLabelText(/^Shot 02 clip v\d$/) as HTMLVideoElement;
     expect(clipRadio).toBeChecked();
     expect(player().getAttribute('src')).toBe(clipUrl(2));
-    expect(player()).toHaveAttribute('controls');
+    expect(player()).not.toHaveAttribute('controls');
+    expect(within(inspector()).getByRole('button', { name: 'Play clip' })).toBeInTheDocument();
+    expect(within(inspector()).getByText(/^\/ 0:0\d\.\d$/), 'the clip length, as the review player shows it').toBeInTheDocument();
+    fireEvent.play(player());
+    expect(within(inspector()).getByRole('button', { name: 'Pause clip' })).toBeInTheDocument();
     expect(player()).not.toHaveAttribute('autoplay');
     expect(player().getAttribute('poster')).toMatch(/^\/api\/assets\//);
     fireEvent.click(within(panel).getByRole('button', { name: 'Use clip v1' }));
     await waitFor(() => expect(player().getAttribute('src')).toBe(clipUrl(1)));
-    // ←/→ seek in the player; they do not step to shot 03
-    fireEvent.keyDown(player(), { key: 'ArrowRight' });
-    expect(screen.getByRole('heading', { name: 'Shot 02' })).toBeInTheDocument();
     fireEvent.click(within(inspector()).getByRole('radio', { name: 'Keyframe' }));
     expect(within(inspector()).queryByLabelText(/^Shot 02 clip v\d$/)).not.toBeInTheDocument();
     expect(within(inspector()).getByRole('img', { name: /^Shot 02 keyframe v1/ })).toBeInTheDocument();
