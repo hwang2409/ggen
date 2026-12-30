@@ -26,6 +26,13 @@ export function useWorkshopData(api: WorkshopApi, project: Project) {
     setLoad({ status: 'ready', data });
     return data;
   }, [fetch]);
+  // a switch between the free preview and paid AI changes every price: read them again, keeping unsaved edits on screen
+  const mode = useRef(project.providerMode);
+  useEffect(() => {
+    if (mode.current === project.providerMode) return;
+    mode.current = project.providerMode;
+    refresh().catch(() => undefined);
+  }, [project.providerMode, refresh]);
   return { load, retry, refresh };
 }
 

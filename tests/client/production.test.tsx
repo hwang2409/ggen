@@ -739,6 +739,18 @@ describe('production board', () => {
     expect(writes(api, /^POST .*assemble$/)).toHaveLength(1);
   });
 
+  it('keeps Watch episode in the header while a done shot is inspected, and a new clip there is not the primary', async () => {
+    await open(`${board}?shot=${shotId(4)}`, 'episode');
+    const panel = await screen.findByRole('complementary');
+    const newClip = await within(panel).findByRole('button', { name: /^New clip/ });
+    expect(newClip, 'a done shot whose clip is in the cut has nothing filled to do').not.toHaveClass('primary');
+    const watch = screen.getByRole('link', { name: 'Watch episode' });
+    expect(watch).toHaveAttribute('href', review);
+    expect(watch, 'one filled primary per view: the inspector owns it').not.toHaveClass('primary');
+    fireEvent.click(within(panel).getByRole('button', { name: /close/i }));
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Watch episode' })).toHaveClass('primary'));
+  });
+
   it('offers a primary rebuild once a change stales the edit, and no watch step for an out-of-date cut', async () => {
     await open(board, 'episode', 'normal', (api) => { api.assets.find((a) => a.id === episodeId)!.staleAt = new Date(start).toISOString(); });
     const rebuild = await screen.findByRole('button', { name: /^Rebuild/ });
@@ -940,6 +952,18 @@ describe('episode review', () => {
       expect(HTMLMediaElement.prototype.play, 'Space pressed on first show plays the episode').toHaveBeenCalled();
     } finally {
       observer.disconnect();
+    }
+  });
+
+  it('says when the episode was assembled in the viewer\'s local time, as the version lists do', async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      await open(review, 'episode', 'normal', (api) => { api.assets.find((a) => a.id === episodeId)!.createdAt = '2026-12-29T00:47:00.000Z'; });
+      expect(await screen.findByText(/^episode 1 · assembled/)).toHaveTextContent('episode 1 · assembled 19:47 · edit v1');
+    } finally {
+      process.env.TZ = zone;
+      if (zone === undefined) delete process.env.TZ;
     }
   });
 
@@ -1207,6 +1231,22 @@ describe('delivery checks', () => {
     expect(row(list, 'Audio')).toHaveTextContent(/^Note.*silent track/);
     expect(screen.getByText('All 9 pass')).toBeInTheDocument();
     expect(within(list).queryAllByRole('link')).toHaveLength(0);
+  });
+
+  it('checks reading speed as well as length: the pass says both, and a fast line is named beside a long one', async () => {
+    expect(row(await openChecks(), 'Subtitles')).toHaveTextContent(/lines · ≤ 84 chars · ≤ 17 a second$/);
+    cleanup();
+    const list = await openChecks((api) => {
+      const set = (n: number, subtitle: string) => { const s = api.shots.find((x) => x.id === shotId(n))!; s.content = { ...(s.content as object), subtitle }; };
+      set(4, 'She won’t last a week, and everyone in this registry office already knows exactly why.');
+      set(1, 'Ninety days, one signature, and a husband who never asked her name.');
+    });
+    const subtitles = row(list, 'Subtitles');
+    expect(subtitles).toHaveTextContent('1 of 5 lines too long · 1 of 5 too fast to read');
+    expect(subtitles).toHaveTextContent('Shot 04’s line is 86 characters');
+    expect(subtitles, 'the fast hook is named too, not hidden by the long line').toHaveTextContent('Shot 01’s line is 67 characters in 3.0 s, 22 a second');
+    const links = within(subtitles).getAllByRole('link').map((l) => l.getAttribute('href'));
+    expect(links).toEqual(expect.arrayContaining([`${board}?shot=${shotId(4)}`, `${board}?shot=${shotId(1)}`]));
   });
 
   it('notes unknown dimensions without warning about the format', async () => {

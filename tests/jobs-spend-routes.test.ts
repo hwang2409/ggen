@@ -160,12 +160,14 @@ describe('writing estimate', () => {
     const price = async () => {
       const response = await fetch(`${server.url}/api/projects/${project.id}/writing-estimate`);
       expect(response.status, 'GET /api/projects/:id/writing-estimate is a read-only estimate').toBe(200);
-      return await response.json() as { projectId: string; maxReservationUsdMicros: number; model: string };
+      return await response.json() as { projectId: string; maxReservationUsdMicros: number; model: string; byKind: Record<'bible' | 'script' | 'shot_list', number> };
     };
     const empty = await price();
     expect(empty.projectId).toBe(project.id);
     expect(empty.maxReservationUsdMicros, 'a free project still gets the paid writing price').toBeGreaterThan(0);
     expect(empty.maxReservationUsdMicros, 'a writing pass costs cents, not dollars').toBeLessThan(1_000_000);
+    expect(empty.byKind.bible + empty.byKind.script + empty.byKind.shot_list, 'the parts add up to the pass').toBe(empty.maxReservationUsdMicros);
+    expect(Object.values(empty.byKind).every((part) => part > 0), 'each call is priced').toBe(true);
     createDocumentRepository(db).create(project.id, { kind: 'bible', content: { ...sampleBible, premise: 'A long premise. '.repeat(100) } });
     expect((await price()).maxReservationUsdMicros, 'priced from this project\'s own longer guide').toBeGreaterThan(empty.maxReservationUsdMicros);
     expect(db.prepare('SELECT count(*) AS n FROM spend_entries').get(), 'nothing is reserved').toEqual({ n: 0 });

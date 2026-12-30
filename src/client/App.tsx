@@ -20,13 +20,14 @@ export default function App() {
   // the one client copy of the server ledger: the meter, the board, and review read it; their polls and the resume replace it
   const [spend, setSpend] = useState<SpendSummary | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [falReady, setFalReady] = useState<boolean | null>(null);
   // a failed read leaves the meter empty; the board and review load it again with every poll
   const spendLoaded = useRef(false);
   useEffect(() => {
     if (spendLoaded.current) return;
     spendLoaded.current = true;
     loadSpend().then(setSpend, () => undefined);
-    loadHealth().then(({ media }) => setMediaError(media.ready ? null : media.error), () => undefined);
+    loadHealth().then(({ media, falKeyPresent }) => { setMediaError(media.ready ? null : media.error); setFalReady(falKeyPresent); }, () => undefined);
   }, []);
   // one API per project for the life of the page
   const [productions] = useState(() => new Map<string, ProductionApi>());
@@ -86,7 +87,8 @@ export default function App() {
     const summary = load.status === 'ready' ? load.summaries?.find((s) => s.projectId === project.id) : undefined;
     // the start list's name for the project: the title the user gave it, else its script's title, else its logline
     const title = projectTitle(project, summary?.scriptTitle);
-    return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, title, stage, reached: summary?.reached ?? null }}>{screen}</Shell>;
+    return <Shell spend={spend} onSpend={setSpend} mediaError={mediaError} project={{ project, title, stage, reached: summary?.reached ?? null }}
+      falReady={falReady} onSwitchMode={(providerMode) => update(project.id, { providerMode })}>{screen}</Shell>;
   }
   return (
     <Shell spend={spend} onSpend={setSpend} mediaError={mediaError}>

@@ -202,7 +202,9 @@ describe('production writes', () => {
         }
       });
       board(api, board_, 'mock');
-      expect(await screen.findByRole('button', { name: 'Generating 8 clips' })).toBeInTheDocument();
+      // the header counts the job as its row does ("Generate 10 clips", done 2 of 10), not what is left
+      expect(await screen.findByRole('button', { name: 'Generating 10 clips' })).toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Running job' })).toHaveTextContent(/Generate 10 clips.*done2 of 10/);
       expect(screen.queryByRole('button', { name: /^(Approve|Review) \d+ (keyframe|clip)/ })).not.toBeInTheDocument();
       const assemble = screen.getByRole('button', { name: /^Assemble/ });
       expect(assemble).toBeDisabled();

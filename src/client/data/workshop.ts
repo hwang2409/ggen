@@ -1,6 +1,6 @@
 // Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam the screens use; every call goes
 // to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
-import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot, StalenessImpact } from '../../shared';
+import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot, StalenessImpact, WritingEstimateResponse } from '../../shared';
 import {
   approveCharacterAsset, characterReferenceImpact, createDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
   setDocumentStatus, writingEstimate, type Job,
@@ -25,9 +25,10 @@ export type WorkshopData = {
   references: Asset[];
   /** The board's shot rows, so a `?shot=<id>` link from the board opens that shot in the shot list. */
   shots: Shot[];
-  /** `missingReferences`: one job for every character without a current reference. `writing`: what a paid AI writing pass would reserve, shown on a free project's placeholder story; null in paid mode or when it did not load. */
-  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse>; missingReferences: EstimateResponse; writing: number | null };
-  jobs: RunningJob[];
+  /** `missingReferences`: one job for every character without a current reference. `writing`: what a paid AI writing pass would reserve, and its part per document (the free placeholder label, the chained rewrite); null when it did not load. */
+  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse>; missingReferences: EstimateResponse; writing: WritingEstimateResponse | null };
+  jobs: RunningJob[];  /** The provider of the newest finished job that wrote each document kind: a paid project still shows a free placeholder until AI rewrites it. */
+  writtenBy: Partial<Record<DocumentKind, string>>;
 };
 
 export type ContentOf<K extends DocumentKind> = Extract<Document, { kind: K }>['content'];
@@ -98,7 +99,7 @@ export function createWorkshopApi(): WorkshopApi {
         Promise.all(characters.map((c) => estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
         estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'missing' } }),
         // only a price in a label: the story still loads without it
-        project.providerMode === 'mock' ? writingEstimate(project.id).then((e) => e.maxReservationUsdMicros, () => null) : null,
+        writingEstimate(project.id).catch(() => null),
       ]);
       return {
         documents, characters, references, shots,
@@ -109,6 +110,8 @@ export function createWorkshopApi(): WorkshopApi {
           writing,
         },
         jobs: jobs.map(asRunning).filter((j): j is RunningJob => j !== null),
+        writtenBy: Object.fromEntries([...jobs].filter((j) => j.status === 'complete' && kinds.includes(generationJobKind(j) as DocumentKind))
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((j) => [generationJobKind(j), j.provider])),
       };
     },
     generate: async (projectId, request) => (await generate(projectId, request)).jobId,

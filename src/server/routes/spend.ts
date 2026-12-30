@@ -82,7 +82,7 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
     const estimate = estimateFalWritingPass(writingEstimator ??= new FalLlmProvider(), {
       logline: project.logline, targetSeconds: project.targetSeconds, bible: latest('bible') as BibleInput | undefined, script: latest('script') as ScriptInput | undefined,
     });
-    return response.json(WritingEstimateResponse.parse({ projectId: project.id, maxReservationUsdMicros: estimate.usdMicros, model: estimate.model }));
+    return response.json(WritingEstimateResponse.parse({ projectId: project.id, maxReservationUsdMicros: estimate.usdMicros, model: estimate.model, byKind: estimate.byKind }));
   });
   return router;
 }

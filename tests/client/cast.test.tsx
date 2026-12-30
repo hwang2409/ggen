@@ -192,6 +192,9 @@ describe('cast & look', () => {
     api.projects[0].providerMode = 'mock';
     const list = api.documents.find((d) => d.kind === 'shot_list')!;
     list.status = 'approved';
+    // Mara is in every shot
+    const mara = api.characters.find((c) => c.name === 'Mara Quell')!;
+    for (const shot of (list.content as { shots: { castSlugs: string[] }[] }).shots) if (!shot.castSlugs.includes(mara.slug)) shot.castSlugs = [...shot.castSlugs, mara.slug];
     for (const character of api.characters) {
       const asset = { ...api.assets.find((a) => a.kind === 'character_ref')!, id: uid(700 + api.assets.length), characterId: character.id, version: 9, provider: 'mock' };
       api.assets.push(asset);
@@ -201,6 +204,8 @@ describe('cast & look', () => {
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     const celeste = card('Celeste Vance');
     expect(celeste).toHaveTextContent('used in shots 4, 6');
+    const shotCount = (list.content as { shots: unknown[] }).shots.length;
+    expect(card('Mara Quell'), 'a subject in every shot is counted, not listed').toHaveTextContent(`used in all ${shotCount} shots`);
     expect(celeste).not.toHaveTextContent('In use for every keyframe.');
     expect(celeste).toHaveTextContent('In use for every keyframe that shows them');
     expect(celeste).toHaveTextContent('v9 · free preview');
@@ -296,8 +301,12 @@ describe('cast & look', () => {
       const row = { ...api.characters[0], id: uid(591), name: prop.name, slug: prop.slug, description: prop, kind: 'prop' as const, approvedAssetId: null };
       api.characters.push(row);
       await renderAt('/projects/ninety-days/cast', api);
-      const section = within(await screen.findByRole('region', { name: 'Props' }, slow));
-      const watch = within(section.getByRole('article', { name: 'Watch' }));
+      const propCard = await screen.findByRole('article', { name: 'Watch' }, slow);
+      // one contact sheet: the prop sits in the cast's grid, after the cast, and says it is a prop
+      expect(propCard.parentElement).toBe(card('Mara Quell').parentElement);
+      expect([...propCard.parentElement!.children].at(-1)).toBe(propCard);
+      const watch = within(propCard);
+      expect(watch.getByText('prop')).toBeInTheDocument();
       expect(watch.getByText(prop.description)).toBeInTheDocument();
       expect(watch.getByText('used in shots 1, 3')).toBeInTheDocument();
       fireEvent.click(watch.getByRole('button', { name: /^Generate v1/ }));

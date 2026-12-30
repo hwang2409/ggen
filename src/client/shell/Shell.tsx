@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from '../../shared';
 import type { SpendSummary } from '../data/fixtures';
+import type { ProviderMode } from '../../shared';
 import { Link, stagePath, stages, type StageKey } from '../route';
 
 const prerequisite: Partial<Record<StageKey, string>> = {
@@ -9,6 +10,7 @@ const prerequisite: Partial<Record<StageKey, string>> = {
   review: 'after every clip is approved',
 };
 import { ModeBadge } from '../ui/ModeBadge';
+import { ModeSwitch } from './ModeSwitch';
 import { SpendMeter } from '../ui/SpendMeter';
 import { CrossIcon } from '../ui/icons';
 
@@ -21,12 +23,18 @@ type Props = {
   mediaError?: string | null;
   /** Present on the four project screens: adds the crumb, stage tabs, and mode badge. `reached` is the furthest stage with work to show (null: unknown, all open). */
   project?: { project: Project; title: string; stage: StageKey; reached: StageKey | null };
+  /** From /api/health: whether paid AI can run on this machine (null until it answers). */
+  falReady?: boolean | null;
+  /** Switches the open project between the free local preview and paid AI; rejects with a readable message. */
+  onSwitchMode?: (mode: ProviderMode) => Promise<void>;
   children: ReactNode;
 };
 
 /** Top bar on every screen: product mark, project crumb and stages when inside a project, persistent spend meter. */
-export function Shell({ spend, onSpend, mediaError, project, children }: Props) {
-  return (
+export function Shell({ spend, onSpend, mediaError, project, falReady = null, onSwitchMode, children }: Props) {
+  // the sample is read-only, so its mode stays a plain label
+  const switchable = project && !project.project.isSample && onSwitchMode;
+  const page = (right: ReactNode, body: ReactNode) => (
     <div className="app" data-stage={project?.stage}>
       <header className="topbar">
         <Link href="/" className="brand" aria-label="microdrama studio, all projects">
@@ -54,7 +62,7 @@ export function Shell({ spend, onSpend, mediaError, project, children }: Props) 
           </>
         )}
         <div className="right">
-          {project && <ModeBadge mode={project.project.providerMode} />}
+          {right}
           {spend ? <SpendMeter spend={spend} project={project?.project} onSpend={onSpend} /> : <span className="meter" role="status" aria-label="Loading spend"><span className="row text-fg-3">Spend …</span></span>}
         </div>
       </header>
@@ -67,9 +75,12 @@ export function Shell({ spend, onSpend, mediaError, project, children }: Props) 
           </div>
         </div>
       )}
-      {children}
+      {body}
     </div>
   );
+  if (!switchable) return page(project && <ModeBadge mode={project.project.providerMode} />, children);
+  // the chip sits in the bar and the page below can open the same sheet, so the switch wraps both
+  return <ModeSwitch project={project.project} spend={spend} falReady={falReady} onSwitch={onSwitchMode}>{(chip) => page(chip, children)}</ModeSwitch>;
 }
 
 /** The project title, cut to fit the bar. `title` shows all of it and the logline on hover; the button is a disclosure that shows

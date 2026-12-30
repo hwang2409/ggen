@@ -60,14 +60,16 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   const project = await page.request.get(new URL(`/api/projects/${projectAtStory}`, page.url()).toString());
   expect(await project.json()).toMatchObject({ styleSeed: { mode: 'anime', reference: 'Cowboy Bebop' } });
   await expect(page.getByRole('heading', { level: 1, name: 'Series guide', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: /write series guide/i }).click();
+  // a new free project writes its $0 guide on its own
+  await expect(page.getByRole('button', { name: /approve & write episode script/i })).toBeVisible({ timeout: 30_000 });
   await waitForIdle(page);
   const styleSection = page.getByRole('region', { name: 'Visual style' });
   await expect(styleSection.getByText('Cowboy Bebop')).toBeVisible();
   await expect(styleSection.getByRole('textbox', { name: 'Linework' })).toHaveValue(/contours with/);
   // the mock story is built from the logline's own words, and says it is a placeholder, priced from the server's AI writing estimate
   await expect(page.getByRole('textbox', { name: 'Location 1 name' })).toHaveValue('the subway platform');
-  await expect(page.getByText(/^Placeholder story, written without AI, for trying the workflow\. Use AI writing \(about \$0\.\d\d per episode\) for a real script\.$/)).toBeVisible();
+  const placeholder = page.getByRole('note', { name: 'Placeholder story' });
+  await expect(placeholder).toHaveText(/^Placeholder story, written without AI, for trying the workflow\. Use AI writing for a real script\.\s*Switch to AI writing\s*about \$0\.\d\d per episode$/);
   await approveDocument(page, /approve & write episode script/i);
   await approveDocument(page, /approve & write shot list/i);
   await approveDocument(page, /approve shot list/i);
@@ -85,7 +87,7 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
     await waitForIdle(page);
     await page.getByRole('button', { name: /approve v1/i }).first().click();
   }
-  const prop = page.getByRole('region', { name: 'Props' }).getByRole('article', { name: 'Amber scarf' });
+  const prop = page.getByRole('article', { name: 'Amber scarf' });
   await expect(prop.getByText('used in shots 2, 10')).toBeVisible();
   await prop.getByRole('button', { name: /generate v1/i }).click();
   await waitForIdle(page);
