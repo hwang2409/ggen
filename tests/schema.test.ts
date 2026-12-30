@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Bible, Document, NewProject, Script, ShotList, type CreateProjectRequest } from '../src/shared/schema';
+import { Bible, CreateDocument, Document, NewProject, ProjectSummary, Script, ShotList, StyleResolution, type CreateProjectRequest } from '../src/shared/schema';
 import { PromoteConceptResponse } from '../src/shared/schema/concepts';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
@@ -17,6 +17,27 @@ describe('shared schemas', () => {
     } };
     const legacy = { ...sampleBible, visualRules: { ...sampleBible.visualRules, style } };
     expect(Bible.parse(legacy).visualRules.style).toEqual(style);
+  });
+
+  it('reads long generated prose without relaxing the document edit limits', () => {
+    const long = 'x'.repeat(2_800);
+    const brief = Object.fromEntries([
+      'linework', 'shading', 'characterDesign', 'framing', 'namingConventions', 'worldConventions', 'castConventions',
+    ].map((key) => [key, long]));
+    const resolution = { status: 'resolved', brief, avoidTerms: ['x'.repeat(61)] };
+    const bible = { ...sampleBible, visualRules: { ...sampleBible.visualRules, style: { mode: 'anime', ...resolution } } };
+    const script = { ...sampleScript, title: long };
+    const shot = { ...sampleShotList.shots[0], framing: long, action: long, continuityNotes: long, imagePrompt: long, motionPrompt: long, dialogue: long, subtitle: long };
+    const shotList = { shots: [shot, ...sampleShotList.shots.slice(1)] };
+    expect(StyleResolution.parse(resolution)).toEqual(resolution);
+    expect(ProjectSummary.shape.scriptTitle.parse(script.title)).toBe(long);
+    for (const edit of [{ kind: 'bible', content: bible }, { kind: 'script', content: script }, { kind: 'shot_list', content: shotList }]) {
+      const id = '00000000-0000-4000-8000-000000000001';
+      const at = '2026-01-01T00:00:00.000Z';
+      const document = { ...edit, id, projectId: id, version: 1, status: 'draft', sourceDocumentId: null, approvedAt: null, createdAt: at, updatedAt: at };
+      expect(Document.parse(document)).toEqual(document);
+      expect(CreateDocument.safeParse(edit).success).toBe(false);
+    }
   });
 
   it('accepts the reusable microdrama fixtures', () => {

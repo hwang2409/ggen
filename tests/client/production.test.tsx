@@ -1067,6 +1067,15 @@ describe('episode review', () => {
     expect(screen.queryByText(/Subtitles are burned in/)).not.toBeInTheDocument();
   });
 
+  it('opens a finished episode whose keyframe carries a 2,800-character provider prompt', async () => {
+    await open(review, 'episode', 'normal', (api) => {
+      api.assets.find((asset) => asset.kind === 'keyframe')!.prompt = 'x'.repeat(2_800);
+    });
+    expect(await screen.findByRole('region', { name: 'Player' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Provenance' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'MP4' })).toHaveAttribute('href', `/api/assets/${episodeId}?download=1`);
+  });
+
   it('leads with the episode title and the player, then delivery and provenance', async () => {
     await open(review, 'episode');
     const title = await screen.findByRole('heading', { level: 1 });

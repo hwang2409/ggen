@@ -40,6 +40,7 @@ import { downloadFalImage, removeDownloadedFile } from '../src/server/providers/
 
 import { motionPrompt } from '../src/server/providers/fal/video';
 import { styleFromSeed } from '../src/shared/style';
+import { ListAssetsResponse } from '../src/shared/schema';
 
 const character = { slug: 'maya', name: 'Maya', role: 'detective', description: 'sharp eyes', wardrobe: 'blue coat', identityRules: ['short hair'] }; 
 const visualRules = { aspect: '9:16' as const, palette: ['blue'], lensLighting: ['soft light'] };
@@ -56,6 +57,24 @@ async function makeFixture(format: 'png' | 'jpg' | 'mp4', size = '720x1280'): Pr
   try { return await fsp.readFile(file); } finally { await fsp.rm(file, { force: true }); }
 }
 const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya'], propSlugs: [] as string[], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'unused', motionPrompt: 'unused' };
+it('round-trips a server-built anime keyframe prompt through the asset list schema', () => {
+  const style = styleFromSeed({ mode: 'anime' });
+  const prop = { slug: 'bell', name: 'Red handbell', description: 'A vermilion handbell with a chipped wooden handle. '.repeat(8).trim() };
+  const prompt = keyframePrompt({
+    ...shot, propSlugs: [prop.slug],
+    imagePrompt: 'A courier holds the bell at arm’s length beneath a flickering alley lamp. '.repeat(21).trim(),
+  }, { ...visualRules, style }, 2, [prop]);
+  expect(prompt.length).toBeGreaterThan(2_800);
+  const asset = {
+    id: '00000000-0000-4000-8000-000000000001', projectId: '00000000-0000-4000-8000-000000000002',
+    characterId: null, shotId: '00000000-0000-4000-8000-000000000003', kind: 'keyframe', version: 1,
+    provider: 'fal', model: 'seedream', sourceUrl: null, mime: 'image/png', width: 720, height: 1280,
+    durationSeconds: null, prompt, seed: 42, costUsdMicros: 40_000, metadata: {}, staleAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+  expect(ListAssetsResponse.parse(JSON.parse(JSON.stringify([asset])))).toEqual([asset]);
+});
+
 let directory: string;
 let mediaRoot: string;
 beforeEach(async () => {
