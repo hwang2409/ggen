@@ -5,7 +5,7 @@ import { falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propStateBlock, shotComposition } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shotComposition } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -49,14 +49,14 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
 }
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
-  const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
-  // A legacy description may describe the active state. Do not use it to condition a neutral image.
-  const appearance = prop.neutralAppearance ? ` ${prop.neutralAppearance}.` : '';
+  const appearance = prop.neutralAppearance ?? prop.description;
+  const neutral = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
+  const state = prop.neutralAppearance ? neutral : `${neutral} The neutral state takes priority over conflicting details in the description; keep its physical design, not any active effects.`;
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
-    return `Canonical reference of the original prop ${prop.name}.${appearance} ${state} One object only, isolated, centered, full object visible with its original markings. Vertical 9:16 with safe margins, neutral flat backdrop, no decorative border, hands, people, added text, logo, collage, or duplicates.\n\n${animeStyleBlock(style)}`;
+    return `Canonical reference of the original prop ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible with its original markings. Vertical 9:16 with safe margins, neutral flat backdrop, no decorative border, hands, people, added text, logo, collage, or duplicates.\n\n${animeStyleBlock(style)}`;
   }
-  return `Canonical product reference of ${prop.name}.${appearance} ${state} One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette ${list(visualRules.palette)}, lens and lighting guidance ${list(visualRules.lensLighting)}. No hands, no person, no added text, no logo, no collage, no duplicate object.`;
+  return `Canonical product reference of ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette ${list(visualRules.palette)}, lens and lighting guidance ${list(visualRules.lensLighting)}. No hands, no person, no added text, no logo, no collage, no duplicate object.`;
 }
 
 export function keyframePrompt(
@@ -78,7 +78,7 @@ export function keyframePrompt(
     const propSlug = propSlugs[index - shot.castSlugs.length];
     if (propSlug) {
       const prop = propsBySlug.get(propSlug);
-      const design = prop?.neutralAppearance ?? (shot.propStates?.some(({ slug }) => slug === propSlug) ? undefined : prop?.description);
+      const design = propDesign(prop, shot);
       const label = prop ? `${prop.name}${design ? ` (${design})` : ''}` : propSlug;
       return `- the ${ordinal(index + 1)} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.`;
     }

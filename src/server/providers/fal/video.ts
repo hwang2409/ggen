@@ -11,7 +11,7 @@ import type { createAssetStorage } from '../../assets/storage.js';
 import { falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalVideo, downloadTurboVideo, FalMediaContentError, uploadTrustedAsset } from './media.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type ClipRequest = Extract<GenerationRequest, { kind: 'clip' }>;
@@ -57,7 +57,7 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: 
     const character = characters.get(slug);
     const prop = props.get(slug);
     const name = shortAnchor(character?.name ?? prop?.name ?? slug, Math.min(40, perSubject));
-    const detail = character ? characterAnchors(character, perSubject - Array.from(name).length - 3) : prop?.neutralAppearance ?? prop?.description;
+    const detail = character ? characterAnchors(character, perSubject - Array.from(name).length - 3) : propDesign(prop, shot);
     return detail ? `${name} (${shortAnchor(detail, perSubject - Array.from(name).length - 3)})` : name;
   });
   return `${opening}\n${inFrame}${anchors.join(separator)}\n${constraints}`;

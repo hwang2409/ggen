@@ -1,7 +1,8 @@
+import { z } from 'zod';
 import { applyStyleResolution, styleReferenceIssues } from '../../pipeline/style-reference.js';
 import { CaptionOutput, captionCoverageIssues, hasReadableCaption, readableCaption } from '../../../shared/captions.js';
 import type { CaptionLine } from '../../../shared/captions.js';
-import { Bible, DOCUMENT_TEXT_MAX, Script, ScriptMemory, ShotList } from '../../../shared/schema/index.js';
+import { Bible, BibleProp, DOCUMENT_TEXT_MAX, Script, ScriptMemory, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
 import type { BibleStyle } from '../../../shared/style.js';
 import { HOOK_SECONDS_MAX, maxShotListSeconds, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX } from '../../../shared/shot-limits.js';
@@ -22,7 +23,9 @@ const COMPLETION_USD_PER_MILLION = 7.50;
 // the byte bound leaves no positive residual: max(594 - 2_634, 0) + 512 = 512.
 // This is headroom for fal/OpenRouter framing, not a measured provider guarantee.
 const ROUTER_FRAMING_TOKENS = 512;
-const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
+// New writer output must supply neutral design; stored guides still use the legacy-compatible Bible schema.
+const WrittenBible = Bible.safeExtend({ props: z.array(BibleProp.required()).max(5).default([]) });
+const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? WrittenBible : kind === 'script' ? Script : ShotList;
 // Pre-maxCompletionTokens persisted requests used the historical stage caps even for repair.
 const LEGACY_WRITING_CAP = { bible: 2800, script: 2200, shotList: 8000, captions: 4000 } as const;
 const SCRIPT_KEYS = new Set(Object.keys(Script.shape));

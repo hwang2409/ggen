@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BibleProp, ShotListShot } from '../src/shared/schema';
+import { Bible, ShotListShot } from '../src/shared/schema';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 import { keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
 import { buildPrompt } from '../src/server/providers/fal/prompts';
@@ -26,8 +26,26 @@ describe.each(['anime', 'photoreal'] as const)('%s series media prompts', (mode)
 
   it('uses neutral physical form instead of a glowing story description in the reference', () => {
     expect(propPrompt(lamp, rules)).not.toContain(bright);
-    expect(propPrompt(BibleProp.parse(lamp), rules)).toContain(lamp.neutralAppearance);
-    expect(propPrompt(BibleProp.parse(legacyLamp), rules)).not.toContain(bright);
+    expect(propPrompt(lamp, rules)).toContain(lamp.neutralAppearance);
+  });
+
+  it('keeps legacy bible design detail while directing a neutral reference', () => {
+    const [prop] = Bible.parse({ ...sampleBible, props: [legacyLamp] }).props;
+    const prompt = propPrompt(prop, rules);
+    expect(prompt).toContain(prop.description);
+    expect(prompt).toMatch(/neutral initial state.*takes priority/i);
+  });
+
+  it('uses the same design fallback for a still and clip, unless the shot overrides the prop state', () => {
+    const opening = { ...shot, propStates: [{ slug: lamp.slug, state: dim }] };
+    const promptSubjects = { ...subjects, props: [legacyLamp] };
+    const render = (s: ShotListShot) => [keyframePrompt(s, rules, undefined, promptSubjects),
+      motionPrompt({ shot: s, durationSeconds: s.durationSeconds, subjects: promptSubjects })];
+    for (const prompt of render(shot)) expect(prompt).toContain(legacyLamp.description);
+    for (const prompt of render(opening)) {
+      expect(prompt).toContain(`Signal Lamp: ${dim}`);
+      expect(prompt).not.toContain(bright);
+    }
   });
 
   it('keeps the activation frame off and makes the clip turn on within the shot', () => {
@@ -67,7 +85,8 @@ it.each(['script', 'shotList'] as const)('%s writing redirects a slipping cliffh
     script: { ...sampleScript, cliffhanger: { text: 'Ava slips at the railing.', tag: 'cliffhanger' } },
   }).prompt;
   expect(prompt).toMatch(/suspense.*reveals.*arrivals.*discoveries.*off-screen.*reaction/i);
-  expect(prompt).toMatch(/no depicted falls.*injury.*violence.*bodily peril/i);
+  expect(prompt).toMatch(/no depicted falls, injury, or bodily peril/i);
+  expect(prompt).toMatch(/slaps and shoves.*allowed/i);
   expect(prompt).toMatch(/(?:open|opens|opening) the next question/i);
 });
 

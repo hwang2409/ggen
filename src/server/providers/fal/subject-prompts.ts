@@ -1,4 +1,4 @@
-import type { BibleCharacter, BibleInput, ShotListShot } from '../../../shared/schema/index.js';
+import type { BibleCharacter, BibleInput, BibleProp, ShotListShot } from '../../../shared/schema/index.js';
 
 export const distinctCastRule = 'Keep each named person distinct: do not swap hair, wardrobe or features between people.';
 
@@ -24,6 +24,12 @@ export function shotComposition(shot: ShotListShot): string {
     ? `No unnamed people except the listed extras. Allowed extras: ${shot.extras.join('; ')}.`
     : `No unnamed people; only the listed cast may appear.${shot.castSlugs.length ? '' : ' The frame stays empty of people.'}`;
   return `Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. ${people}`;
+}
+
+export function propDesign(prop: BibleProp | undefined, shot: ShotListShot): string | undefined {
+  // Legacy descriptions can include active effects that conflict with a shot override.
+  if (!prop) return undefined;
+  return prop.neutralAppearance ?? (shot.propStates?.some(({ slug }) => slug === prop.slug) ? undefined : prop.description);
 }
 
 export function propStateBlock(shot: ShotListShot, moment: 'opening' | 'clip', props: BibleInput['props'] = []): string {
