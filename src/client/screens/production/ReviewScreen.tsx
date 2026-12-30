@@ -409,9 +409,9 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
             </div>
             <div className="progress" aria-hidden="true"><span style={{ width: at(time, current) }} /></div>
             <div className="strip-foot">
-              {cut[0] && shotTag(cut[0].shot.ordinal, views.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
+              {cut[0] && shotTag(0, cut.length) === 'hook' && <span className="tag hook" style={{ width: `calc(${(cut[0].shot.durationSeconds / total) * 100}% - 2px)` }}>HOOK</span>}
               <span className="hint text-12 text-fg-3 mx-auto">Click the strip to seek. ← → step shots, Space plays, J / L skip a second.</span>
-              {cut.at(-1) && shotTag(cut.at(-1)!.shot.ordinal, views.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
+              {cut.at(-1) && shotTag(cut.length - 1, cut.length) === 'cliffhanger' && <span className="tag cliff" style={{ width: `calc(${(cut.at(-1)!.shot.durationSeconds / total) * 100}% - 2px)` }}>CLIFFHANGER</span>}
             </div>
           </div>
           {(more || less) && <button type="button" className="strip-page next" tabIndex={-1} aria-label="Later shots" disabled={!more} onClick={() => page(1)}><ChevronDownIcon /></button>}

@@ -248,12 +248,12 @@ type ShotListProps = Props<ShotListInput> & {
 export function addShotAfter(shots: ShotListInput['shots'], i: number): ShotListInput['shots'] {
   const next = structuredClone(shots);
   const before = next[i];
-  const ordinal = before.ordinal + 1;
-  for (let j = i + 1; j < next.length && next[j].ordinal === ordinal + (j - i - 1); j++) next[j].ordinal += 1;
+  const ordinal = i + 2;
   next.splice(i + 1, 0, {
     ordinal, durationSeconds: SHOT_SECONDS_MIN, castSlugs: [...before.castSlugs], propSlugs: [...(before.propSlugs ?? [])], locationSlug: before.locationSlug,
-    framing: before.framing, action: '', continuityNotes: `Continues from shot ${String(before.ordinal).padStart(2, '0')}.`, imagePrompt: '', motionPrompt: '',
+    framing: before.framing, action: '', continuityNotes: `Continues from shot ${String(before.ordinal).padStart(2, '0')}.`, imagePrompt: before.action, motionPrompt: 'subtle push-in, restrained movement, preserve identity and wardrobe.',
   });
+  next.forEach((shot, index) => { shot.ordinal = index + 1; });
   return next;
 }
 
@@ -362,7 +362,7 @@ export function ShotListDoc(props: ShotListProps) {
                   </div>
                 )}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
-                {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { d.shots[i].action = v; })}
+                {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { if (!d.shots[i].action && d.shots[i].imagePrompt === shot.imagePrompt) d.shots[i].imagePrompt = v; d.shots[i].action = v; }, { placeholder: 'Describe what happens in this shot' })}
                 {/* the one line burned in for this shot (subtitle, else dialogue); clearing it leaves the shot silent */}
                 {field(`shots.${i}.line`, `Shot ${n} line on screen`, shot[lineField] ?? '', (d, v) => {
                   if (v.trim()) d.shots[i][lineField] = v;

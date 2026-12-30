@@ -56,6 +56,8 @@ export const isActive = (job: Job) => job.status === 'queued' || job.status === 
 
 /** One shot with everything the card and inspector read, newest versions first. */
 export type ShotView = {
+  /** current timeline position; ordinal is display data and may be renumbered */
+  index: number;
   shot: BoardShot;
   keyframes: Asset[];
   clips: Asset[];
@@ -86,7 +88,7 @@ const pending = (versions: Asset[], approved: Asset | undefined, shot: BoardShot
 
 export function shotViews(production: Production): ShotView[] {
   const jobs = production.jobs.filter(shotJob).sort(newestFirst);
-  return production.shots.map((shot) => {
+  return production.shots.map((shot, index) => {
     const versions = (kind: Asset['kind']) => production.assets.filter((a) => a.shotId === shot.id && a.kind === kind).sort((a, b) => b.version - a.version);
     const keyframes = versions('keyframe');
     const clips = versions('clip');
@@ -94,10 +96,11 @@ export function shotViews(production: Production): ShotView[] {
     const approvedClip = clips.find((a) => a.id === shot.approvedClipAssetId);
     const keyframe = pending(keyframes, approvedKeyframe, shot) ?? approvedKeyframe ?? null;
     const latest = jobs.find((job) => job.items.some((item) => item.shotId === shot.id));
-    const index = latest?.items.findIndex((item) => item.shotId === shot.id) ?? -1;
-    const item = latest?.items[index];
+    const itemIndex = latest?.items.findIndex((item) => item.shotId === shot.id) ?? -1;
+    const item = latest?.items[itemIndex];
     const done = item && (item.status === 'complete' || item.status === 'failed' || item.status === 'cancelled');
     return {
+      index,
       shot,
       keyframes,
       clips,
@@ -106,7 +109,7 @@ export function shotViews(production: Production): ShotView[] {
       clip: approvedClip ?? null,
       clipCurrent: shot.clipCurrent,
       pendingClip: pending(clips, approvedClip, shot),
-      active: latest && item && isActive(latest) && !done ? { job: latest, item, position: index + 1 } : null,
+      active: latest && item && isActive(latest) && !done ? { job: latest, item, position: itemIndex + 1 } : null,
       failure: latest && item?.status === 'failed' ? { job: latest, item } : null,
       stale: shot.staleAt !== null,
     };

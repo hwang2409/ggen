@@ -147,6 +147,8 @@ export const Script = z.object({
 export type ScriptInput = z.infer<typeof Script>;
 
 export const ShotListShot = z.object({
+  /** Stable identity for this shot. Older documents omit it; the server assigns one on approval. */
+  shotKey: z.string().uuid().optional(),
   ordinal: z.number().int().positive(),
   durationSeconds: z.number().int().min(SHOT_SECONDS_MIN).max(SHOT_SECONDS_MAX),
   castSlugs: z.array(text(100)).max(30),

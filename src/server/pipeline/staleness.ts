@@ -86,36 +86,48 @@ function materializeBible(db: Database.Database, document: Extract<Document, { k
   }
 }
 
-type StoredShot = { id: string; ordinal: number; duration_seconds: number; content_json: string; retired_at: string | null };
+type StoredShot = { id: string; shot_key: string; ordinal: number; duration_seconds: number; content_json: string; retired_at: string | null };
 type ListedShot = Extract<Document, { kind: 'shot_list' }>['content']['shots'][number];
 
-const sameShot = (row: StoredShot, shot: ListedShot) =>
-  row.duration_seconds === shot.durationSeconds && normalizeStoredJson(ShotListShot, row.content_json) === normalizeElement(ShotListShot, shot);
+const sameShot = (row: StoredShot, shot: ListedShot) => {
+  const stored = JSON.parse(normalizeStoredJson(ShotListShot, row.content_json)) as Record<string, unknown>;
+  const next = JSON.parse(normalizeElement(ShotListShot, shot)) as Record<string, unknown>;
+  delete stored.shotKey;
+  delete next.shotKey;
+  return row.duration_seconds === shot.durationSeconds && JSON.stringify(stored) === JSON.stringify(next);
+};
 
-/** the row a listed shot writes to: the listed row at its ordinal, else a retired row only for the same shot, so a new shot never shows an old shot's frames */
+/** Match by the stable key. The ordinal fallback is only for the first approval of a legacy document. */
 const rowFor = <T extends StoredShot>(rows: T[], shot: ListedShot): T | undefined =>
-  rows.find((row) => row.ordinal === shot.ordinal && row.retired_at === null)
-  ?? rows.find((row) => row.ordinal === shot.ordinal && sameShot(row, shot));
+  (shot.shotKey ? rows.find((row) => row.shot_key === shot.shotKey) : undefined)
+  ?? rows.find((row) => row.ordinal === shot.ordinal && row.retired_at === null && (!shot.shotKey || sameShot(row, shot)));
+
+function withShotKeys(db: Database.Database, document: Extract<Document, { kind: 'shot_list' }>): Extract<Document, { kind: 'shot_list' }> {
+  const current = db.prepare('SELECT id, shot_key, ordinal, duration_seconds, content_json, retired_at FROM shots WHERE project_id = ?')
+    .all(document.projectId) as StoredShot[];
+  const shots = document.content.shots.map((shot, index) => ({ ...shot, shotKey: shot.shotKey ?? rowFor(current, shot)?.shot_key ?? randomUUID(), ordinal: index + 1 }));
+  return { ...document, content: { shots } };
+}
 
 function materializeShotList(
   db: Database.Database,
   document: Extract<Document, { kind: 'shot_list' }>,
   timestamp: string,
 ): void {
-  const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json, retired_at FROM shots WHERE project_id = ?')
+  const current = db.prepare('SELECT id, shot_key, ordinal, duration_seconds, content_json, retired_at FROM shots WHERE project_id = ?')
     .all(document.projectId) as StoredShot[];
-
-  for (const shot of document.content.shots) {
+  const shots = document.content.shots;
+  for (const [index, shot] of shots.entries()) {
     const id = rowFor(current, shot)?.id;
     const content = JSON.stringify(shot);
     if (id) {
-      db.prepare('UPDATE shots SET duration_seconds = ?, content_json = ?, retired_at = NULL, updated_at = ? WHERE id = ?')
-        .run(shot.durationSeconds, content, timestamp, id);
+      db.prepare('UPDATE shots SET shot_key = ?, ordinal = ?, duration_seconds = ?, content_json = ?, retired_at = NULL, updated_at = ? WHERE id = ?')
+        .run(shot.shotKey, index + 1, shot.durationSeconds, content, timestamp, id);
     } else {
       db.prepare(`INSERT INTO shots
-        (id, project_id, ordinal, duration_seconds, content_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(randomUUID(), document.projectId, shot.ordinal, shot.durationSeconds, content, timestamp, timestamp);
+        (id, project_id, shot_key, ordinal, duration_seconds, content_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), document.projectId, shot.shotKey, index + 1, shot.durationSeconds, content, timestamp, timestamp);
     }
   }
 }
@@ -163,7 +175,7 @@ const emptyImpact = (): StalenessImpact => ({
 
 /** listed rows whose key the approved document no longer names. */
 function addRetired(db: Database.Database, impact: StalenessImpact, table: 'characters' | 'shots', projectId: string, keys: Array<string | number>): void {
-  const key = table === 'shots' ? 'ordinal' : 'slug';
+  const key = table === 'shots' ? 'shot_key' : 'slug';
   const rows = db.prepare(`SELECT id FROM ${table} WHERE project_id = ? AND ${listed()} AND ${key} NOT IN (${keys.map(() => '?').join(',')}) ORDER BY id`)
     .all(projectId, ...keys) as Array<{ id: string }>;
   impact.retired[table] = bucket(rows.map(({ id }) => id));
@@ -252,14 +264,14 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     const rows = db.prepare(`SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL AND ${listed()} ORDER BY ordinal`).all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...rows.map((row) => row.id));
   } else {
-    const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json, stale_at, retired_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<StoredShot & { stale_at: string | null }>;
-    const byOrdinal = new Map(document.content.shots.map((shot) => [shot.ordinal, shot]));
-    addRetired(db, impact, 'shots', document.projectId, [...byOrdinal.keys()]);
+    document = withShotKeys(db, document);
+    const current = db.prepare('SELECT id, shot_key, ordinal, duration_seconds, content_json, stale_at, retired_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<StoredShot & { stale_at: string | null }>;
+    const byKey = new Map(document.content.shots.filter((shot) => shot.shotKey).map((shot) => [shot.shotKey!, shot]));
+    addRetired(db, impact, 'shots', document.projectId, [...byKey.keys()]);
     const inList = current.filter((row) => row.retired_at === null);
-    // a new or returning ordinal changes the episode's shot set
-    let changed = document.content.shots.some((shot) => !inList.some((row) => row.ordinal === shot.ordinal));
+    let changed = document.content.shots.some((shot) => !inList.some((row) => (shot.shotKey && row.shot_key === shot.shotKey)));
     for (const row of current) {
-      const shot = byOrdinal.get(row.ordinal);
+      const shot = byKey.get(row.shot_key);
       if (row.retired_at !== null && !(shot && rowFor(current, shot) === row)) continue;
       if (row.retired_at === null && shot && sameShot(row, shot)) continue;
       changed = true;
@@ -305,7 +317,8 @@ export function setDocumentStatus(
     const timestamp = now();
 
     if (status === 'approved') {
-      const document = mapDocument({ ...row, status: 'approved', updated_at: timestamp });
+      let document = mapDocument({ ...row, status: 'approved', updated_at: timestamp });
+      if (document.kind === 'shot_list') document = withShotKeys(db, document);
       const impact = planDocumentStaleness(db, document);
       db.prepare(`UPDATE documents
         SET status = 'draft', updated_at = ?
@@ -314,7 +327,10 @@ export function setDocumentStatus(
       db.prepare("UPDATE documents SET status = 'approved', updated_at = ?, approved_at = ? WHERE id = ?")
         .run(timestamp, timestamp, id);
       if (document.kind === 'bible') materializeBible(db, document, timestamp);
-      if (document.kind === 'shot_list') materializeShotList(db, document, timestamp);
+      if (document.kind === 'shot_list') {
+        materializeShotList(db, document, timestamp);
+        db.prepare('UPDATE documents SET content_json = ? WHERE id = ?').run(JSON.stringify(document.content), row.id);
+      }
       staleDocumentDependents(db, timestamp, impact);
     } else {
       db.prepare('UPDATE documents SET status = ?, updated_at = ? WHERE id = ?')

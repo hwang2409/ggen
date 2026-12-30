@@ -272,8 +272,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const stopped = provider === 'fal' ? paidStop(data.spend) : null;
   // assembly cuts each shot of the approved shot list from its approved clip, and only while it is current (approving a new keyframe or
   // a source edit stales it); a shot row whose ordinal left the list is not cut, so it never waits on a clip
-  const listed = new Set(data.shotList.content.shots.map((s) => s.ordinal));
-  const noClip = views.filter((v) => listed.has(v.shot.ordinal) && !v.clipCurrent);
+  const listed = new Set(data.shotList.content.shots.map((s) => s.shotKey).filter(Boolean));
+  const noClip = views.filter((v) => listed.has((v.shot.content as { shotKey?: string }).shotKey) && !v.clipCurrent);
   const missing = noClip.length;
   const captionReady = hasReadableCaption(views.map((view) => view.shot.content));
   const captioning = running.find((job) => job.type === 'captions');

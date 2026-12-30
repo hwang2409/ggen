@@ -245,7 +245,7 @@ fieldset.field > legend { margin-bottom: 6px; } /* legends sit outside the flex 
 .row-act:disabled { opacity: 0.5; }
 @media (hover: hover) and (pointer: fine) {
   .row-act:not(:disabled):hover { color: var(--on-paper); background: var(--paper-2); }
-  .doc-row:not(:hover):not(:focus-within) .row-act { opacity: 0; }
+  .doc-row:not(:hover):not(:focus-within) .row-act { opacity: 1; }
 }
 .speaker { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; margin: 8px 0 -6px 48px; }
 .dfield-wrap { display: flex; flex-direction: column; min-width: 0; scroll-margin-top: calc(var(--topbar-h) + 96px); }

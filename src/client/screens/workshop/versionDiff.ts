@@ -3,7 +3,7 @@ import type { DocumentKind } from '../../../shared';
 
 export type DiffRow = { label: string; before: string; after: string };
 
-const labels: Record<string, string> = { visualRules: 'Visual rules', continuityNotes: 'Continuity notes', targetSeconds: 'Target length' };
+const labels: Record<string, string> = { visualRules: 'Visual rules', continuityNotes: 'Continuity notes', targetSeconds: 'Target length', propSlugs: 'Props', durationSeconds: 'Duration', imagePrompt: 'Image prompt', motionPrompt: 'Motion prompt' };
 const label = (key: string) => labels[key] ?? key.replace(/([A-Z])/g, ' $1').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 type Item = Record<string, unknown>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -15,7 +15,7 @@ const readable = (value: unknown, inline = false): string => {
   return String(value);
 };
 // slugs are internal keys; the name next to them is what a writer reads
-const fields = (item: Item, keys: string[]) => keys.filter((key) => key !== 'slug' && item[key] !== undefined).map((key) => `${label(key)}: ${readable(item[key], true)}`).join('\n') || '—';
+const fields = (item: Item, keys: string[]) => keys.filter((key) => !['slug', 'shotKey', 'ordinal'].includes(key) && item[key] !== undefined).map((key) => `${label(key)}: ${readable(item[key], true)}`).join('\n') || '—';
 /** Both sides of one list item; an item on both sides shows only the fields that differ. */
 const itemSides = (before: Item | undefined, after: Item | undefined) => {
   if (!before || !after) return { before: readable(before), after: readable(after) };
@@ -42,9 +42,12 @@ export function versionDiff(before: ContentOf<DocumentKind>, after: ContentOf<Do
     const newValue = (after as Item)[key];
     if (Array.isArray(oldValue) && Array.isArray(newValue) && [...oldValue, ...newValue].length > 0 && [...oldValue, ...newValue].every(isItem)) {
       const bySlug = [...oldValue, ...newValue].every((item) => typeof (item as Item).slug === 'string');
-      const keys = bySlug ? Array.from(new Set([...oldValue, ...newValue].map((item) => (item as Item).slug as string))) : Array.from({ length: Math.max(oldValue.length, newValue.length) }, (_, index) => index);
+      const byShotKey = key === 'shots' && [...oldValue, ...newValue].some((item) => typeof (item as Item).shotKey === 'string');
+      const keys = bySlug ? Array.from(new Set([...oldValue, ...newValue].map((item) => (item as Item).slug as string)))
+        : byShotKey ? Array.from(new Set([...oldValue, ...newValue].map((item) => (item as Item).shotKey as string).filter(Boolean)))
+        : Array.from({ length: Math.max(oldValue.length, newValue.length) }, (_, index) => index);
       keys.forEach((itemKey, index) => {
-        const pick = (list: Item[]) => (bySlug ? list.find((item) => item.slug === itemKey) : list[index]);
+        const pick = (list: Item[]) => (bySlug ? list.find((item) => item.slug === itemKey) : byShotKey ? list.find((item) => item.shotKey === itemKey) : list[index]);
         const oldItem = pick(oldValue as Item[]);
         const newItem = pick(newValue as Item[]);
         add({ label: itemLabel(key, newItem ?? oldItem, index), ...(same(oldItem, newItem) ? { before: readable(oldItem), after: readable(newItem) } : itemSides(oldItem, newItem)) }, same(oldItem, newItem));

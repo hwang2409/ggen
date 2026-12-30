@@ -8,12 +8,12 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
 
 /** HOOK on the first shot, CLIFFHANGER on the last: the script puts them there. */
-export const shotTag = (ordinal: number, total: number) => (ordinal === 1 ? 'hook' : ordinal === total ? 'cliffhanger' : null);
+export const shotTag = (index: number, total: number) => (index === 0 ? 'hook' : index === total - 1 ? 'cliffhanger' : null);
 
 /** The keyframe as a 9:16 frame with its corner mark and ordinal/duration overlay; the scan line while it generates. */
 export function ShotFrame({ view, total, width, mark }: { view: ShotView; total: number; width: number; mark?: string }) {
   const { shot, keyframe, active, failure } = view;
-  const tag = shotTag(shot.ordinal, total);
+  const tag = shotTag(view.index, total);
   const generating = active?.item.status === 'generating';
   const corner = mark ?? (failure ? `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed`
     : generating ? (active.job.type === 'clip' ? 'animating' : 'drawing')
@@ -120,7 +120,7 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
     // retries are other clips of the same keyframe; a clip redone after its keyframe changed is not a retry
     const source = (asset: { metadata: unknown }) => (asset.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
     const retries = clips.filter((c) => source(c) === source(clip)).length - 1;
-    return { left: { tone: 'complete', text: `clip v${clip.version}` }, right: retries > 0 ? { text: `${retries} ${retries === 1 ? 'retry' : 'retries'}` } : null };
+    return { left: { tone: 'complete', text: `clip v${clip.version}` }, right: retries > 0 ? { text: `${retries} ${retries === 1 ? 'redo' : 'redos'}` } : null };
   }
   // the empty frame already says "no keyframe"
   if (!keyframe) return { left: { tone: 'draft', text: 'not started' }, right: next('draw') };
