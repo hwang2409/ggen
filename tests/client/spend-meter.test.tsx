@@ -280,6 +280,7 @@ describe('spend meter', () => {
       edit?.(api);
       window.history.replaceState(null, '', `/projects/${ninetyDaysId}/story`);
       render(<App />);
+      await screen.findByRole('navigation', { name: 'Stages' });
       const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));
       expect(popover).toHaveTextContent('Spend, all projects');
       fireEvent.click(within(popover).getByRole('radio', { name: 'This project', hidden: true }));
