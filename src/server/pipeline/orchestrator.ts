@@ -1,5 +1,5 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
-import { CLIP_CHECK_REJECTED, checksClip, clipCheckRequest, clipNeedsCheck, FREE_PREVIEW_SKIPPED, judgeClipCheck, type ClipCheckRequest } from './clip-check.js';
+import { checkedAsset, DRIFT_CHECK_REJECTED, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject } from './drift-check.js';
 import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
@@ -157,15 +157,15 @@ function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId
   approvedDocument(db, projectId, 'shot_list', episodeId);
   const ids = selectIds(rows.map(({ id }) => id), requested, (id) => {
     const clip = checkableClip(db, rows.find((shot) => shot.id === id)!);
-    return !clip || !clipNeedsCheck(clip.driftCheck);
+    return !clip || !needsDriftCheck(clip.driftCheck);
   });
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
     const clip = checkableClip(db, shot);
     if (!clip) throw new Error(`shot ${shot.ordinal} has no current clip to check`);
-    if (clip.driftCheck?.state === 'failed' && clip.driftCheck.reason === CLIP_CHECK_REJECTED) {
+    if (clip.driftCheck?.state === 'failed' && clip.driftCheck.reason === DRIFT_CHECK_REJECTED) {
       throw new Error(`${CONTENT_REJECTION_TITLE}. Make a new clip to check it.`);
     }
-    if (!clipNeedsCheck(clip.driftCheck)) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
+    if (!needsDriftCheck(clip.driftCheck)) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
   }
   return ids;
 }
@@ -279,8 +279,8 @@ export function enqueuePipelinePlan(
         estimates: [...plan.estimates],
         ...(plan.writingRetry ? { writingRetry: true } : {}),
       },
-      // a clip and its check are one unit of progress
-      progressTotal: Math.max(resolved.length, plan.estimates.length - plan.requests.filter((request) => checksClip(request, plan.provider)).length),
+      // a keyframe or clip and its check are one unit of progress
+      progressTotal: Math.max(resolved.length, plan.estimates.length - plan.requests.filter((request) => plannedDriftCheck(request, plan.provider)).length),
     });
   });
 }
@@ -773,8 +773,8 @@ async function deriveNeutralReference(
   return { ...request, input: { ...request.input, prop: { ...request.input.prop, neutralAppearance: result.neutralAppearance } } };
 }
 
-function skippedClipCheck(shot: ShotListShot): DriftCheck {
-  return { state: 'skipped', reason: FREE_PREVIEW_SKIPPED, costUsdMicros: 0, shotFingerprint: shotFingerprint(shot), checkedAt: new Date().toISOString() };
+function skippedDriftCheck(subject: DriftCheckSubject, shot: ShotListShot): DriftCheck {
+  return { state: 'skipped', reason: freePreviewSkipped(subject), costUsdMicros: 0, shotFingerprint: shotFingerprint(shot), checkedAt: new Date().toISOString() };
 }
 
 function settledUsdMicros(db: Database.Database, reservationId: string): number {
@@ -783,7 +783,7 @@ function settledUsdMicros(db: Database.Database, reservationId: string): number 
 }
 
 function failureReason(error: unknown, attemptError: unknown): string {
-  if (isContentRejection(error) || isContentRejection(attemptError)) return CLIP_CHECK_REJECTED;
+  if (isContentRejection(error) || isContentRejection(attemptError)) return DRIFT_CHECK_REJECTED;
   if (error instanceof GenerationOutputError) {
     return error.outputErrorKind === 'truncated' ? 'The check output was cut off at its token limit.' : 'The check returned output that the app could not read.';
   }
@@ -792,10 +792,10 @@ function failureReason(error: unknown, attemptError: unknown): string {
 }
 
 /**
- * The check lands on its clip. A paid check also saves its item, so the job knows the settled attempt is handled.
- * A clip removed meanwhile has nowhere to hold the check: the item is still saved, so the check never fails the clip or job.
+ * The check lands on its keyframe or clip. A paid check also saves its item, so the job knows the settled attempt is handled.
+ * An asset removed meanwhile has nowhere to hold the check: the item is still saved, so the check never fails the asset or job.
  */
-function saveClipCheck(db: Database.Database, assetId: string, check: DriftCheck, item?: { context: Pick<JobContext, 'saveItemResult'>; itemKey: string }): void {
+function saveDriftCheck(db: Database.Database, assetId: string, check: DriftCheck, item?: { context: Pick<JobContext, 'saveItemResult'>; itemKey: string }): void {
   const assets = createAssetRepository(db);
   db.transaction(() => {
     const landed = Boolean(assets.get(assetId));
@@ -804,36 +804,37 @@ function saveClipCheck(db: Database.Database, assetId: string, check: DriftCheck
   })();
 }
 
-/** A check that has not spent yet runs only on a current clip that still needs one. A check already sent is always finished. */
-function clipCheckClaimIsCurrent(db: Database.Database, jobId: string, itemKey: string, clipId: string): boolean {
+/** A check that has not spent yet runs only on a current asset that still needs one. A check already sent is always finished. */
+function checkClaimIsCurrent(db: Database.Database, jobId: string, itemKey: string, assetId: string): boolean {
   const attempt = latestAttempt(db, jobId, itemKey);
   if (attempt && attempt.state !== 'reserved' && attempt.state !== 'released') return true;
-  const clip = createAssetRepository(db).get(clipId);
-  return Boolean(clip && !clip.staleAt && clipNeedsCheck(clip.driftCheck));
+  const asset = createAssetRepository(db).get(assetId);
+  return Boolean(asset && !asset.staleAt && needsDriftCheck(asset.driftCheck));
 }
 
 /**
- * One paid check of a published clip, on an attempt that may already be reserved. Every outcome the ledger
- * has closed (a verdict, invalid or cut-off output, a refusal) is saved on the clip; a check never fails the clip or its job.
+ * One paid check of a published keyframe or clip, on an attempt that may already be reserved. Every outcome the ledger
+ * has closed (a verdict, invalid or cut-off output, a refusal) is saved on the asset; a check never fails the asset or its job.
  * A cancelled or unconfirmed call saves nothing: cancellation or reconcile owns it. A call still at fal
  * throws `RecoverableHandlerError`, so the worker retries the job after its back-off instead of at once.
  */
-async function runClipCheck(
+async function runDriftCheck(
   job: Job,
   context: JobContext,
   provider: GenerationProvider,
   itemKey: string,
-  request: ClipCheckRequest,
+  request: DriftCheckRequest,
   estimate?: CostEstimate,
 ): Promise<void> {
+  const subject = driftCheckSubject(request);
   const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), checkedAt: new Date().toISOString() });
   let check: DriftCheck;
   try {
     const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
-    if (result.kind !== 'clipCheck') throw new Error('the clip check returned the wrong result kind');
+    if (result.kind !== request.kind) throw new Error(`the ${subject} check returned the wrong result kind`);
     check = {
       state: 'done',
-      ...judgeClipCheck(result.check, request.input.shot, request.input.subjects),
+      ...judgeDriftCheck(subject, result.check, request.input.shot, request.input.subjects),
       ...(result.check.observed ? { observed: shortAnchor(result.check.observed, 600) } : {}),
       model: result.model, costUsdMicros: result.actualUsdMicros, ...base(),
     };
@@ -841,12 +842,12 @@ async function runClipCheck(
     if (error instanceof GenerationCancelledError) return;
     const attempt = latestAttempt(context.db, job.id, itemKey);
     if (attempt?.state === 'submitted' || attempt?.state === 'collected') {
-      throw new RecoverableHandlerError('the clip check is still at fal', { cause: error });
+      throw new RecoverableHandlerError(`the ${subject} check is still at fal`, { cause: error });
     }
     if (!attempt || (attempt.state !== 'settled' && attempt.state !== 'failed')) return;
     check = { state: 'failed', reason: failureReason(error, attempt.error), costUsdMicros: settledUsdMicros(context.db, attempt.reservationId), ...base() };
   }
-  saveClipCheck(context.db, request.input.clip.assetId, check, { context, itemKey });
+  saveDriftCheck(context.db, checkedAsset(request).assetId, check, { context, itemKey });
 }
 
 /** The check of a shot's current clip, against the keyframe that clip was animated from. */
@@ -870,71 +871,69 @@ async function runClipChecks(job: Job, context: JobContext, provider: Generation
     const itemKey = `shot:${id}:clip:check`;
     if (context.completedItemIds().has(itemKey)) continue;
     // a new clip, a stale clip, or a check written meanwhile makes this claim void
-    if (!clipCheckClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId)) continue;
-    if (provider.name === 'mock') saveClipCheck(context.db, request.input.clip.assetId, skippedClipCheck(request.input.shot));
-    else await runClipCheck(job, context, provider, itemKey, request, input.estimates[index]);
+    if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId)) continue;
+    if (provider.name === 'mock') saveDriftCheck(context.db, request.input.clip.assetId, skippedDriftCheck('clip', request.input.shot));
+    else await runDriftCheck(job, context, provider, itemKey, request, input.estimates[index]);
   }
   return { completedItemIds: [...context.completedItemIds()] };
 }
 
-/** The published clip as the check reads it. */
-function publishedClip(deps: PipelineDeps, request: Extract<MediaRequest, { kind: 'clip' }>, asset: Pick<Asset, 'id'>): ClipCheckRequest {
-  return clipCheckRequest(request, { assetId: asset.id, localPath: deps.storage.pathForTrustedAsset(asset.id) });
-}
-
 /**
- * The check chained after one media item, in the same job. Only clips have one; for other media every step is a no-op.
- * Clip jobs planned before the check have no check estimate; their clips are checked on demand.
+ * The check chained after one media item, in the same job. Only shot keyframes and clips have one; for other media
+ * every step is a no-op. Jobs planned before their check have no check estimate; they publish unchecked media.
  */
-type ClipCheckChain = {
-  /** Reserve the clip and its check before spending on either. On recovery the same attempts are reused. */
-  reserve(clipEstimate: CostEstimate): void;
-  /** After the clip is published: the paid check, or a skipped mark on a free preview clip. */
-  run(clip: Pick<Asset, 'id'>): Promise<void>;
-  /** Recovery after the clip was saved: finish a check that was reserved or already sent. */
+type DriftCheckChain = {
+  /** Reserve the asset and its check before spending on either. On recovery the same attempts are reused. */
+  reserve(assetEstimate: CostEstimate): void;
+  /** After the asset is published: the paid check, or a skipped mark on free preview media. */
+  run(asset: Pick<Asset, 'id'>): Promise<void>;
+  /** Recovery after the asset was saved: finish a check that was reserved or already sent. */
   resume(): Promise<void>;
-  /** A clip that did not complete is not checked: free its check reservation. */
+  /** An asset that did not complete is not checked: free its check reservation. */
   release(): void;
 };
 
-function withClipCheck(
+function withDriftCheck(
   job: Job,
   context: JobContext,
   deps: PipelineDeps,
   provider: GenerationProvider,
   request: GenerationRequest,
-  clipKey: string,
+  assetKey: string,
   estimate: CostEstimate | undefined,
-): ClipCheckChain {
-  if (request.kind !== 'clip') return { reserve() {}, async run() {}, async resume() {}, release() {} };
+): DriftCheckChain {
+  if (request.kind !== 'clip' && request.kind !== 'keyframe') return { reserve() {}, async run() {}, async resume() {}, release() {} };
   const { db } = context;
-  const itemKey = `${clipKey}:check`;
-  const check = async (clip: Pick<Asset, 'id'>) => {
-    if (estimate && clipCheckClaimIsCurrent(db, job.id, itemKey, clip.id)) await runClipCheck(job, context, provider, itemKey, publishedClip(deps, request, clip), estimate);
+  const itemKey = `${assetKey}:check`;
+  const subject: DriftCheckSubject = request.kind;
+  const check = async (asset: Pick<Asset, 'id'>) => {
+    if (!estimate || !checkClaimIsCurrent(db, job.id, itemKey, asset.id)) return;
+    const published = driftCheckRequest(request, { assetId: asset.id, localPath: deps.storage.pathForTrustedAsset(asset.id) });
+    await runDriftCheck(job, context, provider, itemKey, published, estimate);
   };
   return {
-    reserve(clipEstimate) {
-      if (estimate) ensureAttempts(db, job.id, provider.name, [{ itemKey: clipKey, estimate: clipEstimate }, { itemKey, estimate }]);
+    reserve(assetEstimate) {
+      if (estimate) ensureAttempts(db, job.id, provider.name, [{ itemKey: assetKey, estimate: assetEstimate }, { itemKey, estimate }]);
     },
-    async run(clip) {
-      if (estimate) await check(clip);
-      else if (provider.name === 'mock') saveClipCheck(db, clip.id, skippedClipCheck(request.input.shot));
+    async run(asset) {
+      if (estimate) await check(asset);
+      else if (provider.name === 'mock') saveDriftCheck(db, asset.id, skippedDriftCheck(subject, request.input.shot));
     },
     async resume() {
       if (!estimate || context.completedItemIds().has(itemKey) || !latestAttempt(db, job.id, itemKey)) return;
-      const saved = (getJob(db, job.id)?.result as { items?: Record<string, { assetId?: string }> } | null)?.items?.[clipKey];
+      const saved = (getJob(db, job.id)?.result as { items?: Record<string, { assetId?: string }> } | null)?.items?.[assetKey];
       if (saved?.assetId && createAssetRepository(db).get(saved.assetId)) await check({ id: saved.assetId });
     },
     release() {
       // Items run one at a time, so this item's attempts are the only ones of the job still reserved here.
-      if (latestAttempt(db, job.id, itemKey)?.state === 'reserved') releaseReservedAttempts(db, job.id, 'the clip did not complete');
+      if (latestAttempt(db, job.id, itemKey)?.state === 'reserved') releaseReservedAttempts(db, job.id, `the ${subject} did not complete`);
     },
   };
 }
 
 async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, provider: GenerationProvider, input: PipelineInput) {
   const failures: Array<{ itemId: string; error: string }> = [];
-  // chained calls (prop writer, clip check) follow the primary estimates in item order
+  // chained calls (prop writer, keyframe or clip check) follow the primary estimates in item order
   let chainedEstimateIndex = input.requests.length;
   for (const [index, id] of input.itemIds.entries()) {
     if (context.isCancellationRequested()) break;
@@ -942,10 +941,10 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
     let request = input.requests[index];
     const derive = neutralAppearanceRequest(request);
     const writerEstimate = derive ? input.estimates[chainedEstimateIndex++] : undefined;
-    const checkEstimate = checksClip(request, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
-    const clipCheck = withClipCheck(job, context, deps, provider, request, work.itemKey, checkEstimate);
+    const checkEstimate = plannedDriftCheck(request, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
+    const driftCheck = withDriftCheck(job, context, deps, provider, request, work.itemKey, checkEstimate);
     if (context.completedItemIds().has(work.itemKey)) {
-      await clipCheck.resume();
+      await driftCheck.resume();
       continue;
     }
     const attempt = latestAttempt(context.db, job.id, work.itemKey);
@@ -955,7 +954,7 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
       if (needsClaim && !claimIsCurrent()) continue;
       if (!isMediaRequest(request)) throw new Error('media plan contains a non-media request');
       if (provider.name === 'fal' && needsClaim) assertMediaNotRejected(context.db, job.projectId, work.itemKey, request);
-      if (needsClaim) clipCheck.reserve(input.estimates[index]);
+      if (needsClaim) driftCheck.reserve(input.estimates[index]);
       if (derive && request.kind === 'characterReference') {
         const neutral = await deriveNeutralReference(job, context, provider, {
           itemKey: work.itemKey, request, derive, imageEstimate: input.estimates[index], writerEstimate, needsClaim, claimIsCurrent,
@@ -967,11 +966,11 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
       if (!('file' in result)) throw new Error('media generation returned a document');
       const asset = await publishMedia(job, context, deps, provider, request, result, work.itemKey, work.identity);
       context.saveItemResult(work.itemKey, { assetId: asset.id });
-      await clipCheck.run(asset);
+      await driftCheck.run(asset);
     } catch (error) {
-      // a check still at fal backs the whole job off; it never fails its saved clip
+      // a check still at fal backs the whole job off; it never fails its saved asset
       if (error instanceof RecoverableHandlerError) throw error;
-      clipCheck.release();
+      driftCheck.release();
       failures.push({ itemId: id, error: error instanceof Error ? error.message : String(error) });
     }
   }
@@ -1040,11 +1039,12 @@ export function planPipelineAction(
     estimates: Object.freeze([
       ...requests.map((request) => provider.estimate(request)),
       // Keep primary estimates aligned with their requests, then add chained calls in item order:
-      // the legacy prop writer, and the check of every paid clip.
+      // the legacy prop writer, and the check of every paid shot keyframe and clip.
       ...requests.flatMap((request) => {
         const derive = neutralAppearanceRequest(request);
         if (derive) return [provider.estimate(derive)];
-        return checksClip(request, provider) ? [provider.estimate(clipCheckRequest(request))] : [];
+        const check = plannedDriftCheck(request, provider);
+        return check ? [provider.estimate(check)] : [];
       }),
     ]),
   });

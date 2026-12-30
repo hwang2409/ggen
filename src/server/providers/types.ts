@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { BibleStyle } from '../../shared/style.js';
 import type { CaptionLine } from '../../shared/captions.js';
 import type { BibleCharacter, BibleInput, BibleProp, ScriptInput, SeriesMemory, ShotListInput } from '../../shared/schema/index.js';
-import type { ClipCheckOutput } from '../pipeline/clip-check.js';
+import type { DriftCheckOutput } from '../pipeline/drift-check.js';
 
 export class ProviderTerminalError extends Error {
   constructor(
@@ -115,6 +115,15 @@ export type GenerationRequest =
       };
     }
   | {
+      // One vision call: the published keyframe, judged as the start of the written action.
+      kind: 'keyframeCheck';
+      input: {
+        shot: ShotListInput['shots'][number];
+        subjects?: Pick<BibleInput, 'characters' | 'props'>;
+        keyframe: { assetId: string; localPath: string };
+      };
+    }
+  | {
       // One vision call: the approved keyframe beside three frames of the published clip.
       kind: 'clipCheck';
       input: {
@@ -184,7 +193,7 @@ type MediaResult = {
 } & ResultMeta;
 
 export type GenerationResult = DocumentResult | CaptionResult | MediaResult | ({ kind: 'neutralAppearance'; neutralAppearance: string } & ResultMeta)
-  | ({ kind: 'clipCheck'; check: ClipCheckOutput } & ResultMeta);
+  | ({ kind: 'keyframeCheck' | 'clipCheck'; check: DriftCheckOutput } & ResultMeta);
 
 export interface GenerationProvider {
   readonly name: 'mock' | 'fal';

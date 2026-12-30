@@ -14,18 +14,19 @@ import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
-import { judgeClipCheck, type ClipCheckSubjects } from '../src/server/pipeline/clip-check';
+import { judgeDriftCheck, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { CLIP_CHECK_SYSTEM_PROMPT, FalVisionProvider } from '../src/server/providers/fal/vision';
+import { CLIP_CHECK_SYSTEM_PROMPT, FalVisionProvider, KEYFRAME_CHECK_SYSTEM_PROMPT } from '../src/server/providers/fal/vision';
 import { MockProvider } from '../src/server/providers/mock';
 import type { GenerationProvider, GenerationRequest } from '../src/server/providers/types';
 
-type Recorded = { case: string; verdict: string; shot: ShotListShot; subjects: ClipCheckSubjects; output: string; usage: { cost: number; completion_tokens: number } };
+type Recorded = { case: string; verdict: string; shot: ShotListShot; subjects: DriftCheckSubjects; output: string; usage: { cost: number; completion_tokens: number } };
 const recorded = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'clip-check', 'recorded.json'), 'utf8')) as Recorded[];
 const strip = vi.fn(async () => Buffer.from('strip'));
+const still = vi.fn(async () => Buffer.from('still'));
 
 const roots: string[] = [];
 const databases: Array<ReturnType<typeof openDatabase>> = [];
@@ -42,11 +43,11 @@ function falReplies(data: Record<string, unknown>) {
   result.mockResolvedValue({ requestId: 'check-1', data });
 }
 
-/** Paid clips come from the mock renderer under the fal name; checks go through the real vision adapter and a stubbed fal client. */
+/** Paid media comes from the mock renderer under the fal name; checks go through the real vision adapter and a stubbed fal client. */
 function paidClips(options: { afterClip?: () => void } = {}): GenerationProvider {
   const mock = new MockProvider();
-  const vision = new FalVisionProvider(strip);
-  const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck';
+  const vision = new FalVisionProvider(strip, still);
+  const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck' || request.kind === 'keyframeCheck';
   return {
     name: 'fal',
     estimate: (request) => isCheck(request) ? vision.estimate(request) : { usdMicros: 100_000, model: 'test-clip', operation: request.kind, repair: false },
@@ -81,8 +82,8 @@ function enqueue(context: Context, action: Exclude<PipelineAction, 'assembly'>, 
   return enqueuePipelinePlan(context.db, context.project.id, action, plan, itemIds ? 'explicit' : 'default');
 }
 
-/** A free preview through the approved keyframe of shot 1; the project then switches to its configured provider. */
-async function readyForClips(context: Context) {
+/** A free preview through the approved cast references; returns shot 1. */
+async function readyForKeyframes(context: Context) {
   const { db, project } = context;
   const latest = (kind: 'bible' | 'script' | 'shot_list') => createDocumentRepository(db).list(project.id, project.latestEpisode.id, kind).at(-1)!;
   for (const [action, kind] of [['bible', 'bible'], ['script', 'script'], ['shot-list', 'shot_list']] as const) {
@@ -93,12 +94,21 @@ async function readyForClips(context: Context) {
   enqueue(context, 'character-references');
   expect(await context.worker.runOnce()).toBe(true);
   for (const asset of createAssetRepository(db).list(project.id, null, 'character_ref')) approveCharacterAsset(db, asset.characterId!, asset.id);
-  const shot = db.prepare('SELECT id FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 1').get(project.id) as { id: string };
+  return (db.prepare('SELECT id FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 1').get(project.id) as { id: string }).id;
+}
+
+const useConfiguredProvider = (context: Context) =>
+  context.db.prepare('UPDATE projects SET provider_mode = ? WHERE id = ?').run(context.providerMode, context.project.id);
+
+/** A free preview through the approved keyframe of shot 1; the project then switches to its configured provider. */
+async function readyForClips(context: Context) {
+  const { db, project } = context;
+  const shot = { id: await readyForKeyframes(context) };
   enqueue(context, 'keyframes', [shot.id]);
   expect(await context.worker.runOnce()).toBe(true);
   const keyframe = createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe')[0];
   approveShotAsset(db, shot.id, keyframe.id, 'keyframe');
-  db.prepare('UPDATE projects SET provider_mode = ? WHERE id = ?').run(context.providerMode, project.id);
+  useConfiguredProvider(context);
   return shot.id;
 }
 
@@ -126,7 +136,7 @@ describe('clip check verdicts', () => {
     }) });
     expect(collected).toMatchObject({ kind: 'clipCheck', actualUsdMicros: Math.ceil(item.usage.cost * 1_000_000) });
     if (collected.kind !== 'clipCheck') throw new Error('expected a clip check');
-    const judged = judgeClipCheck(collected.check, item.shot, item.subjects);
+    const judged = judgeDriftCheck('clip', collected.check, item.shot, item.subjects);
     expect(judged.verdict).toBe(item.verdict);
     if (item.case === 'b3') {
       expect(judged.findings).toContainEqual({ kind: 'unexpected', source: 'keyframe', text: 'A broom is in the keyframe. The shot does not name it.' });
@@ -259,5 +269,79 @@ describe('automatic clip check', () => {
     expect(clip?.driftCheck).toMatchObject({ state: 'skipped', reason: 'free preview clips are not checked', costUsdMicros: 0 });
     expect(submit).not.toHaveBeenCalled();
     expect(ledger.map(({ operation }) => operation)).not.toContain('clipCheck');
+  });
+});
+
+describe('automatic keyframe check', () => {
+  async function runKeyframe(context: Context) {
+    const shotId = await readyForKeyframes(context);
+    useConfiguredProvider(context);
+    const job = enqueue(context, 'keyframes', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+    const keyframe = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe').at(-1);
+    const ledger = context.db.prepare('SELECT state, operation, estimated_usd_micros AS estimated, actual_usd_micros AS actual FROM spend_entries WHERE job_id = ? ORDER BY created_at')
+      .all(job.id) as Array<{ state: string; operation: string; estimated: number; actual: number | null }>;
+    return { shotId, job: getJob(context.db, job.id)!, keyframe, ledger };
+  }
+
+  it('judges the recorded b3 output as a keyframe check: the broom is a keyframe finding', async () => {
+    const b3 = recorded.find((item) => item.case === 'b3')!;
+    falReplies({ output: b3.output, usage: b3.usage });
+    const vision = new FalVisionProvider(strip, still);
+    const request = { kind: 'keyframeCheck', input: { shot: b3.shot, subjects: b3.subjects, keyframe: { assetId: 'key', localPath: 'key.png' } } } as const;
+    const submitted = await vision.submit(request, { reservationId: 'r' });
+    const collected = await vision.collect(submitted, await vision.poll(submitted));
+
+    expect(still).toHaveBeenCalledExactlyOnceWith('key.png');
+    expect(strip).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledExactlyOnceWith('openrouter/router/vision', { input: expect.objectContaining({
+      model: 'google/gemini-3.8-flash', reasoning: true, system_prompt: KEYFRAME_CHECK_SYSTEM_PROMPT,
+      image_urls: [`data:image/jpeg;base64,${Buffer.from('still').toString('base64')}`],
+      prompt: expect.stringMatching(/^Written shot \(data\):\n\{"action":/),
+    }) });
+    expect(collected).toMatchObject({ kind: 'keyframeCheck', actualUsdMicros: Math.ceil(b3.usage.cost * 1_000_000) });
+    if (collected.kind !== 'keyframeCheck') throw new Error('expected a keyframe check');
+    const judged = judgeDriftCheck('keyframe', collected.check, b3.shot, b3.subjects);
+    expect(judged.verdict).toBe('differs');
+    expect(judged.findings).toEqual([
+      { kind: 'unexpected', source: 'keyframe', text: 'A broom is in the keyframe. The shot does not name it.' },
+      { kind: 'action', source: 'keyframe', text: 'Not set up in the keyframe: sweeping the lamp itself.' },
+    ]);
+  });
+
+  it('prices one keyframe as two calls: the keyframe and its check', async () => {
+    const context = setup('fal', paidClips());
+    const shotId = await readyForKeyframes(context);
+    useConfiguredProvider(context);
+    const estimate = estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'keyframe', target: { scope: 'shot', shotId }, episode: 1 })!;
+    expect(estimate).toMatchObject({ calls: 2, perCallUsdMicros: [100_000, expect.any(Number)] });
+    // modeled maximum: sent bytes, framing, one image bound, and 2,000 completion tokens
+    expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(20_000);
+    expect(estimate.perCallUsdMicros[1]).toBeLessThan(25_000);
+  });
+
+  it('saves a failed check on the keyframe at its settled cost and keeps the keyframe and job green', async () => {
+    falReplies({ output: '{"observed":"x","action":{"verdict":"maybe"}}', usage: { cost: 0.0062, completion_tokens: 400 } });
+    const context = setup('fal', paidClips());
+    const { shotId, job, keyframe, ledger } = await runKeyframe(context);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    expect([job.progressCurrent, job.progressTotal]).toEqual([1, 1]);
+    expect((job.result as { savedItemIds: string[] }).savedItemIds).toEqual(expect.arrayContaining([`shot:${shotId}:keyframe`, `shot:${shotId}:keyframe:check`]));
+    expect(keyframe?.driftCheck).toMatchObject({ state: 'failed', reason: expect.stringMatching(/could not read/), costUsdMicros: 6_200 });
+    expect(ledger).toContainEqual(expect.objectContaining({ state: 'settled', operation: 'keyframeCheck', actual: 6_200 }));
+    const stages = getProjectSpend(context.db, context.project.id).buckets.filter(({ stage }) => stage === 'keyframes');
+    // the stub keyframe settles at $0; the check spend is in the keyframes stage
+    expect(stages.reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(6_200);
+  });
+
+  it('marks free preview keyframes skipped without a check call', async () => {
+    const context = setup('mock');
+    const { job, keyframe, ledger } = await runKeyframe(context);
+
+    expect(job.status).toBe('complete');
+    expect(keyframe?.driftCheck).toMatchObject({ state: 'skipped', reason: 'free preview keyframes are not checked', costUsdMicros: 0 });
+    expect(submit).not.toHaveBeenCalled();
+    expect(ledger.map(({ operation }) => operation)).not.toContain('keyframeCheck');
   });
 });
