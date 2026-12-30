@@ -72,6 +72,22 @@ const premiseNouns = (logline: string) => new Set([...logline.replace(/\u2019/g,
 describe('mock provider', { timeout: 30_000 }, () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('uses anime-typical original names and defaults the locale only when unspecified', async () => {
+    const provider = new MockProvider();
+    const write = async (logline: string) => {
+      const request = bibleRequest(logline);
+      const output = await generate(provider, { ...request, input: { ...request.input, style: { mode: 'anime' } } });
+      if (output.kind !== 'bible') throw new Error('expected bible result');
+      return output.content;
+    };
+    const generic = await write('A gardener discovers a radio that predicts the rain.');
+    expect(generic.characters[0].name).toMatch(/^(Aoi|Mei|Yuki|Sora)$/);
+    expect(generic.locations[0].description).toContain('a Japanese town');
+    const specific = await write('In 1930s Mexico City, a gardener discovers a radio that predicts the rain.');
+    expect(specific.locations[0].description).toContain('1930s Mexico City');
+    expect(specific.locations[0].description).not.toContain('Japanese town');
+  });
+
   it('builds the bible, script, and shots from the logline’s own people, place, and discovery', async () => {
     const provider = new MockProvider();
     const logline = 'A night-shift florist discovers every bouquet predicts a customer’s death, and must break the pattern before her sister arrives.';

@@ -183,13 +183,43 @@ describe('spend meter', () => {
     expect(hard).toHaveValue('3');
     expect(meter).toHaveTextContent('$3.92 / $22 planned');
 
-    fireEvent.change(planned, { target: { value: '8.125001' } });
+    fireEvent.change(planned, { target: { value: '8.12' } });
     fireEvent.change(hard, { target: { value: '10.50' } });
     fireEvent.submit(form);
     expect(await popover.findByText('Spend caps saved.')).toHaveAttribute('role', 'status');
     expect(api.writes()).toEqual(['PATCH /api/spend/settings', 'PATCH /api/spend/settings']);
-    expect(api.spend).toMatchObject({ plannedCapUsdMicros: 8_125_001, hardCapUsdMicros: 10_500_000 });
-    expect(meter).toHaveTextContent('$3.92 / $8.125001 planned');
+    expect(api.spend).toMatchObject({ plannedCapUsdMicros: 8_120_000, hardCapUsdMicros: 10_500_000 });
+    expect(meter).toHaveTextContent('$3.92 / $8.12 planned');
+  });
+
+  const enterCaps = async (planned: string, hard: string) => {
+    const api = installFakeApi();
+    render(<App />);
+    const popover = within(popoverOf(await screen.findByRole('button', { name: /^Spend / })));
+    fireEvent.click(popover.getByText('Edit spend caps'));
+    fireEvent.change(popover.getByLabelText('Planned cap (USD)'), { target: { value: planned } });
+    fireEvent.change(popover.getByLabelText('Hard cap (USD)'), { target: { value: hard } });
+    fireEvent.click(popover.getByText('Save caps'));
+    return { api, popover };
+  };
+
+  it.each([
+    ['22', 22_000_000],
+    ['22.5', 22_500_000],
+    ['$22.50', 22_500_000],
+    ['1,000', 1_000_000_000],
+    ['1,000.25', 1_000_250_000],
+    ['12,500.50', 12_500_500_000],
+  ])('saves a planned cap of %j as %i micros', async (input, micros) => {
+    const { api, popover } = await enterCaps(input, '20000');
+    await popover.findByText('Spend caps saved.');
+    expect(api.spend.plannedCapUsdMicros).toBe(micros);
+  });
+
+  it.each(['1,00', '22,5', '', '-22', '22.501', '.50', '22.'])('rejects a planned cap of %j inline', async (input) => {
+    const { api, popover } = await enterCaps(input, '25');
+    expect(api.writes()).toEqual([]);
+    expect(popover.getByText('Enter both caps above $0, using a period for cents (up to two digits), like $1,000.25.')).toHaveAttribute('role', 'alert');
   });
 
   it('says in one quiet line how much of the total is not tied to any project, only when there is some', async () => {

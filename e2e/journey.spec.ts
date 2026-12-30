@@ -66,6 +66,9 @@ test('mock mode creates, assembles, plays, and downloads an episode', async ({ p
   const styleSection = page.getByRole('region', { name: 'Visual style' });
   await expect(styleSection.getByText('Cowboy Bebop')).toBeVisible();
   await expect(styleSection.getByRole('textbox', { name: 'Linework' })).toHaveValue(/contours with/);
+  await expect(styleSection.getByRole('textbox', { name: 'Naming and language' })).toHaveValue(/Japanese names/);
+  await expect(styleSection.getByRole('textbox', { name: 'Setting and era' })).toHaveValue(/Japan-based or anime-typical locale/);
+  await expect(styleSection.getByRole('textbox', { name: 'Cast archetypes' })).toHaveValue(/mainstream Japanese anime archetypes/);
   // the mock story is built from the logline's own words, and says it is a placeholder, priced from the server's AI writing estimate
   await expect(page.getByRole('textbox', { name: 'Location 1 name' })).toHaveValue('the subway platform');
   const placeholder = page.getByRole('note', { name: 'Placeholder story' });

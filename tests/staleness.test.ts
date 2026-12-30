@@ -499,7 +499,7 @@ describe('staleness impact planning', () => {
     } finally { await fixture.close(); }
   });
 
-  it.each(['brief', 'title', 'exact no-op', 'narrative and brief'] as const)('matches bible approval for a %s edit', async (edit) => {
+  it.each(['brief', 'story conventions only', 'title', 'exact no-op', 'narrative and brief'] as const)('matches bible approval for a %s edit', async (edit) => {
     const style = styleFromSeed({ mode: 'anime', reference: 'Cowboy Bebop' });
     const approved = {
       ...bible,
@@ -515,7 +515,8 @@ describe('staleness impact planning', () => {
         characters: narrativeChanged ? [{ ...approved.characters[0], wardrobe: 'green coat' }, approved.characters[1]] : approved.characters,
         visualRules: { ...approved.visualRules, style: {
           ...style,
-          ...(styleChanged ? { brief: { ...style.brief!, shading: 'Hard-edged shadow blocks.' } } : {}),
+          ...(styleChanged ? { brief: { ...style.brief!, characterDesign: 'Angular features and tall silhouettes.' } } : {}),
+          ...(edit === 'story conventions only' ? { brief: { ...style.brief!, worldConventions: 'Near-future orbital stations.' } } : {}),
           ...(edit === 'title' ? { reference: 'Current title' } : {}),
         } },
       };

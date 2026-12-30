@@ -31,7 +31,7 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
     if (!bible.visualRules.palette.some(filled)) issues['visualRules.palette'] = 'The palette is empty. Name at least one color, one per line.';
     if (!bible.visualRules.lensLighting.some(filled)) issues['visualRules.lensLighting'] = 'Lens and light is empty. Name at least one rule, one per line.';
     for (const [field, value] of Object.entries(bible.visualRules.style?.brief ?? {})) {
-      if (!filled(value)) issues[`visualRules.style.brief.${field}`] = 'Add an original visual detail.';
+      if (!filled(value)) issues[`visualRules.style.brief.${field}`] = 'Add an original style detail.';
     }
     bible.characters.forEach((c, i) => {
       required(issues, `characters.${i}.name`, c.name, 'The name');
