@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { BibleStyle } from '../../shared/style.js';
 import type { CaptionLine } from '../../shared/captions.js';
-import type { BibleCharacter, BibleInput, BibleProp, ScriptInput, ShotListInput } from '../../shared/schema/index.js';
+import type { BibleCharacter, BibleInput, BibleProp, ScriptInput, SeriesMemory, ShotListInput } from '../../shared/schema/index.js';
 
 export class ProviderTerminalError extends Error {
   constructor(
@@ -55,15 +55,20 @@ export type CharacterReferenceInput = { mediaProfile?: MediaProfile } & (
   | { character: BibleCharacter; visualRules: BibleInput['visualRules']; seed?: number }
   | { prop: BibleProp; visualRules: BibleInput['visualRules']; seed?: number });
 
+export type SeriesContext = {
+  episodeNumber: number;
+  memory: SeriesMemory;
+};
+
 export type GenerationRequest =
   | { kind: 'bible'; input: { logline: string; genre?: string; tropes?: string[]; targetSeconds: number; style?: BibleStyle; resolveStyle?: boolean; styleOnly?: BibleInput; afterTruncation?: true; repair?: { invalidOutput: string; issues: string[] } } }
   | {
       kind: 'script';
-      input: { bible: BibleInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } };
+      input: { bible: BibleInput; targetSeconds: number; series?: SeriesContext; repair?: { invalidOutput: string; issues: string[] } };
     }
   | {
       kind: 'shotList';
-      input: { bible: BibleInput; script: ScriptInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } };
+      input: { bible: BibleInput; script: ScriptInput; targetSeconds: number; series?: SeriesContext; repair?: { invalidOutput: string; issues: string[] } };
     }
   | {
       kind: 'captions';
