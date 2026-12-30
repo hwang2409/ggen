@@ -253,8 +253,10 @@ export const StalenessImpact = z.object({
     shots: StalenessIds,
     assets: z.record(AssetKind, StalenessIds),
   }).strict(),
-  // rows whose slug or ordinal leaves the approved document: kept as history, never generated or assembled
+  // rows whose slug or shot key leaves the approved document: kept as history, never generated or assembled
   retired: z.object({ characters: StalenessIds, shots: StalenessIds }).strict(),
+  // shots the approval adds to the episode (new, or back from history), by their position in the new list
+  added: z.object({ shots: z.array(z.number().int().positive()) }).strict(),
   // what each character and shot id above is, so a sentence can say "the prop Amber scarf" or "shot 05", not "1 character"
   subjects: z.record(Id, z.discriminatedUnion('kind', [
     z.object({ kind: z.enum(['character', 'prop']), name: z.string() }).strict(),

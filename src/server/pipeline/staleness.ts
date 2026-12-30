@@ -94,16 +94,28 @@ type ListedShot = Extract<Document, { kind: 'shot_list' }>['content']['shots'][n
 const sameShot = (row: StoredShot, shot: ListedShot) =>
   row.duration_seconds === shot.durationSeconds && shotFingerprint(JSON.parse(row.content_json)) === shotFingerprint(shot);
 
-/** Match by the stable key. The ordinal fallback is only for the first approval of a legacy document. */
-const rowFor = <T extends StoredShot>(rows: T[], shot: ListedShot, occupiedKeys = new Set<string>()): T | undefined =>
-  (shot.shotKey ? rows.find((row) => row.shot_key === shot.shotKey) : undefined)
-  ?? rows.find((row) => row.ordinal === shot.ordinal && row.retired_at === null && !occupiedKeys.has(row.shot_key) && (!shot.shotKey || sameShot(row, shot)));
+/** The row a keyed shot writes to: the one with its key, listed or back from history. Its position never decides it. */
+const rowFor = <T extends StoredShot>(rows: T[], shot: ListedShot): T | undefined => rows.find((row) => row.shot_key === shot.shotKey);
+const storedShots = (db: Database.Database, projectId: string) =>
+  // listed rows first, in timeline order, so a keyless shot takes the listed twin before one from history
+  db.prepare(`SELECT id, coalesce(shot_key, id) AS shot_key, ordinal, duration_seconds, content_json, stale_at, retired_at,
+      (SELECT stale_at IS NOT NULL FROM assets WHERE id = shots.approved_keyframe_asset_id) AS frame_stale
+    FROM shots WHERE project_id = ? ORDER BY retired_at IS NOT NULL, ordinal`)
+    .all(projectId) as Array<StoredShot & { stale_at: string | null; frame_stale: number | null }>;
 
+/**
+ * The one owner of shot identity: every shot of the list gets its stable key and its position as ordinal. A shot keeps its key;
+ * a shot without one (writer output, a version saved before keys existed) takes the key of an unclaimed row with the same
+ * content, else a new key. Never the row at its position, so a frame never moves to another shot's content.
+ */
 function withShotKeys(db: Database.Database, document: Extract<Document, { kind: 'shot_list' }>): Extract<Document, { kind: 'shot_list' }> {
-  const current = db.prepare('SELECT id, shot_key, ordinal, duration_seconds, content_json, retired_at FROM shots WHERE project_id = ?')
-    .all(document.projectId) as StoredShot[];
-  const occupiedKeys = new Set(document.content.shots.flatMap((shot) => shot.shotKey ? [shot.shotKey] : []));
-  const shots = document.content.shots.map((shot, index) => ({ ...shot, shotKey: shot.shotKey ?? rowFor(current, shot, occupiedKeys)?.shot_key ?? randomUUID(), ordinal: index + 1 }));
+  const rows = storedShots(db, document.projectId);
+  const claimed = new Set(document.content.shots.flatMap((shot) => shot.shotKey ? [shot.shotKey] : []));
+  const shots = document.content.shots.map((shot, index) => {
+    const shotKey = shot.shotKey ?? rows.find((row) => !claimed.has(row.shot_key) && sameShot(row, shot))?.shot_key ?? randomUUID();
+    claimed.add(shotKey);
+    return { ...shot, shotKey, ordinal: index + 1 };
+  });
   return { ...document, content: { shots } };
 }
 
@@ -112,20 +124,20 @@ function materializeShotList(
   document: Extract<Document, { kind: 'shot_list' }>,
   timestamp: string,
 ): void {
-  const current = db.prepare('SELECT id, shot_key, ordinal, duration_seconds, content_json, retired_at FROM shots WHERE project_id = ?')
-    .all(document.projectId) as StoredShot[];
-  const shots = document.content.shots;
-  for (const [index, shot] of shots.entries()) {
-    const id = rowFor(current, shot)?.id;
+  const current = storedShots(db, document.projectId);
+  for (const shot of document.content.shots) {
+    const row = rowFor(current, shot);
     const content = JSON.stringify(shot);
-    if (id) {
-      db.prepare('UPDATE shots SET shot_key = ?, ordinal = ?, duration_seconds = ?, content_json = ?, retired_at = NULL, updated_at = ? WHERE id = ?')
-        .run(shot.shotKey, index + 1, shot.durationSeconds, content, timestamp, id);
+    if (row) {
+      // a shot that only moved keeps its last write time, so a version made before the move still waits for review
+      const touched = row.retired_at !== null || !sameShot(row, shot) ? timestamp : null;
+      db.prepare('UPDATE shots SET shot_key = ?, ordinal = ?, duration_seconds = ?, content_json = ?, retired_at = NULL, updated_at = coalesce(?, updated_at) WHERE id = ?')
+        .run(shot.shotKey, shot.ordinal, shot.durationSeconds, content, touched, row.id);
     } else {
       db.prepare(`INSERT INTO shots
         (id, project_id, shot_key, ordinal, duration_seconds, content_json, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(randomUUID(), document.projectId, shot.shotKey, index + 1, shot.durationSeconds, content, timestamp, timestamp);
+        .run(randomUUID(), document.projectId, shot.shotKey, shot.ordinal, shot.durationSeconds, content, timestamp, timestamp);
     }
   }
 }
@@ -167,13 +179,14 @@ const emptyImpact = (): StalenessImpact => ({
     assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as AssetKind[]).map((kind) => [kind, bucket([])])) as Record<AssetKind, ImpactBucket>,
   },
   retired: { characters: bucket([]), shots: bucket([]) },
+  added: { shots: [] },
   subjects: {},
   episodeHasPath: false,
 });
 
 /** listed rows whose key the approved document no longer names. */
 function addRetired(db: Database.Database, impact: StalenessImpact, table: 'characters' | 'shots', projectId: string, keys: Array<string | number>): void {
-  const key = table === 'shots' ? 'shot_key' : 'slug';
+  const key = table === 'shots' ? 'coalesce(shot_key, id)' : 'slug';
   const rows = db.prepare(`SELECT id FROM ${table} WHERE project_id = ? AND ${listed()} AND ${key} NOT IN (${keys.map(() => '?').join(',')}) ORDER BY id`)
     .all(projectId, ...keys) as Array<{ id: string }>;
   impact.retired[table] = bucket(rows.map(({ id }) => id));
@@ -251,6 +264,8 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     ]);
     for (const row of current) {
       const next = bySlug.get(row.slug);
+      // a character or prop that leaves the guide is retired with its reference, not made stale
+      if (!next) continue;
       const schema = row.kind === 'prop' ? BibleProp : BibleCharacter;
       if (next && next.kind === row.kind && normalizeStoredJson(schema, row.description_json) === next.normalized) continue;
       if (row.stale_at === null) impact.stale.characters.ids.push(row.id);
@@ -262,21 +277,30 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     const rows = db.prepare(`SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL AND ${listed()} ORDER BY ordinal`).all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...rows.map((row) => row.id));
   } else {
-    document = withShotKeys(db, document);
-    const current = db.prepare('SELECT id, shot_key, ordinal, duration_seconds, content_json, stale_at, retired_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<StoredShot & { stale_at: string | null }>;
-    const byKey = new Map(document.content.shots.filter((shot) => shot.shotKey).map((shot) => [shot.shotKey!, shot]));
-    addRetired(db, impact, 'shots', document.projectId, [...byKey.keys()]);
-    const inList = current.filter((row) => row.retired_at === null);
-    let changed = document.content.shots.some((shot) => !inList.some((row) => (shot.shotKey && row.shot_key === shot.shotKey)));
-    for (const row of current) {
-      const shot = byKey.get(row.shot_key);
-      if (row.retired_at !== null && !(shot && rowFor(current, shot) === row)) continue;
-      if (row.retired_at === null && shot && sameShot(row, shot)) continue;
+    const { shots } = withShotKeys(db, document).content;
+    const current = storedShots(db, document.projectId);
+    addRetired(db, impact, 'shots', document.projectId, shots.map((shot) => shot.shotKey!));
+    const listedKeys = current.filter((row) => row.retired_at === null).map((row) => row.shot_key);
+    // a shot added, taken out, or moved changes the cut
+    let changed = listedKeys.join() !== shots.map((shot) => shot.shotKey).join();
+    const renamed: Record<string, number> = {};
+    for (const shot of shots) {
+      const row = rowFor(current, shot);
+      const back = row?.retired_at !== null;
+      if (back) impact.added.shots.push(shot.ordinal);
+      // a retired row keeps its frames as history; one that comes back unchanged brings them back, current unless they went stale meanwhile
+      if (!row || (sameShot(row, shot) && !(back && row.frame_stale))) continue;
       changed = true;
+      renamed[row.id] = shot.ordinal;
       if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
       addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
     }
     if (changed) addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
+    impact.stale.shots.count = impact.stale.shots.ids.length;
+    finishImpact(db, document.projectId, impact);
+    // a stale shot is named by its place in the new list, a retired one by the place it leaves
+    for (const [id, ordinal] of Object.entries(renamed)) impact.subjects[id] = { kind: 'shot', ordinal };
+    return impact;
   }
   impact.stale.shots.count = impact.stale.shots.ids.length;
   impact.stale.characters.count = impact.stale.characters.ids.length;

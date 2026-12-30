@@ -480,7 +480,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
         const docIds: string[] = []; const characterIds: string[] = []; const shotIds: string[] = []; const assetIds = new Set<string>();
-        const retiredShots: string[] = []; const retiredCharacters: string[] = [];
+        const retiredShots: string[] = []; const retiredCharacters: string[] = []; const addedShots: number[] = [];
         const outputsOf = (shotId: string) => projectAssets.filter((asset) => asset.shotId === shotId && (asset.kind === 'keyframe' || asset.kind === 'clip')).forEach((asset) => assetIds.add(asset.id));
         const episodes = () => projectAssets.filter((asset) => asset.kind === 'episode').forEach((asset) => assetIds.add(asset.id));
         const target = api.documents.find((doc) => doc.id === preview.documentId);
@@ -497,6 +497,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
             });
             for (const shot of changed) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
             retiredShots.push(...shots.filter((shot) => !next.some((entry) => entry.ordinal === shot.ordinal)).map((shot) => shot.id));
+            addedShots.push(...next.filter((entry) => !shots.some((shot) => shot.ordinal === entry.ordinal)).map((entry) => entry.ordinal));
             if (changed.length || next.length !== shots.length) episodes();
           } else {
             for (const shot of shots) { if (shot.staleAt === null) shotIds.push(shot.id); outputsOf(shot.id); }
@@ -524,7 +525,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         return json(200, { stale: {
           documents: bucket(docIds), characters: bucket(characterIds), shots: bucket(shotIds),
           assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
-        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, subjects: Object.fromEntries([
+        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, added: { shots: addedShots }, subjects: Object.fromEntries([
           ...api.characters.filter((c) => [...characterIds, ...retiredCharacters].includes(c.id)).map((c) => [c.id, { kind: c.kind, name: c.name }]),
           ...shots.filter((shot) => [...shotIds, ...retiredShots].includes(shot.id)).map((shot) => [shot.id, { kind: 'shot', ordinal: shot.ordinal }]),
         ]), episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });

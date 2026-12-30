@@ -59,6 +59,12 @@ const shotList = {
   })),
 };
 
+/** The fixture's shots as the editor sends them: with the stable keys the first approval gave them, matched here by their first position. */
+const keyed = (fixture: Fixture, shots: typeof shotList.shots) => shots.map((shot) => ({
+  ...shot,
+  shotKey: (fixture.db.prepare('SELECT shot_key FROM shots WHERE id = ?').get(fixture.shots.find((row) => row.ordinal === shot.ordinal)!.id) as { shot_key: string }).shot_key,
+}));
+
 /** The impact preview request: it reads only, and carries the candidate in its body. */
 const impactRequest = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
 
@@ -237,7 +243,8 @@ describe('approved artifact staleness table', () => {
         avaCharacter: true,
         benCharacter: true,
         avaRef: true,
-        benRef: true,
+        // ben leaves the guide: he is retired with his reference, not made stale
+        benRef: false,
         shots: [true, true, true, true, true, true, true],
         keyframes: [true, true, true, true, true, true, true],
         clips: [true, true, true, true, true, true, true],
@@ -264,16 +271,17 @@ describe('approved artifact staleness table', () => {
       name: 'shot list approval stales only changed and removed shot outputs plus the episode',
       change: async (fixture) => {
         const document = await fixture.postDocument(fixture.project.id, 'shot_list', {
-          shots: shotList.shots.slice(0, 6).map((shot) => shot.ordinal === 1 ? { ...shot, action: 'changed action' } : shot),
+          shots: keyed(fixture, shotList.shots.slice(0, 6)).map((shot) => shot.ordinal === 1 ? { ...shot, action: 'changed action' } : shot),
         });
         await fixture.approveDocument(document.id);
       },
       expected: {
         ...fresh,
         shotListDocuments: ['draft', 'approved'],
+        // shot 07 leaves the list (not listed), and its frames are retired with it, not stale
         shots: [true, false, false, false, false, false, true],
-        keyframes: [true, false, false, false, false, false, true],
-        clips: [true, false, false, false, false, false, true],
+        keyframes: [true, false, false, false, false, false, false],
+        clips: [true, false, false, false, false, false, false],
         episode: true,
       },
     },
@@ -536,7 +544,7 @@ describe('staleness impact planning', () => {
       });
       const before = staleIds(fixture);
       const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: candidate.id }));
-      expect(impact.stale.characters).toEqual({ count: 1, ids: [ben.id] });
+      expect(impact.stale.characters, 'a character that leaves is retired, not stale').toEqual({ count: 0, ids: [] });
       expect(impact.retired.characters, 'ben leaves the bible').toEqual({ count: 1, ids: [ben.id] });
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, impact);
@@ -580,7 +588,6 @@ describe('staleness impact planning', () => {
     const fixture = await createFixture();
     try {
       const { project, json } = fixture;
-      const keyed = (shots: typeof shotList.shots) => shots.map((shot) => ({ ...shot, shotKey: (fixture.db.prepare('SELECT shot_key FROM shots WHERE id = ?').get(fixture.shots.find((row) => row.ordinal === shot.ordinal)!.id) as { shot_key: string }).shot_key }));
       const approveWithPreview = async (kind: 'script' | 'shot_list', content: unknown) => {
         const candidate = await fixture.postDocument(project.id, kind, content);
         const before = staleIds(fixture);
@@ -592,21 +599,21 @@ describe('staleness impact planning', () => {
       const listed = async () => (await json<Shot[]>(`/projects/${project.id}/shots`)).map((shot) => ({ ordinal: shot.ordinal, stale: shot.staleAt !== null }));
       const removed = fixture.shots[6];
 
-      const removal = await approveWithPreview('shot_list', { shots: keyed(shotList.shots.slice(0, 6)) });
-      expect(removal.stale.shots.ids, 'only the removed shot leaves').toEqual([removed.id]);
-      expect(removal.retired.shots.ids).toEqual([removed.id]);
-      expect(removal.stale.assets.clip.ids).toEqual([fixture.clips.get(7)!.id]);
+      const removal = await approveWithPreview('shot_list', { shots: keyed(fixture, shotList.shots.slice(0, 6)) });
+      expect(removal.stale.shots.ids, 'the removed shot is retired, not stale').toEqual([]);
+      expect(removal.retired.shots.ids, 'only the removed shot leaves').toEqual([removed.id]);
+      expect(removal.stale.assets.clip.ids, 'its clip leaves with it, nothing goes stale').toEqual([]);
       expect(await listed(), 'a retired shot is not listed').toEqual(fixture.shots.slice(0, 6).map(({ ordinal }) => ({ ordinal, stale: false })));
 
       const script = await approveWithPreview('script', { ...sampleScript, title: 'script v2' });
       expect([...script.stale.shots.ids].sort(), 'a script change stales only listed shots').toEqual(fixture.shots.slice(0, 6).map(({ id }) => id).sort());
       expect(await listed(), 'stale shots stay in the list until regenerated').toEqual(fixture.shots.slice(0, 6).map(({ ordinal }) => ({ ordinal, stale: true })));
 
-      const removedWhileStale = await approveWithPreview('shot_list', { shots: keyed([...shotList.shots.slice(0, 5), shotList.shots[6]]) });
-      expect(removedWhileStale.stale.shots.ids, 'the removed shot was already stale').toEqual([]);
+      const removedWhileStale = await approveWithPreview('shot_list', { shots: keyed(fixture, [...shotList.shots.slice(0, 5), shotList.shots[6]]) });
+      expect(removedWhileStale.stale.shots.ids, 'the removed shot 06 was already stale; shot 07 comes back with frames that went stale meanwhile').toEqual([removed.id]);
       expect(removedWhileStale.retired.shots.ids, 'the preview names the already-stale shot that leaves').toEqual([fixture.shots[5].id]);
 
-      const returning = await approveWithPreview('shot_list', { shots: keyed(shotList.shots) });
+      const returning = await approveWithPreview('shot_list', { shots: keyed(fixture, shotList.shots) });
       expect(returning.stale.assets.episode.ids, 'the episode was already stale').toEqual([]);
       expect(await listed(), 'a returning ordinal reuses its row and still needs regeneration').toEqual(fixture.shots.map(({ ordinal }) => ({ ordinal, stale: true })));
       expect((await json<Shot[]>(`/projects/${project.id}/shots`)).at(-1)!.id).toBe(removed.id);
@@ -619,7 +626,6 @@ describe('staleness impact planning', () => {
     const fixture = await createFixture({ ...bible, props: [{ slug: 'watch', name: 'Watch', description: 'Brass case with a blue dial' }] });
     try {
       const { project, json } = fixture;
-      const keyed = (shots: typeof shotList.shots) => shots.map((shot) => ({ ...shot, shotKey: (fixture.db.prepare('SELECT shot_key FROM shots WHERE id = ?').get(fixture.shots.find((row) => row.ordinal === shot.ordinal)!.id) as { shot_key: string }).shot_key }));
       const watch = fixture.characters.find(({ slug }) => slug === 'watch')!;
       const withoutProp = await fixture.postDocument(project.id, 'bible', { ...bible, props: [] });
       const propImpact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: withoutProp.id }));
@@ -627,11 +633,11 @@ describe('staleness impact planning', () => {
       expect(propImpact.subjects?.[watch.id], 'the impact says the retired row is a prop').toEqual({ kind: 'prop', name: 'Watch' });
 
       const third = fixture.shots[2];
-      const candidate = await fixture.postDocument(project.id, 'shot_list', { shots: keyed(shotList.shots.filter(({ ordinal }) => ordinal !== 3)) });
+      const candidate = await fixture.postDocument(project.id, 'shot_list', { shots: keyed(fixture, shotList.shots.filter(({ ordinal }) => ordinal !== 3)) });
       const before = staleIds(fixture);
       const shotImpact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: candidate.id }));
       expect(shotImpact.retired.shots.ids, 'only shot 03 leaves').toEqual([third.id]);
-      expect(shotImpact.stale.shots.ids, 'the shots around the removed one stay current').toEqual([third.id]);
+      expect(shotImpact.stale.shots.ids, 'the shots around the removed one stay current, and the removed one is retired, not stale').toEqual([]);
       expect(shotImpact.subjects?.[third.id], 'the impact names the retired shot').toEqual({ kind: 'shot', ordinal: 3 });
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, shotImpact);
@@ -644,7 +650,6 @@ describe('staleness impact planning', () => {
     const fixture = await createFixture();
     try {
       const { project, json } = fixture;
-      const keyed = (shots: typeof shotList.shots) => shots.map((shot) => ({ ...shot, shotKey: (fixture.db.prepare('SELECT shot_key FROM shots WHERE id = ?').get(fixture.shots.find((row) => row.ordinal === shot.ordinal)!.id) as { shot_key: string }).shot_key }));
       const approveWithPreview = async (shots: typeof shotList.shots) => {
         const candidate = await fixture.postDocument(project.id, 'shot_list', { shots });
         const before = staleIds(fixture);
@@ -658,9 +663,9 @@ describe('staleness impact planning', () => {
         jobs: [],
       } as unknown as Production);
       const retired = fixture.shots[2];
-      await approveWithPreview(keyed(shotList.shots.filter(({ ordinal }) => ordinal !== 3)));
+      await approveWithPreview(keyed(fixture, shotList.shots.filter(({ ordinal }) => ordinal !== 3)));
       // "Add after" shot 02 takes the free ordinal 3 with new content
-      await approveWithPreview([...keyed(shotList.shots.slice(0, 2)), { ...shotList.shots[2], action: 'a new shot' }, ...keyed(shotList.shots.slice(3))]);
+      await approveWithPreview([...keyed(fixture, shotList.shots.slice(0, 2)), { ...shotList.shots[2], action: 'a new shot' }, ...keyed(fixture, shotList.shots.slice(3))]);
       const added = (await board()).find(({ shot }) => (shot.content as { action?: string }).action === 'a new shot')!;
       expect({ keyframe: added.keyframe?.id ?? null, clip: added.clip?.id ?? null, approvedKeyframe: added.shot.approvedKeyframeAssetId }, 'the board shows no frame or clip of the retired shot')
         .toEqual({ keyframe: null, clip: null, approvedKeyframe: null });
@@ -669,14 +674,14 @@ describe('staleness impact planning', () => {
       expect((await board()).filter(({ shot }) => shot.ordinal !== 3).every(({ clipCurrent }) => clipCurrent), 'untouched shots keep their current clips').toBe(true);
       expect((await board()).map(({ shot }) => shot.ordinal), 'one board card per ordinal').toEqual(shotList.shots.map(({ ordinal }) => ordinal));
 
-      // the same shot coming back reuses its retired row and frames, which stay stale until regenerated
+      // the same shot coming back unchanged reuses its retired row and frames, current again: nothing to regenerate
       const kept = fixture.shots[3];
-      await approveWithPreview(keyed(shotList.shots.filter(({ ordinal }) => ordinal !== 4)));
-      await approveWithPreview([...keyed(shotList.shots.slice(0, 2)), { ...shotList.shots[2], action: 'a new shot' }, ...keyed(shotList.shots.slice(3))]);
+      await approveWithPreview(keyed(fixture, shotList.shots.filter(({ ordinal }) => ordinal !== 4)));
+      await approveWithPreview([...keyed(fixture, shotList.shots.slice(0, 2)), { ...shotList.shots[2], action: 'a new shot' }, ...keyed(fixture, shotList.shots.slice(3))]);
       const returned = (await board()).find(({ shot }) => shot.ordinal === 4)!;
-      expect({ id: returned.shot.id, keyframe: returned.keyframe?.id, stale: returned.stale }, 'a returning shot keeps its row and frame, marked stale')
-        .toEqual({ id: kept.id, keyframe: fixture.keyframes.get(4)!.id, stale: true });
-      expect(returned.clipCurrent, 'a returning stale shot\'s old clip is not current').toBe(false);
+      expect({ id: returned.shot.id, keyframe: returned.keyframe?.id, stale: returned.stale }, 'a returning unchanged shot keeps its row and frame, current')
+        .toEqual({ id: kept.id, keyframe: fixture.keyframes.get(4)!.id, stale: false });
+      expect(returned.clipCurrent, 'a returning unchanged shot\'s clip is current again').toBe(true);
     } finally {
       await fixture.close();
     }
@@ -741,7 +746,7 @@ describe('staleness impact planning', () => {
       const bibleImpact = await bibleResponse.json() as { stale: { characters: { count: number; ids: string[] } } };
       expect(bibleImpact.stale.characters).toEqual({ count: 1, ids: [fixture.characters[0].id] });
 
-      const shotCandidate = { ...shotList, shots: shotList.shots.map((shot, index) => index === 0 ? { ...shot, action: 'changed only in preview' } : shot) };
+      const shotCandidate = { ...shotList, shots: keyed(fixture, shotList.shots).map((shot, index) => index === 0 ? { ...shot, action: 'changed only in preview' } : shot) };
       const shotResponse = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: fixture.firstShotList.id, content: shotCandidate }));
       expect(shotResponse.status).toBe(200);
       const shotImpact = await shotResponse.json() as StalenessImpact;
@@ -766,7 +771,9 @@ describe('staleness impact planning', () => {
       const response = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: fixture.firstShotList.id, content: candidate }));
       expect(response.status).toBe(200);
       const impact = await response.json() as StalenessImpact;
-      expect(impact.stale.shots).toEqual({ count: fixture.shots.length, ids: fixture.shots.map(({ id }) => id) });
+      // a writer's rewrite carries no shot keys; no shot matches an old one by content, so every old shot leaves and every new one is added
+      expect(impact.retired.shots).toEqual({ count: fixture.shots.length, ids: fixture.shots.map(({ id }) => id).sort() });
+      expect(impact.added.shots).toEqual(shotList.shots.map(({ ordinal }) => ordinal));
     } finally {
       await fixture.close();
     }

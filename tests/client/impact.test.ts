@@ -3,12 +3,13 @@ import type { StalenessImpact } from '../../src/shared';
 import { hasImpact, impactSentence } from '../../src/client/screens/workshop/impact';
 
 const ids = (...list: string[]) => ({ count: list.length, ids: list });
-const impact = (over: { shots?: string[]; characters?: string[]; keyframes?: string[]; retiredShots?: string[]; retiredCharacters?: string[]; subjects?: StalenessImpact['subjects'] } = {}): StalenessImpact => ({
+const impact = (over: { shots?: string[]; characters?: string[]; keyframes?: string[]; retiredShots?: string[]; retiredCharacters?: string[]; addedShots?: number[]; subjects?: StalenessImpact['subjects'] } = {}): StalenessImpact => ({
   stale: {
     documents: ids(), characters: ids(...(over.characters ?? [])), shots: ids(...(over.shots ?? [])),
     assets: { character_ref: ids(), keyframe: ids(...(over.keyframes ?? [])), clip: ids(), episode: ids(), subtitle: ids() },
   },
   retired: { characters: ids(...(over.retiredCharacters ?? [])), shots: ids(...(over.retiredShots ?? [])) },
+  added: { shots: over.addedShots ?? [] },
   subjects: over.subjects ?? {},
   episodeHasPath: false,
 });
