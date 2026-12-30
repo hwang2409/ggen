@@ -86,17 +86,27 @@ function materializeBible(db: Database.Database, document: Extract<Document, { k
   }
 }
 
+type StoredShot = { id: string; ordinal: number; duration_seconds: number; content_json: string; retired_at: string | null };
+type ListedShot = Extract<Document, { kind: 'shot_list' }>['content']['shots'][number];
+
+const sameShot = (row: StoredShot, shot: ListedShot) =>
+  row.duration_seconds === shot.durationSeconds && normalizeStoredJson(ShotListShot, row.content_json) === normalizeElement(ShotListShot, shot);
+
+/** the row a listed shot writes to: the listed row at its ordinal, else a retired row only for the same shot, so a new shot never shows an old shot's frames */
+const rowFor = <T extends StoredShot>(rows: T[], shot: ListedShot): T | undefined =>
+  rows.find((row) => row.ordinal === shot.ordinal && row.retired_at === null)
+  ?? rows.find((row) => row.ordinal === shot.ordinal && sameShot(row, shot));
+
 function materializeShotList(
   db: Database.Database,
   document: Extract<Document, { kind: 'shot_list' }>,
   timestamp: string,
 ): void {
-  const current = db.prepare('SELECT id, ordinal FROM shots WHERE project_id = ?')
-    .all(document.projectId) as Array<{ id: string; ordinal: number }>;
-  const byOrdinal = new Map(current.map((row) => [row.ordinal, row.id]));
+  const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json, retired_at FROM shots WHERE project_id = ?')
+    .all(document.projectId) as StoredShot[];
 
   for (const shot of document.content.shots) {
-    const id = byOrdinal.get(shot.ordinal);
+    const id = rowFor(current, shot)?.id;
     const content = JSON.stringify(shot);
     if (id) {
       db.prepare('UPDATE shots SET duration_seconds = ?, content_json = ?, retired_at = NULL, updated_at = ? WHERE id = ?')
@@ -147,6 +157,7 @@ const emptyImpact = (): StalenessImpact => ({
     assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as AssetKind[]).map((kind) => [kind, bucket([])])) as Record<AssetKind, ImpactBucket>,
   },
   retired: { characters: bucket([]), shots: bucket([]) },
+  subjects: {},
   episodeHasPath: false,
 });
 
@@ -164,6 +175,19 @@ function addAssets(db: Database.Database, impact: StalenessImpact, where: string
   for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) impact.stale.assets[kind].count = impact.stale.assets[kind].ids.length;
 }
 function finishImpact(db: Database.Database, projectId: string, impact: StalenessImpact): StalenessImpact {
+  const ids = (table: 'characters' | 'shots') => [...new Set([...impact.stale[table].ids, ...impact.retired[table].ids])];
+  const characterIds = ids('characters');
+  const shotIds = ids('shots');
+  if (characterIds.length) {
+    for (const row of db.prepare(`SELECT id, kind, name FROM characters WHERE id IN (${characterIds.map(() => '?').join(',')})`).all(...characterIds) as Array<{ id: string; kind: CharacterKind; name: string }>) {
+      impact.subjects[row.id] = { kind: row.kind, name: row.name };
+    }
+  }
+  if (shotIds.length) {
+    for (const row of db.prepare(`SELECT id, ordinal FROM shots WHERE id IN (${shotIds.map(() => '?').join(',')})`).all(...shotIds) as Array<{ id: string; ordinal: number }>) {
+      impact.subjects[row.id] = { kind: 'shot', ordinal: row.ordinal };
+    }
+  }
   const episode = db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind = 'episode' ORDER BY created_at DESC LIMIT 1").get(projectId) as { local_path: string } | undefined;
   impact.episodeHasPath = Boolean(episode?.local_path);
   return impact;
@@ -228,7 +252,7 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     const rows = db.prepare(`SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL AND ${listed()} ORDER BY ordinal`).all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...rows.map((row) => row.id));
   } else {
-    const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json, stale_at, retired_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<{ id: string; ordinal: number; duration_seconds: number; content_json: string; stale_at: string | null; retired_at: string | null }>;
+    const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json, stale_at, retired_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<StoredShot & { stale_at: string | null }>;
     const byOrdinal = new Map(document.content.shots.map((shot) => [shot.ordinal, shot]));
     addRetired(db, impact, 'shots', document.projectId, [...byOrdinal.keys()]);
     const inList = current.filter((row) => row.retired_at === null);
@@ -236,8 +260,8 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     let changed = document.content.shots.some((shot) => !inList.some((row) => row.ordinal === shot.ordinal));
     for (const row of current) {
       const shot = byOrdinal.get(row.ordinal);
-      if (row.retired_at !== null && !shot) continue;
-      if (row.retired_at === null && shot && row.duration_seconds === shot.durationSeconds && normalizeStoredJson(ShotListShot, row.content_json) === normalizeElement(ShotListShot, shot)) continue;
+      if (row.retired_at !== null && !(shot && rowFor(current, shot) === row)) continue;
+      if (row.retired_at === null && shot && sameShot(row, shot)) continue;
       changed = true;
       if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
       addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
@@ -287,8 +311,8 @@ export function setDocumentStatus(
         SET status = 'draft', updated_at = ?
         WHERE project_id = ? AND kind = ? AND status = 'approved' AND id != ?`)
         .run(timestamp, row.project_id, row.kind, id);
-      db.prepare("UPDATE documents SET status = 'approved', updated_at = ? WHERE id = ?")
-        .run(timestamp, id);
+      db.prepare("UPDATE documents SET status = 'approved', updated_at = ?, approved_at = ? WHERE id = ?")
+        .run(timestamp, timestamp, id);
       if (document.kind === 'bible') materializeBible(db, document, timestamp);
       if (document.kind === 'shot_list') materializeShotList(db, document, timestamp);
       staleDocumentDependents(db, timestamp, impact);

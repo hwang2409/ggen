@@ -97,3 +97,11 @@ export const FinishEstimateResponse = z.object({
   stages: z.array(FinishEstimateStage),
 }).strict();
 export type FinishEstimateResponse = z.infer<typeof FinishEstimateResponse>;
+
+// GET /api/projects/:id/writing-estimate: the most a paid AI writing pass (series guide, script, shot list) would reserve, in any mode; read-only
+export const WritingEstimateResponse = z.object({
+  projectId: z.string().min(1),
+  maxReservationUsdMicros: micros,
+  model: z.string().min(1),
+}).strict();
+export type WritingEstimateResponse = z.infer<typeof WritingEstimateResponse>;

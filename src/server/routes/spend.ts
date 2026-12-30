@@ -5,6 +5,11 @@ import { createProjectRepository } from '../db/repositories/projects.js';
 import { activePipelineItems, planPipelineAction, type PipelineAction } from '../pipeline/orchestrator.js';
 import type { GenerationRuntime } from '../generation/stages.js';
 import { listed } from '../db/repositories/listed.js';
+import { createDocumentRepository } from '../db/repositories/documents.js';
+import { estimateFalWritingPass } from '../providers/fal/index.js';
+import { FalLlmProvider } from '../providers/fal/llm.js';
+import { WritingEstimateResponse } from '../../shared/schema/spend.js';
+import type { BibleInput, ScriptInput } from '../../shared/schema/index.js';
 
 type FinishStage = { stage: 'references' | 'keyframes' | 'clips'; action: Exclude<PipelineAction, 'assembly'>; missingItemIds: (db: Database.Database, projectId: string) => string[] };
 
@@ -46,6 +51,8 @@ function estimateFinishStage(
 export function spendRouter(db: Database.Database, generation: GenerationRuntime): Router {
   const router = Router();
   const projects = createProjectRepository(db);
+  const documents = createDocumentRepository(db);
+  let writingEstimator: FalLlmProvider | undefined;
   router.get('/spend', (_request, response) => response.json(getSpendSummary(db)));
   // the user's explicit resume after an overrun pause; nothing resumes on its own
   router.post('/spend/resume', (_request, response) => {
@@ -66,6 +73,16 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
     const stages = finishStages.map((stage) => estimateFinishStage(db, generation, request.params.id, stage));
     const complete = stages.every((stage) => stage.maxReservationUsdMicros !== null);
     return response.json({ projectId: request.params.id, maxReservationUsdMicros: stages.reduce((sum, stage) => sum + (stage.maxReservationUsdMicros ?? 0), 0), complete, stages });
+  });
+  // the price a free project shows for switching to AI writing; priced from this project's latest guide and script
+  router.get('/projects/:id/writing-estimate', (request, response) => {
+    const project = projects.get(request.params.id);
+    if (!project) return response.status(404).json({ error: 'not found' });
+    const latest = (kind: 'bible' | 'script') => documents.list(project.id, kind).at(-1)?.content;
+    const estimate = estimateFalWritingPass(writingEstimator ??= new FalLlmProvider(), {
+      logline: project.logline, targetSeconds: project.targetSeconds, bible: latest('bible') as BibleInput | undefined, script: latest('script') as ScriptInput | undefined,
+    });
+    return response.json(WritingEstimateResponse.parse({ projectId: project.id, maxReservationUsdMicros: estimate.usdMicros, model: estimate.model }));
   });
   return router;
 }

@@ -80,7 +80,7 @@ export function ninetyDays() {
     ],
   };
   const doc = (id: string, kind: DocumentKind, version: number, status: DocumentStatus, content: unknown, sourceDocumentId: string | null, time: string) =>
-    ({ id, projectId, kind, version, status, content, sourceDocumentId, createdAt: at(time), updatedAt: at(time) }) as Document;
+    ({ id, projectId, kind, version, status, content, sourceDocumentId, approvedAt: status === 'approved' ? at(time) : null, createdAt: at(time), updatedAt: at(time) }) as Document;
   const char = (id: string, slug: string, name: string, approvedAssetId: string | null): Character =>
     ({ id, projectId, slug, name, kind: 'character', description: null, approvedAssetId, staleAt: null, createdAt: at('21:00'), updatedAt: at('21:00') });
   const ref = (id: string, characterId: string, version: number, time: string): Asset =>

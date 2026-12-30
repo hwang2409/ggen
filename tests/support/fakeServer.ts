@@ -232,7 +232,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     const content = kind === 'bible' ? mockBible(project) : kind === 'script' ? mockScript(bible!.content as BibleInput, project.targetSeconds) : mockShotList(bible!.content as BibleInput, script!.content as ScriptInput);
     const version = Math.max(0, ...api.documents.filter((d) => d.projectId === project.id && d.kind === kind).map((d) => d.version)) + 1;
     const source = kind === 'script' ? bible : kind === 'shot_list' ? script : undefined;
-    api.documents.push({ id: id(), projectId: project.id, version, status: 'draft', sourceDocumentId: source?.id ?? null, createdAt: at, updatedAt: at, kind, content } as Document);
+    api.documents.push({ id: id(), projectId: project.id, version, status: 'draft', sourceDocumentId: source?.id ?? null, approvedAt: null, createdAt: at, updatedAt: at, kind, content } as Document);
   };
   const startJob = (job: Job) => {
     Object.assign(job, { status: 'running', phase: 'generating', updatedAt: now() });
@@ -343,6 +343,10 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       if (open.length > 0) return json(409, { error: 'reservations_open', openReservations: open.length, message: `${open.length} reservation(s) still open`, open });
       Object.assign(api.spend, { paidDisabled: false, paidPausedBy: null, paidResumedAt: now() });
       return json(200, api.spend);
+    }
+    if ((m = /^\/api\/projects\/([^/]+)\/writing-estimate$/.exec(path)) && method === 'GET') {
+      if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
+      return json(200, { projectId: m[1], maxReservationUsdMicros: 80_000, model: 'openrouter/router' });
     }
     if ((m = /^\/api\/projects\/([^/]+)\/(spend|finish-estimate)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
@@ -520,14 +524,17 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
         return json(200, { stale: {
           documents: bucket(docIds), characters: bucket(characterIds), shots: bucket(shotIds),
           assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
-        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
+        }, retired: { characters: bucket(retiredCharacters), shots: bucket(retiredShots) }, subjects: Object.fromEntries([
+          ...api.characters.filter((c) => [...characterIds, ...retiredCharacters].includes(c.id)).map((c) => [c.id, { kind: c.kind, name: c.name }]),
+          ...shots.filter((shot) => [...shotIds, ...retiredShots].includes(shot.id)).map((shot) => [shot.id, { kind: 'shot', ordinal: shot.ordinal }]),
+        ]), episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') });
       }
       if (what === 'documents' && method === 'POST') {
         const input = CreateDocument.safeParse(body);
         if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
         const version = Math.max(0, ...api.documents.filter((d) => d.projectId === projectId && d.kind === input.data.kind).map((d) => d.version)) + 1;
         const at = now();
-        const document = { id: id(), projectId, version, status: 'draft', sourceDocumentId: input.data.sourceDocumentId ?? null, createdAt: at, updatedAt: at, kind: input.data.kind, content: input.data.content } as Document;
+        const document = { id: id(), projectId, version, status: 'draft', sourceDocumentId: input.data.sourceDocumentId ?? null, approvedAt: null, createdAt: at, updatedAt: at, kind: input.data.kind, content: input.data.content } as Document;
         api.documents.push(document);
         return json(201, document);
       }
@@ -558,6 +565,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       }
       document.status = input.data.status;
       document.updatedAt = at;
+      if (input.data.status === 'approved') document.approvedAt = at;
       return json(200, document);
     }
     if ((m = /^\/api\/characters\/([^/]+)\/approved-asset$/.exec(path)) && method === 'PATCH') {
