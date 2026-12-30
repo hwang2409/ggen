@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
+import { CONTENT_REJECTION, isContentRejection } from '../../shared/provider-errors.js';
 import { GenerationOutputError, ProviderTerminalError, WritingRepairNeededError, type CostEstimate, type GenerationResult, type LlmUsage, type MediaDelivery, type OutputErrorKind, type SubmittedGeneration } from '../providers/types.js';
 import { activeReservationsForJob, markSubmitted as markSpendSubmitted, release, reserveBatch, settle, settleManually } from '../spend/index.js';
 
@@ -474,10 +475,10 @@ export function reconcileAttempt(
     } else {
       settleManually(db, attempt.reservationId, input.actualUsdMicros, attempt.providerRequestId, reason);
     }
-    const priorError = attempt.error as { code?: string; message?: unknown } | null;
+    const priorError = attempt.error as { message?: unknown } | null;
     const reconciled = transition(db, attempt.id, attempt.state, 'failed', {
       error: {
-        code: priorError?.code ?? 'reconciled',
+        code: isContentRejection(priorError) ? CONTENT_REJECTION : 'reconciled',
         action: input.action,
         reason,
         message: typeof priorError?.message === 'string' ? priorError.message : reason,
