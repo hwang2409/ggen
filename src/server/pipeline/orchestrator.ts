@@ -322,13 +322,16 @@ async function publishMedia(
   }
 }
 
-function styleDraftRequest(db: Database.Database, projectId: string, seed: Project['styleSeed']): GenerationRequest {
+type WritingAction = 'bible' | 'script' | 'shot-list';
+type WritingRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
+
+function styleDraftRequest(db: Database.Database, projectId: string, seed: Project['styleSeed']): WritingRequest {
   const styleOnly = approvedDocument(db, projectId, 'bible').content;
   const project = createProjectRepository(db).get(projectId)!;
   return { kind: 'bible', input: { logline: styleOnly.premise, targetSeconds: project.targetSeconds, style: styleFromSeed(seed), styleOnly, resolveStyle: true } };
 }
 
-function documentRequest(db: Database.Database, projectId: string, action: 'bible' | 'script' | 'shot-list', episodeId: string | null): GenerationRequest {
+function documentRequest(db: Database.Database, projectId: string, action: WritingAction, episodeId: string | null): WritingRequest {
   const project = createProjectRepository(db).get(projectId)!;
   if (action === 'bible') {
     const approved = approvedBible(db, projectId);
@@ -353,22 +356,28 @@ function documentRequest(db: Database.Database, projectId: string, action: 'bibl
     : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script', scopedEpisodeId).content, targetSeconds: project.targetSeconds, series } };
 }
 
-function retryAnimeBible(db: Database.Database, projectId: string, request: GenerationRequest): GenerationRequest {
-  if (request.kind !== 'bible' || request.input.style?.mode !== 'anime' || request.input.styleOnly) return request;
-  // Match the source, not just the action: a changed pitch is not a retry.
-  // Ignore active jobs here so duplicate clicks produce the same plan for deduplication.
+function retryAfterTruncation(db: Database.Database, projectId: string, episodeId: string | null, action: WritingAction, request: WritingRequest): WritingRequest {
+  if (request.kind === 'bible' && (request.input.style?.mode !== 'anime' || request.input.styleOnly)) return request;
+  // Match the source and episode, not just the action. Ignore active jobs so concurrent clicks deduplicate.
   const previous = db.prepare(`
     SELECT json_extract(error_json, '$.outputErrorKind') AS errorKind,
       json_extract(input_json, '$.requests[0].input.afterTruncation') AS wasRetry
     FROM jobs
-    WHERE project_id = ? AND type = 'pipeline' AND provider = 'fal'
-      AND status IN ('complete', 'failed') AND json_extract(input_json, '$.action') = 'bible'
+    WHERE project_id = ? AND episode_id IS ? AND type = 'pipeline' AND provider = 'fal'
+      AND status IN ('complete', 'failed') AND json_extract(input_json, '$.action') = ?
       AND json_remove(json_extract(input_json, '$.requests[0]'), '$.input.afterTruncation') = json(?)
     ORDER BY created_at DESC, rowid DESC LIMIT 1
-  `).get(projectId, JSON.stringify(request)) as { errorKind: string | null; wasRetry: number | null } | undefined;
+  `).get(projectId, episodeId, action, JSON.stringify(request)) as { errorKind: string | null; wasRetry: number | null } | undefined;
   if (previous?.errorKind !== 'truncated') return request;
-  if (previous.wasRetry) throw new Error('The larger anime bible retry also hit its length limit. Simplify the logline in a new project before generating again.');
-  return { ...request, input: { ...request.input, afterTruncation: true } };
+  if (previous.wasRetry) {
+    const guidance = {
+      bible: 'The larger anime bible retry also hit its length limit. Simplify the logline in a new project before generating again.',
+      script: 'The larger script retry also hit its length limit. Shorten the episode or simplify the approved bible before generating again.',
+      'shot-list': 'The larger shot list retry also hit its length limit. Simplify the approved script before generating again.',
+    };
+    throw new Error(guidance[action]);
+  }
+  return { ...request, input: { ...request.input, afterTruncation: true } } as WritingRequest;
 }
 
 function captionRequest(db: Database.Database, projectId: string, episodeId: string): Extract<GenerationRequest, { kind: 'captions' }> {
@@ -447,7 +456,7 @@ async function runDocument(
   job: Job,
   context: JobContext,
   provider: GenerationProvider,
-  action: 'bible' | 'script' | 'shot-list',
+  action: WritingAction,
   request: GenerationRequest,
   estimate: CostEstimate,
 ) {
@@ -672,8 +681,11 @@ export function planPipelineAction(
   }
   const resolvedItemIds = validateAndResolveItems(db, projectId, action, episodeId, itemIds) ?? [];
   const provider = pipelineProvider(deps, project.providerMode);
-  const baseRequests = action === 'bible' || action === 'script' || action === 'shot-list'
-    ? [styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action, episodeId)]
+  const requests = action === 'bible' || action === 'script' || action === 'shot-list'
+    ? (() => {
+        const request = styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action, episodeId);
+        return [provider.name === 'fal' ? retryAfterTruncation(db, projectId, episodeId, action, request) : request];
+      })()
     : action === 'captions' ? [captionRequest(db, projectId, requireEpisodeId(episodeId))]
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
@@ -681,8 +693,6 @@ export function planPipelineAction(
         const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
         return resolvedItemIds.map((id) => mediaWork(action, id, deps, bible, characterRows, shotRows).request);
       })();
-  const requests = action === 'bible' && provider.name === 'fal'
-    ? baseRequests.map((request) => retryAnimeBible(db, projectId, request)) : baseRequests;
   return Object.freeze({
     episodeId,
     provider,
@@ -711,15 +721,14 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
           if (JSON.stringify(current) !== JSON.stringify(request.input.styleOnly)) throw new Error('the approved bible changed; start a new style draft');
         } else {
           const current = documentRequest(context.db, job.projectId, input.action, job.episodeId);
-          if (current.kind === 'bible' && request.kind === 'bible' && request.input.afterTruncation) {
+          if ('afterTruncation' in request.input && request.input.afterTruncation) {
             current.input.afterTruncation = request.input.afterTruncation;
           }
           if (JSON.stringify(current) !== JSON.stringify(request)) return undefined;
         }
       }
-      // Pre-upgrade queued anime bibles may carry an estimate for the old cap.
-      const estimate = provider.name === 'fal' && request.kind === 'bible' && request.input.style?.mode === 'anime' && !request.input.styleOnly
-        ? provider.estimate(request) : input.estimates[0];
+      // Queued fal writing jobs may carry estimates from before a token cap change.
+      const estimate = provider.name === 'fal' ? provider.estimate(request) : input.estimates[0];
       await runDocument(job, context, provider, input.action, request, estimate);
     } else {
       await runMediaBatch(job, context, deps, provider, input);
