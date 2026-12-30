@@ -1,7 +1,8 @@
 import type { ContentOf } from '../../data/workshop';
 import { readableCaption, type BibleInput, type DocumentKind } from '../../../shared';
 
-export type DiffRow = { label: string; before: string; after: string };
+/** `shot`: the row is one shot of a shot list, so a count of them reads "unchanged shots", not "fields". */
+export type DiffRow = { label: string; before: string; after: string; shot?: true };
 
 const labels: Record<string, string> = { visualRules: 'Visual rules', continuityNotes: 'Continuity notes', targetSeconds: 'Target length', castSlugs: 'Cast', propSlugs: 'Props', locationSlug: 'Location', durationSeconds: 'Duration', imagePrompt: 'Image prompt', motionPrompt: 'Motion prompt', lineOnScreen: 'Line on screen' };
 const label = (key: string) => labels[key] ?? key.replace(/([A-Z])/g, ' $1').toLowerCase().replace(/^./, (c) => c.toUpperCase());
@@ -83,13 +84,22 @@ function shotRows(before: Item[], after: Item[], bible: BibleInput | undefined, 
     if (twin) { old.delete(key); old.set(twin[0], item); }
   }
   const sides = (previous: Item | undefined, item: Item | undefined) => itemSides(previous && shown(previous, bible), item && shown(item, bible));
+  // timeline order in the latest version's numbering: a removed shot sits after the shot that came before it, which says its old number
+  const rows: { at: number; row: DiffRow; equal: boolean }[] = [];
   for (const [key, item] of next) {
     const previous = old.get(key);
-    if (!previous) { add({ label: `Shot ${shotNumber(item)} added`, ...sides(undefined, item) }, false); continue; }
+    const at = Number(item.ordinal);
+    if (!previous) { rows.push({ at, row: { label: `Shot ${shotNumber(item)} added`, ...sides(undefined, item), shot: true }, equal: false }); continue; }
     const equal = same(unplaced(previous), unplaced(item));
-    add({ label: `Shot ${shotNumber(item)}`, ...(equal ? { before: readable(shown(previous, bible)), after: readable(shown(item, bible)) } : sides(previous, item)) }, equal);
+    rows.push({ at, row: { label: `Shot ${shotNumber(item)}`, ...(equal ? { before: readable(shown(previous, bible)), after: readable(shown(item, bible)) } : sides(previous, item)), shot: true }, equal });
   }
-  for (const [key, item] of old) if (!next.has(key)) add({ label: `Shot ${shotNumber(item)} removed`, ...sides(item, undefined) }, false);
+  const oldOrder = [...old].sort(([, a], [, b]) => Number(a.ordinal) - Number(b.ordinal));
+  oldOrder.forEach(([key, item], index) => {
+    if (next.has(key)) return;
+    const kept = oldOrder.slice(0, index).reverse().find(([other]) => next.has(other));
+    rows.push({ at: (kept ? Number(next.get(kept[0])!.ordinal) : 0) + 0.5 + index / 1000, row: { label: `Shot removed (was ${shotNumber(item)})`, ...sides(item, undefined), shot: true }, equal: false });
+  });
+  for (const { row, equal } of rows.sort((a, b) => a.at - b.at)) add(row, equal);
 }
 
 /**
@@ -115,9 +125,17 @@ export function versionDiff(before: ContentOf<DocumentKind>, after: ContentOf<Do
         const pick = (list: Item[]) => (bySlug ? list.find((item) => item.slug === itemKey) : list[index]);
         const oldItem = pick(oldValue as Item[]);
         const newItem = pick(newValue as Item[]);
-        add({ label: itemLabel(key, newItem ?? oldItem, index), ...(same(oldItem, newItem) ? { before: readable(oldItem), after: readable(newItem) } : itemSides(oldItem, newItem)) }, same(oldItem, newItem));
+        add({ label: itemLabel(key, newItem ?? oldItem, index), ...(same(oldItem, newItem) ? { before: readable(oldItem), after: readable(newItem) } : itemSides(oldItem, newItem)), ...(key === 'shots' ? { shot: true as const } : {}) }, same(oldItem, newItem));
       });
     } else add({ label: label(key), before: readable(oldValue), after: readable(newValue) }, same(oldValue, newValue));
   }
   return { changed, unchanged };
+}
+
+/** "9 unchanged shots", "2 unchanged fields", "9 unchanged shots and 1 field": a shot list counts its shots as shots. */
+export function unchangedCount(rows: DiffRow[]): string {
+  const shots = rows.filter((row) => row.shot).length;
+  const fields = rows.length - shots;
+  const n = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+  return `${[shots > 0 && n(shots, 'unchanged shot'), fields > 0 && (shots > 0 ? n(fields, 'field') : n(fields, 'unchanged field'))].filter(Boolean).join(' and ')}`;
 }

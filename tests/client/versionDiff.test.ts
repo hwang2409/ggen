@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { versionDiff } from '../../src/client/screens/workshop/versionDiff';
+import { unchangedCount, versionDiff } from '../../src/client/screens/workshop/versionDiff';
 
 describe('versionDiff', () => {
   it('lists changed scalar and list fields readably and keeps the unchanged ones apart', () => {
@@ -38,10 +38,10 @@ describe('versionDiff', () => {
   it('shows only the fields that changed inside a list item', () => {
     const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya', 'leo'], action: 'waits' };
     const { changed } = versionDiff({ shots: [shot] } as never, { shots: [{ ...shot, action: 'runs', castSlugs: ['maya'] }] } as never);
-    expect(changed).toEqual([{ label: 'Shot 01', before: 'Cast: maya, leo\nAction: waits', after: 'Cast: maya\nAction: runs' }]);
+    expect(changed).toEqual([{ label: 'Shot 01', before: 'Cast: maya, leo\nAction: waits', after: 'Cast: maya\nAction: runs', shot: true }]);
   });
 
-  it('matches shots by key after a removal and an insert: names the removed and added shot, plain labels, and a move is no change', () => {
+  it('lists shot rows in timeline order with the latest version’s numbers: a removed shot sits where it was and says its old number', () => {
     const shot = (n: number, extra: object = {}) => ({ shotKey: `00000000-0000-4000-8000-00000000000${n}`, ordinal: n, durationSeconds: 3, castSlugs: ['maya'], propSlugs: [], action: `action ${n}`, ...extra });
     const v1 = [shot(1), shot(2), shot(3), shot(4), shot(5)];
     // shot 03 removed, a shot added after 04 (now at position 04), shot 05 lengthened and given a prop
@@ -49,14 +49,15 @@ describe('versionDiff', () => {
     const v2 = [shot(1), shot(2), { ...shot(4), ordinal: 3 }, added, { ...shot(5), ordinal: 5, durationSeconds: 4, propSlugs: ['amber-scarf'] }];
     const { changed, unchanged } = versionDiff({ shots: v1 } as never, { shots: v2 } as never);
     expect(changed).toEqual([
-      { label: 'Shot 04 added', before: '—', after: 'Duration: 2 s\nCast: Maya\nProps: —\nAction: a new shot' },
-      { label: 'Shot 05', before: 'Duration: 3 s\nProps: —', after: 'Duration: 4 s\nProps: Amber scarf' },
-      { label: 'Shot 03 removed', before: 'Duration: 3 s\nCast: Maya\nProps: —\nAction: action 3', after: '—' },
+      { label: 'Shot removed (was 03)', before: 'Duration: 3 s\nCast: Maya\nProps: —\nAction: action 3', after: '—', shot: true },
+      { label: 'Shot 04 added', before: '—', after: 'Duration: 2 s\nCast: Maya\nProps: —\nAction: a new shot', shot: true },
+      { label: 'Shot 05', before: 'Duration: 3 s\nProps: —', after: 'Duration: 4 s\nProps: Amber scarf', shot: true },
     ]);
     expect(unchanged.map((row) => row.label), 'shot 04 only moved to 03').toEqual(['Shot 01', 'Shot 02', 'Shot 03']);
+    expect(unchangedCount(unchanged)).toBe('3 unchanged shots');
     // an older version saved before keys: its shots match the keyed ones by content
     const legacy = v1.map((item) => ({ ...item, shotKey: undefined }));
-    expect(versionDiff({ shots: legacy } as never, { shots: v2 } as never).changed.map((row) => row.label)).toEqual(['Shot 04 added', 'Shot 05', 'Shot 03 removed']);
+    expect(versionDiff({ shots: legacy } as never, { shots: v2 } as never).changed.map((row) => row.label)).toEqual(['Shot removed (was 03)', 'Shot 04 added', 'Shot 05']);
   });
 
   it('names cast, props, and location as the guide does, and calls dialogue and subtitle one "Line on screen"', () => {
@@ -67,8 +68,8 @@ describe('versionDiff', () => {
     const added = { shotKey: '00000000-0000-4000-8000-000000000002', ordinal: 2, durationSeconds: 2, castSlugs: ['lead', 'rival'], locationSlug: 'primary', propSlugs: ['amber-scarf'], action: 'Ada slips the bracelet', dialogue: 'Ada: Keep it.' };
     const { changed } = versionDiff({ shots: [shot] } as never, { shots: [{ ...shot, subtitle: undefined, dialogue: 'Sora: Smile.' }, added] } as never, bible);
     expect(changed).toEqual([
-      { label: 'Shot 01', before: 'Line on screen: Smile. Not yet.', after: 'Line on screen: Sora: Smile.' },
-      { label: 'Shot 02 added', before: '—', after: 'Duration: 2 s\nCast: Sora, Ada\nLocation: Hotel corridor\nProps: Amber scarf\nAction: Ada slips the bracelet\nLine on screen: Ada: Keep it.' },
+      { label: 'Shot 01', before: 'Line on screen: Smile. Not yet.', after: 'Line on screen: Sora: Smile.', shot: true },
+      { label: 'Shot 02 added', before: '—', after: 'Duration: 2 s\nCast: Sora, Ada\nLocation: Hotel corridor\nProps: Amber scarf\nAction: Ada slips the bracelet\nLine on screen: Ada: Keep it.', shot: true },
     ]);
   });
 
@@ -81,10 +82,17 @@ describe('versionDiff', () => {
       shot(5, { ...key(7), action: 'a stolen bracelet', imagePrompt: 'a stolen bracelet', castSlugs: ['rival'], framing: 'insert' }), shot(6, { ...key(6), action: 'action 6', imagePrompt: 'action 6' })];
     const { changed } = versionDiff({ shots: v1 } as never, { shots: v4 } as never);
     expect(changed.map(({ label, before, after }) => ({ label, before, after })), 'v1 shot 05 is v4 shot 04, reframed').toEqual([
+      { label: 'Shot removed (was 03)', before: expect.stringContaining('Action: action 3'), after: '—' },
       { label: 'Shot 04', before: 'Framing: close-up', after: 'Framing: wide' },
       { label: 'Shot 05 added', before: '—', after: expect.stringContaining('Action: a stolen bracelet') },
-      { label: 'Shot 03 removed', before: expect.stringContaining('Action: action 3'), after: '—' },
     ]);
+  });
+
+  it('counts unchanged shots as shots and other rows as fields', () => {
+    const row = (shot?: true) => ({ label: 'x', before: '', after: '', ...(shot ? { shot } : {}) });
+    expect(unchangedCount([row(true), row(true), row(true), row(true), row(true), row(true), row(true), row(true), row(true)])).toBe('9 unchanged shots');
+    expect(unchangedCount([row(true), row()])).toBe('1 unchanged shot and 1 field');
+    expect(unchangedCount([row(), row()])).toBe('2 unchanged fields');
   });
 
   it('returns no changed rows when versions have the same content', () => {

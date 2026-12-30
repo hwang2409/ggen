@@ -17,7 +17,7 @@ import { BibleDoc, fieldId, FirstSeconds, ScriptDoc, sectionId, ShotListDoc, sho
 import { blockedBy, chargeNote, estimateLabel, useElapsed, useFocusedShot, useWorkshopData } from './workshop/useWorkshop';
 import { useMutations, type Mutation } from './workshop/useMutations';
 import { clean, firstSeconds, validate, type Issues, type Jump } from './workshop/validate';
-import { versionDiff } from './workshop/versionDiff';
+import { unchangedCount, versionDiff } from './workshop/versionDiff';
 import { hasImpact, ImpactSheet } from './workshop/impact';
 import { usd } from '../ui/SpendMeter';
 import { useOpenModeSwitch } from '../shell/ModeSwitch';
@@ -560,7 +560,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
                 </ul>
                 {comparison.unchanged.length > 0 && (
                   <details className="text-12 text-fg-3">
-                    <summary className="cursor-pointer min-h-11 py-3.5">{comparison.unchanged.length} unchanged {comparison.unchanged.length === 1 ? 'field' : 'fields'}</summary>
+                    <summary className="cursor-pointer min-h-11 py-3.5">{unchangedCount(comparison.unchanged)}</summary>
                     <dl className="flex flex-col gap-2 pt-1">{comparison.unchanged.map((row) => <div key={row.label}><dt className="text-fg-2">{row.label}</dt><dd className="whitespace-pre-wrap break-words">{row.after}</dd></div>)}</dl>
                   </details>
                 )}
