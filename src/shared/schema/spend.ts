@@ -107,12 +107,12 @@ export const FinishEstimateResponse = z.object({
 }).strict();
 export type FinishEstimateResponse = z.infer<typeof FinishEstimateResponse>;
 
-// GET /api/projects/:id/writing-estimate: the most a paid AI writing pass (series guide, script, shot list) would reserve, in any mode; read-only
+// GET /api/projects/:id/writing-estimate: the most a paid AI writing pass (series guide when not yet approved, script, shot list) would reserve, in any mode; read-only
 export const WritingEstimateResponse = z.object({
   projectId: z.string().min(1),
   maxReservationUsdMicros: micros,
   model: z.string().min(1),
-  // the parts of that sum, one call each: a chained rewrite of script and shot list is priced before the new script exists
-  byKind: z.object({ bible: micros, script: micros, shot_list: micros }).strict(),
+  // the parts of that sum, one call each: bible is omitted once the series has an approved guide; a chained rewrite of script and shot list is priced before the new script exists
+  byKind: z.object({ bible: micros.optional(), script: micros, shot_list: micros }).strict(),
 }).strict();
 export type WritingEstimateResponse = z.infer<typeof WritingEstimateResponse>;
