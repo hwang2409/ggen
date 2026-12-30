@@ -21,6 +21,7 @@ import { versionDiff } from './workshop/versionDiff';
 import { hasImpact, ImpactSheet } from './workshop/impact';
 import { usd } from '../ui/SpendMeter';
 import { useOpenModeSwitch } from '../shell/ModeSwitch';
+import { clock } from '../ui/clock';
 
 const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 const names: Record<DocumentKind, { rail: string; title: string; noun: string }> = {
@@ -28,7 +29,6 @@ const names: Record<DocumentKind, { rail: string; title: string; noun: string }>
   script: { rail: 'Episode', title: 'Episode script', noun: 'episode script' },
   shot_list: { rail: 'Shots', title: 'Shot list', noun: 'shot list' },
 };
-const time = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** Opens, scrolls to, and focuses one document field (a collapsed prompt section opens first). */
 const reveal = (field: HTMLElement) => {
@@ -362,7 +362,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     : docsOf(d.kind).filter((o) => o.approvedAt && o.approvedAt > d.approvedAt!).sort((a, b) => a.approvedAt!.localeCompare(b.approvedAt!))[0]);
   /** "approved, replaced by v2" for an old approved version, else its status; the time is when it was approved, if it was. */
   const statusText = (d: Document) => { const next = replacedBy(d); return next ? `approved, replaced by v${next.version}` : d.status; };
-  const statusTime = (d: Document) => time(d.approvedAt && (d.status === 'approved' || replacedBy(d)) ? d.approvedAt : d.updatedAt);
+  const statusTime = (d: Document) => clock(d.approvedAt && (d.status === 'approved' || replacedBy(d)) ? d.approvedAt : d.updatedAt);
   const status = (d: Document | undefined) => {
     if (!d) return <StatusMarker tone="draft">not written</StatusMarker>;
     return <StatusMarker tone={d.status}>{d.status === 'approved' ? `v${d.version} approved` : `v${d.version} ${d.status}`}</StatusMarker>;

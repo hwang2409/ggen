@@ -1,3 +1,4 @@
+import { clock } from '../../ui/clock';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { hasReadableCaption, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
@@ -349,7 +350,7 @@ function Review({ project, data, views, episode, assemblyMode, handoff, handoffF
   ];
   const clipCost = (v: ShotView) => v.clips.reduce((sum, a) => sum + a.costUsdMicros, 0);
   const episodeCost = views.reduce((sum, v) => sum + clipCost(v), 0) + extras.reduce((sum, e) => sum + e.usdMicros, 0);
-  const assembledAt = new Date(episode.createdAt).toISOString().slice(11, 16);
+  const assembledAt = clock(episode.createdAt);
   const gap = 3;
   // each shot keeps a 44 px target, and every 5 s keeps its label: 64 px per 5 s clears the right-anchored end label too
   const track = Math.ceil(Math.max(44 / Math.min(...cut.map((v) => v.shot.durationSeconds)), 64 / 5) * total + (cut.length - 1) * gap);

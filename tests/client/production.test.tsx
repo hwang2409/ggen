@@ -943,6 +943,18 @@ describe('episode review', () => {
     }
   });
 
+  it('says when the episode was assembled in the viewer\'s local time, as the version lists do', async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      await open(review, 'episode', 'normal', (api) => { api.assets.find((a) => a.id === episodeId)!.createdAt = '2026-12-29T00:47:00.000Z'; });
+      expect(await screen.findByText(/^episode 1 · assembled/)).toHaveTextContent('episode 1 · assembled 19:47 · edit v1');
+    } finally {
+      process.env.TZ = zone;
+      if (zone === undefined) delete process.env.TZ;
+    }
+  });
+
   it('plays the stored episode MP4 with keyboard-usable controls', async () => {
     await open(review, 'episode');
     const video = await screen.findByLabelText('Ninety Days a Wife, episode 1');
