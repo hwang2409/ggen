@@ -36,7 +36,7 @@ function resolveCut(db: Database.Database, storage: Storage, projectId: string, 
   // the sample ships only its preview cut (no keyframes, no approved script), so it has no package to build
   if (project.isSample) throw new HandoffError(409, 'the sample episode has no handoff package');
   const assets = createAssetRepository(db).list(projectId, episodeId); const meta = (asset: Asset) => object(asset.metadata);
-  const episode = assets.filter((asset) => asset.kind === 'episode').sort((a, b) => b.version - a.version)[0]; if (!episode) throw new HandoffError(404, 'episode not found');
+  const episode = assets.filter((asset) => asset.kind === 'episode').sort((a, b) => b.version - a.version)[0]; if (!episode) throw new HandoffError(409, 'assemble the episode first');
   if (episode.staleAt) throw new HandoffError(409, 'episode source is no longer current');
   const sourceClipAssetIds = ids(meta(episode).sourceClipAssetIds); if (!sourceClipAssetIds?.length) throw new HandoffError(409, 'episode source clips are malformed');
   const subtitle = assets.find((asset) => asset.kind === 'subtitle' && !asset.staleAt && meta(asset).pairAssetId === meta(episode).pairAssetId); if (!subtitle) throw new HandoffError(409, 'episode subtitles are no longer current');

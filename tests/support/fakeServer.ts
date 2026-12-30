@@ -502,7 +502,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       const episodeId = matchesEpisode(projectId);
       if (!episodeId) return json(400, { error: 'invalid episode' });
       const episode = api.assets.filter((a) => a.projectId === projectId && a.episodeId === episodeId && a.kind === 'episode').sort((a, b) => b.version - a.version)[0];
-      const reason = !episode ? 'episode not found' : episode.staleAt ? 'episode source is no longer current' : api.handoffReason;
+      const reason = !episode ? 'assemble the episode first' : episode.staleAt ? 'episode source is no longer current' : api.handoffReason;
       return json(200, reason ? { available: false, reason } : { available: true });
     }
     if ((m = /^\/api\/projects\/([^/]+)\/assemble$/.exec(path)) && method === 'POST') {

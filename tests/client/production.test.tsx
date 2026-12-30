@@ -1267,9 +1267,9 @@ describe('episode review', () => {
     await waitFor(() => expect(screen.getByLabelText('Ninety Days a Wife, episode 1')).not.toHaveAttribute('src', `/api/assets/${episodeId}`), poll);
   });
 
-  it('explains a missing episode and points at production', async () => {
+  it('shows why handoff is unavailable before assembly and points at production', async () => {
     await open(review);
-    expect(await screen.findByRole('heading', { name: 'No episode yet' })).toBeInTheDocument();
+    expect(await screen.findByText('Handoff unavailable: assemble the episode first.')).toBeInTheDocument();
     expect(screen.getByText(/5 of 10 shots have a clip/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Open production/ })).toHaveAttribute('href', board);
   });
