@@ -30,6 +30,7 @@ export function shotFingerprint(shot: unknown): string {
   delete visual.subtitle;
   delete visual.ordinal;
   delete visual.shotKey;
+  if (Array.isArray(visual.propStates) && !visual.propStates.length) delete visual.propStates;
   return createHash('sha256').update(JSON.stringify(visual)).digest('hex');
 }
 
