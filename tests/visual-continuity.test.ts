@@ -31,6 +31,8 @@ describe('visual continuity', () => {
     expect(propPrompt(lantern, rules)).toContain('neutral initial state');
     for (const shot of [early, late]) {
       const keyframe = keyframePrompt(shot, rules, 3, subjects);
+      expect(keyframe).toContain('Do not copy visual effects of its pictured state, such as emitted light or glow');
+      expect(keyframe.indexOf('Prop states for this shot')).toBeLessThan(keyframe.indexOf('Target frame'));
       const clip = motionPrompt({ shot, durationSeconds: shot.durationSeconds, subjects });
       for (const prompt of [keyframe, clip]) {
         expect(prompt).toMatch(new RegExp(`lantern.*: ${shot.propStates[0].state}`, 'i'));
