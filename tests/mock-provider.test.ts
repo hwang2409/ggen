@@ -10,7 +10,7 @@ import { Bible, Script, ShotList } from '../src/shared/schema/index';
 import type { GenerationRequest } from '../src/server/providers/types';
 import { MockProvider, generate, readLogline } from '../src/server/providers/mock/index';
 import { validateAndNormalizeShotList } from '../src/server/providers/fal/llm';
-import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/providers/fal/story-warnings';
+import { scriptStoryWarnings, shotStoryWarnings } from '../src/server/pipeline/story-warnings';
 import { assemble } from '../src/server/media/assembly';
 import { requiredShotCount } from '../src/server/pipeline/shot-list';
 import { emptySeriesMemory, foldSeriesMemory } from '../src/server/pipeline/series-memory';
