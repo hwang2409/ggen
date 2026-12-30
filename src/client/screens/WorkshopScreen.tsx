@@ -219,6 +219,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
       setFailure({ kind: k, title: `The ${names[k].noun} was not written.`, detail: `${out.error}. ${chargeNote(queued ? price.maxReservationUsdMicros : 0)}`,
         retry: () => void generate(k), retryLabel: 'Try again', estimate: estimateLabel(price) });
     }
+    return out;
   };
 
   // a document job still running from before a reload: show it and follow it to the end, without queuing another
@@ -319,6 +320,40 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
       select(next);
       await generate(next, price);
     }
+    return out.status === 'written' ? out.data : null;
+  };
+
+  /**
+   * "Rewrite script and shots" after a guide change, one click: the script job, then its approval, then the shot list. The shot list
+   * is priced by the server again after that approval (the price before was an estimate from the old script) and is not queued when
+   * that estimate is refused or would pass the cap; the server still checks the cap and reserves when it queues.
+   */
+  const rewriteScriptAndShots = async () => {
+    const written = await generate('script');
+    if (written.status !== 'written' || !written.data) return;
+    const script = latest(written.data.documents, 'script');
+    if (!script || !beginApproval()) return;
+    const expectedApprovedId = approvedOf(written.data.documents, 'script')?.id ?? null;
+    let approved: WorkshopData | null = null;
+    try {
+      const impact = await api.documentImpact(project.id, script.id);
+      // the guide's approval already marked the old work stale; anything more is shown and confirmed as usual, and the chain stops there
+      if (hasImpact(impact)) return setImpactPreview({ document: script, content: script.content, impact, expectedApprovedId });
+      approved = (await approveVersion(script, false, expectedApprovedId)) || null;
+      endApproval();
+    } catch (error) {
+      endApproval();
+      return setFailure({ kind: 'script', title: `Script v${script.version} was written but not approved: its impact could not be checked.`, detail: `${error instanceof Error ? error.message : 'The impact could not be read'}. The shot list was not rewritten.`, retry: () => void approveLatest.current(), retryLabel: 'Approve script' });
+    }
+    if (!approved) return;
+    const price = approved.estimates.documents.shot_list;
+    select('shot_list');
+    const refusal = blockedBy(price);
+    if (refusal) {
+      return setFailure({ kind: 'shot_list', title: 'The shot list was not rewritten.', detail: `Script v${script.version} is written and approved. The shot list was priced again and refused: ${refusal}. Nothing was queued or charged.`,
+        retry: () => void generate('shot_list'), retryLabel: 'Try again', estimate: estimateLabel(price) });
+    }
+    await generate('shot_list', price);
   };
 
   const regenerate = () => {
@@ -327,6 +362,11 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
   };
 
   const free = project.providerMode === 'mock';
+  // a stale script with a shot list under it rewrites both in one click; paid, the shot list part is the server's estimate from the old script
+  const chainable = kind === 'script' && Boolean(latest(data.documents, 'shot_list'));
+  const shotListPart = data.estimates.writing?.byKind.shot_list;
+  const chainPaid = estimate.provider === 'fal' && estimate.calls > 0 && shotListPart !== undefined ? usd(estimate.maxReservationUsdMicros + shotListPart) : null;
+  const chain = !chainable ? null : estimate.provider === 'mock' ? { price: '$0 · free', paid: null } : { price: chainPaid ? `about ${chainPaid}` : undefined, paid: chainPaid };
   // a paid project keeps the label on each document the free preview wrote, until AI rewrites that kind
   const placeholder = Boolean(doc && !viewingOld && (free || data.writtenBy[kind] === 'mock'));
   // a stale document's banner carries the one rewrite action; the toolbar does not repeat it
@@ -343,7 +383,11 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
     if (viewingOld) return <Button variant="primary" busy={busyHere?.action === 'save'} disabled={Boolean(busy) || approvalLocked} onClick={() => void save()}>Restore as v{latestDoc.version + 1}</Button>;
     if (doc.status === 'approved' && !dirty) {
       if (next) return <Button variant="primary" onClick={() => select(next)}>Open {names[next].noun}<ArrowRightIcon /></Button>;
-      return <Link href={stagePath(project.id, 'cast')} className="btn primary no-underline">Cast references<ArrowRightIcon /></Link>;
+      // with every reference approved and current there is nothing to do on cast: the next step is the board
+      const castReady = data.characters.length > 0 && data.characters.every((c) => c.approvedAssetId !== null && c.staleAt === null
+        && data.references.find((r) => r.id === c.approvedAssetId)?.staleAt === null);
+      return castReady ? <Link href={stagePath(project.id, 'board')} className="btn primary no-underline">Production board<ArrowRightIcon /></Link>
+        : <Link href={stagePath(project.id, 'cast')} className="btn primary no-underline">Cast references<ArrowRightIcon /></Link>;
     }
     const nextPrice = next ? data.estimates.documents[next] : undefined;
     const writes = nextMissing && nextPrice?.provider === 'mock';
@@ -461,7 +505,7 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
         {placeholder && (
           <div className="banner w-[720px] max-w-full max-[699px]:flex-wrap max-[699px]:gap-y-3" role="note" aria-label="Placeholder story">
             <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-full"><span className="what">Placeholder story,</span> written without AI, for trying the workflow. {free ? 'Use AI writing for a real script.' : 'This project now uses paid AI: rewrite it for a real script.'}</p>
-            {free ? <Button size="sm" onClick={openModeSwitch} estimate={data.estimates.writing !== null ? `about ${usd(data.estimates.writing)} per episode` : undefined}>Switch to AI writing</Button>
+            {free ? <Button size="sm" onClick={openModeSwitch} estimate={data.estimates.writing ? `about ${usd(data.estimates.writing.maxReservationUsdMicros)} per episode` : undefined}>Switch to AI writing</Button>
               : !staleBanner && <Button size="sm" onClick={regenerate} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
                 title={!upstreamReady ? `Approve the ${names[upKind!].noun} first` : undefined}>{lock && <LockIcon />}Rewrite with AI</Button>}
           </div>
@@ -541,10 +585,17 @@ function Workshop({ project, api, data, refresh }: Props & { data: WorkshopData;
           <div className="banner w-[720px] max-w-full" role="status">
             <span className="st stale" aria-hidden="true"><span className="d" /></span>
             <p className="flex-1 text-13 text-fg-2"><span className="text-amber font-medium">Source changed.</span> {cause ? `${names[cause.kind].title} v${cause.version} was approved after this version was written.` : `The ${names[upKind!].noun} changed after this version was written.`} v{doc.version} stays as it is; nothing regenerates on its own.{!upstreamReady && ` Approve ${names[upKind!].noun} v${upstream.version} to rewrite from it.`}</p>
-            <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
-              title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite from v{upstream.version}</Button>
+            {chain ? (
+              <div className="flex flex-col items-end gap-1 max-[699px]:items-start">
+                <Button size="sm" onClick={() => void rewriteScriptAndShots()} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={chain.price}
+                  title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite script and shots from guide v{upstream.version}</Button>
+                <Button variant="text" size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}>Script only</Button>
+              </div>
+            ) : <Button size="sm" onClick={() => void generate(kind)} disabled={Boolean(busy) || approvalLocked || !upstreamReady || Boolean(lock)} estimate={estimateLabel(estimate)}
+              title={!upstreamReady ? `Approve ${names[upKind!].noun} v${upstream.version} first` : undefined}>Rewrite from v{upstream.version}</Button>}
           </div>
         )}
+        {staleBanner && chain?.paid && <p className="w-[720px] max-w-full -mt-3 text-12 text-fg-3">About {chain.paid}: the script now, then the shot list, which is priced again after the new script is approved and waits if that price is refused or would pass the cap.</p>}
 
         {doc?.storyWarnings?.length ? (
           <div className="banner w-[720px] max-w-full" role="status">

@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installFakeApi } from '../support/fakeApi';
+import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId } from '../support/ninetyDays';
 import { shotId } from '../support/ninetyDaysProduction';
 
@@ -636,6 +636,66 @@ describe('story structure edits', { timeout: 20_000 }, () => {
   });
 });
 
+describe('after a guide change', () => {
+  /** The server's state once a new guide is approved: every script and shot list is stale. */
+  const guideChanged = (api: FakeApi) => { for (const d of api.documents) if (d.kind !== 'bible') d.status = 'stale'; return api; };
+  const jobsOf = (api: FakeApi, kind: string) => api.jobs.filter((j) => j.type === `generate:${kind}`);
+  const chain = () => screen.findByRole('button', { name: /^Rewrite script and shots from guide v3/ }, slow);
+
+  it('rewrites the script and the shot list in one click in the free preview', async () => {
+    const api = guideChanged(installFakeApi());
+    api.projects[0] = { ...api.projects[0], providerMode: 'mock' };
+    await renderAt('/projects/ninety-days/story', api);
+    const button = await chain();
+    expect(button).toHaveAccessibleName(priced('Rewrite script and shots from guide v3', mock));
+    fireEvent.click(button);
+    await waitFor(() => expect(jobsOf(api, 'shot_list')).toHaveLength(1), slow);
+    expect(jobsOf(api, 'script')).toHaveLength(1);
+    await waitFor(async () => expect(await doc()).toHaveAccessibleName('Shot list v2'), slow);
+    expect(api.documents.find((d) => d.kind === 'script' && d.version === 3)?.status, 'the new script is approved so the shots can be written from it').toBe('approved');
+  });
+
+  it('prices the paid chain as one estimate, and refuses the shot list when its new estimate would pass the cap: nothing is sent for it', async () => {
+    const api = guideChanged(installFakeApi());
+    // the cap is reached by the time the script is approved: the shot list's own estimate is refused
+    const handle = api.handle;
+    api.handle = ((method: string, path: string, body: unknown) => {
+      const response = handle(method, path, body);
+      if (method === 'PATCH' && /\/documents\/[^/]+\/status$/.test(path)) api.capReached = true;
+      return response;
+    }) as typeof api.handle;
+    await renderAt('/projects/ninety-days/story', api);
+    const button = await chain();
+    expect(button, 'the script call plus the server\'s shot list part').toHaveAccessibleName(/^Rewrite script and shots from guide v3\s*about \$0\.05$/);
+    expect(screen.getByText(/^About \$0\.05: the script now, then the shot list, which is priced again after the new script is approved/)).toBeInTheDocument();
+    fireEvent.click(button);
+    expect(await screen.findByText('The shot list was not rewritten.', {}, slow)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Script v3 is written and approved. The shot list was priced again and refused: up to $0.01 would pass the spend cap. Nothing was queued or charged.');
+    expect(jobsOf(api, 'script')).toHaveLength(1);
+    expect(jobsOf(api, 'shot_list'), 'no shot list request on the old estimate').toHaveLength(0);
+    expect(api.requests.filter((r) => r.endsWith('/generate')), 'one generate request: the script').toHaveLength(1);
+  });
+
+  it('opens the board, not cast, after the shot list is approved when every reference is approved and current', async () => {
+    const api = installFakeApi({ production: 'board' });
+    const reference = api.assets.find((a) => a.kind === 'character_ref')!;
+    api.characters.forEach((c, n) => {
+      const own = api.assets.find((a) => a.characterId === c.id && a.kind === 'character_ref') ?? { ...reference, id: `00000000-0000-4000-8000-0000000007a${n}`, characterId: c.id };
+      if (!api.assets.includes(own)) api.assets.push(own);
+      c.approvedAssetId = own.id;
+    });
+    await renderAt('/projects/ninety-days/story', api);
+    fireEvent.click(await screen.findByRole('button', { name: /^Shots/ }, slow));
+    expect(await screen.findByRole('link', { name: 'Production board' }, slow)).toHaveAttribute('href', `/projects/${ninetyDaysId}/board`);
+    cleanup();
+    const missing = installFakeApi({ production: 'board' });
+    missing.characters[1].approvedAssetId = null;
+    await renderAt('/projects/ninety-days/story', missing);
+    fireEvent.click(await screen.findByRole('button', { name: /^Shots/ }, slow));
+    expect(await screen.findByRole('link', { name: 'Cast references' }, slow)).toHaveAttribute('href', `/projects/${ninetyDaysId}/cast`);
+  });
+});
+
 describe('approval impact', () => {
   const fixLine = () => fireEvent.change(screen.getByRole('textbox', { name: 'Beat 03 line, Celeste' }), { target: { value: 'She won’t last a week.' } });
 
@@ -974,7 +1034,7 @@ describe('first 3 seconds checkpoint', () => {
     api.projects[0].providerMode = 'mock';
     const handle = api.handle;
     api.handle = ((method: string, path: string, body: unknown) => path.endsWith('/writing-estimate')
-      ? Promise.resolve(Response.json({ projectId: ninetyDaysId, maxReservationUsdMicros: 123_000, model: 'openrouter/router' }))
+      ? Promise.resolve(Response.json({ projectId: ninetyDaysId, maxReservationUsdMicros: 123_000, model: 'openrouter/router', byKind: { bible: 41_000, script: 41_000, shot_list: 41_000 } }))
       : handle(method, path, body)) as typeof api.handle;
     await renderAt('/projects/ninety-days/story', api);
     await doc();

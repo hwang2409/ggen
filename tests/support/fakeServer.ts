@@ -348,7 +348,7 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
     }
     if ((m = /^\/api\/projects\/([^/]+)\/writing-estimate$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });
-      return json(200, { projectId: m[1], maxReservationUsdMicros: 80_000, model: 'openrouter/router' });
+      return json(200, { projectId: m[1], maxReservationUsdMicros: 80_000, model: 'openrouter/router', byKind: { bible: 15_000, script: 25_000, shot_list: 40_000 } });
     }
     if ((m = /^\/api\/projects\/([^/]+)\/(spend|finish-estimate)$/.exec(path)) && method === 'GET') {
       if (!api.projects.some((p) => p.id === m![1])) return json(404, { error: 'not found' });

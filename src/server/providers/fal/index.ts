@@ -84,9 +84,9 @@ function writingRequests({ logline, targetSeconds, bible = bibleFixture(), scrip
 }
 
 /** Most a paid writing pass (series guide, script, shot list) reserves for one episode of this project. Read-only; calls nothing. */
-export function estimateFalWritingPass(provider: FalEstimator, input: WritingInput): { usdMicros: number; model: string } {
-  const estimates = writingRequests(input).map((request) => provider.estimate(request));
-  return { usdMicros: estimates.reduce((sum, estimate) => sum + estimate.usdMicros, 0), model: estimates[0].model };
+export function estimateFalWritingPass(provider: FalEstimator, input: WritingInput): { usdMicros: number; model: string; byKind: { bible: number; script: number; shot_list: number } } {
+  const [bible, script, shotList] = writingRequests(input).map((request) => provider.estimate(request));
+  return { usdMicros: bible.usdMicros + script.usdMicros + shotList.usdMicros, model: bible.model, byKind: { bible: bible.usdMicros, script: script.usdMicros, shot_list: shotList.usdMicros } };
 }
 
 export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeconds, castCount, maxShots }: FirstPassInput): number {
