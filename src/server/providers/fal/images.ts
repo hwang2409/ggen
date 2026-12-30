@@ -5,7 +5,7 @@ import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shotComposition } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shotComposition, stripTrailingPeriod } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -49,8 +49,8 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
 }
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
-  const appearance = prop.neutralAppearance;
-  if (!appearance?.trim()) throw new Error('A neutral appearance is required for a prop reference.');
+  if (!prop.neutralAppearance?.trim()) throw new Error('A neutral appearance is required for a prop reference.');
+  const appearance = stripTrailingPeriod(prop.neutralAppearance);
   const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {

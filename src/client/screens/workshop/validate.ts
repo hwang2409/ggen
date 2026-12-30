@@ -91,6 +91,9 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
       subtitle(issues, `shots.${i}.line`, readableCaption(s));
       required(issues, `shots.${i}.imagePrompt`, s.imagePrompt, 'The image prompt');
       required(issues, `shots.${i}.motionPrompt`, s.motionPrompt, 'The motion prompt');
+      s.propStates?.forEach(({ slug, state, endState }) => {
+        if (!filled(state) && endState?.trim()) issues[`shots.${i}.propStates.${slug}`] = 'Write the before state, or clear after.';
+      });
     });
   }
   return issues;
