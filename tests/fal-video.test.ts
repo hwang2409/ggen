@@ -148,6 +148,19 @@ describe('fal clip provider', () => {
     expect(edited.split('\n').slice(0, 2)).toEqual(['Action: waits', 'Camera/motion: Slow push toward Maya.']);
   });
 
+  it('truncates an emoji and CJK subject name without splitting a surrogate pair', () => {
+    const prefix = '林'.repeat(38);
+    const prompt = motionPrompt({
+      shot,
+      durationSeconds: 2,
+      subjects: {
+        characters: [{ slug: 'maya', name: `${prefix}🌸春子`, role: 'Courier', description: 'Brown eyes', identityRules: ['short black hair'], wardrobe: 'blue coat' }],
+        props: [],
+      },
+    });
+    expect(prompt).toContain(`In frame (cast and props): ${prefix}🌸… (short black hair; blue coat)`);
+  });
+
   it('budgets long motion text without losing the full action, any reference, or the constraints', () => {
     const action = 'a'.repeat(2_000);
     const characters = Array.from({ length: 30 }, (_, i) => ({
