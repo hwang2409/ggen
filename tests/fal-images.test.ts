@@ -492,36 +492,34 @@ describe('fal image provider', () => {
   });
 });
 
-const promptsFor = (rules: Parameters<typeof characterPrompt>[1]) => [
+const imagePromptsFor = (rules: Parameters<typeof characterPrompt>[1]) => [
   characterPrompt(character, rules),
   propPrompt({ slug: 'watch', name: 'Watch', description: 'brass case' }, rules),
   keyframePrompt(shot, rules),
-  motionPrompt(shot, 3, rules),
 ];
 
-it('retains the exact legacy media prompts in photoreal mode', () => {
+it('retains the exact legacy image prompts in photoreal mode', () => {
   const legacy = [
     `Canonical character reference for Maya, detective. One person only. sharp eyes. Stable facial geometry and visible identity. Distinctive identity anchors: short hair. Exact canonical wardrobe: blue coat. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette blue, lens and lighting guidance soft light. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`,
     `Canonical product reference of Watch. brass case. One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette blue, lens and lighting guidance soft light. No hands, no person, no added text, no logo, no collage, no duplicate object.`,
     `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n- the first image is the canonical identity and wardrobe reference for maya; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.\n\nTarget frame: close-up. waits. Shot image direction: unused. Location: roof. Continuity: keep the coat. Preserve screen direction and eyelines. Palette blue; lens and lighting guidance soft light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`,
-    `Animate the supplied keyframe as one continuous 3-second shot. Preserve the exact composition, character identity, facial geometry, wardrobe, props, location, lighting, and 9:16 framing. Subject motion only: unused. Camera motion: locked off or one subtle move. Keep motion slow, physically plausible, and low amplitude. Maintain eyelines and screen direction. End in a stable clean pose for editing. No cut, transition, new person, face change, wardrobe change, object morph, location change, camera whip, zoom jump, text, subtitle, logo, lip-sync, speech, music, or audio.`,
   ];
-  expect(promptsFor(visualRules)).toEqual(legacy);
-  expect(promptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } })).toEqual(legacy);
+  expect(imagePromptsFor(visualRules)).toEqual(legacy);
+  expect(imagePromptsFor({ ...visualRules, style: { mode: 'photoreal', reference: 'Provenance only' } })).toEqual(legacy);
 });
 
 it('renders anime guidance after keyframe bindings and blocking, without leaking the title', () => {
   const reference = 'Provenance only';
-  const prompts = promptsFor({ ...visualRules, style: styleFromSeed({ mode: 'anime', reference }) });
-  const [cast, prop, keyframe, clip] = prompts;
+  const [cast, prop, keyframe] = imagePromptsFor({ ...visualRules, style: styleFromSeed({ mode: 'anime', reference }) });
+  const clip = motionPrompt({ shot, durationSeconds: 3, mediaProfile: 'anime' });
   expect(keyframe).toMatch(/Reference binding:\n- the first image[\s\S]+Target frame: close-up[\s\S]+Anime rendering style:/);
   expect(keyframe.match(/Anime rendering style:/g)).toHaveLength(1);
   expect(keyframe).toContain('Never recolor established wardrobe or props.');
   for (const ref of [cast, prop]) expect(ref).toContain('neutral flat backdrop, no decorative border');
-  for (const prompt of prompts) {
+  for (const prompt of [cast, prop, keyframe, clip]) {
     expect(prompt).not.toContain(reference);
     expect(prompt).not.toMatch(/true-to-life skin|cinematic|lens and lighting guidance/i);
   }
-  expect(clip).toMatch(/one small movement early, then hold[\s\S]+clean line art and flat cel shading stable; no morphing/);
+  expect(clip).toMatch(/^Action: waits[\s\S]+clean line art and flat cel shading stable/);
   expect(clip).not.toContain('Anime rendering style:');
 });

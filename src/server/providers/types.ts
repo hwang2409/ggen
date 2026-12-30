@@ -91,7 +91,14 @@ export type GenerationRequest =
     }
   | {
       kind: 'clip';
-      input: { mediaProfile?: MediaProfile; shot: ShotListInput['shots'][number]; keyframe: { assetId: string; localPath: string }; durationSeconds: number; visualRules?: BibleInput['visualRules'] };
+      input: {
+        mediaProfile?: MediaProfile;
+        shot: ShotListInput['shots'][number];
+        keyframe: { assetId: string; localPath: string };
+        durationSeconds: number;
+        visualRules?: BibleInput['visualRules'];
+        subjects?: Pick<BibleInput, 'characters' | 'props'>;
+      };
     };
 
 export type GenerationKind = GenerationRequest['kind'];
