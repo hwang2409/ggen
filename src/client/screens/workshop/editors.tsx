@@ -2,7 +2,7 @@ import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { captionField, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
-import { DEFAULT_MOTION_PROMPT, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits';
+import { DEFAULT_MOTION_PROMPT, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX } from '../../../shared/shot-limits';
 import { DocField } from '../../ui/DocField';
 import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
 import { Chip, initials, Tag } from '../../ui/Tag';
@@ -244,15 +244,18 @@ type ShotListProps = Props<ShotListInput> & {
 /**
  * A new shot after shot n: it takes n + 1 and the shots after it move up one number. The number is only the position; each shot
  * keeps its key, so the others keep their keyframes and clips. Its image prompt follows its action until the user edits it, and
- * its motion prompt is the writer's default, so the action is the one field the user must write.
+ * its motion prompt is the writer's default, so the action is the one field the user must write. Its continuity names no number,
+ * so a later renumber cannot point it at the wrong shot.
  */
 export function addShotAfter(shots: ShotListInput['shots'], i: number): ShotListInput['shots'] {
   const next = structuredClone(shots);
   const before = next[i];
   const ordinal = i + 2;
+  // a typical length, so a normal line passes the reading-speed check; the schema keeps durations whole seconds
+  const lengths = shots.map((shot) => shot.durationSeconds).sort((a, b) => a - b);
   next.splice(i + 1, 0, {
-    ordinal, durationSeconds: SHOT_SECONDS_MIN, castSlugs: [...before.castSlugs], propSlugs: [...(before.propSlugs ?? [])], locationSlug: before.locationSlug,
-    framing: before.framing, action: '', continuityNotes: `Continues from shot ${String(before.ordinal).padStart(2, '0')}.`, imagePrompt: '', motionPrompt: DEFAULT_MOTION_PROMPT,
+    ordinal, durationSeconds: lengths[Math.floor(lengths.length / 2)] ?? 4, castSlugs: [...before.castSlugs], propSlugs: [...(before.propSlugs ?? [])], locationSlug: before.locationSlug,
+    framing: before.framing, action: '', continuityNotes: 'Continues from the previous shot.', imagePrompt: '', motionPrompt: DEFAULT_MOTION_PROMPT,
   });
   next.forEach((shot, index) => { shot.ordinal = index + 1; });
   return next;

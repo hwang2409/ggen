@@ -117,7 +117,6 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   const doc = docsOf(kind).find((d) => d.version === viewing[kind]) ?? latestDoc;
   const viewingOld = Boolean(doc && latestDoc && doc.version !== latestDoc.version);
   const comparing = viewingOld && compareVersion === doc?.version;
-  const comparison = comparing && doc && latestDoc ? versionDiff(doc.content, latestDoc.content) : { changed: [], unchanged: [] };
   const upKind = upstreamOf[kind];
   const upstream = upKind ? latest(data.documents, upKind) : undefined;
   const upstreamReady = !upKind || upstream?.status === 'approved';
@@ -132,6 +131,7 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
   const priceLabel = repricing ? undefined : estimateLabel(estimate);
   const approvedBible = approvedOf(data.documents, 'bible');
   const bible = approvedBible ?? (latest(data.documents, 'bible') as Extract<Document, { kind: 'bible' }> | undefined);
+  const comparison = comparing && doc && latestDoc ? versionDiff(doc.content, latestDoc.content, bible?.content) : { changed: [], unchanged: [] };
   const styleChanged = Boolean(approvedBible && doc?.kind === 'bible' && content &&
     styleFingerprint((content as BibleInput).visualRules) !== styleFingerprint(approvedBible.content.visualRules));
   const impactId = styleChanged && !dirty ? doc?.id : undefined;
@@ -542,13 +542,18 @@ function Workshop({ project, api, data, refresh, repricing }: Props & { data: Wo
             {comparing && (comparison.changed.length === 0
               ? <p className="text-13 text-fg-2">No changes: v{doc.version} and v{latestDoc.version} have the same content.</p>
               : <>
+                {/* each version is named once, over its column; on one column each cell keeps a short name */}
+                <div className="grid grid-cols-2 gap-px max-[639px]:hidden" aria-hidden="true">
+                  <p className="text-12 text-fg-3 px-3">v{doc.version} · {versionMeta(doc)}</p>
+                  <p className="text-12 text-fg-3 px-3">v{latestDoc.version} latest · {versionMeta(latestDoc)}</p>
+                </div>
                 <ul className="flex flex-col gap-3" aria-label={`Changes from v${doc.version} to v${latestDoc.version}`}>
                   {comparison.changed.map((row) => (
                     <li key={row.label} className="flex flex-col gap-1.5">
                       <h3 className="text-12 font-medium text-fg-2">{row.label}</h3>
                       <div className="grid grid-cols-2 max-[639px]:grid-cols-1 gap-px bg-line border border-line">
-                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{doc.version} · {versionMeta(doc)}</p><p className="text-13 text-fg-3 whitespace-pre-wrap break-words">{row.before}</p></div>
-                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1">v{latestDoc.version} latest · {versionMeta(latestDoc)}</p><p className="text-13 text-fg whitespace-pre-wrap break-words">{row.after}</p></div>
+                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1 min-[640px]:sr-only">v{doc.version}</p><p className="text-13 text-fg-3 whitespace-pre-wrap break-words">{row.before}</p></div>
+                        <div className="bg-ink-1 px-3 py-2.5 min-w-0"><p className="text-12 text-fg-3 mb-1 min-[640px]:sr-only">v{latestDoc.version} latest</p><p className="text-13 text-fg whitespace-pre-wrap break-words">{row.after}</p></div>
                       </div>
                     </li>
                   ))}

@@ -1,13 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { onScreenCaption, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { Link } from '../../route';
 import { Button } from '../../ui/Button';
-import { AlertIcon, CrossIcon, LockIcon, RefreshIcon } from '../../ui/icons';
+import { AlertIcon, CrossIcon, LockIcon, PauseIcon, PlayIcon, RefreshIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
-import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, type CastReference, type ShotView } from './model';
+import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, timecode, type CastReference, type ShotView } from './model';
 import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
@@ -214,8 +214,6 @@ function ShotMedia({ view, total }: { view: ShotView; total: number }) {
   // the clip opens on the keyframe it was animated from, so nothing jumps when the video loads; older clips without one fall back
   const source = (playable?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   const poster = view.keyframes.find((a) => a.id === source) ?? view.keyframes.find((a) => a.id === shot.approvedKeyframeAssetId) ?? keyframe;
-  // ←/→ seek inside the player; they must not also step to the next shot
-  const keepArrows = (event: KeyboardEvent) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') event.stopPropagation(); };
   return (
     <div className="inspector-media" style={{ width: mediaWidth }}>
       {playable && (
@@ -228,17 +226,32 @@ function ShotMedia({ view, total }: { view: ShotView; total: number }) {
           ))}
         </div>
       )}
-      {showClip ? (
-        <div className="frame">
-          <video key={playable.id} src={assetUrl(playable)} poster={poster ? assetUrl(poster) : undefined} controls preload="metadata" playsInline
-            aria-label={`Shot ${pad2(shot.ordinal)} clip v${playable.version}`} onError={() => setBroken(playable.id)} onKeyDown={keepArrows} />
-          <span className="mk">clip v{playable.version}</span>
-        </div>
-      ) : (
+      {showClip ? <ClipPlayer key={playable.id} clip={playable} poster={poster} label={`Shot ${pad2(shot.ordinal)} clip v${playable.version}`} onError={() => setBroken(playable.id)} /> : (
         <ShotFrame view={view} total={total} width={mediaWidth} mark={keyframe ? `keyframe v${keyframe.version}` : undefined} />
       )}
       {note && <p className="text-12 text-fg-3">{note}</p>}
     </div>
+  );
+}
+
+/** The clip with the review player's controls: one play/pause button and the time, no native bar. Click the picture to play too. */
+function ClipPlayer({ clip, poster, label, onError }: { clip: Asset; poster: Asset | null; label: string; onError: () => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const toggle = () => { const el = video.current; if (!el) return; if (el.paused) void el.play(); else el.pause(); };
+  return (
+    <>
+      <div className="frame">
+        <video ref={video} src={assetUrl(clip)} poster={poster ? assetUrl(poster) : undefined} preload="metadata" playsInline aria-label={label} onError={onError} onClick={toggle}
+          onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} />
+        <span className="mk">clip v{clip.version}</span>
+      </div>
+      <div className="player-controls">
+        <Button className="size-11 shrink-0 !px-0" onClick={toggle} aria-label={playing ? 'Pause clip' : 'Play clip'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
+        <span className="num text-12"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(clip.durationSeconds ?? 0)}</span></span>
+      </div>
+    </>
   );
 }
 
