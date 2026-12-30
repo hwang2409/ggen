@@ -787,6 +787,21 @@ describe('staleness impact planning', () => {
     }
   });
 
+  it('adds nothing for the first shot list, so its approval asks nothing', async () => {
+    const fixture = await createFixture();
+    try {
+      const project = await fixture.json<{ id: string }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'A second episode with no shots yet.' }) });
+      await fixture.approveDocument((await fixture.postDocument(project.id, 'bible', bible)).id);
+      await fixture.approveDocument((await fixture.postDocument(project.id, 'script', sampleScript)).id);
+      const first = await fixture.postDocument(project.id, 'shot_list', shotList);
+      const impact = await fixture.json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: first.id }));
+      expect(impact.added.shots, 'an episode with no shots gains none').toEqual([]);
+      expect({ lines: impact.lines.shots, retired: impact.retired.shots.count }, 'and loses none').toEqual({ lines: [], retired: 0 });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('refuses a document approval planned against an approved version that changed meanwhile', async () => {
     const fixture = await createFixture();
     try {

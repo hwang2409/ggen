@@ -60,17 +60,24 @@ const shotChanges = (impact: StalenessImpact) => {
   };
 };
 
-/** Whether an approval would mark anything downstream stale or retire it; only then does it ask for a confirmation (an added shot alone loses nothing). */
-export const hasImpact = (impact: StalenessImpact) => staleParts(impact).some(([, count]) => count > 0) || retiredParts(impact).length > 0;
+/**
+ * The one rule for the confirmation: an approval asks whenever it changes work that exists. Anything goes stale or leaves the
+ * episode, or a shot is added to, replaced in, or given a new line in an episode that already has shots. The first shot list,
+ * and an approval that changes nothing downstream, ask nothing.
+ */
+export const hasImpact = (impact: StalenessImpact) => staleParts(impact).some(([, count]) => count > 0) || retiredParts(impact).length > 0
+  || impact.added.shots.length > 0 || impact.lines.shots.length > 0;
 
-/** "This approval will replace shot 07, add shot 06, make 1 shot, 1 keyframe and 1 episode cut stale and take shot 03 out of the episode (kept in history)." */
+/** "This approval will replace shot 07, add shot 06, change shot 03's line, make 1 shot, 1 keyframe and 1 episode cut stale and take shot 03 out of the episode (kept in history)." */
 export function impactSentence(subject: string, impact: StalenessImpact) {
   const stale = join(staleParts(impact).filter(([, count]) => count > 0).map(([noun, count]) => plural(count, noun)));
   const shots = shotChanges(impact);
   const retired = join(retiredParts(impact, shots.retired));
   const replaced = numbered(shots.replaced);
   const added = numbered(shots.added);
-  const body = join([replaced && `replace ${replaced}`, added && `add ${added}`, stale && `make ${stale} stale`, retired && `take ${retired} out of the episode (kept in history)`].filter((part): part is string => Boolean(part)));
+  const lines = impact.lines.shots;
+  const relined = lines.length === 0 ? null : lines.length === 1 ? `change shot ${pad(lines[0])}'s line` : `change the lines of ${numbered(lines)}`;
+  const body = join([replaced && `replace ${replaced}`, added && `add ${added}`, relined, stale && `make ${stale} stale`, retired && `take ${retired} out of the episode (kept in history)`].filter((part): part is string => Boolean(part)));
   return `${subject} will ${body}${impact.episodeHasPath ? '; the current episode stays playable' : ''}.`;
 }
 

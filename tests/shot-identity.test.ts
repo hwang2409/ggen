@@ -10,7 +10,7 @@ import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { addShotAfter } from '../src/client/screens/workshop/editors';
 import { hasImpact, impactSentence } from '../src/client/screens/workshop/impact';
-import { ShotListShot, type Asset, type Document, type EstimateResponse, type ListedShot, type ShotListInput, type StalenessImpact } from '../src/shared/schema';
+import { ShotListShot, type Asset, type Document, type EstimateResponse, type ListedShot, type ShotListInput, type StalenessImpact, type BibleInput } from '../src/shared/schema';
 import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
 import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
@@ -157,7 +157,7 @@ const rows: Row[] = [
     name: "edit shot 03's line on screen: the cut goes stale, the frames stay current",
     edit: (shots) => shots.map((shot, index) => (index === 2 ? { ...shot, subtitle: 'You knew all along.' } : shot)),
     timeline: (old) => old,
-    sentence: 'This approval will make 1 episode cut stale; the current episode stays playable.',
+    sentence: "This approval will change shot 03's line and make 1 episode cut stale; the current episode stays playable.",
     fresh: [],
   },
   {
@@ -309,7 +309,7 @@ describe('captions', () => {
 
       // the same keyed shots again, as an unrelated edit saves them: their older lines go back on the rows
       const { impact } = await episode.approveShots({ shots: listed });
-      expect.soft(impactSentence('This approval', impact), 'the sheet names the stale cut').toBe('This approval will make 1 episode cut stale; the current episode stays playable.');
+      expect.soft(impactSentence('This approval', impact), 'the sheet names the shot whose line goes back and the stale cut').toBe("This approval will change shot 01's line and make 1 episode cut stale; the current episode stays playable.");
       expect((await episode.cut()).staleAt, 'the cut burns in lines the shots no longer have').not.toBeNull();
       expect(await episode.board(), 'every shot keeps its frames, current').toEqual(before);
       expect(await episode.toDraw(), 'nothing needs a new keyframe').toBe(0);
@@ -344,6 +344,62 @@ describe('a version waiting for review', () => {
       const after = (await views()).find(({ shot }) => shot.id === fourth.id)!;
       expect({ ordinal: after.shot.ordinal, keyframe: after.keyframe?.id, approved: after.keyframeApproved }, 'shot 04 moved up to 03 and still offers its waiting keyframe for review')
         .toEqual({ ordinal: 3, keyframe: waiting.keyframe!.id, approved: false });
+    } finally {
+      await episode.close();
+    }
+  }, 60_000);
+});
+
+type GuideRow = {
+  name: string;
+  edit: (bible: BibleInput) => BibleInput;
+  /** listed shots, by position, whose frames the change reaches */
+  reached: (cast: string[][]) => number[];
+  sentence: (reached: number) => string;
+};
+const guideRows: GuideRow[] = [
+  {
+    name: "one character's wardrobe: only the shots that show them, and only current versions",
+    edit: (bible) => ({ ...bible, characters: bible.characters.map((c) => (c.slug === 'rival' ? { ...c, wardrobe: 'black raincoat, silver ring' } : c)) }),
+    reached: (cast) => cast.flatMap((slugs, index) => (slugs.includes('rival') ? [index + 1] : [])),
+    sentence: (n) => `This approval will make 2 documents, 1 character, ${n} shots, 1 cast reference, ${n} keyframes, ${n} clips and 1 episode cut stale; the current episode stays playable.`,
+  },
+  {
+    name: 'the premise: every shot, still only current versions',
+    edit: (bible) => ({ ...bible, premise: `${bible.premise} The heir lied about the theft.` }),
+    reached: (cast) => cast.map((_, index) => index + 1),
+    sentence: (n) => `This approval will make 2 documents, ${n} shots, ${n} keyframes, ${n} clips and 1 episode cut stale; the current episode stays playable.`,
+  },
+];
+
+describe('a guide change counts only the current work it makes stale', () => {
+  it.each(guideRows)('$name', async (row) => {
+    const episode = await finishedEpisode();
+    try {
+      const { app, project } = episode;
+      // shot 02 gets a second keyframe and clip, so its first keyframe is history: never counted, still marked
+      const second = (await episode.board())[1];
+      await episode.run({ kind: 'keyframe', target: { scope: 'shot', shotId: second.id } });
+      const redrawn = (await app.json<Asset[]>(`/projects/${project.id}/assets?kind=keyframe`)).find((asset) => asset.shotId === second.id && asset.id !== second.keyframe)!;
+      await app.json(`/shots/${second.id}/approved-keyframe`, app.send('PATCH', { assetId: redrawn.id }));
+      await episode.produce();
+      await episode.recut();
+
+      const before = await episode.board();
+      const cast = (await episode.shots()).map((shot) => (shot.content as { castSlugs: string[] }).castSlugs);
+      const reached = row.reached(cast);
+      const guide = (await app.json<Document[]>(`/projects/${project.id}/documents?kind=bible`)).find(({ status }) => status === 'approved')!;
+      const draft = await app.json<Document>(`/projects/${project.id}/documents`, app.send('POST', { kind: 'bible', content: row.edit(guide.content as BibleInput) }));
+      const impact = await app.json<StalenessImpact>(`/projects/${project.id}/impact`, app.send('POST', { documentId: draft.id }));
+      expect(impactSentence('This approval', impact), 'the sheet counts the current script and shot list, the reached shots, and their current frames').toBe(row.sentence(reached.length));
+      expect(impact.history.assets, "shot 02's first keyframe is history (its first clip went stale with the redraw)").toContain(second.keyframe);
+
+      await app.json(`/documents/${draft.id}/status`, app.send('PATCH', { status: 'approved' }));
+      const after = await episode.board();
+      expect(after.map(({ stale, clipCurrent }, index) => ({ shot: index + 1, stale, clipCurrent })), 'the write stales exactly the reached shots')
+        .toEqual(before.map((_, index) => ({ shot: index + 1, stale: reached.includes(index + 1), clipCurrent: !reached.includes(index + 1) })));
+      const staleOf = (id: string | null) => (app.db.prepare('SELECT stale_at FROM assets WHERE id = ?').get(id) as { stale_at: string | null }).stale_at;
+      expect(staleOf(second.keyframe), "shot 02's old keyframe is marked with the write").not.toBeNull();
     } finally {
       await episode.close();
     }

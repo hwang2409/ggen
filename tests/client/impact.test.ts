@@ -57,8 +57,15 @@ describe('impact sentence', () => {
     expect(hasImpact(plan), 'the replaced shots take their frames out of the cut').toBe(true);
   });
 
-  it('asks nothing for shots added to an episode that has nothing yet', () => {
-    expect(hasImpact(impact({ addedShots: [1, 2, 3, 4, 5, 6] }))).toBe(false);
+  // one rule (nit 2): every change to work that exists asks, even when the cut was already stale
+  it.each([
+    { name: 'a shot added after the last one', plan: impact({ addedShots: [12] }), sentence: 'This approval will add shot 12.' },
+    { name: "one shot's line changed", plan: impact({ lineShots: [3], subtitles: ['t1'] }), sentence: "This approval will change shot 03's line and make 1 subtitle file stale." },
+    { name: 'two lines changed, the cut already stale', plan: impact({ lineShots: [3, 8] }), sentence: 'This approval will change the lines of shots 03 and 08.' },
+    { name: 'a shot taken out', plan: impact({ retiredShots: ['s1'], subjects: { s1: { kind: 'shot', ordinal: 1 } } }), sentence: 'This approval will take shot 01 out of the episode (kept in history).' },
+  ])('asks for $name and names it', ({ plan, sentence }) => {
+    expect(hasImpact(plan), 'the sheet opens').toBe(true);
+    expect(impactSentence('This approval', plan)).toBe(sentence);
   });
 
   it('opens nothing for an approval with no downstream change', () => {
