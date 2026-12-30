@@ -3,6 +3,15 @@ import { z } from 'zod';
 // GET /api/spend and POST /api/spend/resume (src/server/routes/spend.ts, `getSpendSummary` in src/server/spend/index.ts). Money is integer USD micros.
 const micros = z.number().int().nonnegative();
 
+const positiveCap = z.number().int().positive();
+export const UpdateSpendSettingsRequest = z.object({
+  plannedCapUsdMicros: positiveCap,
+  hardCapUsdMicros: positiveCap,
+}).strict().refine(({ plannedCapUsdMicros, hardCapUsdMicros }) => plannedCapUsdMicros <= hardCapUsdMicros, {
+  message: 'The planned cap cannot be higher than the hard cap.',
+});
+export type UpdateSpendSettingsRequest = z.infer<typeof UpdateSpendSettingsRequest>;
+
 export const SpendLineItem = z.object({
   id: z.string().min(1),
   reservationId: z.string().nullable(),

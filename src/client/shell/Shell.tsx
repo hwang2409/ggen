@@ -17,7 +17,7 @@ import { CrossIcon } from '../ui/icons';
 type Props = {
   /** Null until the ledger answers. */
   spend: SpendSummary | null;
-  /** Takes the ledger the meter's own resume returns. */
+  /** Takes the updated ledger from the meter after saving caps or resuming paid work. */
   onSpend: (spend: SpendSummary) => void;
   /** Actionable startup failure for local media assembly. */
   mediaError?: string | null;

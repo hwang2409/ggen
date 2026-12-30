@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { ProjectSpendStage, ResumeRefusedResponse, type OpenReservation, type Project } from '../../shared';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ProjectSpendStage, ResumeRefusedResponse, UpdateSpendSettingsRequest, type OpenReservation, type Project } from '../../shared';
 import { ApiError, loadProjectSpend, type ProjectSpend } from '../data/api';
 import type { SpendSummary } from '../data/fixtures';
-import { loadSpend, resumePaid } from '../data/production';
+import { loadSpend, resumePaid, saveSpendSettings } from '../data/production';
 import { Button } from './Button';
 import { ChevronDownIcon, CrossIcon } from './icons';
 
@@ -25,7 +25,7 @@ export function usd(micros: number, { whole = false } = {}): string {
 export function paidStop(spend: SpendSummary): string | null {
   if (spend.paidDisabled) return 'Paid generation is paused: a provider charged more than its reserved estimate.';
   const used = spend.settledUsdMicros + spend.reservedUsdMicros;
-  if (used >= spend.plannedCapUsdMicros) return `Planned spend reached: ${usd(used)} of ${usd(spend.plannedCapUsdMicros, { whole: true })}. Paid generation is off.`;
+  if (used >= spend.plannedCapUsdMicros) return `Planned spend reached: ${usd(used)} of ${capLabel(spend.plannedCapUsdMicros)}. Paid generation is off.`;
   return null;
 }
 
@@ -55,7 +55,7 @@ export function SpendMeter({ spend, project, onSpend }: { spend: SpendSummary; p
   const level = spendLevel(spend);
   const used = spend.settledUsdMicros + spend.reservedUsdMicros;
   const planned = spend.plannedCapUsdMicros;
-  const plannedLabel = usd(planned, { whole: true });
+  const plannedLabel = capLabel(planned);
   return (
     <>
       <button type="button" className="meter" data-level={level} popoverTarget={popoverId}
@@ -90,7 +90,7 @@ export function SpendMeter({ spend, project, onSpend }: { spend: SpendSummary; p
 function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: SpendSummary) => void }) {
   const level = spendLevel(spend);
   const planned = spend.plannedCapUsdMicros;
-  const plannedLabel = usd(planned, { whole: true });
+  const plannedLabel = capLabel(planned);
   const used = spend.settledUsdMicros + spend.reservedUsdMicros;
   return (
     <>
@@ -102,9 +102,10 @@ function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: 
         <div className="kv"><dt>Settled</dt><dd>{usd(spend.settledUsdMicros)}</dd></div>
         <div className="kv"><dt>Reserved{spend.openReservations > 0 && <span className="text-fg-3"> ({spend.openReservations} open {spend.openReservations === 1 ? 'reservation' : 'reservations'})</span>}</dt><dd>{usd(spend.reservedUsdMicros)}</dd></div>
         <div className="kv"><dt>Left before the planned cap</dt><dd>{usd(Math.max(0, planned - used))}</dd></div>
-        <div className="kv"><dt>Planned cap</dt><dd>{usd(planned)}</dd></div>
-        <div className="kv"><dt>Hard cap</dt><dd>{usd(spend.hardCapUsdMicros)}</dd></div>
+        <div className="kv"><dt>Planned cap</dt><dd>{capLabel(planned, 2)}</dd></div>
+        <div className="kv"><dt>Hard cap</dt><dd>{capLabel(spend.hardCapUsdMicros, 2)}</dd></div>
       </dl>
+      <SpendCapEditor spend={spend} onSpend={onSpend} />
       <hr className="rule" />
       {spend.callsByModel.length === 0 ? <p className="text-12 text-fg-3">No paid calls yet. Free previews cost $0.</p> : (
         <table className="ptable">
@@ -119,9 +120,86 @@ function TotalPanel({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: 
       {spend.paidDisabled ? <PausedNotice spend={spend} onSpend={onSpend} /> : <p className={`text-12 ${level === 'stop' ? 'text-red-text' : level === 'warn' ? 'text-amber' : 'text-fg-3'}`}>
         {level === 'stop' ? `Planned cap reached. Paid actions are off; free local preview actions and assembly still work.`
           : level === 'warn' ? `Near the planned cap. Paid actions turn off at ${plannedLabel}.`
-          : `New paid work stops at the planned cap. The ${usd(spend.hardCapUsdMicros - planned, { whole: true })} above it, up to the hard cap, only covers calls that cost more than their estimate.`}
+          : `New paid work stops at the planned cap. The ${capLabel(spend.hardCapUsdMicros - planned)} above it, up to the hard cap, only covers calls that cost more than their estimate.`}
       </p>}
     </>
+  );
+}
+
+// Keep all six decimal places when editing; a round trip must not change a cap.
+function dollars(micros: number, minDecimals = 0): string {
+  const digits = String(micros).padStart(7, '0');
+  const fraction = digits.slice(-6).replace(/0+$/, '').padEnd(minDecimals, '0');
+  return `${digits.slice(0, -6)}${fraction ? `.${fraction}` : ''}`;
+}
+
+const capLabel = (micros: number, minDecimals = micros % 1_000_000 ? 2 : 0) => `$${dollars(micros, minDecimals)}`;
+
+function toMicros(value: FormDataEntryValue | null): number {
+  const match = /^(\d*)(?:[.,](\d{1,6}))?$/.exec(String(value).trim());
+  return match ? Number(match[1] + (match[2] ?? '').padEnd(6, '0')) : NaN;
+}
+
+function SpendCapEditor({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend: SpendSummary) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const used = spend.settledUsdMicros + spend.reservedUsdMicros;
+  const formId = `${popoverId}-caps`;
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    const form = new FormData(event.currentTarget);
+    const parsed = UpdateSpendSettingsRequest.safeParse({
+      plannedCapUsdMicros: toMicros(form.get('planned')),
+      hardCapUsdMicros: toMicros(form.get('hard')),
+    });
+    setNotice('');
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.code === 'custom' ? parsed.error.issues[0].message
+        : 'Enter two amounts above $0, with up to six decimal places.');
+      return;
+    }
+    setError('');
+    setSaving(true);
+    try {
+      onSpend(await saveSpendSettings(parsed.data));
+      setNotice('Spend caps saved.');
+    } catch (error) {
+      setError(error instanceof ApiError && (error.status === 400 || error.status === 409) && error.code
+        ? error.code : 'Could not save spend caps. Try again.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Button className="spend-cap-target self-start" aria-expanded={editing} aria-controls={editing ? formId : undefined}
+        disabled={saving} onClick={() => { setEditing(!editing); setError(''); setNotice(''); }}>
+        {editing ? 'Close cap editor' : 'Edit spend caps'}
+      </Button>
+      {editing && (
+        <form id={formId} onSubmit={save} className="flex flex-col gap-2" aria-label="Spend caps" aria-describedby={`${formId}-used`}>
+          <p id={`${formId}-used`} className="text-13 text-fg-2">Current spend: {capLabel(used, 2)} (settled + reserved)</p>
+          <fieldset disabled={saving} className="grid grid-cols-2 gap-2 min-w-0 border-0 m-0 p-0">
+            <label className="field"><span className="flabel">Planned cap (USD)</span>
+              <input className="input spend-cap-input" name="planned" inputMode="decimal" defaultValue={dollars(spend.plannedCapUsdMicros)} required />
+            </label>
+            <label className="field"><span className="flabel">Hard cap (USD)</span>
+              <input className="input spend-cap-input" name="hard" inputMode="decimal" defaultValue={dollars(spend.hardCapUsdMicros)} required />
+            </label>
+          </fieldset>
+          {error && <p className="text-13 text-red-text" role="alert">{error}</p>}
+          {notice && <p className="text-13 text-fg-2" role="status">{notice}</p>}
+          <Button className="spend-cap-target self-start" variant="primary" type="submit" busy={saving}>
+            {saving ? 'Saving…' : 'Save caps'}
+          </Button>
+        </form>
+      )}
+    </div>
   );
 }
 

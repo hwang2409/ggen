@@ -392,7 +392,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <LockIcon className="i size-[18px] text-fg-3" />
               <div className="flex-1 flex flex-col gap-0.5">
                 <span className="what">Keyframes wait on the cast.</span>
-                <span className="text-13 text-fg-2">Every keyframe is drawn from approved character references: {keyframesBlocked}. Nothing was started.</span>
+                <span className="text-13 text-fg-2">{keyframesBlocked}. No keyframes in this batch were started.</span>
               </div>
               <Link href={stagePath(project.id, 'cast')} className={`btn ${primary === 'cast' ? 'primary' : 'secondary'} no-underline`}>Open cast & look<ArrowRightIcon /></Link>
             </div>

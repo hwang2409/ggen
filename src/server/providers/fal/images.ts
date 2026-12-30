@@ -17,8 +17,18 @@ function imageRequest(request: GenerationRequest): ImageRequest {
 function checkReferences(request: ImageRequest): void {
   if (request.kind !== 'keyframe') return;
   const count = request.input.referenceAssets.length;
-  if (count < 1 || count > 10) throw new Error('keyframe requires 1 to 10 reference assets');
+  if (count > 10) throw new Error('keyframe supports at most 10 reference assets');
   if (count < referenceSlugs(request.input.shot).length) throw new Error('keyframe requires at least one reference per cast member and prop');
+}
+
+function isTextOnlyKeyframe(request: ImageRequest): boolean {
+  return request.kind === 'keyframe' && request.input.referenceAssets.length === 0;
+}
+
+function imageRoute(request: ImageRequest) {
+  const profile = falMediaProfile(request.input.mediaProfile);
+  // A text-only keyframe uses the same text-to-image route as a canonical reference, not its prompt.
+  return request.kind === 'characterReference' || isTextOnlyKeyframe(request) ? profile.characterReference : profile.keyframe;
 }
 
 type FalImage = { url: string; content_type?: string; width?: number; height?: number };
@@ -67,10 +77,11 @@ export function keyframePrompt(
     return `- the ${ordinal(index + 1)} image is an additional approved visual reference; use it only for continuity and composition.`;
   }).join('\n');
   const style = effectiveStyle(visualRules);
+  const binding = refs ? `Reference binding:\n${refs}\n` : '';
   if (style.mode === 'anime') {
-    return `Create one keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n${refs}\nReferences fix identity and design, not pose, crop, or background.\n\nTarget frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, split screen, collage, or motion blur.\n\n${animeStyleBlock(style)}`;
+    return `Create one keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}Target frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, split screen, collage, or motion blur.\n\n${animeStyleBlock(style)}`;
   }
-  return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n${refs}\n\nTarget frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`;
+  return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}\n`}Target frame: ${shot.framing}. ${shot.action}. Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`;
 }
 function ordinal(index: number): string { return ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'][index - 1] ?? `${index}th`; }
 function requestId(value: unknown): string { const id = (value as { request_id?: string }).request_id; if (!id) throw new Error('fal did not return a request id'); return id; }
@@ -84,21 +95,21 @@ export class FalImageProvider implements GenerationProvider {
   estimate(request: GenerationRequest): CostEstimate {
     const image = imageRequest(request);
     checkReferences(image);
-    const { endpoint, usdMicros } = falMediaProfile(image.input.mediaProfile)[image.kind];
-    return { usdMicros: Math.max(MIN_ESTIMATE, usdMicros), model: endpoint, operation: image.kind, repair: false };
+    const { endpoint, usdMicros } = imageRoute(image);
+    return { usdMicros: isTextOnlyKeyframe(image) ? usdMicros : Math.max(MIN_ESTIMATE, usdMicros), model: endpoint, operation: image.kind, repair: false };
   }
 
   async submit(request: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId?.trim()) throw new Error('reservationId is required');
     const image = imageRequest(request);
     checkReferences(image);
-    const { endpoint, params, usdMicros } = falMediaProfile(image.input.mediaProfile)[image.kind];
+    const { endpoint, params, usdMicros } = imageRoute(image);
     const prompt = image.kind === 'characterReference'
       ? ('prop' in image.input ? propPrompt(image.input.prop, image.input.visualRules) : characterPrompt(image.input.character, image.input.visualRules))
       : keyframePrompt(image.input.shot, image.input.visualRules, image.input.referenceAssets.length, image.input.props);
     const input: Record<string, unknown> = { ...params, prompt };
     if (image.input.seed !== undefined) input.seed = image.input.seed;
-    if (image.kind === 'keyframe') {
+    if (image.kind === 'keyframe' && image.input.referenceAssets.length > 0) {
       image.input.referenceAssets.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
       input.image_urls = await Promise.all(image.input.referenceAssets.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
     }
@@ -110,8 +121,7 @@ export class FalImageProvider implements GenerationProvider {
   }
 
   async poll(submitted: SubmittedGeneration): Promise<GenerationStatus> {
-    const { kind, input } = imageRequest(submitted.request);
-    const endpoint = submitted.media?.endpoint ?? falMediaProfile(input.mediaProfile)[kind].endpoint;
+    const endpoint = submitted.media?.endpoint ?? imageRoute(imageRequest(submitted.request)).endpoint;
     const status = await falCall('status', () => getFalClient().queue.status(endpoint, { requestId: submitted.requestId, logs: true }));
     const state = String((status as { status?: string }).status ?? '').toUpperCase();
     if (state === 'COMPLETED') return { state: 'completed', logs: (status as { logs?: Array<{ message?: string }> }).logs?.map((entry) => entry.message ?? '') };
@@ -121,10 +131,11 @@ export class FalImageProvider implements GenerationProvider {
 
   async collect(submitted: SubmittedGeneration, status: GenerationStatus): Promise<GenerationResult> {
     if (status.state !== 'completed') throw new Error(`cannot collect ${status.state} fal image`);
-    const { kind, input } = imageRequest(submitted.request);
-    const profile = falMediaProfile(input.mediaProfile)[kind];
+    const image = imageRequest(submitted.request);
+    const { kind, input } = image;
+    const route = imageRoute(image);
     const media = submitted.media ?? {
-      endpoint: profile.endpoint, params: profile.params, billing: { unit: 'image', units: 1, usdMicros: profile.usdMicros },
+      endpoint: route.endpoint, params: route.params, billing: { unit: 'image', units: 1, usdMicros: route.usdMicros },
     };
     const result = await falCall('result', () => getFalClient().queue.result(media.endpoint, { requestId: submitted.requestId })) as unknown;
     const data = resultData(result);

@@ -19,7 +19,7 @@ const fal = vi.hoisted(() => ({
   config: vi.fn(),
   storage: { upload: vi.fn(async () => 'https://upload.invalid/ref.png') },
   queue: {
-    submit: vi.fn(async () => ({ request_id: 'req_image_01' })),
+    submit: vi.fn<(endpoint: string, args: { input: unknown }) => Promise<{ request_id: string }>>(async () => ({ request_id: 'req_image_01' })),
     status: vi.fn(async () => ({ status: 'COMPLETED', logs: [] })),
     result: vi.fn(async () => ({ data: { images: [{ url: 'https://output.invalid/image.png' }], seed: 42 } })),
   },
@@ -64,6 +64,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetFalClientForTests();
   if (directory) await fsp.rm(directory, { recursive: true, force: true });
   await fsp.rm(mediaRoot, { recursive: true, force: true });
@@ -118,7 +119,54 @@ describe('fal image provider', () => {
     db.close();
   });
 
-  it('rejects zero and more than ten references before reserving or uploading', async () => {
+  it.each([
+    { profile: 'anime', endpoint: 'fal-ai/bytedance/seedream/v4.5/text-to-image', width: 1440, height: 2560, price: 40_000 },
+    { profile: 'photoreal', endpoint: 'blackforestlabs/flux-3/klein/text-to-image', width: 720, height: 1280, price: 9_000 },
+  ] as const)('estimates and generates a $profile insert without reference assets', async ({ profile, endpoint, width, height, price }) => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const provider = new FalImageProvider(storage);
+    const insert = { ...shot, castSlugs: [], framing: 'water macro', action: 'ripples widen', imagePrompt: 'light catches the surface', continuityNotes: 'same green reflection' };
+    const style = styleFromSeed({ mode: profile, reference: '' });
+    const request = { kind: 'keyframe' as const, input: { mediaProfile: profile, shot: insert, referenceAssets: [], visualRules: { ...visualRules, style } } };
+    try {
+      const estimate = provider.estimate(request);
+      expect(estimate).toMatchObject({ model: endpoint, usdMicros: price, operation: 'keyframe' });
+      const bytes = profile === 'anime' ? await makeFixture('png', '1440x2560') : pngBytes;
+      const sourceUrl = 'https://v3.fal.media/insert.png';
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        if (url !== sourceUrl) throw new Error(`unexpected image URL: ${url}`);
+        return new Response(new Uint8Array(bytes), { headers: { 'content-type': 'image/png' } });
+      });
+      fal.queue.result.mockResolvedValueOnce({ data: { images: [{ url: sourceUrl }], seed: 42 } });
+      const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
+      const result = await runGeneration(db, job.id, provider, request, { plannedEstimate: estimate });
+      if (!('file' in result)) throw new Error('expected an image file');
+      try {
+        expect(result).toMatchObject({ kind: 'keyframe', model: endpoint, actualUsdMicros: price, file: { width: 720, height: 1280 } });
+        expect(fal.queue.submit).toHaveBeenCalledExactlyOnceWith(endpoint, { input: expect.objectContaining({ image_size: { width, height }, num_images: 1 }) });
+        const { input } = fal.queue.submit.mock.lastCall![1] as { input: { prompt: string } };
+        expect(input).not.toHaveProperty('image_urls');
+        for (const text of [insert.framing, insert.action, insert.imagePrompt, insert.continuityNotes, insert.locationSlug, '9:16', profile === 'anime' ? style.brief!.linework : 'soft light']) {
+          expect(input.prompt).toContain(text);
+        }
+        expect(input.prompt).not.toContain('Reference binding');
+        expect(fal.storage.upload).not.toHaveBeenCalled();
+        expect(fal.queue.status).toHaveBeenCalledWith(endpoint, expect.anything());
+        expect(fal.queue.result).toHaveBeenCalledWith(endpoint, expect.anything());
+        expect(db.prepare("SELECT state, model, estimated_usd_micros, actual_usd_micros FROM spend_entries WHERE state IN ('reserved', 'settled') ORDER BY state").all()).toEqual([
+          { state: 'reserved', model: endpoint, estimated_usd_micros: price, actual_usd_micros: null },
+          { state: 'settled', model: endpoint, estimated_usd_micros: price, actual_usd_micros: price },
+        ]);
+      } finally {
+        await removeDownloadedFile(result.file.path);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rejects missing subject references and more than ten references before reserving or uploading', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
     const provider = new FalImageProvider(storage);
@@ -127,7 +175,7 @@ describe('fal image provider', () => {
       for (const referenceAssets of [[], eleven]) {
         const request = { kind: 'keyframe', input: { mediaProfile: 'anime', shot, referenceAssets, visualRules } } as const;
         const job = createJob(db, { type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
-        await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('1 to 10');
+        await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow(referenceAssets.length ? 'at most 10 reference assets' : 'at least one reference per cast member and prop');
       }
       expect(db.prepare('SELECT COUNT(*) AS count FROM spend_entries').get()).toEqual({ count: 0 });
       expect(fal.storage.upload).not.toHaveBeenCalled();
@@ -152,7 +200,7 @@ describe('fal image provider', () => {
     const { db, storage } = setup();
     const provider = new FalImageProvider(storage);
     const references = Array.from({ length: 11 }, (_, index) => ({ assetId: `asset-${index}`, localPath: '/not-used' }));
-    await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: references, visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow('1 to 10');
+    await expect(provider.submit({ kind: 'keyframe', input: { shot, referenceAssets: references, visualRules } }, { reservationId: 'reservation-1' })).rejects.toThrow('at most 10 reference assets');
     expect(fal.queue.submit).not.toHaveBeenCalled();
     db.close();
   });
