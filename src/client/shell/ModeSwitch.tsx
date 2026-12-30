@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project, ProviderMode } from '../../shared';
-import { writingEstimate } from '../data/api';
+import { listJobs, writingEstimate } from '../data/api';
 import type { SpendSummary } from '../data/fixtures';
 import { navigate, stagePath, useRoute } from '../route';
 import { Button } from '../ui/Button';
@@ -46,11 +46,12 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
   const [step, setStep] = useState<'ask' | 'switching' | 'done'>('ask');
   const [error, setError] = useState<string | null>(null);
   const [writing, setWriting] = useState<{ projectId: string; usd: number | null } | null>(null);
+  const [paidRunning, setPaidRunning] = useState<{ projectId: string; count: number } | null>(null);
   const route = useRoute();
   const confirm = useRef<HTMLButtonElement>(null);
   // the direction is fixed when the sheet opens, so the switch does not swap its content while it closes
   const [toPaid, setToPaid] = useState(project.providerMode === 'mock');
-  const show = () => { setToPaid(project.providerMode === 'mock'); setStep('ask'); setError(null); setOpen(true); };
+  const show = () => { setToPaid(project.providerMode === 'mock'); setStep('ask'); setError(null); setPaidRunning(null); setOpen(true); };
   // the price comes from the server each time the sheet opens for a free project; nothing is reserved
   useEffect(() => {
     if (!open || !toPaid) return;
@@ -59,6 +60,14 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
     return () => { current = false; };
   }, [open, toPaid, project.id]);
   const price = writing?.projectId === project.id ? writing.usd : null;
+  // back to free: a paid job already running keeps its provider, so it finishes and is charged; the sheet says so
+  useEffect(() => {
+    if (!open || toPaid) return;
+    let current = true;
+    listJobs(project.id).then((jobs) => current && setPaidRunning({ projectId: project.id, count: jobs.filter((j) => j.provider === 'fal' && !['complete', 'failed', 'cancelled'].includes(j.status)).length }), () => undefined);
+    return () => { current = false; };
+  }, [open, toPaid, project.id]);
+  const running = paidRunning?.projectId === project.id ? paidRunning.count : 0;
   const block = toPaid && step === 'ask' ? switchBlock(spend, falReady, price) : null;
 
   const run = async (mode: ProviderMode) => {
@@ -112,7 +121,7 @@ export function ModeSwitch({ project, spend, falReady, onSwitch, children }: Pro
           </div>
         ) : (
           <div className="flex flex-col gap-5">
-            <p className="text-14 text-fg-2">Generate buttons then cost $0: the free local preview writes placeholder text and draws placeholder frames on this machine. Everything made so far stays, and nothing is regenerated.</p>
+            <p className="text-14 text-fg-2">Generate buttons then cost $0: the free local preview writes placeholder text and draws placeholder frames on this machine. Everything made so far stays, and nothing is regenerated.{running > 0 && ` ${running === 1 ? 'The paid job already running finishes on paid AI and is' : `The ${running} paid jobs already running finish on paid AI and are`} still charged.`}</p>
             {error && <p className="text-13 text-red-text" role="alert">The project was not switched: {error}.</p>}
             <div className="flex gap-2 justify-end flex-wrap">
               <Button variant="text" disabled={step === 'switching'} onClick={() => setOpen(false)}>Keep paid AI</Button>
