@@ -343,6 +343,18 @@ describe('production board', () => {
     for (const n of ['06', '07']) expect(card(n)).not.toHaveAccessibleName(/not started/);
   });
 
+  it('offers a keyframe from the shot prompt when no cast or props are visible', async () => {
+    await open(board, 'board', 'normal', (server) => {
+      withoutKeyframe(server);
+      const insert = server.shots.find((shot) => shot.id === shotId(6))!;
+      insert.content = { ...ShotListShot.parse(insert.content), castSlugs: [], propSlugs: [] };
+    });
+    await screen.findByRole('list', { name: 'Shots in timeline order' });
+    fireEvent.click(card('06'));
+    expect(within(inspector()).getByText('Shot prompt only. No cast or props in this shot.')).toBeInTheDocument();
+    await waitFor(() => expect(within(inspector()).getByRole('button', { name: /^Draw keyframe/ })).toBeEnabled());
+  });
+
   it('unions one missing and one stale keyframe into one request', async () => {
     const api = await open(board, 'board', 'normal', (server) => {
       server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
