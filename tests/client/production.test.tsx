@@ -52,7 +52,7 @@ const withoutKeyframe = (api: FakeApi) => {
 const runningKeyframeJob = (api: FakeApi) => {
   const at = new Date(start).toISOString();
   api.jobs.push({
-    id: '00000000-0000-4000-8000-000000000990', projectId: ninetyDaysId, type: 'generate:keyframe', provider: 'fal', status: 'running', phase: 'generating',
+    id: '00000000-0000-4000-8000-000000000990', projectId: ninetyDaysId, episodeId: api.projects[0].latestEpisode.id, type: 'generate:keyframe', provider: 'fal', status: 'running', phase: 'generating',
     progressCurrent: 0, progressTotal: 1, reservedUsdMicros: 9_000, input: { kind: 'keyframe' }, result: null, error: null, attempt: 1,
     heartbeatAt: at, cancelRequestedAt: null, nextAttemptAt: null, items: [{ itemKey: shotId(6), state: 'submitted', providerRequestId: 'req-0106', error: null }],
     createdAt: at, updatedAt: at,
@@ -188,7 +188,7 @@ describe('production board', () => {
     const at = new Date(start - 30_000).toISOString();
     const ordinals = [1, 2, 3, 4, 5];
     api.jobs.push({
-      id: '00000000-0000-4000-8000-000000000991', projectId: ninetyDaysId, type: 'pipeline', provider: 'mock', status: attempts.length ? 'running' : 'queued', phase: 'generating',
+      id: '00000000-0000-4000-8000-000000000991', projectId: ninetyDaysId, episodeId: api.projects[0].latestEpisode.id, type: 'pipeline', provider: 'mock', status: attempts.length ? 'running' : 'queued', phase: 'generating',
       progressCurrent: attempts.filter(([, state]) => state === 'settled').length, progressTotal: ordinals.length, reservedUsdMicros: 0,
       input: { action: 'keyframes', intent: 'default', itemIds: ordinals.map(shotId), requests: [], estimates: [] }, result: null, error: null, attempt: 1,
       heartbeatAt: at, cancelRequestedAt: null, nextAttemptAt: null, createdAt: at, updatedAt: at,
@@ -950,7 +950,7 @@ describe('production board', () => {
   });
 
   it('shows a load error with one recovery action', async () => {
-    await open(board, 'board', 'normal', (api) => api.failNext(/^GET \/api\/projects\/[^/]+\/shots$/));
+    await open(board, 'board', 'normal', (api) => api.failNext(/^GET \/api\/projects\/[^/]+\/shots\?episode=1$/));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Production did not load.');
     expect(alert).toHaveTextContent('The local server did not answer');
@@ -1084,7 +1084,7 @@ describe('episode review', () => {
     await open(review, 'episode');
     const delivery = await screen.findByRole('region', { name: 'Episode' });
     const handoff = await within(delivery).findByRole('link', { name: 'Download handoff package' });
-    expect(handoff).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
+    expect(handoff).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff?episode=1`);
     expect(handoff).toHaveAttribute('download');
     expect(handoff).toHaveAccessibleDescription('ZIP · episode.mp4, subtitles.srt, a poster image, metadata.json · $0');
     // the package follows the single files and comes before the rebuild action
@@ -1102,7 +1102,7 @@ describe('episode review', () => {
 
     fireEvent.click(within(delivery).getByRole('button', { name: /Rebuild edit/ }));
     expect(await screen.findByText('The edit was not rebuilt.')).toBeInTheDocument();
-    expect(within(delivery).getByRole('link', download)).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
+    expect(within(delivery).getByRole('link', download)).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff?episode=1`);
   });
 
   it('holds the handoff package while the cut is stale, and keeps the single downloads', async () => {
@@ -1129,7 +1129,7 @@ describe('episode review', () => {
     fireEvent.click(within(delivery).getByRole('button', { name: /Rebuild edit/ }));
     await waitFor(() => expect(writes(api, /^POST .*assemble$/)).toHaveLength(1));
     api.finishJobs();
-    expect(await within(delivery).findByRole('link', { name: 'Download handoff package' }, poll)).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff`);
+    expect(await within(delivery).findByRole('link', { name: 'Download handoff package' }, poll)).toHaveAttribute('href', `/api/projects/${ninetyDaysId}/export/handoff?episode=1`);
   });
 
   it('never lets an old handoff answer that arrives after a rebuild overwrite the newer one', async () => {
@@ -1139,7 +1139,7 @@ describe('episode review', () => {
     let release!: () => void;
     let held: Promise<Response> | undefined;
     vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
-      if (held || !input.endsWith('/export/handoff/status')) return serve(input, init);
+      if (held || !input.endsWith('/export/handoff/status?episode=1')) return serve(input, init);
       const answer = serve(input, init);
       held = new Promise<Response>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('the held handoff status response was not released within 10 s')), 10_000);
@@ -1338,7 +1338,7 @@ describe('delivery checks', () => {
   });
 
   it('reports a failed handoff check, then recovers after a production rebuild', async () => {
-    const api = await open(review, 'episode', 'normal', (fake) => fake.failNext(/^GET .*\/export\/handoff\/status$/));
+    const api = await open(review, 'episode', 'normal', (fake) => fake.failNext(/^GET .*\/export\/handoff\/status\?episode=1$/));
     const list = await screen.findByRole('list', { name: 'Delivery checks' });
     const download = screen.getByRole('button', { name: 'Download handoff package' });
     await waitFor(() => expect(download).toHaveAccessibleDescription(/the export check did not answer/i));
@@ -1361,7 +1361,7 @@ describe('delivery checks', () => {
     fireEvent.click(screen.getByRole('button', { name: /Rebuild edit/ }));
     // The reload after starting assembly still sees the previous, downloadable cut.
     await screen.findByRole('link', { name: 'Download handoff package' });
-    api.failNext(/^GET .*\/export\/handoff\/status$/);
+    api.failNext(/^GET .*\/export\/handoff\/status\?episode=1$/);
     api.finishJobs();
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Download handoff package' })).toBeDisabled(), poll);

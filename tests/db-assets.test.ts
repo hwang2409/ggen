@@ -32,6 +32,7 @@ describe('database migrations', () => {
       (id, title, logline, genre, tropes_json, provider_mode, target_seconds, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, 'legacy', 'legacy', null, '[]', 'mock', 600, 'active', timestamp, timestamp);
+    db.prepare('INSERT INTO episodes (id, project_id, number, created_at, updated_at) VALUES (?, ?, 1, ?, ?)').run(crypto.randomUUID(), id, timestamp, timestamp);
     expect(createProjectRepository(db).get(id)?.targetSeconds).toBe(60);
     db.close();
   });
@@ -93,7 +94,7 @@ describe('database migrations', () => {
     const slugs = (projectId: string) => createCharacterRepository(db).list(projectId).map(({ slug }) => slug);
     expect(slugs(projectIds[0])).toEqual([sampleBible.characters[0].slug, 'amber-scarf']);
     expect(slugs(projectIds[1])).toEqual([sampleBible.characters[0].slug, 'amber-scarf', 'removed']);
-    const ordinals = (projectId: string) => createShotRepository(db).list(projectId).map(({ ordinal }) => ordinal);
+    const ordinals = (projectId: string) => createShotRepository(db).list(projectId, createProjectRepository(db).get(projectId)!.latestEpisode.id).map(({ ordinal }) => ordinal);
     expect(ordinals(projectIds[0])).toEqual(sampleShotList.shots.slice(0, 2).map(({ ordinal }) => ordinal));
     expect(ordinals(projectIds[1])).toEqual(sampleShotList.shots.slice(0, 3).map(({ ordinal }) => ordinal));
     db.close();
@@ -145,8 +146,8 @@ describe('database migrations', () => {
 describe('asset storage', () => {
   it('keeps immutable versions and bytes', async () => {
     const {storage,project,db}=setup();
-    const first=await storage.put(Buffer.from('one'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'});
-    const second=await storage.put(Buffer.from('two'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+    const first=await storage.put(Buffer.from('one'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+    const second=await storage.put(Buffer.from('two'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'});
     expect([first.version,second.version]).toEqual([1,2]);
     await expect(fsp.readFile(storage.pathForTrustedAsset(first.id),'utf8')).resolves.toBe('one');
     await expect(fsp.readFile(storage.pathForTrustedAsset(second.id),'utf8')).resolves.toBe('two');
@@ -156,16 +157,16 @@ describe('asset storage', () => {
   it('publishes grouped assets with paired metadata and rolls back both on insert failure', async () => {
     const {storage,project,db,root}=setup();
     const [episode, subtitle] = await storage.putGroup([
-      { input: Buffer.from('video'), meta: { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'local' } },
-      { input: Buffer.from('srt'), meta: { projectId: project.id, kind: 'subtitle', mime: 'application/x-subrip', provider: 'local' } },
+      { input: Buffer.from('video'), meta: { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'video/mp4', provider: 'local' } },
+      { input: Buffer.from('srt'), meta: { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'subtitle', mime: 'application/x-subrip', provider: 'local' } },
     ]);
     expect(episode.metadata).toEqual(subtitle.metadata);
     expect(episode.metadata).toHaveProperty('pairAssetId');
     const invalidProject=crypto.randomUUID();
     await expect(storage.putGroup([
-      { input: Buffer.from('video'), meta: { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'local' } },
-      { input: Buffer.from('srt'), meta: { projectId: invalidProject, kind: 'subtitle', mime: 'application/x-subrip', provider: 'local' } },
-    ])).rejects.toThrow('FOREIGN KEY');
+      { input: Buffer.from('video'), meta: { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'video/mp4', provider: 'local' } },
+      { input: Buffer.from('srt'), meta: { projectId: invalidProject, episodeId: project.latestEpisode.id, kind: 'subtitle', mime: 'application/x-subrip', provider: 'local' } },
+    ])).rejects.toThrow('episodeId does not belong to this project');
     expect((db.prepare('SELECT count(*) AS count FROM assets WHERE project_id = ?').get(project.id) as {count:number}).count).toBe(2);
     const files=fs.readdirSync(root,{recursive:true}).filter((entry) => fs.statSync(path.join(root,String(entry))).isFile());
     expect(files).toHaveLength(2);
@@ -174,7 +175,7 @@ describe('asset storage', () => {
 
   it('allocates distinct versions for concurrent puts', async () => {
     const {storage,project,db}=setup();
-    const results=await Promise.all(Array.from({length:8},(_,index) => storage.put(Buffer.from(String(index)),{projectId:project.id,kind:'subtitle',mime:'text/plain',provider:'mock'})));
+    const results=await Promise.all(Array.from({length:8},(_,index) => storage.put(Buffer.from(String(index)),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'subtitle',mime:'text/plain',provider:'mock'})));
     expect(results.map(({version}) => version).sort((a,b) => a-b)).toEqual([1,2,3,4,5,6,7,8]);
     db.close();
   });
@@ -185,7 +186,7 @@ describe('asset storage', () => {
     const characterIds=[crypto.randomUUID(),crypto.randomUUID()];
     for (const [index,id] of characterIds.entries()) db.prepare('INSERT INTO characters (id, project_id, slug, name, description_json, approved_asset_id, stale_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)').run(id,project.id,`c${index}`,`C${index}`,'{}',timestamp,timestamp);
     const shotIds=[crypto.randomUUID(),crypto.randomUUID()];
-    for (const [index,id] of shotIds.entries()) db.prepare('INSERT INTO shots (id, project_id, shot_key, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL)').run(id,project.id,id,index+1,3,'{}',timestamp,timestamp);
+    for (const [index,id] of shotIds.entries()) db.prepare('INSERT INTO shots (id, project_id, episode_id, shot_key, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, NULL)').run(id,project.id, project.latestEpisode.id,id,index+1,3,'{}',timestamp,timestamp);
     const characters=await Promise.all(characterIds.map((characterId) => storage.put(Buffer.from('x'),{projectId:project.id,characterId,kind:'character_ref',mime:'image/png',provider:'mock'})));
     const shots=await Promise.all(shotIds.map((shotId) => storage.put(Buffer.from('x'),{projectId:project.id,shotId,kind:'keyframe',mime:'image/png',provider:'mock'})));
     expect(characters.map((asset) => asset.version)).toEqual([1,1]);
@@ -196,8 +197,8 @@ describe('asset storage', () => {
   it('removes temp, final, and row after write or transaction failure', async () => {
     const {storage,project,root,db}=setup();
     const broken=new Readable({read(){ this.push('partial'); this.destroy(new Error('simulated failure')); }});
-    await expect(storage.put(broken,{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'})).rejects.toThrow('simulated failure');
-    await expect(storage.put(Buffer.from('complete'),{projectId:crypto.randomUUID(),kind:'episode',mime:'video/mp4',provider:'mock'})).rejects.toThrow('FOREIGN KEY');
+    await expect(storage.put(broken,{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'})).rejects.toThrow('simulated failure');
+    await expect(storage.put(Buffer.from('complete'),{projectId:crypto.randomUUID(),episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'})).rejects.toThrow('episodeId does not belong to this project');
     expect((db.prepare('SELECT count(*) AS count FROM assets').get() as {count:number}).count).toBe(0);
     const files=fs.existsSync(root) ? fs.readdirSync(root,{recursive:true}).filter((entry) => fs.statSync(path.join(root,String(entry))).isFile()) : [];
     expect(files).toEqual([]);
@@ -207,8 +208,8 @@ describe('asset storage', () => {
   it('rejects unsupported mime types and files over the size cap', async () => {
     const {project,db,root}=setup();
     const storage=createAssetStorage(db,root,3);
-    await expect(storage.put(Buffer.from('data'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'})).rejects.toThrow('asset too large');
-    await expect(storage.put(Buffer.from('x'),{projectId:project.id,kind:'episode',mime:'application/json',provider:'mock'})).rejects.toThrow('unsupported mime');
+    await expect(storage.put(Buffer.from('data'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'})).rejects.toThrow('asset too large');
+    await expect(storage.put(Buffer.from('x'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'application/json',provider:'mock'})).rejects.toThrow('unsupported mime');
     db.close();
   });
 

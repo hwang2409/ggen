@@ -1,4 +1,4 @@
-import { createDocumentRepository } from '../src/server/db/repositories';
+import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { isAssetSourceCurrent, shotFingerprint } from '../src/server/pipeline/staleness';
 import type { BibleInput } from '../src/shared/schema';
 import fs from 'node:fs';
@@ -79,13 +79,13 @@ async function createFixture(content = bible) {
   };
   const postDocument = (projectId: string, kind: string, content: unknown) => json<Document>(`/projects/${projectId}/documents`, {
     method: 'POST',
-    body: JSON.stringify({ kind, content }),
+    body: JSON.stringify({ kind, content, ...(kind === 'bible' ? {} : { episodeId: createProjectRepository(app.db).get(projectId)!.latestEpisode.id }) }),
   });
   const approveDocument = (id: string) => json<Document>(`/documents/${id}/status`, {
     method: 'PATCH',
     body: JSON.stringify({ status: 'approved' }),
   });
-  const project = await json<{ id: string }>('/projects', {
+  const project = await json<{ id: string; latestEpisode: { id: string } }>('/projects', {
     method: 'POST',
     body: JSON.stringify({ logline: 'A detective learns the suspect is family.' }),
   });
@@ -99,7 +99,7 @@ async function createFixture(content = bible) {
   await approveDocument(script.id);
   const firstShotList = await postDocument(project.id, 'shot_list', shotList);
   await approveDocument(firstShotList.id);
-  const shots = await json<Shot[]>(`/projects/${project.id}/shots`);
+  const shots = await json<Shot[]>(`/projects/${project.id}/shots?episode=1`);
   expect(shots).toHaveLength(7);
   expect(shots.every(({ durationSeconds }) => Number.isInteger(durationSeconds))).toBe(true);
 
@@ -151,7 +151,7 @@ async function createFixture(content = bible) {
   }
   const episode = await storage.put(Buffer.from('episode'), {
     projectId: project.id,
-    kind: 'episode',
+    episodeId: project.latestEpisode.id, kind: 'episode',
     mime: 'video/mp4',
     provider: 'mock',
   });
@@ -181,10 +181,10 @@ async function createFixture(content = bible) {
 }
 
 async function staleState(fixture: Fixture) {
-  const documents = await fixture.json<Document[]>(`/projects/${fixture.project.id}/documents`);
+  const documents = await fixture.json<Document[]>(`/projects/${fixture.project.id}/documents?episode=1`);
   const characters = await fixture.json<Character[]>(`/projects/${fixture.project.id}/characters`);
-  const shots = await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots`);
-  const assets = await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`);
+  const shots = await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots?episode=1`);
+  const assets = await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets?episode=1`);
   const byAsset = new Map(assets.map((asset) => [asset.id, asset]));
   const byCharacter = new Map(characters.map((character) => [character.slug, character]));
   const byShot = new Map(shots.map((shot) => [shot.ordinal, shot]));
@@ -293,7 +293,7 @@ describe('approved artifact staleness table', () => {
         fixture.db.prepare('UPDATE characters SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), ava.id);
         await fixture.json(`/characters/${ava.id}/approved-asset`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
         expect((await fixture.json<Character[]>(`/projects/${fixture.project.id}/characters`)).find(({ id }) => id === ava.id)?.staleAt).toBeNull();
-        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
+        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets?episode=1`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
       },
       expected: {
         ...fresh,
@@ -312,8 +312,8 @@ describe('approved artifact staleness table', () => {
         });
         fixture.db.prepare('UPDATE shots SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), shot.id);
         await fixture.json(`/shots/${shot.id}/approved-keyframe`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
-        expect((await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots`)).find(({ id }) => id === shot.id)?.staleAt).toBeNull();
-        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
+        expect((await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots?episode=1`)).find(({ id }) => id === shot.id)?.staleAt).toBeNull();
+        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets?episode=1`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
       },
       expected: { ...fresh, clips: [true, false, false, false, false, false, false], episode: true },
     },
@@ -327,8 +327,8 @@ describe('approved artifact staleness table', () => {
         });
         fixture.db.prepare('UPDATE shots SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), shot.id);
         await fixture.json(`/shots/${shot.id}/approved-clip`, { method: 'PATCH', body: JSON.stringify({ assetId: asset.id }) });
-        expect((await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots`)).find(({ id }) => id === shot.id)?.staleAt).toBeNull();
-        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
+        expect((await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots?episode=1`)).find(({ id }) => id === shot.id)?.staleAt).toBeNull();
+        expect((await fixture.json<Asset[]>(`/projects/${fixture.project.id}/assets?episode=1`)).find(({ id }) => id === asset.id)?.staleAt).toBeNull();
       },
       expected: { ...fresh, episode: true },
     },
@@ -478,7 +478,7 @@ describe('staleness impact planning', () => {
       });
       expect(await fixture.worker.runOnce()).toBe(true);
       expect(await json(`/jobs/${jobId}`)).toMatchObject({ status: 'complete', reservedUsdMicros: 0 });
-      const candidate = createDocumentRepository(fixture.db).list(project.id, 'bible').at(-1)!;
+      const candidate = createDocumentRepository(fixture.db).list(project.id, project.latestEpisode.id, 'bible').at(-1)!;
       if (candidate.kind !== 'bible' || fixture.firstBible.kind !== 'bible') throw new Error('expected bibles');
       const { style, ...rules } = candidate.content.visualRules;
       expect(style).toMatchObject({ reference: 'Cowboy Bebop', status: 'resolved' });
@@ -605,7 +605,7 @@ describe('staleness impact planning', () => {
         expectImpact(fixture, before, impact);
         return impact;
       };
-      const listed = async () => (await json<Shot[]>(`/projects/${project.id}/shots`)).map((shot) => ({ ordinal: shot.ordinal, stale: shot.staleAt !== null }));
+      const listed = async () => (await json<Shot[]>(`/projects/${project.id}/shots?episode=1`)).map((shot) => ({ ordinal: shot.ordinal, stale: shot.staleAt !== null }));
       const removed = fixture.shots[6];
 
       const removal = await approveWithPreview('shot_list', { shots: keyed(fixture, shotList.shots.slice(0, 6)) });
@@ -625,7 +625,7 @@ describe('staleness impact planning', () => {
       const returning = await approveWithPreview('shot_list', { shots: keyed(fixture, shotList.shots) });
       expect(returning.stale.assets.episode.ids, 'the episode was already stale').toEqual([]);
       expect(await listed(), 'a returning ordinal reuses its row and still needs regeneration').toEqual(fixture.shots.map(({ ordinal }) => ({ ordinal, stale: true })));
-      expect((await json<Shot[]>(`/projects/${project.id}/shots`)).at(-1)!.id).toBe(removed.id);
+      expect((await json<Shot[]>(`/projects/${project.id}/shots?episode=1`)).at(-1)!.id).toBe(removed.id);
     } finally {
       await fixture.close();
     }
@@ -667,8 +667,8 @@ describe('staleness impact planning', () => {
         expectImpact(fixture, before, impact);
       };
       const board = async () => shotViews({
-        shots: await json<ListedShot[]>(`/projects/${project.id}/shots`),
-        assets: await json<Asset[]>(`/projects/${project.id}/assets`),
+        shots: await json<ListedShot[]>(`/projects/${project.id}/shots?episode=1`),
+        assets: await json<Asset[]>(`/projects/${project.id}/assets?episode=1`),
         jobs: [],
       } as unknown as Production);
       const retired = fixture.shots[2];
@@ -700,11 +700,11 @@ describe('staleness impact planning', () => {
     const fixture = await createFixture();
     try {
       const { project, json } = fixture;
-      const first = (await json<Document[]>(`/projects/${project.id}/documents`)).find((d) => d.kind === 'script' && d.version === 1)!;
+      const first = (await json<Document[]>(`/projects/${project.id}/documents?episode=1`)).find((d) => d.kind === 'script' && d.version === 1)!;
       expect(first.approvedAt, 'an approved version says when it was approved').toBe(first.updatedAt);
       const second = await fixture.postDocument(project.id, 'script', { ...sampleScript, title: 'script v2' });
       await fixture.approveDocument(second.id);
-      const [v1, v2] = (await json<Document[]>(`/projects/${project.id}/documents`)).filter((d) => d.kind === 'script');
+      const [v1, v2] = (await json<Document[]>(`/projects/${project.id}/documents?episode=1`)).filter((d) => d.kind === 'script');
       expect(v1.status).toBe('draft');
       expect(v1.approvedAt, 'the replaced version keeps its own approval time').toBe(first.approvedAt);
       expect(v2.approvedAt).toBe(v2.updatedAt);
@@ -791,7 +791,7 @@ describe('staleness impact planning', () => {
   it('adds nothing for the first shot list, so its approval asks nothing', async () => {
     const fixture = await createFixture();
     try {
-      const project = await fixture.json<{ id: string }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'A second episode with no shots yet.' }) });
+      const project = await fixture.json<{ id: string; latestEpisode: { id: string } }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'A second episode with no shots yet.' }) });
       await fixture.approveDocument((await fixture.postDocument(project.id, 'bible', bible)).id);
       await fixture.approveDocument((await fixture.postDocument(project.id, 'script', sampleScript)).id);
       const first = await fixture.postDocument(project.id, 'shot_list', shotList);
@@ -876,7 +876,7 @@ describe('staleness impact planning', () => {
       for (const query of [{}, { characterId }, { assetId }, { documentId, characterId }, { documentId, characterId, assetId }, { documentId, content: { title: 'not a bible' } }]) {
         expect((await fixture.request(`${project}/impact`, impactRequest(query))).status, JSON.stringify(query)).toBe(400);
       }
-      const documents = await fixture.json<Document[]>(`${project}/documents?kind=bible&impactDocumentId=${fixture.script.id}`);
+      const documents = await fixture.json<Document[]>(`${project}/documents?episode=1&kind=bible&impactDocumentId=${fixture.script.id}`);
       expect(documents.map(({ id }) => id)).toEqual([fixture.firstBible.id]);
     } finally {
       await fixture.close();
@@ -888,7 +888,7 @@ describe('staleness impact planning', () => {
     try {
       const missing = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: '00000000-0000-4000-8000-000000000000' }));
       expect(missing.status).toBe(404);
-      const other = await fixture.json<{ id: string }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'other' }) });
+      const other = await fixture.json<{ id: string; latestEpisode: { id: string } }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'other' }) });
       const mismatch = await fixture.request(`/projects/${other.id}/impact`, impactRequest({ documentId: fixture.firstBible.id }));
       expect(mismatch.status).toBe(404);
       const characterMismatch = await fixture.request(`/projects/${other.id}/impact`, impactRequest({ characterId: fixture.characters[0].id, assetId: fixture.characterRefs.get('ava')!.id }));
@@ -906,7 +906,7 @@ describe('staleness impact planning', () => {
         expect(response.status, `${init?.method ?? 'GET'} ${route}`).toBeLessThan(300);
         return await response.json() as T;
       };
-      const project = await json<{ id: string }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'A watchmaker guards a watch.' }) });
+      const project = await json<{ id: string; latestEpisode: { id: string } }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'A watchmaker guards a watch.' }) });
       const propBible = await json<Document>(`/projects/${project.id}/documents`, {
         method: 'POST',
         body: JSON.stringify({
@@ -919,12 +919,12 @@ describe('staleness impact planning', () => {
         }),
       });
       await json(`/documents/${propBible.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) });
-      const scriptDoc = await json<Document>(`/projects/${project.id}/documents`, { method: 'POST', body: JSON.stringify({ kind: 'script', content: sampleScript }) });
+      const scriptDoc = await json<Document>(`/projects/${project.id}/documents`, { method: 'POST', body: JSON.stringify({ kind: 'script', episodeId: project.latestEpisode.id, content: sampleScript }) });
       await json(`/documents/${scriptDoc.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) });
       const propShotList = await json<Document>(`/projects/${project.id}/documents`, {
         method: 'POST',
         body: JSON.stringify({
-          kind: 'shot_list',
+          kind: 'shot_list', episodeId: project.latestEpisode.id,
           content: {
             shots: sampleShotList.shots.map((shot, index) => ({
               ...shot,
@@ -942,7 +942,7 @@ describe('staleness impact planning', () => {
       const maren = subjects.find((subject) => subject.slug === 'maren')!;
       const watch = subjects.find((subject) => subject.slug === 'watch')!;
       expect(watch.kind).toBe('prop');
-      const shots = await json<Shot[]>(`/projects/${project.id}/shots`);
+      const shots = await json<Shot[]>(`/projects/${project.id}/shots?episode=1`);
       const storage = createAssetStorage(app.db, app.assetsRoot);
 
       const marenRef = await storage.put(Buffer.from('maren'), { projectId: project.id, characterId: maren.id, kind: 'character_ref', mime: 'image/png', provider: 'mock' });
@@ -965,7 +965,7 @@ describe('staleness impact planning', () => {
         clips.set(shot.ordinal, clip);
         await json(`/shots/${shot.id}/approved-clip`, { method: 'PATCH', body: JSON.stringify({ assetId: clip.id }) });
       }
-      const episode = await storage.put(Buffer.from('episode'), { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'mock' });
+      const episode = await storage.put(Buffer.from('episode'), { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'video/mp4', provider: 'mock' });
       app.db.prepare('UPDATE assets SET stale_at = NULL WHERE project_id = ?').run(project.id);
 
       const newWatchRef = await storage.put(Buffer.from('watch-v2'), { projectId: project.id, characterId: watch.id, kind: 'character_ref', mime: 'image/png', provider: 'mock' });
@@ -980,7 +980,7 @@ describe('staleness impact planning', () => {
       expect([...impact.stale.assets.clip.ids].sort()).toEqual([1, 2, 3].map((n) => clips.get(n)!.id).sort());
       expect(impact.stale.assets.episode).toEqual({ count: 1, ids: [episode.id] });
 
-      const assets = await json<Asset[]>(`/projects/${project.id}/assets`);
+      const assets = await json<Asset[]>(`/projects/${project.id}/assets?episode=1`);
       const byId = new Map(assets.map((asset) => [asset.id, asset]));
       for (const ordinal of [4, 5, 6]) {
         expect(byId.get(keyframes.get(ordinal)!.id)?.staleAt).toBeNull();

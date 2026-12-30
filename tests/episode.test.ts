@@ -25,7 +25,7 @@ const run = (command: string, args: string[], capture = false): Promise<Buffer> 
 });
 
 const shot = (ordinal:number, approvedClipAssetId:string|null) => ({
-  id: crypto.randomUUID(), projectId: 'project', ordinal, durationSeconds: 2,
+  id: crypto.randomUUID(), projectId: 'project', episodeId: 'episode', ordinal, durationSeconds: 2,
   content: { subtitle: `shot ${ordinal}` }, approvedKeyframeAssetId: null, approvedClipAssetId,
   staleAt: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
 });
@@ -46,7 +46,7 @@ const decodeFrame = (path: string, seconds: number) => run('ffmpeg', [
 
 describe('assembleEpisode validation', () => {
   it('reports all missing approved clip ordinals before creating output', async () => {
-    await expect(assembleEpisode(deps([shot(3, null), shot(1, null), shot(2, 'clip')]), 'project')).rejects.toMatchObject({
+    await expect(assembleEpisode(deps([shot(3, null), shot(1, null), shot(2, 'clip')]), 'project', { episodeId: 'episode' })).rejects.toMatchObject({
       name: 'EpisodeAssemblyError', missingShotOrdinals: [1, 2, 3],
     } satisfies Partial<EpisodeAssemblyError>);
   });
@@ -54,7 +54,7 @@ describe('assembleEpisode validation', () => {
   it('refuses a missing approved clip asset before resolving a path', async () => {
     const missing = shot(1, 'clip');
     const value = deps([missing]);
-    await expect(assembleEpisode(value, 'project')).rejects.toThrow('missing approved clips for shots: 1');
+    await expect(assembleEpisode(value, 'project', { episodeId: 'episode' })).rejects.toThrow('missing approved clips for shots: 1');
   });
 
   it('assembles immutable episode versions with real sqlite, storage, and ffmpeg', { timeout: 120_000 }, async () => {
@@ -71,9 +71,9 @@ describe('assembleEpisode validation', () => {
       const shotIds = durations.map(() => crypto.randomUUID());
       for (const [index, duration] of durations.entries()) {
         db.prepare(`INSERT INTO shots
-          (id, project_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`).run(
-          shotIds[index], project.id, index + 1, duration, JSON.stringify(index === 1 ? { dialogue: 'Vale: You look pale.' } : { subtitle: `Caption for shot ${index + 1}` }), timestamp, timestamp,
+          (id, project_id, episode_id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`).run(
+          shotIds[index], project.id, project.latestEpisode.id, index + 1, duration, JSON.stringify(index === 1 ? { dialogue: 'Vale: You look pale.' } : { subtitle: `Caption for shot ${index + 1}` }), timestamp, timestamp,
         );
       }
 
@@ -103,19 +103,19 @@ describe('assembleEpisode validation', () => {
         const result = await assemble(...args);
         db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clipAssets[1].id, shotIds[0]);
         return result;
-      } }, project.id)).rejects.toMatchObject({ missingShotOrdinals: [1] });
-      expect(createAssetRepository(db).list(project.id, 'episode')).toHaveLength(0);
+      } }, project.id, { episodeId: project.latestEpisode.id })).rejects.toMatchObject({ missingShotOrdinals: [1] });
+      expect(createAssetRepository(db).list(project.id, project.latestEpisode.id, 'episode')).toHaveLength(0);
       db.prepare('UPDATE shots SET approved_clip_asset_id = ? WHERE id = ?').run(clipAssets[0].id, shotIds[0]);
       await expect(assembleEpisode({ ...episodeDeps, assemble: async (...args: Parameters<typeof assemble>) => {
         const result = await assemble(...args);
         db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ subtitle: 'Changed while assembling' }), shotIds[0]);
         return result;
-      } }, project.id)).rejects.toMatchObject({ missingShotOrdinals: [1] });
-      expect(createAssetRepository(db).list(project.id, 'episode')).toHaveLength(0);
+      } }, project.id, { episodeId: project.latestEpisode.id })).rejects.toMatchObject({ missingShotOrdinals: [1] });
+      expect(createAssetRepository(db).list(project.id, project.latestEpisode.id, 'episode')).toHaveLength(0);
       db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ subtitle: 'Caption for shot 1' }), shotIds[0]);
 
       const progress: Array<{ phase: 'assembling'; current: number; total: number }> = [];
-      const first = await assembleEpisode(episodeDeps, project.id, { onProgress: (value) => progress.push(value) });
+      const first = await assembleEpisode(episodeDeps, project.id, { episodeId: project.latestEpisode.id, onProgress: (value) => progress.push(value) });
       expect(progress).toEqual([0, 1, 2, 3].map((current) => ({ phase: 'assembling', current, total: 3 })));
       expect(first.durationSeconds).toBeCloseTo(9, 1);
       expect([first.episodeAsset.kind, first.subtitleAsset.kind]).toEqual(['episode', 'subtitle']);
@@ -160,7 +160,7 @@ describe('assembleEpisode validation', () => {
       expect(Math.min(...changedRows)).toBeGreaterThanOrEqual(800);
       expect(Math.max(...changedRows)).toBeGreaterThan(850);
 
-      const second = await assembleEpisode(episodeDeps, project.id);
+      const second = await assembleEpisode(episodeDeps, project.id, { episodeId: project.latestEpisode.id });
       expect([second.episodeAsset.version, second.subtitleAsset.version]).toEqual([2, 2]);
       await expect(readFile(firstVideoPath)).resolves.toEqual(firstVideoBytes);
       await expect(readFile(firstSubtitlePath)).resolves.toEqual(firstSubtitleBytes);
@@ -169,7 +169,7 @@ describe('assembleEpisode validation', () => {
       const rowsBeforeTamper = (db.prepare('SELECT count(*) AS count FROM assets').get() as { count: number }).count;
       const filesBeforeTamper = listFiles(assetsRoot);
       db.prepare('UPDATE assets SET local_path = ? WHERE id = ?').run(join(directory, 'source-1.mp4'), clipAssets[0].id);
-      await expect(assembleEpisode(episodeDeps, project.id)).rejects.toThrow('asset path escapes root');
+      await expect(assembleEpisode(episodeDeps, project.id, { episodeId: project.latestEpisode.id })).rejects.toThrow('asset path escapes root');
       expect((db.prepare('SELECT count(*) AS count FROM assets').get() as { count: number }).count).toBe(rowsBeforeTamper);
       expect(listFiles(assetsRoot)).toEqual(filesBeforeTamper);
     } finally {

@@ -1,3 +1,5 @@
+import { createJob } from '../src/server/jobs/store.js';
+import { createProjectRepository } from '../src/server/db/repositories/projects.js';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { serve, type Served } from './support/listen.js';
 import fs from 'node:fs';
@@ -339,16 +341,25 @@ describe('sample fixture', () => {
 describe('sample handoff', () => {
   it('says in plain words that the freshly imported sample has no handoff package, for both the status and the download', async () => {
     const app = await setup();
-    const status = await app.request('GET', `/projects/${sampleId}/export/handoff/status`);
+    const status = await app.request('GET', `/projects/${sampleId}/export/handoff/status?episode=1`);
     expect(status.status).toBe(200);
     expect(await status.json(), 'the sample states why, not a malformed-record error').toEqual({ available: false, reason: 'the sample episode has no handoff package' });
-    const download = await app.request('GET', `/projects/${sampleId}/export/handoff`);
+    const download = await app.request('GET', `/projects/${sampleId}/export/handoff?episode=1`);
     expect(download.status).toBe(409);
     expect(await download.json()).toEqual({ error: 'the sample episode has no handoff package' });
   });
 });
 
 describe('sample write boundary', () => {
+  it('allows createJob for user projects but does not write sample jobs', async () => {
+    const app = await setup();
+    const input = { type: 'test', episodeId: null, provider: 'mock', input: {} };
+    expect(createJob(app.db, { ...input, projectId: app.userId })).toMatchObject({ status: 'queued', projectId: app.userId });
+    const before = app.db.prepare('SELECT id FROM jobs').all();
+    expect(() => createJob(app.db, { ...input, projectId: sampleId })).toThrow('sample project is immutable');
+    expect(app.db.prepare('SELECT id FROM jobs').all()).toEqual(before);
+  });
+
   it('allows each project write for a user project and refuses the sample without mutation', async () => {
     const app = await setup();
     const now = new Date().toISOString();
@@ -361,7 +372,7 @@ describe('sample write boundary', () => {
     const userKeyframe = '10000000-0000-4000-8000-000000000009';
     const userClip = '10000000-0000-4000-8000-000000000010';
     app.db.prepare("INSERT INTO characters (id,project_id,slug,name,description_json,created_at,updated_at) VALUES (?,?,'lead','Lead','{}',?,?)").run(userCharacter, app.userId, now, now);
-    app.db.prepare("INSERT INTO shots (id,project_id,ordinal,duration_seconds,content_json,created_at,updated_at) VALUES (?,?,1,5,'{}',?,?)").run(userShot, app.userId, now, now);
+    app.db.prepare("INSERT INTO shots (id,project_id, episode_id,ordinal,duration_seconds,content_json,created_at,updated_at) VALUES (?,?, ?,1,5,'{}',?,?)").run(userShot, app.userId, createProjectRepository(app.db).get(app.userId)!.latestEpisode.id, now, now);
     app.db.prepare("INSERT INTO assets (id,project_id,character_id,kind,version,provider,model,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?,?,?,'character_ref',1,'mock','mock','unused.png','image/png',0,'{}',?)").run(userKeyframe, app.userId, userCharacter, now);
     app.db.prepare("INSERT INTO assets (id,project_id,shot_id,kind,version,provider,model,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?,?,?,'keyframe',1,'mock','mock','unused.png','image/png',0,?,?)").run(userKeyframe.replace(/009$/, '011'), app.userId, userShot, JSON.stringify({ referenceAssetIds: [] }), now);
     app.db.prepare("INSERT INTO assets (id,project_id,shot_id,kind,version,provider,model,local_path,mime_type,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?,?,?,'clip',1,'mock','mock','unused.mp4','video/mp4',5,0,?,?)").run(userClip, app.userId, userShot, JSON.stringify({ sourceAssetId: userKeyframe.replace(/009$/, '011') }), now);
@@ -387,10 +398,9 @@ describe('sample write boundary', () => {
       ['keyframe approval', 'PATCH', `/shots/${userShot}/approved-keyframe`, '/shots/00000000-0000-4000-8000-000000000011/approved-keyframe', { assetId: userKeyframe.replace(/009$/, '011') }, 200],
       ['clip approval', 'PATCH', `/shots/${userShot}/approved-clip`, '/shots/00000000-0000-4000-8000-000000000011/approved-clip', { assetId: userClip }, 200],
       // before the bible approval below, which stales the user shot's clip and so blocks assembly
-      ['assembly', 'POST', `/projects/${app.userId}/assemble`, `/projects/${sampleId}/assemble`, { subtitleMode: 'none' }, 202],
+      ['assembly', 'POST', `/projects/${app.userId}/assemble`, `/projects/${sampleId}/assemble`, { episode: 1, subtitleMode: 'none' }, 202],
       ['document status', 'PATCH', `/documents/${userDocument}/status`, `/documents/${sampleDocument}/status`, { status: 'approved' }, 200],
       ['generation', 'POST', `/projects/${app.userId}/generate`, `/projects/${sampleId}/generate`, { kind: 'bible', target: { scope: 'project' } }, 202],
-      ['job create', 'POST', `/projects/${app.userId}/jobs`, `/projects/${sampleId}/jobs`, { type: 'test', provider: 'mock' }, 202],
       ['pipeline', 'POST', `/projects/${app.userId}/actions/bible`, `/projects/${sampleId}/actions/bible`, {}, 202],
       ['cancel', 'POST', `/jobs/${userJob}/cancel`, `/jobs/${sampleJob}/cancel`, {}, 202],
       ['reconcile', 'POST', `/attempts/${userAttempt}/reconcile`, `/attempts/${sampleAttempt}/reconcile`, { action: 'release', reason: 'operator checked' }, 200],

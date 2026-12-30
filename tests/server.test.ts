@@ -25,9 +25,9 @@ describe('bootstrap server', () => {
       const first = await (await fetch(`${base}/projects`)).json() as Array<{ id: string; isSample: boolean }>;
       expect(first.filter((project) => project.isSample)).toHaveLength(1);
       const sample = first.find((project) => project.isSample)!;
-      const review = await (await fetch(`${base}/projects/${sample.id}/assets`)).json() as Array<{ id: string; kind: string; costUsdMicros: number; durationSeconds?: number }>;
+      const review = await (await fetch(`${base}/projects/${sample.id}/assets?episode=1`)).json() as Array<{ id: string; kind: string; costUsdMicros: number; durationSeconds?: number }>;
       expect(review).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'episode', costUsdMicros: 0, durationSeconds: 45 }), expect.objectContaining({ kind: 'subtitle' })]));
-      const shots = await (await fetch(`${base}/projects/${sample.id}/shots`)).json() as Array<{ content: { action: string; continuityNotes: string } }>;
+      const shots = await (await fetch(`${base}/projects/${sample.id}/shots?episode=1`)).json() as Array<{ content: { action: string; continuityNotes: string } }>;
       expect(new Set(shots.map((shot) => shot.content.action)).size).toBe(10);
       expect(shots.at(-1)?.content.continuityNotes).toContain('final cliffhanger');
       const subtitleAsset = review.find((asset) => asset.kind === 'subtitle') as { id: string };

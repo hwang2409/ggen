@@ -291,7 +291,7 @@ describe('spend meter', () => {
 
     it('shows settled and reserved by stage and the maximum to finish the missing items', async () => {
       const { api, popover } = await projectPopover();
-      expect(api.requests).toEqual(expect.arrayContaining([`GET /api/projects/${ninetyDaysId}/spend`, `GET /api/projects/${ninetyDaysId}/finish-estimate`]));
+      expect(api.requests).toEqual(expect.arrayContaining([`GET /api/projects/${ninetyDaysId}/spend`, `GET /api/projects/${ninetyDaysId}/finish-estimate?episode=1`]));
       expect(stageRows(popover)).toEqual([
         'Story$0.04$0.00', 'References$0.02$0.00', 'Keyframes$0.16$0.00', 'Clips$3.20$0.50', 'Assembly$0.00$0.00', 'Total$3.42$0.50',
       ]);
@@ -370,7 +370,7 @@ describe('spend meter', () => {
     it('says when the project reads fail and reads them again on retry', async () => {
       const { popover } = await (async () => {
         const api = installFakeApi();
-        api.failNext(/finish-estimate$/);
+        api.failNext(/finish-estimate\?episode=1$/);
         window.history.replaceState(null, '', `/projects/${ninetyDaysId}/story`);
         render(<App />);
         const popover = popoverOf(await screen.findByRole('button', { name: /^Spend / }));

@@ -298,12 +298,12 @@ function ProjectPanel({ project, reload }: { project: Project; reload: number })
     const projectId = project.id;
     // a reopen keeps this project's table while it reads again; anything else shows loading
     setLoad((was) => (was.status === 'ready' && was.projectId === projectId ? was : { projectId, status: 'loading' }));
-    loadProjectSpend(projectId).then(
+    loadProjectSpend(projectId, project.latestEpisode.number).then(
       (data) => { if (current) setLoad({ projectId, status: 'ready', data }); },
       (error: unknown) => { if (current) setLoad({ projectId, status: 'error', message: error instanceof Error ? error.message : String(error) }); },
     );
     return () => { current = false; };
-  }, [project.id, reload, retry]);
+  }, [project.id, project.latestEpisode.number, reload, retry]);
   // the render before the effect above still holds the last project's state: never show its amounts
   const load: Load = stored.projectId === project.id ? stored : { projectId: project.id, status: 'loading' };
 

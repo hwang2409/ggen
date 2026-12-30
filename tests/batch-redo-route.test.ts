@@ -36,8 +36,8 @@ async function start(directory: string) {
 }
 type App = Awaited<ReturnType<typeof start>>;
 
-const shotsOf = async (app: App, projectId: string) => (await app.call('GET', `/projects/${projectId}/shots`)).body as unknown as Shot[];
-const assetsOf = async (app: App, projectId: string, kind: string) => (await app.call('GET', `/projects/${projectId}/assets?kind=${kind}`)).body as unknown as Asset[];
+const shotsOf = async (app: App, projectId: string) => (await app.call('GET', `/projects/${projectId}/shots?episode=1`)).body as unknown as Shot[];
+const assetsOf = async (app: App, projectId: string, kind: string) => (await app.call('GET', `/projects/${projectId}/assets?episode=1&kind=${kind}`)).body as unknown as Asset[];
 const newest = (assets: Asset[], shotId: string) => assets.filter((a) => a.shotId === shotId).sort((a, b) => b.version - a.version)[0];
 
 /** POST generate; returns the status and the job id when one was queued. */
@@ -50,9 +50,9 @@ async function drain(app: App) { while (await app.worker.runOnce()); }
 
 async function approveDocuments(app: App, projectId: string) {
   for (const kind of ['bible', 'script', 'shot_list'] as const) {
-    expect((await generate(app, projectId, { kind, target: { scope: 'project' } })).status).toBe(202);
+    expect((await generate(app, projectId, { kind, ...(kind === 'bible' ? {} : { episode: 1 }), target: { scope: 'project' } })).status).toBe(202);
     await drain(app);
-    const documents = (await app.call('GET', `/projects/${projectId}/documents?kind=${kind}`)).body as unknown as Array<{ id: string }>;
+    const documents = (await app.call('GET', `/projects/${projectId}/documents?episode=1&kind=${kind}`)).body as unknown as Array<{ id: string }>;
     expect((await app.call('PATCH', `/documents/${documents.at(-1)!.id}/status`, { status: 'approved' })).status).toBe(200);
   }
   expect((await generate(app, projectId, { kind: 'character_ref', target: { scope: 'missing' } })).status).toBe(202);
@@ -72,7 +72,7 @@ async function review(app: App, projectId: string, kind: 'keyframe' | 'clip', sh
   }
 }
 
-const batch = (kind: 'keyframe' | 'clip', shots: Shot[]) => ({ kind, target: { scope: 'shots', shotIds: shots.map((s) => s.id) } });
+const batch = (kind: 'keyframe' | 'clip', shots: Shot[]) => ({ kind, episode: 1, target: { scope: 'shots', shotIds: shots.map((s) => s.id) } });
 
 describe('batch redo through the public routes', () => {
   it('finish, story change, redo keyframes, review, redo clips, review, rebuild: each batch one job, a repeat joins it, a restart keeps it', async () => {
@@ -80,7 +80,7 @@ describe('batch redo through the public routes', () => {
     cleanup.push(directory);
     let app = await start(directory);
     try {
-      const project = (await app.call('POST', '/projects', { logline: 'A lighthouse keeper hides a witness.', targetSeconds: 12 })).body as { id: string };
+      const project = (await app.call('POST', '/projects', { logline: 'A lighthouse keeper hides a witness.', targetSeconds: 12 })).body as { id: string; latestEpisode: { id: string } };
       await approveDocuments(app, project.id);
       let shots = await shotsOf(app, project.id);
       expect(shots.length).toBeGreaterThan(2);
@@ -92,14 +92,14 @@ describe('batch redo through the public routes', () => {
         await review(app, project.id, kind, shots);
         shots = await shotsOf(app, project.id);
       }
-      expect((await app.call('POST', `/projects/${project.id}/assemble`, {})).status).toBe(202);
+      expect((await app.call('POST', `/projects/${project.id}/assemble`, { episode: 1 })).status).toBe(202);
       await drain(app);
       expect((await assetsOf(app, project.id, 'episode')).map((e) => e.version), 'edit v1 is cut').toEqual([1]);
 
       // the story change: a new shot list version with every action rewritten, approved; every shot goes stale
-      const list = ((await app.call('GET', `/projects/${project.id}/documents?kind=shot_list`)).body as unknown as Array<{ content: { shots: Array<{ action: string }> } }>).at(-1)!;
+      const list = ((await app.call('GET', `/projects/${project.id}/documents?episode=1&kind=shot_list`)).body as unknown as Array<{ content: { shots: Array<{ action: string }> } }>).at(-1)!;
       const content = { ...list.content, shots: list.content.shots.map((s) => ({ ...s, action: `${s.action} The fog has lifted.` })) };
-      const created = await app.call('POST', `/projects/${project.id}/documents`, { kind: 'shot_list', content });
+      const created = await app.call('POST', `/projects/${project.id}/documents`, { kind: 'shot_list', episodeId: project.latestEpisode.id, content });
       expect(created.status).toBe(201);
       expect((await app.call('PATCH', `/documents/${created.body.id as string}/status`, { status: 'approved' })).status).toBe(200);
       shots = await shotsOf(app, project.id);
@@ -131,7 +131,7 @@ describe('batch redo through the public routes', () => {
           return { stale: shots.filter((s) => s.staleAt !== null).length, clipsStale: shots.every((s) => clips.find((c) => c.id === s.approvedClipAssetId)?.staleAt !== null) };
         }, { stale: 0, clipsStale: true }],
         ['assembly refuses: every approved clip is stale', async () => {
-          const refused = await app.call('POST', `/projects/${project.id}/assemble`, {});
+          const refused = await app.call('POST', `/projects/${project.id}/assemble`, { episode: 1 });
           return { status: refused.status, missing: refused.body.missingShotOrdinals, clipCurrent: (await shotsOf(app, project.id)).map((s) => s.clipCurrent) };
         }, { status: 409, missing: shots.map((s) => s.ordinal), clipCurrent: shots.map(() => false) }],
         ['Redo N stale clips: one request, one job', async () => {
@@ -142,7 +142,7 @@ describe('batch redo through the public routes', () => {
         }, { status: 202, items: shots.length, done: 'complete' }],
         ['review the redone clips, then rebuild', async () => {
           await review(app, project.id, 'clip', shots);
-          const rebuilt = await app.call('POST', `/projects/${project.id}/assemble`, {});
+          const rebuilt = await app.call('POST', `/projects/${project.id}/assemble`, { episode: 1 });
           await drain(app);
           const episodes = await assetsOf(app, project.id, 'episode');
           return { status: rebuilt.status, edits: episodes.length, current: episodes.filter((e) => e.staleAt === null).map((e) => e.version), clipCurrent: (await shotsOf(app, project.id)).map((s) => s.clipCurrent) };
@@ -150,7 +150,7 @@ describe('batch redo through the public routes', () => {
         ['a clip that does not name its keyframe (an older row) is not current: the board says what assembly says', async () => {
           const first = (await shotsOf(app, project.id))[0];
           app.db.prepare("UPDATE assets SET metadata_json = json_remove(metadata_json, '$.sourceAssetId') WHERE id = ?").run(first.approvedClipAssetId);
-          const refused = await app.call('POST', `/projects/${project.id}/assemble`, {});
+          const refused = await app.call('POST', `/projects/${project.id}/assemble`, { episode: 1 });
           const clip = (await assetsOf(app, project.id, 'clip')).find((c) => c.id === first.approvedClipAssetId);
           return { clipStaleAt: clip?.staleAt, missing: refused.body.missingShotOrdinals, clipCurrent: (await shotsOf(app, project.id)).map((s) => s.clipCurrent) };
         }, { clipStaleAt: null, missing: [shots[0].ordinal], clipCurrent: shots.map((_, i) => i !== 0) }],
@@ -164,10 +164,10 @@ describe('batch redo through the public routes', () => {
     cleanup.push(directory);
     const app = await start(directory);
     try {
-      const project = (await app.call('POST', '/projects', { logline: 'A parrot saw the murder.', targetSeconds: 12 })).body as { id: string };
+      const project = (await app.call('POST', '/projects', { logline: 'A parrot saw the murder.', targetSeconds: 12 })).body as { id: string; latestEpisode: { id: string } };
       await approveDocuments(app, project.id);
       const shots = await shotsOf(app, project.id);
-      expect((await generate(app, project.id, { kind: 'keyframe', target: { scope: 'missing' } })).status).toBe(202);
+      expect((await generate(app, project.id, { kind: 'keyframe', episode: 1, target: { scope: 'missing' } })).status).toBe(202);
       await drain(app);
       // review mode with shot 03 unticked
       const [held, ...rest] = [shots[2], ...shots.filter((_, i) => i !== 2)];
@@ -178,8 +178,8 @@ describe('batch redo through the public routes', () => {
       const rows: Row[] = [
         ['Generate N missing clips after a partial review: one job for exactly those shots', batch('clip', rest), { status: 202 }],
         ['a duplicate click joins it', batch('clip', rest), { status: 202, joins: true }],
-        ['one of its shots alone joins it too', { kind: 'clip', target: { scope: 'shot', shotId: rest[0].id } }, { status: 202, joins: true }],
-        ['the held shot, approved meanwhile, waits for the running clip job: 409', { kind: 'clip', target: { scope: 'shot', shotId: held.id } }, { status: 409, error: 'job_running' }],
+        ['one of its shots alone joins it too', { kind: 'clip', episode: 1, target: { scope: 'shot', shotId: rest[0].id } }, { status: 202, joins: true }],
+        ['the held shot, approved meanwhile, waits for the running clip job: 409', { kind: 'clip', episode: 1, target: { scope: 'shot', shotId: held.id } }, { status: 409, error: 'job_running' }],
       ];
       for (const [name, body, expected] of rows) {
         if (name.startsWith('the held shot')) await review(app, project.id, 'keyframe', [held]);
@@ -189,10 +189,10 @@ describe('batch redo through the public routes', () => {
         expect(observed, name).toEqual(expected);
       }
       expect((getJob(app.db, clipJob)?.input as { itemIds: string[] }).itemIds).toEqual(rest.map((s) => s.id));
-      const refused = await generate(app, project.id, { kind: 'clip', target: { scope: 'shot', shotId: held.id } });
+      const refused = await generate(app, project.id, { kind: 'clip', episode: 1, target: { scope: 'shot', shotId: held.id } });
       expect(refused.body).toEqual({ error: 'job_running', activeJobId: clipJob, blockedReason: 'a clip job is already running; this one can start when it finishes' });
       await drain(app);
-      expect((await generate(app, project.id, { kind: 'clip', target: { scope: 'shot', shotId: held.id } })).status, 'it starts once the running job is done').toBe(202);
+      expect((await generate(app, project.id, { kind: 'clip', episode: 1, target: { scope: 'shot', shotId: held.id } })).status, 'it starts once the running job is done').toBe(202);
     } finally { await app.close(); }
   }, 120_000);
 
@@ -201,11 +201,11 @@ describe('batch redo through the public routes', () => {
     cleanup.push(directory);
     const app = await start(directory);
     try {
-      const project = (await app.call('POST', '/projects', { logline: 'A parrot saw the murder.', targetSeconds: 12 })).body as { id: string };
+      const project = (await app.call('POST', '/projects', { logline: 'A parrot saw the murder.', targetSeconds: 12 })).body as { id: string; latestEpisode: { id: string } };
       await approveDocuments(app, project.id);
       const [first, second] = await shotsOf(app, project.id);
-      expect((await generate(app, project.id, { kind: 'keyframe', target: { scope: 'shot', shotId: first.id } })).status).toBe(202);
-      const refused = await generate(app, project.id, { kind: 'keyframe', target: { scope: 'shot', shotId: second.id } });
+      expect((await generate(app, project.id, { kind: 'keyframe', episode: 1, target: { scope: 'shot', shotId: first.id } })).status).toBe(202);
+      const refused = await generate(app, project.id, { kind: 'keyframe', episode: 1, target: { scope: 'shot', shotId: second.id } });
       expect({ status: refused.status, error: refused.body.error, blockedReason: refused.body.blockedReason })
         .toEqual({ status: 409, error: 'job_running', blockedReason: 'a keyframe job is already running; this one can start when it finishes' });
     } finally { await app.close(); }

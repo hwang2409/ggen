@@ -68,10 +68,10 @@ export type WorkshopApi = {
   /** Queues one generation job and returns its id. The server writes the new version when the job completes. */
   generate(projectId: string, request: GenerateRequest): Promise<string>;
   /** Polls a job until it ends: resolves with its generated document id, if any; throws on failed or cancelled. Writes nothing. */
-  waitForJob(jobId: string, onState?: (state: JobState, documentId: string | null) => void): Promise<string | null>;
+  waitForJob(jobId: string, onState?: (state: JobState, documentId: string | null) => void): Promise<WrittenDocument | null>;
   /** Saves edits as a new draft version and returns it; versions never overwrite. */
   createStyleDraft: typeof createStyleDraft;
-  saveDocument(projectId: string, input: NewDocument): Promise<Document>;
+  saveDocument(project: Project, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
   setDocumentStatus(documentId: string, status: DocumentStatus, expectedApprovedId?: string | null): Promise<void>;
   documentImpact(projectId: string, documentId: string, candidate?: ContentOf<DocumentKind>): Promise<StalenessImpact>;
@@ -96,15 +96,21 @@ const errorOf = (job: Job) => {
   return message ?? (job.status === 'cancelled' ? 'The job was cancelled' : 'The job failed');
 };
 const screenKinds = new Set<string>(['bible', 'script', 'shot_list', 'character_ref']);
-const documentIdOf = (job: Job): string | null => {
-  const result = job.result && typeof job.result === 'object' ? job.result as { documentId?: unknown; items?: unknown } : null;
-  if (typeof result?.documentId === 'string') return result.documentId;
-  if (!result?.items || typeof result.items !== 'object') return null;
-  for (const item of Object.values(result.items)) {
-    if (item && typeof item === 'object' && typeof (item as { documentId?: unknown }).documentId === 'string') return (item as { documentId: string }).documentId;
+type WrittenDocument = { documentId: string; version?: number };
+const writtenDocumentOf = (job: Job): WrittenDocument | null => {
+  const result = job.result as { items?: Record<string, unknown> } | null;
+  for (const item of [result, ...Object.values(result?.items ?? {})]) {
+    if (!item || typeof item !== 'object' || !('documentId' in item) || typeof item.documentId !== 'string') continue;
+    return { documentId: item.documentId, ...('version' in item && typeof item.version === 'number' ? { version: item.version } : {}) };
   }
   return null;
 };
+const documentIdOf = (job: Job) => writtenDocumentOf(job)?.documentId ?? null;
+
+export function documentGenerationRequest(kind: DocumentKind, episode: number): GenerateRequest {
+  return { kind, target: { scope: 'project' }, ...(kind === 'bible' ? {} : { episode }) };
+}
+
 const asRunning = (job: Job): RunningJob | null => {
   const kind = generationJobKind(job);
   if (ended.has(job.status) || !kind || !screenKinds.has(kind)) return null;
@@ -118,16 +124,17 @@ const sleep = () => new Promise((resolve) => setTimeout(resolve, 1000));
 export function createWorkshopApi(): WorkshopApi {
   return {
     async load(project) {
+      const episode = project.latestEpisode.number;
       const [documents, characters, references, jobs, shots] = await Promise.all([
-        listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'), listJobs(project.id), listShots(project.id),
+        listDocuments(project.id, episode), listCharacters(project.id), listAssets(project.id, episode, 'character_ref'), listJobs(project.id, episode), listShots(project.id, episode),
       ]);
       const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
       const [documentPrices, referencePrices, missingReferences, writing] = await Promise.all([
-        Promise.all(kinds.map((kind) => estimateGeneration(project.id, { kind, target: { scope: 'project' } }))),
+        Promise.all(kinds.map((kind) => estimateGeneration(project.id, documentGenerationRequest(kind, episode)))),
         Promise.all(characters.map((c) => estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
         estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'missing' } }),
         // only a price in a label: the story still loads without it
-        writingEstimate(project.id).catch(() => null),
+        writingEstimate(project.id, episode).catch(() => null),
       ]);
       return {
         documents, characters, references, shots,
@@ -158,14 +165,14 @@ export function createWorkshopApi(): WorkshopApi {
           throw error;
         }
         const documentId = documentIdOf(job);
-        if (job.status === 'complete') return documentId;
+        if (job.status === 'complete') return writtenDocumentOf(job);
         if (ended.has(job.status)) throw new Error(errorOf(job));
         onState?.(stateOf(job), documentId);
         await sleep();
       }
     },
     createStyleDraft,
-    saveDocument: (projectId, input) => createDocument(projectId, input),
+    saveDocument: (project, input) => createDocument(project.id, input.kind === 'bible' ? input : { ...input, episodeId: project.latestEpisode.id }),
     async setDocumentStatus(documentId, status, expectedApprovedId) {
       await setDocumentStatus(documentId, status, expectedApprovedId);
     },

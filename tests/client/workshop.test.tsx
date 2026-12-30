@@ -101,7 +101,7 @@ describe('story workshop', () => {
     expect(within(changes).getByText('v2 latest')).toBeInTheDocument();
     expect(within(panel).getByText(/^\d+ unchanged fields$/)).toBeInTheDocument();
     expect(api.writes(before)).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore this version' }));
     expect(await toolbarState('v3 · draft')).toBeInTheDocument();
     expect(within(versions('Episode')).getByRole('button', { name: /v1 · approved/ })).toHaveFocus();
     expect(within(versions('Episode')).getByRole('button', { name: /v3 · draft/ })).toBeInTheDocument();
@@ -121,7 +121,7 @@ describe('story workshop', () => {
     expect(within(picker).getAllByRole('option').map((o) => o.textContent)).toEqual(['v2 · draft · latest', 'v1 · approved']);
     fireEvent.change(picker, { target: { value: '1' } });
     fireEvent.click(within(await screen.findByRole('region', { name: 'Version v1' }, slow)).getByRole('button', { name: 'Compare with latest' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Restore as v3' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore this version' }));
     expect(await toolbarState('v3 · draft')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Episode script version' })).toHaveFocus();
   });
@@ -271,7 +271,7 @@ describe('story workshop', () => {
 
   it('shows a load error with one recovery action', async () => {
     const api = installFakeApi();
-    api.failNext(/\/documents$/);
+    api.failNext(/GET .*\/documents\?episode=1$/);
     await renderAt('/projects/ninety-days/story', api);
     const alert = await screen.findByRole('alert', {}, slow);
     expect(alert).toHaveTextContent('The story did not load.');
@@ -614,7 +614,7 @@ describe('story structure edits', { timeout: 20_000 }, () => {
     fireEvent.click(within(versions('Guide')).getByRole('button', { name: /^v1 ·/ }));
     await screen.findByRole('region', { name: 'Version v1' }, slow);
     expect(within(await doc()).queryByRole('button', { name: /^(Add prop|Remove prop)/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Restore as v4' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore this version' }));
     expect(await toolbarState('v4 · draft')).toBeInTheDocument();
     expect(within(await doc()).getByRole('button', { name: 'Add prop' })).toBeEnabled();
     expect(within(await doc()).getByRole('textbox', { name: 'Premise' })).not.toHaveAttribute('readonly');
@@ -741,7 +741,7 @@ describe('after a guide change', () => {
 
   it('never starts the paid chain without its price: when the shot list part does not load, only "Script only" runs', async () => {
     const api = guideChanged(installFakeApi());
-    api.failNext(/writing-estimate$/);
+    api.failNext(/writing-estimate\?episode=1$/);
     await renderAt('/projects/ninety-days/story', api);
     const button = await chain();
     expect(button, 'no price, no paid chain').toBeDisabled();
@@ -1128,7 +1128,7 @@ describe('first 3 seconds checkpoint', () => {
     const api = installFakeApi();
     api.projects[0].providerMode = 'mock';
     const handle = api.handle;
-    api.handle = ((method: string, path: string, body: unknown) => path.endsWith('/writing-estimate')
+    api.handle = ((method: string, path: string, body: unknown) => path.endsWith('/writing-estimate?episode=1')
       ? Promise.resolve(Response.json({ projectId: ninetyDaysId, maxReservationUsdMicros: 123_000, model: 'openrouter/router', byKind: { bible: 41_000, script: 41_000, shot_list: 41_000 } }))
       : handle(method, path, body)) as typeof api.handle;
     await renderAt('/projects/ninety-days/story', api);
