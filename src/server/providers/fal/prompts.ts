@@ -1,5 +1,5 @@
 import { animeStoryBrief } from '../../../shared/style.js';
-import type { GenerationRequest } from '../types.js';
+import type { GenerationRequest, SeriesContext } from '../types.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
 import {
   HOOK_SECONDS_MAX, SHOT_COUNT_FLOOR, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX, TARGET_SECONDS_MIN, TARGET_SECONDS_MAX,
@@ -9,7 +9,7 @@ import { READING_CHARS_PER_SECOND_MAX } from '../../../shared/captions.js';
 
 const PROMPT_CONFIG = {
   bible: { temperature: 0.5, maxTokens: 2800 },
-  script: { temperature: 0.55, maxTokens: 2200 },
+  script: { temperature: 0.55, maxTokens: 2600 },
   shotList: { temperature: 0.4, maxTokens: 8000 },
   captions: { temperature: 0.4, maxTokens: 4000 },
 } as const;
@@ -18,7 +18,7 @@ export const initialWritingCap = (kind: keyof typeof PROMPT_CONFIG) => PROMPT_CO
 
 const systems = {
   bible: 'You are the story editor for a vertical microdrama studio. Return one JSON object only, with no markdown, commentary, or extra keys. Write concrete production facts, not generic advice. The series must be legible on a phone in 9:16, start from conflict, support short visual beats, and create repeatable reversals and withheld promises. Keep identity, wardrobe, location, and relationship facts stable enough for later image generation.',
-  script: 'You are a microdrama episode writer. Return one JSON object only, with no markdown, commentary, or extra keys. Obey the approved bible exactly. Write visual, shootable action and sparse phone-readable dialogue or on-screen text. Begin at conflict, not setup. Build short escalating visual beats and end on a paywall-style reveal, threat, reversal, humiliation, or romantic advance whose resolution is withheld.',
+  script: 'You are a microdrama episode writer. Return one JSON object only, with no markdown, commentary, or extra keys. Obey the approved bible exactly. Write visual, shootable action and sparse phone-readable dialogue or on-screen text. Begin at conflict, not setup. The hook raises this episode\'s own question; escalate through short visual beats; the climax pays it off on screen; then you may cut on a new question. Never withhold this episode\'s own answer.',
   shotList: 'You are a vertical microdrama director and storyboard editor. Return one JSON object only, with no markdown, commentary, or extra keys. Convert the approved script into independently generatable 9:16 shots. Favor clear close and medium framing, simple blocking, one visible action per shot, stable screen direction, and low motion. Each imagePrompt must fully describe the target still. Each motionPrompt must describe motion only and must not redesign identity, wardrobe, location, lighting, or framing.',
   captions: 'You are a microdrama dialogue and subtitle writer. Return one JSON object only, with no markdown, commentary, or extra keys. Write concise phone-readable dialogue or short on-screen text from the approved script. Never turn shot action, framing, prompts, or continuity notes into stage-direction captions.',
 } as const;
@@ -40,9 +40,22 @@ const animeBibleExample = JSON.stringify({
   promises: ['Mio finds her own name on the slip.'], continuityNotes: ['Keep the torn corner visible.'],
 });
 const scriptExample = JSON.stringify({
-  title: 'The Last Vow', targetSeconds: 12, hook: { text: 'Elena confronts the groom.', tag: 'hook' },
-  beats: [{ visual: 'Elena blocks the aisle.', dialogue: 'You burned my home.' }, { visual: 'The groom offers a ring.', caption: 'THE PROOF IS INSIDE' }],
-  cliffhanger: { text: 'The groom reveals her missing sister is alive.', tag: 'cliffhanger' },
+  title: 'The Last Vow',
+  targetSeconds: 12,
+  question: 'Will Elena expose the groom before the vows?',
+  hook: { text: 'Elena confronts the groom.', tag: 'hook' },
+  beats: [
+    { visual: 'Elena blocks the aisle.', dialogue: 'You burned my home.' },
+    { visual: 'Elena opens the silver locket and holds up the ledger photo.', dialogue: 'Here is your signature.' },
+    { visual: 'The groom whispers to a figure in the doorway.', caption: 'SISTER: Then marry him.' },
+  ],
+  payoff: { text: 'Elena holds up the ledger photo with the groom’s signature.', tag: 'payoff' },
+  cliffhanger: { text: 'Her missing sister steps out and tells Elena to marry him.', tag: 'cliffhanger' },
+  memory: {
+    happened: ['Elena exposed the groom’s signature in the chapel.'],
+    openThreads: ['Why Elena’s missing sister wants the wedding to proceed.'],
+    stateChanges: [{ slug: 'elena', state: 'holds proof of the arson but must answer her sister' }],
+  },
 });
 const shotListExample = JSON.stringify({ shots: Array.from({ length: SHOT_COUNT_FLOOR }, (_, index) => ({
   ordinal: index + 1, durationSeconds: SHOT_SECONDS_MIN, castSlugs: ['elena'], locationSlug: 'chapel', framing: 'tight close-up',
@@ -61,12 +74,12 @@ const bibleFormat = `Output fields:\n- premise and genre: non-empty strings.\n- 
 
 const formatGuides = {
   bible: `${bibleFormat}\nWorked output example:\n${bibleExample}`,
-  script: `Output fields:\n- title: non-empty string; targetSeconds: integer from ${TARGET_SECONDS_MIN} through ${TARGET_SECONDS_MAX}.\n- hook and cliffhanger: objects with non-empty text and tag.\n- beats: 1-100 objects with visual and optional non-empty dialogue or caption.\nWorked output example:\n${scriptExample}`,
+  script: `Output fields:\n- title: non-empty string; targetSeconds: integer from ${TARGET_SECONDS_MIN} through ${TARGET_SECONDS_MAX}.\n- question: non-empty string (at most 300 characters) naming this episode's own dramatic question.\n- hook, payoff, and cliffhanger: objects with non-empty text and tag ("hook", "payoff", "cliffhanger").\n- beats: 1-100 objects with visual and optional non-empty dialogue or caption.\n- memory: object with happened (1-3 strings, each at most 200 characters), openThreads (0-6 strings, each at most 200 characters), and stateChanges (0-10 objects with slug and state).\nWorked output example:\n${scriptExample}`,
   shotList: `Output fields:\n- shots: an array. Each row has ordinal, durationSeconds, castSlugs, locationSlug, framing, action, continuityNotes, imagePrompt, motionPrompt, propSlugs, and optional non-empty dialogue or subtitle.\nWorked output example:\n${shotListExample}`,
   captions: `Output fields:\n- captions: one row per supplied shot. Each row has shotId and optional non-empty dialogue or subtitle, with no other fields.\nWorked output example:\n${captionsExample}`,
 } as const;
 
-const lineRequirements = `Creative line requirements:\n- use actual dialogue or short on-screen text, with no third-person stage directions.\n- shot 1 must deliver the immediate hook in dialogue or short on-screen text within ${HOOK_SECONDS_MAX} seconds.\n- the last shot must deliver unresolved cliffhanger dialogue or short on-screen text and cut before resolution.\n- each dialogue or caption line has at most ${READING_CHARS_PER_SECOND_MAX} characters per second of its shot, so a viewer can read it.`;
+const lineRequirements = `Creative line requirements:\n- use actual dialogue or short on-screen text, with no third-person stage directions.\n- shot 1 must deliver the immediate hook in dialogue or short on-screen text within ${HOOK_SECONDS_MAX} seconds.\n- the payoff plays before the last shot; the last shot may open the next question.\n- each dialogue or caption line has at most ${READING_CHARS_PER_SECOND_MAX} characters per second of its shot, so a viewer can read it.`;
 
 const shotListRequirements = (targetSeconds: number) => `- produce ${requiredShotCount(targetSeconds).text} shots in contiguous ordinal order.
 - every durationSeconds is an integer from ${SHOT_SECONDS_MIN} through ${SHOT_SECONDS_MAX}; shot 1 must be ${HOOK_SECONDS_MAX} seconds or less.
@@ -74,8 +87,20 @@ const shotListRequirements = (targetSeconds: number) => `- produce ${requiredSho
 
 const users = {
   bible: (input: BiblePromptInput, guide: string = formatGuides.bible) => `Create a compact series bible for this microdrama.\n\nLogline: ${input.logline}\nGenre/trope hints: ${input.genre || input.tropes?.join(', ') || 'none'}\nTarget episode length: ${input.targetSeconds} seconds.\n\nRequirements:\n- define stable, visible identityRules and one canonical wardrobe description for each principal character.\n- include 0-5 hero objects in props that appear in two or more beats or carry the plot; each prop has slug, name, and a description that fixes shape, material, colors, markings, and wear (e.g. "38 mm brushed steel case, cream dial with black arabic numerals, brown leather strap, scratched acrylic crystal"). Zero props ([]) is valid.\n- use reusable location slugs, character slugs, and prop slugs; slugs must be unique across characters and props.\n- promises must support a conflict-first opening, status reversals, and an unresolved paywall-style ending.\n- plan for ${requiredShotCount(input.targetSeconds).text} short shots of ${SHOT_SECONDS_MIN}-${SHOT_SECONDS_MAX} seconds each, with shot 1 at most ${HOOK_SECONDS_MAX} seconds.\n- keep the cast and locations small enough for this requested episode length.\n\n${lineRequirements}\n\n${guide}`,
-  script: (input: { bible: BibleInput; targetSeconds: number }) => `Write one ${input.targetSeconds} second vertical microdrama episode from this approved bible.\n\nApproved bible JSON:\n${JSON.stringify(input.bible)}\n\nRequirements:\n- targetSeconds is exactly ${input.targetSeconds}, an integer.\n- beat 1 realizes hook.text immediately and can play within the first ${HOOK_SECONDS_MAX} seconds.\n- include the premise character and central conflict, not generic substitute characters or actions.\n- use 1-100 short visual beats; aim for ${requiredShotCount(input.targetSeconds).text}. Each interior beat must escalate; do not repeat the same beat.\n- omit optional dialogue and caption when unused; never use empty strings.\n- use tag "hook" for hook and tag "cliffhanger" for cliffhanger.\n- the final beat realizes cliffhanger.text, keeps it unresolved, and cuts before resolution.\n- preserve identity, wardrobe, relationship, and location continuity.\n\n${lineRequirements}\n\n${formatGuides.script}`,
-  shotList: (input: { bible: BibleInput; script: ScriptInput; targetSeconds: number; anime?: boolean }) => `Create the ${input.targetSeconds} second production shot list from these approved documents.\n\nApproved bible JSON:\n${JSON.stringify(input.bible)}\n\nApproved script JSON:\n${JSON.stringify(input.script)}\n\nRequirements:\n${shotListRequirements(input.targetSeconds)}\n- castSlugs and locationSlug must exist in the bible. Use castSlugs: [] when no cast is visible; inserts and establishing shots can have both castSlugs and propSlugs empty.\n- propSlugs must exist in the bible props; list every prop visible in frame, or [] when none. imagePrompt describes each listed prop with its bible description, not new details.\n- action is one visible, achievable action. Preserve wardrobe, props, eyelines, screen direction, and location in continuityNotes.\n- dialogue and subtitle carry necessary story beats; intentional sparse silence is valid.\n- ${input.anime ? 'imagePrompt describes blocking, named subjects with exact identity and wardrobe, action pose, and setting only. Omit rendering, palette, lens, lighting, and camera motion; the approved style and framing are applied separately.' : 'imagePrompt describes one 9:16 still with framing, named subjects, exact identity and wardrobe, action pose, location, palette, lens, and lighting. Do not describe camera motion.'}\n- motionPrompt describes only subtle subject or camera motion; no cuts, new subjects, wardrobe changes, location changes, text, speech, or audio.\n\n${lineRequirements}\n\n${formatGuides.shotList}`,
+  script: (input: { bible: BibleInput; targetSeconds: number; series?: SeriesContext }) => {
+    const continuation = input.series && input.series.episodeNumber >= 2 ? input.series : undefined;
+    const memoryBlock = continuation ? `\n\nSeries memory JSON:\n${JSON.stringify(continuation.memory)}` : '';
+    const seriesRules = continuation
+      ? `\n- start from the consequence of the previous cliffhanger. in the first ${HOOK_SECONDS_MAX} seconds, a line or on-screen text names who these people are to each other and what is at stake, inside the scene. no recap, no 'previously', no narration of earlier episodes.\n- stay consistent with characterState and resolved events. advance or close at least one open thread; memory.openThreads is the full open set after this episode.`
+      : '';
+    return `Write ${continuation ? `episode ${continuation.episodeNumber} (${input.targetSeconds} seconds) of this` : `one ${input.targetSeconds} second`} vertical microdrama ${continuation ? 'series' : 'episode'} from this approved bible.\n\nApproved bible JSON:\n${JSON.stringify(input.bible)}${memoryBlock}\n\nRequirements:\n- targetSeconds is exactly ${input.targetSeconds}, an integer.\n- beat 1 realizes hook.text immediately and can play within the first ${HOOK_SECONDS_MAX} seconds.\n- include the premise character and central conflict, not generic substitute characters or actions.\n- use 1-100 short visual beats; aim for ${requiredShotCount(input.targetSeconds).text}. Each interior beat must escalate; do not repeat the same beat.\n- omit optional dialogue and caption when unused; never use empty strings.\n- set question to this episode's own dramatic question raised by the hook.\n- set payoff to the beat in the last third, before the final beat, that answers this episode's question on screen.\n- set memory with happened (what this episode settled), openThreads (the full open set after this episode), and stateChanges (character state changes).\n- use tag "hook" for hook, tag "payoff" for payoff, and tag "cliffhanger" for cliffhanger.\n- the final beat realizes cliffhanger.text to open the next question after the payoff has landed.\n- preserve identity, wardrobe, relationship, and location continuity.${seriesRules}\n\n${lineRequirements}\n\n${formatGuides.script}`;
+  },
+  shotList: (input: { bible: BibleInput; script: ScriptInput; targetSeconds: number; series?: SeriesContext; anime?: boolean }) => {
+    const enterableRule = input.series && input.series.episodeNumber >= 2
+      ? `\n- shot 1's line or subtitle establishes the relationship and stake for a new viewer within the hook limit.`
+      : '';
+    return `Create the ${input.targetSeconds} second production shot list from these approved documents.\n\nApproved bible JSON:\n${JSON.stringify(input.bible)}\n\nApproved script JSON:\n${JSON.stringify(input.script)}\n\nRequirements:\n${shotListRequirements(input.targetSeconds)}${enterableRule}\n- castSlugs and locationSlug must exist in the bible. Use castSlugs: [] when no cast is visible; inserts and establishing shots can have both castSlugs and propSlugs empty.\n- propSlugs must exist in the bible props; list every prop visible in frame, or [] when none. imagePrompt describes each listed prop with its bible description, not new details.\n- action is one visible, achievable action. Preserve wardrobe, props, eyelines, screen direction, and location in continuityNotes.\n- dialogue and subtitle carry necessary story beats; intentional sparse silence is valid.\n- ${input.anime ? 'imagePrompt describes blocking, named subjects with exact identity and wardrobe, action pose, and setting only. Omit rendering, palette, lens, lighting, and camera motion; the approved style and framing are applied separately.' : 'imagePrompt describes one 9:16 still with framing, named subjects, exact identity and wardrobe, action pose, location, palette, lens, and lighting. Do not describe camera motion.'}\n- motionPrompt describes only subtle subject or camera motion; no cuts, new subjects, wardrobe changes, location changes, text, speech, or audio.\n\n${lineRequirements}\n\n${formatGuides.shotList}`;
+  },
   captions: (input: { script: ScriptInput; shots: Array<{ id: string; ordinal: number; durationSeconds: number; content: ShotListInput['shots'][number] }> }) => `Write captions for this complete microdrama episode.\n\nApproved script JSON:\n${JSON.stringify(input.script)}\n\nExact current shots JSON:\n${JSON.stringify(input.shots)}\n\nRequirements:\n- return exactly one row for every supplied shot id, with no duplicate, missing, or unknown ids.\n- the first supplied shot must have a readable hook dialogue or caption grounded in the approved script.\n- interior shots, taken together, must include at least one readable story dialogue or caption grounded in the approved script.\n- the last supplied shot must have a readable unresolved cliffhanger dialogue or caption grounded in the approved script.\n- fit concise phone-readable lines to each supplied duration; leave other shots silent only when silence is intentional.\n- never copy or paraphrase action, framing, prompts, or continuity notes as stage directions.\n- omit dialogue or subtitle instead of using empty strings.\n\n${lineRequirements}\n\n${formatGuides.captions}`,
 } as const;
 
@@ -95,7 +120,7 @@ Brief fields:
 - castConventions: recurring character archetypes and roles, not particular members of the cast.
 - characterDesign: typical faces, eyes, hair, proportions, and wardrobe conventions; no signature combinations.`;
 const withoutStyle = ({ visualRules: { aspect, palette, lensLighting }, ...bible }: BibleInput): BibleInput => ({ ...bible, visualRules: { aspect, palette, lensLighting } });
-type PromptInput = BiblePromptInput | { bible: BibleInput; targetSeconds: number; repair?: { invalidOutput: string; issues: string[] } } | { bible: BibleInput; script: ScriptInput; targetSeconds: number; anime?: boolean; repair?: { invalidOutput: string; issues: string[] } } | { script: ScriptInput; shots: Array<{ id: string; ordinal: number; durationSeconds: number; content: ShotListInput['shots'][number] }> };
+type PromptInput = BiblePromptInput | { bible: BibleInput; targetSeconds: number; series?: SeriesContext; repair?: { invalidOutput: string; issues: string[] } } | { bible: BibleInput; script: ScriptInput; targetSeconds: number; series?: SeriesContext; anime?: boolean; repair?: { invalidOutput: string; issues: string[] } } | { script: ScriptInput; shots: Array<{ id: string; ordinal: number; durationSeconds: number; content: ShotListInput['shots'][number] }> };
 function bibleStylePrompt(input: BiblePromptInput) {
   const config = PROMPT_CONFIG.bible;
   if (input.style?.mode !== 'anime') return;
@@ -136,7 +161,11 @@ export function buildPrompt(kind: 'bible' | 'script' | 'shotList' | 'captions', 
   const promptValue = kind === 'shotList' ? { ...value, anime: animeShots, bible: withoutStyle((value as { bible: BibleInput }).bible) } as PromptInput : value;
   if ('repair' in value && value.repair) {
     const shotRules = kind === 'shotList' ? shotListRequirements((value as { targetSeconds: number }).targetSeconds) : null;
-    const source = kind === 'bible' ? null : kind === 'script' ? (promptValue as { bible: BibleInput }).bible : { bible: (promptValue as { bible: BibleInput }).bible, script: (value as { script: ScriptInput }).script };
+    const scriptSeries = kind === 'script' ? (promptValue as { series?: SeriesContext }).series : undefined;
+    const source = kind === 'bible' ? null
+      : kind === 'script'
+        ? (scriptSeries && scriptSeries.episodeNumber >= 2 ? { bible: (promptValue as { bible: BibleInput }).bible, seriesMemory: scriptSeries.memory } : (promptValue as { bible: BibleInput }).bible)
+        : { bible: (promptValue as { bible: BibleInput }).bible, script: (value as { script: ScriptInput }).script };
     // Leave room to rewrite a full first response plus the reasoning needed to correct it.
     return { systemPrompt: repairSystem, temperature: 0, maxTokens: 2 * config.maxTokens, prompt: `Document kind: ${kind}\n${shotRules ? `\nShot list requirements:\n${shotRules}\n` : ''}\nInvalid model output:\n${repairOutput(String(value.repair.invalidOutput))}\n\nValidation issues (JSON Pointer-like paths):\n${JSON.stringify(value.repair.issues).slice(0, 10_000)}\n\nAuthoritative source documents, if any:\n${source ? JSON.stringify(source) : 'none'}\n\n${lineRequirements}\n${animeShots ? 'For imagePrompt, preserve only blocking, subjects, action pose, and setting; omit palette, lens, lighting, and other rendering.' : ''}\n${formatGuides[kind]}\n\nReturn the complete corrected object only.` };
   }

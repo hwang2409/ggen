@@ -1,7 +1,7 @@
 import { applyStyleResolution, styleReferenceIssues } from '../../pipeline/style-reference.js';
 import { CaptionOutput, captionCoverageIssues, hasReadableCaption, readableCaption } from '../../../shared/captions.js';
 import type { CaptionLine } from '../../../shared/captions.js';
-import { Bible, Script, ShotList } from '../../../shared/schema/index.js';
+import { Bible, DOCUMENT_TEXT_MAX, Script, ScriptMemory, ShotList } from '../../../shared/schema/index.js';
 import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
 import type { BibleStyle } from '../../../shared/style.js';
 import { HOOK_SECONDS_MAX, maxShotListSeconds, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX } from '../../../shared/shot-limits.js';
@@ -9,7 +9,7 @@ import { GenerationOutputError } from '../types.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, LlmUsage, SubmittedGeneration } from '../types.js';
 import { falCall, getFalClient } from './client.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
-import { buildPrompt, initialWritingCap } from './prompts.js';
+import { buildPrompt } from './prompts.js';
 import { scriptStoryWarnings, shotStoryWarnings } from './story-warnings.js';
 
 const ENDPOINT = 'openrouter/router';
@@ -24,6 +24,68 @@ const COMPLETION_USD_PER_MILLION = 7.50;
 // This is headroom for fal/OpenRouter framing, not a measured provider guarantee.
 const ROUTER_FRAMING_TOKENS = 512;
 const kindForSchema = (kind: 'bible' | 'script' | 'shotList') => kind === 'bible' ? Bible : kind === 'script' ? Script : ShotList;
+// Pre-maxCompletionTokens persisted requests used the historical stage caps even for repair.
+const LEGACY_WRITING_CAP = { bible: 2800, script: 2200, shotList: 8000, captions: 4000 } as const;
+const SCRIPT_KEYS = new Set(Object.keys(Script.shape));
+const ScriptQuestion = Script.shape.question.unwrap();
+const ScriptPayoff = Script.shape.payoff.unwrap();
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function truncateScriptText(value: unknown, max: number): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (trimmed.length <= max) return trimmed;
+  return trimmed.slice(0, max).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+}
+
+function normalizeScriptFields(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const next: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    if (SCRIPT_KEYS.has(key)) next[key] = value[key];
+  }
+  if ('question' in next) {
+    const parsed = ScriptQuestion.safeParse(truncateScriptText(next.question, 300));
+    if (parsed.success) next.question = parsed.data;
+    else delete next.question;
+  }
+  if ('payoff' in next) {
+    if (isRecord(next.payoff)) {
+      const parsed = ScriptPayoff.safeParse({
+        text: truncateScriptText(next.payoff.text, DOCUMENT_TEXT_MAX),
+        tag: truncateScriptText(next.payoff.tag, 100),
+      });
+      if (parsed.success) next.payoff = parsed.data;
+      else delete next.payoff;
+    } else {
+      delete next.payoff;
+    }
+  }
+  if ('memory' in next) {
+    if (isRecord(next.memory)) {
+      const raw = next.memory;
+      const happened = Array.isArray(raw.happened)
+        ? raw.happened.map((item) => truncateScriptText(item, 200)).filter((item) => item !== '').slice(0, 3)
+        : raw.happened;
+      const openThreads = Array.isArray(raw.openThreads)
+        ? raw.openThreads.map((item) => truncateScriptText(item, 200)).filter((item) => item !== '').slice(0, 6)
+        : raw.openThreads;
+      const stateChanges = Array.isArray(raw.stateChanges)
+        ? raw.stateChanges.slice(0, 10).map((item) => (isRecord(item)
+          ? { slug: truncateScriptText(item.slug, 100), state: truncateScriptText(item.state, 200) }
+          : item))
+        : raw.stateChanges;
+      const parsed = ScriptMemory.safeParse({ happened, openThreads, stateChanges });
+      if (parsed.success) next.memory = parsed.data;
+      else delete next.memory;
+    } else {
+      delete next.memory;
+    }
+  }
+  return next;
+}
 
 type DocumentLlmRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
 type LlmRequest = DocumentLlmRequest | Extract<GenerationRequest, { kind: 'captions' }>;
@@ -108,6 +170,7 @@ function stripFence(output: string): string {
 function parseJsonDocument(kind: 'bible' | 'script' | 'shotList', output: string, repairAllowed: boolean, context: SchemaErrorContext): BibleInput | ScriptInput | ShotListInput {
   let value: unknown;
   try { value = JSON.parse(stripFence(output)); } catch { throw new LlmSchemaError({ invalidOutput: output, issues: ['output is not valid JSON'], repairAllowed }, context); }
+  if (kind === 'script') value = normalizeScriptFields(value);
   const parsed = kindForSchema(kind).safeParse(value);
   if (!parsed.success) throw new LlmSchemaError({ invalidOutput: output, issues: parsed.error.issues.map((issue) => `${issue.path.length ? `/${issue.path.join('/')}` : '/'}: ${issue.message}`), repairAllowed }, context);
   return parsed.data as BibleInput | ScriptInput | ShotListInput;
@@ -310,8 +373,8 @@ export class FalLlmProvider implements GenerationProvider {
     const actualUsdMicros = Math.ceil(usage.costUsd * 1_000_000);
     const request = submitted.request as LlmRequest;
     const context = { actualUsdMicros, providerRequestId: result.requestId ?? submitted.requestId, model: WRITING_MODEL, usage };
-    // Older persisted requests used the initial stage cap even for repair.
-    const cap = submitted.maxCompletionTokens ?? initialWritingCap(request.kind);
+    // Older persisted requests used the historical stage cap even for repair.
+    const cap = submitted.maxCompletionTokens ?? LEGACY_WRITING_CAP[request.kind];
     if (hitOutputLimit(data, usage, cap)) {
       throw new GenerationOutputError(actualUsdMicros, context.providerRequestId, WRITING_MODEL, undefined, usage, 'truncated');
     }
