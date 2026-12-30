@@ -103,6 +103,11 @@ describe('anime writing and media prompts', () => {
     expect(prompt).not.toContain('<style_reference>');
   });
 
+  it('shows a worked bible example for anime without a reference', () => {
+    const { prompt } = buildPrompt('bible', { ...request.input, style: { mode: 'anime' } });
+    expect(prompt).toMatch(/Worked output example:\n\{[^\n]+"characters":\[/);
+  });
+
   it('repairs forbidden names in the cast and brief, and rejects an edited wardrobe with the full title', async () => {
     const db = openDatabase(':memory:');
     databases.push(db);

@@ -213,20 +213,25 @@ export function readLogline(logline: string) {
 const opponent = (story: ReturnType<typeof readLogline>, lead: string) =>
   story.foe?.replace(/^(?:her|his|their) /, `${lead}'s `) ?? null;
 
+function animeCast(logline: string, story: ReturnType<typeof readLogline>, seed: string) {
+  const locale = /^(?:In|Near|Outside) ([^,]+),/.exec(logline)?.[1]
+    ?? /\b(?:in|near|outside) ((?:[A-Z][\p{L}’'-]*)(?: [A-Z][\p{L}’'-]*)*)/u.exec(logline)?.[1];
+  const name = locale ? readLogline(logline.replace(locale, 'the area')).name : story.name;
+  const lead = name ?? word(seed, 0, ['Aoi', 'Mei', 'Yuki', 'Sora']);
+  const foeHead = story.foe?.split(' ').at(-1)?.toLowerCase() ?? '';
+  const rivalNames = FEMALE.test(foeHead) ? ['Mio', 'Rin'] : MALE.test(foeHead) ? ['Ren', 'Riku'] : ['Kaoru', 'Haru', 'Ren', 'Rin'];
+  return { lead, rival: word(seed, 8, rivalNames.filter((n) => n !== lead)), locale: locale ?? 'a Japanese town' };
+}
+
 function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']) {
   const seed = hash(`${input.logline}|${input.genre ?? ''}|${(input.tropes ?? []).join(',')}`);
   const story = readLogline(input.logline);
-  const anime = input.style?.mode === 'anime';
-  const explicitLocale = anime ? /^(?:In|Near|Outside) ([^,]+),/.exec(input.logline)?.[1]
-    ?? /\b(?:in|near|outside) ((?:[A-Z][\p{L}’'-]*)(?: [A-Z][\p{L}’'-]*)*)/u.exec(input.logline)?.[1] : undefined;
-  const name = explicitLocale ? readLogline(input.logline.replace(explicitLocale, 'the area')).name : story.name;
-  const lead = name ?? word(seed, 0, anime ? ['Aoi', 'Mei', 'Yuki', 'Sora'] : ['Mara', 'Iris', 'Nico', 'Sora']);
+  const cast = input.style?.mode === 'anime' ? animeCast(input.logline, story, seed) : undefined;
+  const lead = cast?.lead ?? story.name ?? word(seed, 0, ['Mara', 'Iris', 'Nico', 'Sora']);
   const foeHead = story.foe?.split(' ').at(-1)?.toLowerCase() ?? '';
   // never the lead's own name: "Theo is up against Theo"
-  const rivalNames = anime
-    ? FEMALE.test(foeHead) ? ['Mio', 'Rin'] : MALE.test(foeHead) ? ['Ren', 'Riku'] : ['Kaoru', 'Haru', 'Ren', 'Rin']
-    : !story.foe ? ['Vale', 'June', 'Theo', 'Ren'] : FEMALE.test(foeHead) ? ['June', 'Ada'] : MALE.test(foeHead) ? ['Theo', 'Cal'] : ['Vale', 'Ren'];
-  const rival = word(seed, 8, rivalNames.filter((n) => n !== lead));
+  const rivalNames = !story.foe ? ['Vale', 'June', 'Theo', 'Ren'] : FEMALE.test(foeHead) ? ['June', 'Ada'] : MALE.test(foeHead) ? ['Theo', 'Cal'] : ['Vale', 'Ren'];
+  const rival = cast?.rival ?? word(seed, 8, rivalNames.filter((n) => n !== lead));
   const against = opponent(story, lead);
   // no known place: the lead's own corner keeps the logline's nouns on screen
   const place = story.place ?? (story.who ? `the ${story.who}'s corner` : word(seed, 16, ['the last train', 'a rooftop diner', 'the night market', 'an empty cinema']));
@@ -243,7 +248,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
     props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
     relationships: [story.relation ? `${rival} is ${against}, and both keep the secret in the premise.` : against ? `${lead} is up against ${rival}, ${against}.` : `${lead} and ${rival} share a promise neither will name.`],
     locations: [
-      { slug: 'primary', name: place, description: `${place.charAt(0).toUpperCase()}${place.slice(1)}${anime ? ` in ${explicitLocale ?? 'a Japanese town'}` : ''}: compact and cinematic, lit after dark.` },
+      { slug: 'primary', name: place, description: `${place.charAt(0).toUpperCase()}${place.slice(1)}${cast ? ` in ${cast.locale}` : ''}: compact and cinematic, lit after dark.` },
       { slug: 'threshold', name: 'the blue-lit doorway', description: 'A narrow threshold where choices become public.' },
     ],
     promises: ['the secret will surface before sunrise', 'one choice will change their relationship'],
@@ -260,7 +265,7 @@ function episodeTitle(logline: string, who: string | null) {
 }
 
 function resolveMockBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input'], requestId: string) {
-  const bible = input.styleOnly ?? input.approvedBible ?? makeBible(input);
+  const bible = input.styleOnly ?? makeBible(input);
   const style = input.style;
   const reference = style?.reference;
   if (!reference || !input.resolveStyle) return bible;
