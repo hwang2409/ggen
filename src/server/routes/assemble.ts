@@ -2,7 +2,7 @@ import { Router } from 'express';
 import type Database from 'better-sqlite3';
 import { AssembleRequest } from '../../shared/schema/jobs.js';
 import { hasReadableCaption } from '../../shared/captions.js';
-import { AssemblyModeConflictError, enqueueAssemblyJob, missingApprovedClipOrdinals } from '../jobs/assemble.js';
+import { AssemblyModeConflictError, enqueueAssemblyJob, missingApprovedClips } from '../jobs/assemble.js';
 import { EpisodeAssemblyError } from '../media/episode.js';
 import { getMediaTools, type MediaTools } from '../media/tools.js';
 import { exportRouter } from './export.js';
@@ -24,7 +24,7 @@ export function assembleRouter(db: Database.Database, storage: ReturnType<typeof
     if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(request.params.id)) {
       return response.status(404).json({ error: 'project not found' });
     }
-    const missing = missingApprovedClipOrdinals(db, request.params.id);
+    const missing = missingApprovedClips(db, request.params.id).map(({ ordinal }) => ordinal);
     if (missing.length) {
       const error = new EpisodeAssemblyError(missing);
       return response.status(409).json({ error: error.message, missingShotOrdinals: error.missingShotOrdinals });

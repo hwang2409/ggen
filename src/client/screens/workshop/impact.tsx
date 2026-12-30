@@ -39,24 +39,38 @@ const named = (impact: StalenessImpact, noun: Noun, ids: string[]) => {
   if (noun === 'shot') return `${ids.length === 1 ? 'shot' : 'shots'} ${join(names as string[])}`;
   return `the ${ids.length === 1 ? noun : `${noun}s`} ${join(names as string[])}`;
 };
-const retiredParts = (impact: StalenessImpact) => {
+const retiredParts = (impact: StalenessImpact, shotIds = impact.retired.shots.ids) => {
   const subjects = byNoun(impact, impact.retired.characters.ids, 'character');
-  return [named(impact, 'shot', impact.retired.shots.ids), named(impact, 'character', subjects.character), named(impact, 'prop', subjects.prop)].filter((part): part is string => part !== null);
+  return [named(impact, 'shot', shotIds), named(impact, 'character', subjects.character), named(impact, 'prop', subjects.prop)].filter((part): part is string => part !== null);
 };
 
 /** "shot 06", "shots 06 and 07"; a long list falls back to a count. */
-const addedPart = ({ added: { shots } }: StalenessImpact) => (shots.length === 0 ? null
+const numbered = (shots: number[]) => (shots.length === 0 ? null
   : shots.length > 4 ? plural(shots.length, 'shot') : `${shots.length === 1 ? 'shot' : 'shots'} ${join(shots.map(pad))}`);
+
+/** A shot that leaves where a new one comes in at the same number reads as replaced, not as added and taken out. */
+const shotChanges = (impact: StalenessImpact) => {
+  const leaving = (id: string) => { const subject = impact.subjects[id]; return subject?.kind === 'shot' ? subject.ordinal : undefined; };
+  const left = new Set(impact.retired.shots.ids.map(leaving));
+  const replaced = impact.added.shots.filter((ordinal) => left.has(ordinal));
+  return {
+    replaced,
+    added: impact.added.shots.filter((ordinal) => !replaced.includes(ordinal)),
+    retired: impact.retired.shots.ids.filter((id) => !replaced.includes(leaving(id)!)),
+  };
+};
 
 /** Whether an approval would mark anything downstream stale or retire it; only then does it ask for a confirmation (an added shot alone loses nothing). */
 export const hasImpact = (impact: StalenessImpact) => staleParts(impact).some(([, count]) => count > 0) || retiredParts(impact).length > 0;
 
-/** "This approval will add shot 06, make 1 shot, 1 keyframe and 1 episode cut stale and take shot 03 out of the episode (kept in history)." */
+/** "This approval will replace shot 07, add shot 06, make 1 shot, 1 keyframe and 1 episode cut stale and take shot 03 out of the episode (kept in history)." */
 export function impactSentence(subject: string, impact: StalenessImpact) {
   const stale = join(staleParts(impact).filter(([, count]) => count > 0).map(([noun, count]) => plural(count, noun)));
-  const retired = join(retiredParts(impact));
-  const added = addedPart(impact);
-  const body = join([added && `add ${added}`, stale && `make ${stale} stale`, retired && `take ${retired} out of the episode (kept in history)`].filter((part): part is string => Boolean(part)));
+  const shots = shotChanges(impact);
+  const retired = join(retiredParts(impact, shots.retired));
+  const replaced = numbered(shots.replaced);
+  const added = numbered(shots.added);
+  const body = join([replaced && `replace ${replaced}`, added && `add ${added}`, stale && `make ${stale} stale`, retired && `take ${retired} out of the episode (kept in history)`].filter((part): part is string => Boolean(part)));
   return `${subject} will ${body}${impact.episodeHasPath ? '; the current episode stays playable' : ''}.`;
 }
 

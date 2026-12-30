@@ -36,7 +36,7 @@ async function start(directory: string) {
     return await response.json() as T;
   };
   const send = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
-  return { db, worker, json, send, close: async () => { await server.close(); db.close(); } };
+  return { db, worker, request, json, send, close: async () => { await server.close(); db.close(); } };
 }
 
 /** A finished free episode: every document written by the mock writer and approved, every reference, keyframe, and clip approved, and a cut. */
@@ -82,7 +82,8 @@ async function finishedEpisode() {
   }
   await produce();
   // the cut: assembly needs ffmpeg, and only its staleness matters here
-  await createAssetStorage(app.db, path.join(directory, 'assets')).put(Buffer.from('episode'), { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'mock' });
+  const recut = () => createAssetStorage(app.db, path.join(directory, 'assets')).put(Buffer.from('episode'), { projectId: project.id, kind: 'episode', mime: 'video/mp4', provider: 'mock' });
+  await recut();
 
   const approvedList = async () => (await app.json<Document[]>(`/projects/${project.id}/documents?kind=shot_list`)).find(({ status }) => status === 'approved')!;
   /** what the board reads for each listed shot, in timeline order */
@@ -97,9 +98,10 @@ async function finishedEpisode() {
     await app.json(`/documents/${draft.id}/status`, app.send('PATCH', { status: 'approved' }));
     return { draft, impact };
   };
+  const cut = async () => (await app.json<Asset[]>(`/projects/${project.id}/assets?kind=episode`)).at(-1)!;
   const toDraw = async () => (await app.json<EstimateResponse>(`/projects/${project.id}/estimate`, app.send('POST', { kind: 'keyframe', target: { scope: 'missing' } }))).calls;
   return {
-    project, drawnFor, board, approvedList, approveShots, toDraw, produce, run, approveLatest,
+    project, drawnFor, board, approvedList, approveShots, toDraw, cut, recut, produce, run, approveLatest, shots,
     get app() { return app; },
     restart: async () => { await app.close(); app = await start(directory); },
     close: () => app.close(),
@@ -152,6 +154,13 @@ const rows: Row[] = [
     fresh: [12],
   },
   {
+    name: "edit shot 03's line on screen: the cut goes stale, the frames stay current",
+    edit: (shots) => shots.map((shot, index) => (index === 2 ? { ...shot, subtitle: 'You knew all along.' } : shot)),
+    timeline: (old) => old,
+    sentence: 'This approval will make 1 episode cut stale; the current episode stays playable.',
+    fresh: [],
+  },
+  {
     name: 'restore the first version after shot 05 was removed: shot 05 comes back with its frames',
     edit: async (shots, episode) => {
       await episode.approveShots({ shots: shots.filter((_, index) => index !== 4) });
@@ -197,6 +206,7 @@ describe('a shot keeps its frames when the shot list around it changes', () => {
         expect(after[0].action, `${when}: the hook is the first shot in the timeline`).toBe(expected[0]);
         expect(after.at(-1)!.action, `${when}: the cliffhanger is the last shot in the timeline`).toBe(expected.at(-1));
         expect(await episode.toDraw(), `${when}: generating keyframes draws only the new shots`).toBe(row.fresh.length);
+        expect((await episode.cut()).staleAt, `${when}: the cut no longer matches the shot list`).not.toBeNull();
         return after;
       };
       const approved = await check('after approval');
@@ -253,9 +263,61 @@ describe('a shot keeps its frames when the shot list around it changes', () => {
       const changed = ((await episode.approvedList()).content as ShotListInput).shots.map((shot, index) => ({ ...shot, shotKey: undefined, ...(index === 6 ? { action: 'Ada burns the ledger.', imagePrompt: 'Ada burns the ledger.' } : {}) }));
       const changedImpact = (await episode.approveShots({ shots: changed })).impact;
       expect(changedImpact.added.shots, 'a keyless shot with new content is a new shot').toEqual([7]);
+      expect.soft(impactSentence('This approval', changedImpact), 'the sheet reads the new shot as a replacement').toBe('This approval will replace shot 07; the current episode stays playable.');
       const rewritten = await episode.board();
       expect({ keyframe: rewritten[6].keyframe, clipCurrent: rewritten[6].clipCurrent }, 'the changed shot shows no frame of another shot').toEqual({ keyframe: null, clipCurrent: false });
       for (const shot of rewritten.filter((_, index) => index !== 6)) expect(episode.drawnFor.get(shot.keyframe!), 'the other shots keep their own frames').toBe(shot.action);
+    } finally {
+      await episode.close();
+    }
+  }, 60_000);
+});
+
+describe('a shot list with two shots under one key', () => {
+  it('is rejected, so no two shots can write to one row', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-shot-identity-'));
+    cleanup.push(directory);
+    const app = await start(directory);
+    try {
+      const project = await app.json<{ id: string }>('/projects', app.send('POST', { logline: 'A maid fired for a theft she did not commit returns as the heir.' }));
+      const shotKey = randomUUID();
+      const shots = sampleShotList.shots.map((shot, index) => ({ ...shot, shotKey: index < 2 ? shotKey : randomUUID() }));
+      const response = await app.request(`/projects/${project.id}/documents`, app.send('POST', { kind: 'shot_list', content: { shots } }));
+      expect({ status: response.status, body: await response.text() }, 'the duplicate key is refused').toMatchObject({ status: 400, body: expect.stringContaining('shot keys must be unique') });
+      expect(await app.json<Document[]>(`/projects/${project.id}/documents?kind=shot_list`), 'nothing was saved').toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('captions', () => {
+  it('make the cut stale, and only the cut, when an approval puts back lines the captions job rewrote', async () => {
+    const episode = await finishedEpisode();
+    try {
+      // the hook without its line: the mock captions job writes the script's hook onto it
+      const approved = ((await episode.approvedList()).content as ShotListInput).shots;
+      await episode.approveShots({ shots: approved.map((shot, index) => (index === 0 ? { ...shot, dialogue: undefined, subtitle: undefined } : shot)) });
+      const listed = ((await episode.approvedList()).content as ShotListInput).shots;
+      await episode.run({ kind: 'captions', target: { scope: 'project' } });
+      const line = (shot: unknown) => JSON.stringify([(shot as { dialogue?: string }).dialogue, (shot as { subtitle?: string }).subtitle]);
+      const captioned = await episode.shots();
+      const rewritten = captioned.filter((shot, index) => line(shot.content) !== line(listed[index]));
+      expect(rewritten.length, 'the mock captions job rewrote a line').toBeGreaterThan(0);
+      await episode.recut();
+      const before = await episode.board();
+
+      // the same keyed shots again, as an unrelated edit saves them: their older lines go back on the rows
+      const { impact } = await episode.approveShots({ shots: listed });
+      expect.soft(impactSentence('This approval', impact), 'the sheet names the stale cut').toBe('This approval will make 1 episode cut stale; the current episode stays playable.');
+      expect((await episode.cut()).staleAt, 'the cut burns in lines the shots no longer have').not.toBeNull();
+      expect(await episode.board(), 'every shot keeps its frames, current').toEqual(before);
+      expect(await episode.toDraw(), 'nothing needs a new keyframe').toBe(0);
+      const after = new Map((await episode.shots()).map((shot) => [shot.id, shot]));
+      for (const shot of rewritten) {
+        expect(line(after.get(shot.id)!.content), 'the approved line is back on the row').toBe(line(listed[shot.ordinal - 1]));
+        expect(after.get(shot.id)!.updatedAt > shot.updatedAt, 'a row whose line changed records the write').toBe(true);
+      }
     } finally {
       await episode.close();
     }
@@ -333,10 +395,15 @@ describe('migration 0015 on a database built by migrations 0001-0014', () => {
         .run(row.id, sampleId, row.ordinal, JSON.stringify({ ordinal: row.ordinal, action: `sample ${row.ordinal}` }), row.clip, at, at);
       legacy.prepare("INSERT INTO assets (id,project_id,shot_id,kind,version,provider,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, 'clip', 1, 'mock', 'sample.mp4', 'video/mp4', 0, '{}', ?)").run(row.clip, sampleId, row.id, at);
     }
+    // a damaged approved list must not stop startup
+    const damagedId = randomUUID();
+    legacy.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,created_at,updated_at) VALUES (?, 'Damaged', 'A damaged list.', 'mock', 21, ?, ?)").run(damagedId, at, at);
+    legacy.prepare("INSERT INTO documents (id,project_id,kind,version,status,content_json,created_at,updated_at,approved_at) VALUES (?, ?, 'shot_list', 1, 'approved', ?, ?, ?, ?)").run(randomUUID(), damagedId, '{"shots": [', at, at, at);
     legacy.close();
 
     let app = await start(directory);
     try {
+      expect(app.db.prepare('SELECT content_json FROM documents WHERE project_id = ?').get(damagedId), 'the damaged list is left as it was').toEqual({ content_json: '{"shots": [' });
       const listedRows = rows.filter(({ retired }) => !retired);
       const board = async () => (await app.json<ListedShot[]>(`/projects/${projectId}/shots`)).map((shot) => ({
         id: shot.id, ordinal: shot.ordinal, keyframe: shot.approvedKeyframeAssetId, clip: shot.approvedClipAssetId, clipCurrent: shot.clipCurrent, stale: shot.staleAt !== null,

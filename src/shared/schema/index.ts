@@ -166,7 +166,10 @@ export type ShotListShot = z.infer<typeof ShotListShot>;
 
 export const ShotList = z.object({
   shots: z.array(ShotListShot).min(SHOT_COUNT_FLOOR).max(SHOT_COUNT_MAX),
-}).strict();
+}).strict().refine((value) => {
+  const keys = value.shots.flatMap((shot) => (shot.shotKey ? [shot.shotKey] : []));
+  return new Set(keys).size === keys.length;
+}, 'shot keys must be unique');
 export type ShotListInput = z.infer<typeof ShotList>;
 
 /** Ordered reference subjects for one shot: cast members followed by props. */
@@ -239,7 +242,7 @@ export const Shot = z.object({
   updatedAt: timestamp,
 }).strict();
 export type Shot = z.infer<typeof Shot>;
-/** A shot as `GET /projects/:id/shots` lists it. `clipCurrent`: assembly would cut its approved clip now (the server's `missingApprovedClipOrdinals` rule). */
+/** A shot as `GET /projects/:id/shots` lists it. `clipCurrent`: assembly would cut its approved clip now (the server's `missingApprovedClips` rule). */
 export const ListedShot = Shot.extend({ clipCurrent: z.boolean() }).strict();
 export type ListedShot = z.infer<typeof ListedShot>;
 

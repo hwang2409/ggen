@@ -45,8 +45,14 @@ describe('impact sentence', () => {
   });
 
   it('names a removed shot as taken out, with its frames, and an added one, in one sentence', () => {
-    const plan = impact({ addedShots: [3, 4], retiredShots: ['s3'], episodes: ['e1'], subjects: { s3: { kind: 'shot', ordinal: 3 } } });
-    expect(impactSentence('This approval', plan)).toBe('This approval will add shots 03 and 04, make 1 episode cut stale and take shot 03 out of the episode (kept in history).');
+    const plan = impact({ addedShots: [4], retiredShots: ['s3'], episodes: ['e1'], subjects: { s3: { kind: 'shot', ordinal: 3 } } });
+    expect(impactSentence('This approval', plan)).toBe('This approval will add shot 04, make 1 episode cut stale and take shot 03 out of the episode (kept in history).');
+  });
+
+  it('names a new shot where one leaves at the same number as a replacement', () => {
+    const plan = impact({ addedShots: [3, 4, 7], retiredShots: ['s3', 's7'], episodes: ['e1'], subjects: { s3: { kind: 'shot', ordinal: 3 }, s7: { kind: 'shot', ordinal: 7 } } });
+    expect(impactSentence('This approval', plan)).toBe('This approval will replace shots 03 and 07, add shot 04 and make 1 episode cut stale.');
+    expect(hasImpact(plan), 'the replaced shots take their frames out of the cut').toBe(true);
   });
 
   it('asks nothing for shots added to an episode that has nothing yet', () => {

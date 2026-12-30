@@ -93,6 +93,12 @@ type ListedShot = Extract<Document, { kind: 'shot_list' }>['content']['shots'][n
 
 const sameShot = (row: StoredShot, shot: ListedShot) =>
   row.duration_seconds === shot.durationSeconds && shotFingerprint(JSON.parse(row.content_json)) === shotFingerprint(shot);
+/** dialogue and subtitle: burned into the cut and its subtitle file, never into a frame */
+const captions = (shot: unknown) => {
+  const { dialogue, subtitle } = JSON.parse(normalizeElement(ShotListShot, shot)) as { dialogue?: string; subtitle?: string };
+  return JSON.stringify([dialogue ?? null, subtitle ?? null]);
+};
+const sameCaptions = (row: StoredShot, shot: ListedShot) => captions(JSON.parse(row.content_json)) === captions(shot);
 
 /** The row a keyed shot writes to: the one with its key, listed or back from history. Its position never decides it. */
 const rowFor = <T extends StoredShot>(rows: T[], shot: ListedShot): T | undefined => rows.find((row) => row.shot_key === shot.shotKey);
@@ -130,7 +136,7 @@ function materializeShotList(
     const content = JSON.stringify(shot);
     if (row) {
       // a shot that only moved keeps its last write time, so a version made before the move still waits for review
-      const touched = row.retired_at !== null || !sameShot(row, shot) ? timestamp : null;
+      const touched = row.retired_at !== null || !sameShot(row, shot) || !sameCaptions(row, shot) ? timestamp : null;
       db.prepare('UPDATE shots SET shot_key = ?, ordinal = ?, duration_seconds = ?, content_json = ?, retired_at = NULL, updated_at = coalesce(?, updated_at) WHERE id = ?')
         .run(shot.shotKey, shot.ordinal, shot.durationSeconds, content, touched, row.id);
     } else {
@@ -240,6 +246,39 @@ function bibleNarrative(bible: Extract<Document, { kind: 'bible' }>['content']) 
   return JSON.stringify({ ...bible, visualRules: undefined });
 }
 
+/** A shot-list approval: retired, added, and changed shots by key; frames go stale only when their shot's picture changed. */
+function planShotListStaleness(db: Database.Database, document: Extract<Document, { kind: 'shot_list' }>, impact: StalenessImpact): StalenessImpact {
+  const { shots } = withShotKeys(db, document).content;
+  const current = storedShots(db, document.projectId);
+  addRetired(db, impact, 'shots', document.projectId, shots.map((shot) => shot.shotKey!));
+  const listedKeys = current.filter((row) => row.retired_at === null).map((row) => row.shot_key);
+  // a shot added, taken out, or moved changes the cut
+  let changed = listedKeys.join() !== shots.map((shot) => shot.shotKey).join();
+  let captionsChanged = false;
+  const renamed: Record<string, number> = {};
+  for (const shot of shots) {
+    const row = rowFor(current, shot);
+    const back = row?.retired_at !== null;
+    if (back) impact.added.shots.push(shot.ordinal);
+    if (!row) continue;
+    // a caption edit changes the burned-in cut and its subtitle file, not the frames (as the captions job does)
+    if (!sameCaptions(row, shot)) changed = captionsChanged = true;
+    // a retired row keeps its frames as history; one that comes back unchanged brings them back, current unless they went stale meanwhile
+    if (sameShot(row, shot) && !(back && row.frame_stale)) continue;
+    changed = true;
+    renamed[row.id] = shot.ordinal;
+    if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
+    addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
+  }
+  if (changed) addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
+  if (captionsChanged) addAssets(db, impact, "project_id = ? AND kind = 'subtitle'", [document.projectId]);
+  impact.stale.shots.count = impact.stale.shots.ids.length;
+  finishImpact(db, document.projectId, impact);
+  // a stale shot is named by its place in the new list, a retired one by the place it leaves
+  for (const [id, ordinal] of Object.entries(renamed)) impact.subjects[id] = { kind: 'shot', ordinal };
+  return impact;
+}
+
 /** Pure read-only forecast shared by the impact endpoint and approval's stale rules. */
 export function planDocumentStaleness(db: Database.Database, document: Document): StalenessImpact {
   const impact = emptyImpact();
@@ -277,30 +316,7 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     const rows = db.prepare(`SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL AND ${listed()} ORDER BY ordinal`).all(document.projectId) as Array<{ id: string }>;
     impact.stale.shots.ids.push(...rows.map((row) => row.id));
   } else {
-    const { shots } = withShotKeys(db, document).content;
-    const current = storedShots(db, document.projectId);
-    addRetired(db, impact, 'shots', document.projectId, shots.map((shot) => shot.shotKey!));
-    const listedKeys = current.filter((row) => row.retired_at === null).map((row) => row.shot_key);
-    // a shot added, taken out, or moved changes the cut
-    let changed = listedKeys.join() !== shots.map((shot) => shot.shotKey).join();
-    const renamed: Record<string, number> = {};
-    for (const shot of shots) {
-      const row = rowFor(current, shot);
-      const back = row?.retired_at !== null;
-      if (back) impact.added.shots.push(shot.ordinal);
-      // a retired row keeps its frames as history; one that comes back unchanged brings them back, current unless they went stale meanwhile
-      if (!row || (sameShot(row, shot) && !(back && row.frame_stale))) continue;
-      changed = true;
-      renamed[row.id] = shot.ordinal;
-      if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
-      addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
-    }
-    if (changed) addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
-    impact.stale.shots.count = impact.stale.shots.ids.length;
-    finishImpact(db, document.projectId, impact);
-    // a stale shot is named by its place in the new list, a retired one by the place it leaves
-    for (const [id, ordinal] of Object.entries(renamed)) impact.subjects[id] = { kind: 'shot', ordinal };
-    return impact;
+    return planShotListStaleness(db, document, impact);
   }
   impact.stale.shots.count = impact.stale.shots.ids.length;
   impact.stale.characters.count = impact.stale.characters.ids.length;

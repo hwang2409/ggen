@@ -12,7 +12,7 @@ UPDATE documents SET content_json = json_set(content_json, '$.shots', json((
     LEFT JOIN shots s ON s.project_id = documents.project_id AND s.retired_at IS NULL AND s.ordinal = json_extract(j.value, '$.ordinal')
   )
 )))
-WHERE kind = 'shot_list' AND status = 'approved';
+WHERE kind = 'shot_list' AND status = 'approved' AND json_valid(content_json);
 
 WITH ranked AS MATERIALIZED (
   SELECT id, row_number() OVER (PARTITION BY project_id ORDER BY ordinal) AS position FROM shots WHERE retired_at IS NULL
