@@ -11,8 +11,28 @@ export type AssetRow = { id:string; project_id:string; character_id:string|null;
 export const mapAsset = (row:AssetRow):Asset => ({ id:row.id, projectId:row.project_id, episodeId:row.episode_id, characterId:row.character_id, shotId:row.shot_id, kind:row.kind, version:row.version, provider:row.provider, model:row.model, sourceUrl:row.source_url, mime:row.mime_type, width:row.width, height:row.height, durationSeconds:row.duration_seconds, prompt:row.prompt, seed:row.seed, costUsdMicros:row.cost_usd_micros, metadata:row.metadata_json ? JSON.parse(row.metadata_json) : {}, staleAt:row.stale_at, createdAt:row.created_at });
 
 export function createAssetRepository(db:Database.Database) {
+  function readAsset(row: AssetRow): Asset {
+    const asset = mapAsset(row);
+    const metadata = asset.metadata as { propReferenceRule?: unknown; jobId?: unknown } | null;
+    if (asset.kind !== 'character_ref' || asset.provider !== 'fal' || !asset.characterId
+      || metadata?.propReferenceRule !== 2 || typeof metadata.jobId !== 'string') return asset;
+
+    // Rule 2 used authored neutral text when present. The job snapshot, not today's guide,
+    // tells us which path produced this particular image.
+    const planned = db.prepare(`
+      SELECT json_extract(j.input_json, '$.requests[' || items.key || '].input.prop.neutralAppearance') AS appearance
+      FROM jobs j JOIN json_each(j.input_json, '$.itemIds') items ON items.value = ?
+      WHERE j.id = ? AND j.project_id = ? AND j.type = 'pipeline'
+        AND json_extract(j.input_json, '$.requests[' || items.key || '].kind') = 'characterReference'
+    `).get(asset.characterId, metadata.jobId, asset.projectId) as { appearance: unknown } | undefined;
+    if (typeof planned?.appearance === 'string' && planned.appearance.trim()) {
+      return { ...asset, metadata: { ...metadata, neutralAppearanceAuthored: true } };
+    }
+    return asset;
+  }
+
   const row = (id:string) => db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as AssetRow | undefined;
-  const get = (id:string) => { const value=row(id); return value && mapAsset(value); };
+  const get = (id:string) => { const value=row(id); return value && readAsset(value); };
   const insertRows = (rows:Array<{ input:AssetInsert; id:string; publish:(version:number)=>string }>):Asset[] => rows.map(({ input, id, publish }) => {
     const episodeId = input.kind === 'episode' || input.kind === 'subtitle' ? (input.episodeId ?? null) : null;
     const identity = [input.projectId, input.kind, input.characterId ?? null, input.shotId ?? null];
@@ -40,7 +60,7 @@ export function createAssetRepository(db:Database.Database) {
     list(projectId: string, episodeId: string | null, kind?: AssetKind): Asset[] {
       const rows = db.prepare(`SELECT * FROM assets WHERE project_id = @projectId AND ${episodeRows.assets}
         ${kind ? 'AND kind = @kind' : ''} ORDER BY created_at`).all({ projectId, episodeId, kind });
-      return (rows as AssetRow[]).map(mapAsset);
+      return (rows as AssetRow[]).map(readAsset);
     },
   };
 }

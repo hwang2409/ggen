@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, Character, EstimateResponse, Project, StalenessImpact } from '../../shared';
-import { predatesNeutralPropRule } from '../../shared/prop-reference';
+import { predatesNeutralPropRule, referenceNeutralAppearance } from '../../shared/prop-reference';
 import { assetUrl } from '../data/api';
 import { approvedOf, castCards, latest, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
 import { Link, useStagePath } from '../route';
@@ -181,6 +181,7 @@ export function CastScreen({ project, episode, api }: Props) {
   const renderCard = ({ character, versions, shown, awaiting }: (typeof cards)[number]) => (
     <CastCard key={character.id} character={character} info={character.kind === 'prop' ? undefined : bible.characters.find((c) => c.slug === character.slug)}
       propDescription={character.kind === 'prop' ? bible.props?.find((p) => p.slug === character.slug)?.description : undefined}
+      editGuideHref={`${href('story')}${href('story').includes('?') ? '&' : '?'}document=bible`}
       hasPropOverride={character.kind === 'prop' && overriddenProps.has(character.slug)}
       shotCount={shots?.length ?? 0} usedIn={shots?.filter((shot) => (character.kind === 'prop' ? shot.propSlugs ?? [] : shot.castSlugs).includes(character.slug)).map((shot) => shot.ordinal)} versions={versions} shown={shown} awaiting={awaiting}
       primary={primaryId === character.id} locked={review.busy || previewing || approvalLocked || Boolean(impactPreview) || Boolean(repricing)} startedAt={pending[character.id]} waitingFor={waitingFor} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
@@ -258,6 +259,7 @@ type CardProps = {
   character: Character;
   info?: BibleInput['characters'][number];
   propDescription?: string;
+  editGuideHref: string;
   hasPropOverride: boolean;
   usedIn?: number[];
   /** The approved shot list's shot count: a subject in every shot reads "used in all 11 shots". */
@@ -280,13 +282,14 @@ type CardProps = {
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, propDescription, hasPropOverride, usedIn, shotCount, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
+function CastCard({ character, info, propDescription, editGuideHref, hasPropOverride, usedIn, shotCount, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
   const Heading = 'h2';
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
   const elapsed = useElapsed(generating ? startedAt : undefined);
   const nextVersion = versions.length + 1;
   const approved = versions.find((v) => v.id === character.approvedAssetId);
+  const neutralAppearance = character.kind === 'prop' ? referenceNeutralAppearance(shown) : undefined;
   const lock = blockedBy(estimate);
   const generateButton = (variant: 'secondary' | 'text') => (
     <Button variant={variant} disabled={Boolean(lock) || locked || startedAt !== undefined || waitingFor !== undefined} onClick={onGenerate} estimate={estimateLabel(estimate)}>{lock && <LockIcon />}Generate v{nextVersion}</Button>
@@ -321,6 +324,12 @@ function CastCard({ character, info, propDescription, hasPropOverride, usedIn, s
             </ul>
           )}
           {propDescription && <p className="text-13 leading-[18px] text-fg-2">{propDescription}</p>}
+          {neutralAppearance && (
+            <div className="flex flex-col items-start gap-1 text-13 leading-[18px] text-fg-2">
+              <p className="break-words max-w-full">Neutral look used for the reference: {neutralAppearance}</p>
+              <Link href={editGuideHref} className="underline">Edit neutral appearance in the guide</Link>
+            </div>
+          )}
           {hasPropOverride && predatesNeutralPropRule(approved) && (
             <p className="text-13 leading-[18px] text-fg-2">Generate a new reference for consistent prop states across shots.</p>
           )}
@@ -355,7 +364,7 @@ function CastCard({ character, info, propDescription, hasPropOverride, usedIn, s
                 {approved ? `Use v${shown.version} instead of v${approved.version}` : `Approve v${shown.version}`}
               </Button>
             </>
-          ) : <><span className="text-12 text-fg-3">{character.kind === 'prop' ? (approved ? 'In use for every keyframe that shows it' : 'Uses the guide’s neutral appearance, or its description if not set') : approved ? 'In use for every keyframe that shows them' : 'Written from the series guide’s identity rules'}</span>{generateButton('secondary')}</>}
+          ) : <><span className="text-12 text-fg-3">{character.kind === 'prop' ? (approved ? 'In use for every keyframe that shows it' : 'Uses the guide’s neutral appearance, or derives one if not set') : approved ? 'In use for every keyframe that shows them' : 'Written from the series guide’s identity rules'}</span>{generateButton('secondary')}</>}
       </div>
     </article>
   );

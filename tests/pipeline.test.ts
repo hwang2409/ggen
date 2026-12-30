@@ -3,6 +3,7 @@ import { serve } from './support/listen.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { predatesNeutralPropRule } from '../src/shared/prop-reference';
 import { styleFromSeed } from '../src/shared/style';
 import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
 import type { BibleInput } from '../src/shared/schema';
@@ -94,6 +95,92 @@ async function approveGeneratedAssets(context: ReturnType<typeof setup>, action:
   }
   return { job, assets };
 }
+
+describe('legacy prop references', () => {
+  const lamp = { slug: 'lamp', name: 'Lamp', description: 'A lamp that glows green.' };
+  const radio = { slug: 'radio', name: 'Radio', description: 'A radio that sparks.', neutralAppearance: 'A wooden case with two brass knobs.' };
+
+  function approveProps({ db, project }: ReturnType<typeof setup>, props: BibleInput['props']) {
+    const bible = createDocumentRepository(db).create(project.id, { kind: 'bible', content: { ...sampleBible, props } });
+    setDocumentStatus(db, bible.id, 'approved');
+  }
+
+  function propId({ db, project }: ReturnType<typeof setup>, slug: string): string {
+    return (db.prepare("SELECT id FROM characters WHERE project_id = ? AND kind = 'prop' AND slug = ?").get(project.id, slug) as { id: string }).id;
+  }
+
+  function pricedFal(options: { rejectedKind?: GenerationRequest['kind']; onSubmit?: (request: GenerationRequest) => void } = {}) {
+    const mock = new MockProvider();
+    const submit = vi.fn<GenerationProvider['submit']>(async (request, reservation) => {
+      options.onSubmit?.(request);
+      return { ...await mock.submit(request, reservation), provider: 'fal' };
+    });
+    return {
+      name: 'fal', submit,
+      async collect(submitted, status) {
+        if (submitted.kind === options.rejectedKind) throw new ProviderTerminalError('Rejected by the provider’s content check.', false, 'content_rejected');
+        return mock.collect(submitted, status);
+      },
+      estimate: (request) => ({ usdMicros: 100_000, model: 'test-fal', operation: request.kind, repair: false }),
+      async poll() { return { state: 'completed' }; },
+    } as const satisfies GenerationProvider;
+  }
+
+  it('has both paid reservations when the legacy prop writer is submitted', async () => {
+    const atWriterSubmit = vi.fn();
+    const provider = pricedFal({ onSubmit(request) {
+      if (request.kind !== 'neutralAppearance') return;
+      atWriterSubmit(activeReservationsForJob(context.db, job.id)
+        .map(({ kind, estimateUsdMicros }) => ({ kind, estimateUsdMicros }))
+        .sort((a, b) => a.kind.localeCompare(b.kind)));
+    } });
+    const context = setup('fal', provider);
+    approveProps(context, [lamp]);
+    const job = enqueuePipelineAction(context, 'character-references', [propId(context, lamp.slug)]);
+    await run(context.worker, context.db, job.id);
+    expect(atWriterSubmit).toHaveBeenCalledExactlyOnceWith([
+      { kind: 'characterReference', estimateUsdMicros: 100_000 },
+      { kind: 'neutralAppearance', estimateUsdMicros: 100_000 },
+    ]);
+  });
+
+  it.each([
+    { rejectedKind: 'characterReference', calls: ['neutralAppearance', 'characterReference'] },
+    { rejectedKind: 'neutralAppearance', calls: ['neutralAppearance'] },
+  ] as const)('refuses an unchanged legacy prop retry after $rejectedKind is rejected', async ({ rejectedKind, calls }) => {
+    const provider = pricedFal({ rejectedKind });
+    const context = setup('fal', provider);
+    approveProps(context, [lamp]);
+    const id = propId(context, lamp.slug);
+    const job = enqueuePipelineAction(context, 'character-references', [id]);
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, job.id)).toMatchObject({ status: 'failed', error: { code: 'content_rejected' } });
+    expect(provider.submit.mock.calls.map(([request]) => request.kind)).toEqual(calls);
+
+    expect(() => enqueuePipelineAction(context, 'character-references', [id])).toThrow(/content check.*edit the character or prop/i);
+    expect(await context.worker.runOnce()).toBe(false);
+    expect(provider.submit.mock.calls.map(([request]) => request.kind)).toEqual(calls);
+  });
+
+  it('only flags the rule-2 reference whose planned prop used fallback', async () => {
+    const context = setup();
+    const { db, project, worker } = context;
+    approveProps(context, [lamp, radio]);
+    const lampId = propId(context, lamp.slug);
+    const radioId = propId(context, radio.slug);
+    const job = enqueuePipelineAction(context, 'character-references', [lampId, radioId]);
+    await run(worker, db, job.id);
+    // Rule 2 saved the job pointer, but did not copy neutral text onto the asset.
+    db.prepare(`UPDATE assets SET provider = 'fal', metadata_json = json_remove(json_set(metadata_json,
+      '$.propReferenceRule', 2), '$.neutralAppearance') WHERE project_id = ?`).run(project.id);
+    // A later guide edit must not change which prompt was used for either image.
+    approveProps(context, [{ ...lamp, neutralAppearance: 'A clear lens in a steel case.' }, { ...radio, neutralAppearance: undefined }]);
+    const assets = createAssetRepository(db).list(project.id, null, 'character_ref');
+    expect(assets).toHaveLength(2);
+    expect(predatesNeutralPropRule(assets.find(({ characterId }) => characterId === lampId))).toBe(true);
+    expect(predatesNeutralPropRule(assets.find(({ characterId }) => characterId === radioId))).toBe(false);
+  });
+});
 
 describe('style references', () => {
   async function draft(reference: string) {

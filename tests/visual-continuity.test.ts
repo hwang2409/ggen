@@ -9,7 +9,7 @@ const characters = [
   { slug: 'aya', name: 'Aya', role: 'sister', description: 'young woman', wardrobe: 'teal coat', identityRules: ['silver braid', 'gray-blue eyes'] },
   { slug: 'mina', name: 'Mina', role: 'sister', description: 'young woman', wardrobe: 'ochre coat', identityRules: ['dark bob', 'brown eyes'] },
 ];
-const lantern = { slug: 'lantern', name: 'Amber Lantern', description: 'amber paper with a diagonal tear' };
+const lantern = { slug: 'lantern', name: 'Amber Lantern', description: 'A lantern the sisters light.', neutralAppearance: 'amber paper with a diagonal tear' };
 const subjects = { characters, props: [lantern] };
 const shot = { ...sampleShotList.shots[0], castSlugs: ['mina', 'aya'], propSlugs: ['lantern'] };
 const early = { ...shot, propStates: [{ slug: 'lantern', state: 'unlit' }] };

@@ -263,7 +263,7 @@ function makeBible(input: Extract<GenerationRequest, { kind: 'bible' }>['input']
         description: fitText(story.who && story.discovery ? `${lead}, ${article(story.who)} ${story.who}, ${story.discovery}.` : `${lead} carries the unanswered part of the premise.`), wardrobe: 'deep blue jacket with a warm amber scarf', identityRules: ['short dark hair', 'steady gaze', 'amber scarf'] },
       { slug: 'rival', name: rival, role: against ? fitText(against, 200) : 'the person holding the truth', description: fitText(against ? `${rival} is ${against}, and knows what the lead has been avoiding.` : `${rival} knows what the lead has been avoiding.`), wardrobe: 'cream coat with a rose pin', identityRules: ['cream coat', 'rose pin', 'calm expression'] },
     ],
-    props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.' }],
+    props: [{ slug: 'amber-scarf', name: 'Amber scarf', description: 'Warm amber wool scarf with short fringe and a loose weave.', neutralAppearance: 'Warm amber wool scarf with short fringe and a loose weave.' }],
     relationships: [fitText(story.relation ? `${rival} is ${against}, and both keep the secret in the premise.` : against ? `${lead} is up against ${rival}, ${against}.` : `${lead} and ${rival} share a promise neither will name.`)],
     locations: [
       { slug: 'primary', name: fitText(place, 200), description: fitText(`${place.charAt(0).toUpperCase()}${place.slice(1)}${cast ? ` in ${cast.locale}` : ''}: compact and cinematic, lit after dark.`) },
@@ -691,6 +691,7 @@ export class MockProvider implements GenerationProvider {
   }
 
   private async generate(request: GenerationRequest, providerRequestId: string): Promise<GenerationResult> {
+    if (request.kind === 'neutralAppearance') return { kind: 'neutralAppearance', neutralAppearance: 'A simple, solid object with a matte finish.', actualUsdMicros: 0, model: MODEL, providerRequestId };
     if (request.kind === 'bible') return { kind: 'bible', content: resolveMockBible(request.input, providerRequestId), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'script') return { kind: 'script', content: parseMockDocument(Script, makeScript(request.input.bible, request.input.targetSeconds, request.input.series), providerRequestId, !request.input.repair), actualUsdMicros: 0, model: 'mock', providerRequestId };
     if (request.kind === 'shotList') {
