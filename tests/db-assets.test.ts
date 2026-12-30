@@ -36,9 +36,9 @@ describe('database migrations', () => {
     db.close();
   });
 
-  it('creates the exact ten data tables and is idempotent', () => {
+  it('creates the exact eleven data tables and is idempotent', () => {
     const {db}=setup();
-    const expected=['assets','characters','concepts','documents','generation_attempts','jobs','projects','settings','shots','spend_entries'];
+    const expected=['assets','characters','concepts','documents','episodes','generation_attempts','jobs','projects','settings','shots','spend_entries'];
     const tables=(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations' ORDER BY name").all() as {name:string}[]).map(({name}) => name);
     expect(tables).toEqual(expected);
     expect((db.prepare('PRAGMA table_info(shots)').all() as {name:string}[]).map(({name}) => name)).toContain('created_at');
@@ -51,7 +51,7 @@ describe('database migrations', () => {
       'id','job_id','item_key','attempt','reservation_id','state','provider','provider_request_id','result_json','error_json','created_at','updated_at','submitted_json',
     ]);
     migrate(db);
-    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(16);
+    expect((db.prepare('SELECT count(*) AS count FROM schema_migrations').get() as {count:number}).count).toBe(17);
     expect(db.pragma('journal_mode',{simple:true})).toBe('wal');
     expect(db.pragma('foreign_keys',{simple:true})).toBe(1);
     expect(db.prepare('SELECT planned_cap_usd_micros, hard_cap_usd_micros, default_provider FROM settings WHERE id=1').get()).toEqual({planned_cap_usd_micros:22_000_000,hard_cap_usd_micros:25_000_000,default_provider:'mock'});

@@ -21,8 +21,9 @@ function validateIdentity(meta:PutAssetMetadata) {
   Id.parse(meta.projectId);
   if (meta.characterId) Id.parse(meta.characterId);
   if (meta.shotId) Id.parse(meta.shotId);
-  if (meta.kind === 'character_ref' && (!meta.characterId || meta.shotId)) throw new Error('character_ref requires only characterId');
-  if ((meta.kind === 'keyframe' || meta.kind === 'clip') && (!meta.shotId || meta.characterId)) throw new Error(`${meta.kind} requires only shotId`);
+  if (meta.episodeId) Id.parse(meta.episodeId);
+  if (meta.kind === 'character_ref' && (!meta.characterId || meta.shotId || meta.episodeId)) throw new Error('character_ref requires only characterId');
+  if ((meta.kind === 'keyframe' || meta.kind === 'clip') && (!meta.shotId || meta.characterId || meta.episodeId)) throw new Error(`${meta.kind} requires only shotId`);
   if ((meta.kind === 'episode' || meta.kind === 'subtitle') && (meta.characterId || meta.shotId)) throw new Error(`${meta.kind} is project-scoped`);
 }
 

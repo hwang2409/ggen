@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { CreateDocumentInput, Document, DocumentKind, DocumentStatus } from '../../../shared/schema';
+import { firstEpisodeId } from './episodes';
+
+export type CreateDocumentRecordInput = CreateDocumentInput & { episodeId?: string | null };
 
 export type DocumentRow = {
-  id: string; project_id: string; kind: DocumentKind; version: number; status: DocumentStatus;
+  id: string; project_id: string; episode_id: string | null; kind: DocumentKind; version: number; status: DocumentStatus;
   content_json: string; story_warnings_json: string | null; source_document_id: string | null; created_at: string; updated_at: string; approved_at: string | null;
 };
 
@@ -26,15 +29,18 @@ export function createDocumentRepository(db: Database.Database) {
     const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as DocumentRow | undefined;
     return row && mapDocument(row);
   };
-  const create = db.transaction((projectId: string, input: CreateDocumentInput, storyWarnings?: string[]): Document => {
+  const create = db.transaction((projectId: string, input: CreateDocumentRecordInput, storyWarnings?: string[]): Document => {
+    const episodeId = input.kind === 'bible'
+      ? null
+      : (input.episodeId ?? firstEpisodeId(db, projectId));
     const { version } = db.prepare(`SELECT coalesce(max(version), 0) + 1 AS version
       FROM documents WHERE project_id = ? AND kind = ?`).get(projectId, input.kind) as { version: number };
     const id = randomUUID();
     const timestamp = new Date().toISOString();
     db.prepare(`INSERT INTO documents
-      (id, project_id, kind, version, status, content_json, story_warnings_json, source_document_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`)
-      .run(id, projectId, input.kind, version, JSON.stringify(input.content), storyWarnings?.length ? JSON.stringify(storyWarnings) : null, input.sourceDocumentId ?? null, timestamp, timestamp);
+      (id, project_id, episode_id, kind, version, status, content_json, story_warnings_json, source_document_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`)
+      .run(id, projectId, episodeId, input.kind, version, JSON.stringify(input.content), storyWarnings?.length ? JSON.stringify(storyWarnings) : null, input.sourceDocumentId ?? null, timestamp, timestamp);
     return get(id)!;
   });
   return {

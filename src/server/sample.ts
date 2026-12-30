@@ -7,6 +7,7 @@ const projectId = '00000000-0000-4000-8000-000000000001';
 const episodeId = '00000000-0000-4000-8000-000000000002';
 const subtitleId = '00000000-0000-4000-8000-000000000003';
 const bibleId = '00000000-0000-4000-8000-000000000004';
+const sampleEpisodeId = '00000000-0000-4000-8000-000000000005';
 const at = '2026-01-01T00:00:00.000Z';
 const fixture = fileURLToPath(new URL('./fixtures/sample/mock-episode.mp4', import.meta.url));
 // scripts/sample-fixture.ts renders the fixture from these: a 3 s hook, shots of at most 5 s, 45 s in all
@@ -55,6 +56,8 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
 
       db.prepare(`INSERT INTO projects (id,title,logline,genre,tropes_json,provider_mode,target_seconds,status,created_at,updated_at,is_sample)
         VALUES (?, ?, ?, ?, '[]', 'mock', 45, 'active', ?, ?, 1)`).run(projectId, 'The Last Voicemail', 'A woman receives a voicemail from the husband who faked his death.', null, at, at);
+      db.prepare(`INSERT INTO episodes (id,project_id,number,memory_digest,created_at,updated_at)
+        VALUES (?, ?, 1, NULL, ?, ?)`).run(sampleEpisodeId, projectId, at, at);
       db.prepare(`INSERT INTO documents
         (id,project_id,kind,version,status,content_json,source_document_id,created_at,updated_at,approved_at)
         VALUES (?, ?, 'bible', 1, 'approved', ?, NULL, ?, ?, ?)`)
@@ -70,15 +73,15 @@ export function importSample(db: Database.Database, assetsRoot: string): void {
       for (let ordinal = 1; ordinal <= sampleShotSeconds.length; ordinal++) {
         const shotId = `00000000-0000-4000-8000-${String(ordinal + 10).padStart(12, '0')}`;
         const clipId = `00000000-0000-4000-8000-${String(ordinal + 30).padStart(12, '0')}`;
-        db.prepare(`INSERT INTO shots (id,project_id,shot_key,ordinal,duration_seconds,content_json,approved_keyframe_asset_id,approved_clip_asset_id,created_at,updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`)
-          .run(shotId, projectId, shotId, ordinal, sampleShotSeconds[ordinal - 1], shotContent(ordinal), clipId, at, at);
+        db.prepare(`INSERT INTO shots (id,project_id,episode_id,shot_key,ordinal,duration_seconds,content_json,approved_keyframe_asset_id,approved_clip_asset_id,created_at,updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`)
+          .run(shotId, projectId, sampleEpisodeId, shotId, ordinal, sampleShotSeconds[ordinal - 1], shotContent(ordinal), clipId, at, at);
         db.prepare(`INSERT INTO assets (id,project_id,shot_id,kind,version,provider,model,local_path,mime_type,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, 'clip', 1, 'mock', 'mock fixture', ?, 'video/mp4', ?, 0, '{}', ?)`)
           .run(clipId, projectId, shotId, path.relative(assetsRoot, video), sampleShotSeconds[ordinal - 1], at);
       }
-      db.prepare(`INSERT INTO assets (id,project_id,kind,version,provider,model,local_path,mime_type,width,height,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, 'episode', 1, 'sample', 'mock fixture', ?, 'video/mp4', 360, 640, 45, 0, ?, ?)`)
-        .run(episodeId, projectId, path.relative(assetsRoot, video), JSON.stringify({ subtitleMode: 'required', sample: true, audio: false, burnedInCaptions: true }), at);
-      db.prepare(`INSERT INTO assets (id,project_id,kind,version,provider,model,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, 'subtitle', 1, 'sample', 'mock fixture', ?, 'application/x-subrip', 0, ?, ?)`)
-        .run(subtitleId, projectId, path.relative(assetsRoot, subtitles), JSON.stringify({ sample: true }), at);
+      db.prepare(`INSERT INTO assets (id,project_id,episode_id,kind,version,provider,model,local_path,mime_type,width,height,duration_seconds,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, 'episode', 1, 'sample', 'mock fixture', ?, 'video/mp4', 360, 640, 45, 0, ?, ?)`)
+        .run(episodeId, projectId, sampleEpisodeId, path.relative(assetsRoot, video), JSON.stringify({ subtitleMode: 'required', sample: true, audio: false, burnedInCaptions: true }), at);
+      db.prepare(`INSERT INTO assets (id,project_id,episode_id,kind,version,provider,model,local_path,mime_type,cost_usd_micros,metadata_json,created_at) VALUES (?, ?, ?, 'subtitle', 1, 'sample', 'mock fixture', ?, 'application/x-subrip', 0, ?, ?)`)
+        .run(subtitleId, projectId, sampleEpisodeId, path.relative(assetsRoot, subtitles), JSON.stringify({ sample: true }), at);
 
       fs.renameSync(staging, mediaRoot);
     }).immediate();
