@@ -27,6 +27,8 @@ export function shotFingerprint(shot: unknown): string {
   const visual = JSON.parse(normalizeElement(ShotListShot, shot)) as Record<string, unknown>;
   delete visual.dialogue;
   delete visual.subtitle;
+  delete visual.ordinal;
+  delete visual.shotKey;
   return createHash('sha256').update(JSON.stringify(visual)).digest('hex');
 }
 
