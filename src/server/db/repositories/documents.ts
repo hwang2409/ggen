@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { CreateDocumentInput, Document, DocumentKind, DocumentStatus } from '../../../shared/schema';
 import { EpisodeScopeError, episodeRows } from './episodes';
+import { documentStoryWarnings } from '../../pipeline/story-warnings.js';
 
 export type DocumentRow = {
   id: string; project_id: string; episode_id: string | null; kind: DocumentKind; version: number; status: DocumentStatus;
@@ -28,11 +29,12 @@ export function createDocumentRepository(db: Database.Database) {
     const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as DocumentRow | undefined;
     return row && mapDocument(row);
   };
-  const create = db.transaction((projectId: string, input: CreateDocumentInput, storyWarnings?: string[]): Document => {
+  const create = db.transaction((projectId: string, input: CreateDocumentInput): Document => {
     const episodeId = input.kind === 'bible' ? null : input.episodeId;
     if (input.kind !== 'bible' && !db.prepare('SELECT 1 FROM episodes WHERE project_id = ? AND id = ?').get(projectId, episodeId)) {
       throw new EpisodeScopeError('episodeId does not belong to this project');
     }
+    const storyWarnings = documentStoryWarnings(db, projectId, input);
     const { version } = db.prepare(`SELECT coalesce(max(version), 0) + 1 AS version
       FROM documents WHERE project_id = ? AND kind = ?`).get(projectId, input.kind) as { version: number };
     const id = randomUUID();
@@ -40,7 +42,7 @@ export function createDocumentRepository(db: Database.Database) {
     db.prepare(`INSERT INTO documents
       (id, project_id, episode_id, kind, version, status, content_json, story_warnings_json, source_document_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`)
-      .run(id, projectId, episodeId, input.kind, version, JSON.stringify(input.content), storyWarnings?.length ? JSON.stringify(storyWarnings) : null, input.sourceDocumentId ?? null, timestamp, timestamp);
+      .run(id, projectId, episodeId, input.kind, version, JSON.stringify(input.content), storyWarnings.length ? JSON.stringify(storyWarnings) : null, input.sourceDocumentId ?? null, timestamp, timestamp);
     return get(id)!;
   });
   return {

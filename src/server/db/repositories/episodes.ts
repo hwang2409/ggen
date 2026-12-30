@@ -59,7 +59,7 @@ export function createEpisodeRepository(db: Database.Database) {
       .run(memoryDigest, timestamp, id);
     return result.changes ? byId(id) : undefined;
   };
-  return { list, get, createNext, createNextIfReady, setMemoryDigest };
+  return { byId, list, get, createNext, createNextIfReady, setMemoryDigest };
 }
 
 export class EpisodeScopeError extends Error {

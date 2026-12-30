@@ -10,6 +10,7 @@ import type { GenerationRuntime } from '../generation/stages.js';
 import { listed } from '../db/repositories/listed.js';
 import { createDocumentRepository } from '../db/repositories/documents.js';
 import { estimateFalWritingPass } from '../providers/fal/index.js';
+import { seriesMemory } from '../pipeline/series-memory.js';
 import { FalLlmProvider } from '../providers/fal/llm.js';
 import { WritingEstimateResponse } from '../../shared/schema/spend.js';
 import type { BibleInput, ScriptInput } from '../../shared/schema/index.js';
@@ -105,6 +106,7 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
       bible: latestBible,
       script: latestScript,
       includeBible: episode.number === 1 || !hasApprovedBible,
+      series: { episodeNumber: episode.number, memory: seriesMemory(db, project.id, episode.number) },
     });
     return response.json(WritingEstimateResponse.parse({ projectId: project.id, maxReservationUsdMicros: estimate.usdMicros, model: estimate.model, byKind: estimate.byKind }));
   });

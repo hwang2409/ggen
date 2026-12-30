@@ -1,4 +1,12 @@
-import type { BibleInput, ScriptInput, ShotListInput } from '../../../shared/schema/index.js';
+import type Database from 'better-sqlite3';
+import { HOOK_SECONDS, hookWindow } from '../../shared/captions.js';
+import type { BibleInput, CreateDocumentInput, ScriptInput, SeriesMemory, ShotListInput } from '../../shared/schema/index.js';
+import { seriesMemory } from './series-memory.js';
+
+export type StoryWarningSeries = {
+  episodeNumber: number;
+  memory: SeriesMemory;
+};
 
 // Term overlap is only a review hint: it cannot tell whether a scene delivers a story beat.
 const scriptWords = (text: string): string[] => [...(text.toLowerCase().normalize('NFKC').match(/[\p{L}\p{N}]+/gu) ?? [])];
@@ -24,6 +32,8 @@ const storyTerms = (text: string, names?: ReadonlySet<string>): string[] => scri
   .filter((word) => !isAsciiWord(word) || (word.length > 2 && !scriptStopWords.has(word)))
   .flatMap(wordTerms).filter((term) => !names?.has(term));
 
+const RECAP_LANGUAGE = /\b(?:previously|last\s+time|last\s+episode|recap|as\s+you\s+know|remember\s+when)\b/i;
+
 function storyContractIssues(firstText: string, lastText: string, script: ScriptInput, names: ReadonlySet<string>, lastCaption?: string) {
   const hookTerms = storyTerms(script.hook.text, names);
   const cliffhangerTerms = storyTerms(script.cliffhanger.text, names);
@@ -35,8 +45,15 @@ function storyContractIssues(firstText: string, lastText: string, script: Script
   };
 }
 
-const scriptText = (script: ScriptInput) => [script.hook.text, ...script.beats.flatMap((beat) => [beat.visual, beat.dialogue, beat.caption].filter((value): value is string => Boolean(value))), script.cliffhanger.text].join(' ');
-export function scriptStoryWarnings(script: ScriptInput, bible: BibleInput): string[] {
+const beatText = (beat: ScriptInput['beats'][number]) => [beat.visual, beat.dialogue, beat.caption].filter(Boolean).join(' ');
+const scriptText = (script: ScriptInput) => [
+  script.hook.text,
+  ...script.beats.map(beatText),
+  script.payoff?.text,
+  script.cliffhanger.text,
+].filter((value): value is string => Boolean(value)).join(' ');
+
+export function scriptStoryWarnings(script: ScriptInput, bible: BibleInput, series?: StoryWarningSeries): string[] {
   const warnings: string[] = [];
   const allText = scriptText(script);
   const characters = bible.characters.map(characterTerms);
@@ -49,7 +66,6 @@ export function scriptStoryWarnings(script: ScriptInput, bible: BibleInput): str
     || groundedIn(allText, conflictMarkers.flatMap(wordTerms));
   if (!hasPremiseCharacter || !hasCentralConflict) warnings.push('Check that the script follows the premise character and central conflict.');
 
-  const beatText = (beat: ScriptInput['beats'][number]) => [beat.visual, beat.dialogue, beat.caption].filter(Boolean).join(' ');
   const story = storyContractIssues(beatText(script.beats[0]), beatText(script.beats[script.beats.length - 1]), script, names);
   if (story.hookMissing) warnings.push('Check that the first beat delivers the hook.');
 
@@ -57,6 +73,40 @@ export function scriptStoryWarnings(script: ScriptInput, bible: BibleInput): str
   if (new Set(interior).size !== interior.length) warnings.push('Some middle beats repeat. Check that the conflict builds.');
 
   if (story.cliffhangerMissing) warnings.push('Check that the final beat leaves the cliffhanger unresolved.');
+
+  // W1: whole episode asks and answers its own dramatic question.
+  if (!script.question?.trim() || !script.payoff?.text.trim()) {
+    warnings.push('Check that the episode asks its own question and answers it.');
+  }
+
+  if (series && series.episodeNumber >= 2) {
+    // E1: first 3 s window names a principal character and carries a relationship or stake term.
+    const beatSeconds = script.beats.length ? script.targetSeconds / script.beats.length : HOOK_SECONDS;
+    const openingText = hookWindow(script.beats.map((beat) => ({ ...beat, durationSeconds: beatSeconds })))
+      .onScreen.map(beatText).join(' ');
+    const continuitySources = [
+      ...series.memory.openThreads,
+      ...(series.memory.previousCliffhanger ? [series.memory.previousCliffhanger] : []),
+    ];
+    const stakeTerms = [...bible.relationships, ...continuitySources].flatMap((text) => storyTerms(text, names));
+    const hasOpeningCharacter = characters.length === 0 || characters.some((terms) => groundedIn(openingText, terms));
+    const hasOpeningStake = stakeTerms.length === 0 || groundedIn(openingText, stakeTerms);
+    if (!hasOpeningCharacter || !hasOpeningStake) {
+      warnings.push('Check that the first seconds tell a new viewer who these people are and what is at stake.');
+    }
+
+    // E2: no recap language.
+    if (RECAP_LANGUAGE.test(allText)) {
+      warnings.push('Remove recap lines; show the situation inside the scene.');
+    }
+
+    // C1: follows from an open thread or the previous cliffhanger.
+    const continuityTerms = continuitySources.flatMap((text) => storyTerms(text, names));
+    if (continuityTerms.length > 0 && !groundedIn(allText, continuityTerms)) {
+      warnings.push('Check that the episode follows from what happened before.');
+    }
+  }
+
   return warnings;
 }
 
@@ -76,4 +126,39 @@ export function shotStoryWarnings({ shots }: ShotListInput, bible: BibleInput, s
   if (repeatedAction || repeatedDialogue) warnings.push('Some middle shots repeat the same action or line.');
   if (story.cliffhangerMissing) warnings.push('Check that the final shot and caption deliver the approved cliffhanger.');
   return warnings;
+}
+
+function approvedDocumentContent<T>(
+  db: Database.Database,
+  projectId: string,
+  kind: 'bible' | 'script',
+  episodeId?: string,
+): T | undefined {
+  const row = (kind === 'bible'
+    ? db.prepare("SELECT content_json FROM documents WHERE project_id = ? AND kind = 'bible' AND status = 'approved' ORDER BY version DESC LIMIT 1").get(projectId)
+    : db.prepare("SELECT content_json FROM documents WHERE project_id = ? AND episode_id = ? AND kind = 'script' AND status = 'approved' ORDER BY version DESC LIMIT 1").get(projectId, episodeId)
+  ) as { content_json: string } | undefined;
+  if (!row) return undefined;
+  try { return JSON.parse(row.content_json) as T; } catch { return undefined; }
+}
+
+/** Computes soft story warnings for every script and shot-list version written through the documents repository. */
+export function documentStoryWarnings(
+  db: Database.Database,
+  projectId: string,
+  input: CreateDocumentInput,
+): string[] {
+  if (input.kind === 'bible') return [];
+  const bible = approvedDocumentContent<BibleInput>(db, projectId, 'bible');
+  if (!bible) return [];
+  if (input.kind === 'script') {
+    const episode = db.prepare('SELECT number FROM episodes WHERE project_id = ? AND id = ?')
+      .get(projectId, input.episodeId) as { number: number } | undefined;
+    const series = episode
+      ? { episodeNumber: episode.number, memory: seriesMemory(db, projectId, episode.number) }
+      : undefined;
+    return scriptStoryWarnings(input.content, bible, series);
+  }
+  const script = approvedDocumentContent<ScriptInput>(db, projectId, 'script', input.episodeId);
+  return script ? shotStoryWarnings(input.content, bible, script) : [];
 }
