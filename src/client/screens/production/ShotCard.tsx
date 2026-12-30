@@ -1,24 +1,34 @@
 import { useId } from 'react';
-import { referenceSlugs, type ProviderMode } from '../../../shared';
+import { onScreenCaption, referenceSlugs, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
-import { LockIcon } from '../../ui/icons';
+import { CheckIcon, LockIcon } from '../../ui/icons';
 import { Chip } from '../../ui/Tag';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
 
-/** HOOK on the first shot, CLIFFHANGER on the last: the script puts them there. */
-export const shotTag = (ordinal: number, total: number) => (ordinal === 1 ? 'hook' : ordinal === total ? 'cliffhanger' : null);
+/**
+ * HOOK on the first shot of the timeline, CLIFFHANGER on the last: the script puts them there. By position, never by the shot's
+ * number; the board cards, the review strip, and the delivery checks all read this.
+ */
+export const shotTag = (index: number, total: number) => (index === 0 ? 'hook' : index === total - 1 ? 'cliffhanger' : null);
+
+/** Other clips of the shot: retries of the same keyframe, and redos made from an earlier keyframe (its source changed). */
+export function clipHistory({ clip, clips }: Pick<ShotView, 'clip' | 'clips'>) {
+  const source = (asset: { metadata: unknown }) => (asset.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
+  const retries = clip ? clips.filter((c) => source(c) === source(clip)).length - 1 : 0;
+  return { retries, redos: Math.max(0, clips.length - 1 - retries) };
+}
 
 /** The keyframe as a 9:16 frame with its corner mark and ordinal/duration overlay; the scan line while it generates. */
 export function ShotFrame({ view, total, width, mark }: { view: ShotView; total: number; width: number; mark?: string }) {
   const { shot, keyframe, active, failure } = view;
-  const tag = shotTag(shot.ordinal, total);
+  const tag = shotTag(view.index, total);
   const generating = active?.item.status === 'generating';
   const corner = mark ?? (failure ? `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed`
     : generating ? (active.job.type === 'clip' ? 'animating' : 'drawing')
     : active?.item.status === 'downloading' ? 'downloading'
-    : tag ? tag.toUpperCase() : keyframe?.provider === 'mock' ? 'mock' : null);
+    : tag ? tag.toUpperCase() : keyframe?.provider === 'mock' ? 'free preview' : null);
   const red = !mark && (Boolean(failure) || corner === 'HOOK' || corner === 'CLIFFHANGER');
   return (
     <div className={['frame', generating && 'scan generating', failure && 'failed'].filter(Boolean).join(' ')} style={{ width }}>
@@ -32,9 +42,9 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
 }
 
 /** Cast chips in wardrobe color, with neutral chips for props. */
-export function CastChips({ slugs, cast, wrap }: { slugs: string[]; cast: CastChip[]; wrap?: boolean }) {
+export function CastChips({ slugs, cast }: { slugs: string[]; cast: CastChip[] }) {
   return (
-    <span className={wrap ? "flex gap-1 flex-wrap justify-end" : "flex gap-1 flex-none"}>
+    <span className="flex gap-1 flex-none">
       {slugs.map((slug) => {
         const member = cast.find((c) => c.slug === slug);
         if (!member) return null;
@@ -46,40 +56,71 @@ export function CastChips({ slugs, cast, wrap }: { slugs: string[]; cast: CastCh
   );
 }
 
-type Props = { view: ShotView; total: number; cast: CastChip[]; provider: ProviderMode; spend: SpendSummary; now: number; selected: boolean; onOpen: () => void };
+/**
+ * A newer version that waits for review while an approved one is in use: the card shows the shot as the episode has it, and the
+ * waiting version only by name. Null when nothing is in use yet (then the new version is the shot's only one) or nothing waits.
+ */
+export function inUse(view: ShotView): { view: ShotView; waiting: string } | null {
+  const approvedKeyframe = view.keyframes.find((asset) => asset.id === view.shot.approvedKeyframeAssetId);
+  if (view.keyframe && !view.keyframeApproved && approvedKeyframe) return { view: { ...view, keyframe: approvedKeyframe, keyframeApproved: true }, waiting: `keyframe v${view.keyframe.version} waiting` };
+  if (view.pendingClip && view.clip) return { view: { ...view, pendingClip: null }, waiting: `clip v${view.pendingClip.version} waiting` };
+  return null;
+}
 
-/** One shot on the contact sheet. The whole card is one button that opens the inspector. */
-export function ShotCard({ view, total, cast, provider, spend, now, selected, onOpen }: Props) {
+/** `sharedNote`: the note most shots repeat, which the board shows once; a card shows only a note of its own. `candidate`: picked for review, so the card shows the waiting version. */
+type Props = { view: ShotView; total: number; cast: CastChip[]; provider: ProviderMode; spend: SpendSummary; now: number; selected: boolean; sharedNote: string | null; candidate?: boolean; onOpen: () => void };
+
+/** One shot on the contact sheet: the action as its headline, then its line of dialogue. The whole card is one button that opens the inspector. */
+export function ShotCard({ view: latest, total, cast, provider, spend, now, selected, sharedNote, candidate, onOpen }: Props) {
+  const used = candidate || latest.active || latest.failure ? null : inUse(latest);
+  const view = used?.view ?? latest;
   const { shot } = view;
-  const status = cardStatus(view, provider, spend, now);
+  const base = cardStatus(view, provider, spend, now);
+  const status: CardStatus = used ? { ...base, right: { text: used.waiting, waiting: true } } : base;
   const noteId = useId();
+  const note = shot.content.continuityNotes === sharedNote ? null : shot.content.continuityNotes;
+  const line = onScreenCaption(shot.content);
   return (
-    <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={noteId}
+    <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={note ? noteId : undefined}
       aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}`}>
       <ShotFrame view={view} total={total} width={96} />
       <span className="meta">
         <span className="head">
           {/* the frame's overlay already shows the shot number and length */}
-          <span>{shot.content.framing}</span>
-          <span className="ml-auto"><CastChips slugs={referenceSlugs(shot.content)} cast={cast} wrap={Boolean(shot.content.propSlugs?.length)} /></span>
+          {/* one row on every card: the framing gives way, so the chips never wrap and push it down */}
+          <span className="truncate min-w-0" title={shot.content.framing}>{shot.content.framing}</span>
+          <span className="ml-auto flex-none"><CastChips slugs={referenceSlugs(shot.content)} cast={cast} /></span>
         </span>
-        <span className="sub">{shot.content.subtitle ?? shot.content.action}</span>
+        <span className="sub">{shot.content.action}</span>
+        {/* the line the viewer reads, burned into the episode */}
+        {line && <span className="line" title={line}>“{line}”</span>}
         {/* two lines on the card; the full note is the card's description and the hover title */}
-        <span className="note" id={noteId} title={shot.content.continuityNotes}>{shot.content.continuityNotes}</span>
+        {note && <span className="note" id={noteId} title={note}>{note}</span>}
         <span className="foot">
           <StatusMarker tone={status.left.tone}>{status.left.text}</StatusMarker>
-          {status.right && <span className="next num">{status.right.lock && <LockIcon className="i size-3.5" />}{status.right.text}</span>}
+          {status.right?.waiting ? <StatusMarker tone="draft">{status.right.text}</StatusMarker>
+            : status.right && <span className="next num">{status.right.lock && <LockIcon className="i size-3.5" />}{status.right.text}</span>}
         </span>
       </span>
     </button>
   );
 }
 
-type CardStatus = { left: { tone: Parameters<typeof StatusMarker>[0]['tone']; text: string }; right: { text: string; lock?: boolean } | null };
+/** Review mode: picks the shot's ready version for the batch approval. A sibling laid over the card's frame corner (a button cannot hold a control), so the card never moves. */
+export function ShotPick({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled: boolean; onChange: () => void }) {
+  return (
+    <label className="shot-pick">
+      <input type="checkbox" className="sr-only" aria-label={label} checked={checked} disabled={disabled} onChange={onChange} />
+      <span className="box" aria-hidden="true"><CheckIcon /></span>
+    </label>
+  );
+}
+
+type CardStatus = { left: { tone: Parameters<typeof StatusMarker>[0]['tone']; text: string }; right: { text: string; lock?: boolean; waiting?: boolean } | null };
 
 /** Footer: where the shot stands (left) and the next step (right). Paid prices live on the actions, which ask the estimate route. */
 export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendSummary, now: number): CardStatus {
-  const { active, failure, clip, clips, keyframe, pendingClip } = view;
+  const { active, failure, clip, keyframe, pendingClip } = view;
   if (active) {
     // the ledger reserves per job; the job row shows that amount, so a card names only mock work's $0
     const reserved = active.job.provider === 'mock' ? { text: '$0' } : null;
@@ -100,10 +141,13 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   if (keyframe && !view.keyframeApproved) return { left: { tone: 'draft', text: `keyframe v${keyframe.version}` }, right: { text: 'needs review' } };
   if (pendingClip) return { left: { tone: 'draft', text: `clip v${pendingClip.version}` }, right: { text: 'needs review' } };
   if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };
+  if (clip && !view.clipCurrent) return { left: { tone: 'stale', text: `clip v${clip.version} stale` }, right: next('redo') };
   if (clip) {
-    const retries = clips.length - 1;
+    // a clip redone after its keyframe changed is not a retry
+    const { retries } = clipHistory(view);
     return { left: { tone: 'complete', text: `clip v${clip.version}` }, right: retries > 0 ? { text: `${retries} ${retries === 1 ? 'retry' : 'retries'}` } : null };
   }
-  if (!keyframe) return { left: { tone: 'draft', text: 'no keyframe' }, right: next('draw') };
-  return { left: { tone: 'approved', text: 'keyframe' }, right: next('animate') };
+  // the empty frame already says "no keyframe"
+  if (!keyframe) return { left: { tone: 'draft', text: 'not started' }, right: next('draw') };
+  return { left: { tone: 'approved', text: `keyframe v${keyframe.version}` }, right: next('animate') };
 }

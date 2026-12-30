@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import { Bible, BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
 import { styleFingerprint } from '../../shared/style.js';
 import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
+import { listed } from '../db/repositories/listed.js';
 
 const now = () => new Date().toISOString();
 
@@ -18,6 +19,17 @@ function normalizeStoredJson<T>(schema: ZodType<T>, json: string): string {
   } catch {
     return json;
   }
+}
+
+/** identity of the shot content a keyframe or clip was made from; a shot-list edit mid-generation makes the result stale. */
+export function shotFingerprint(shot: unknown): string {
+  // captions rewrite dialogue and subtitle without touching any image or motion input
+  const visual = JSON.parse(normalizeElement(ShotListShot, shot)) as Record<string, unknown>;
+  delete visual.dialogue;
+  delete visual.subtitle;
+  delete visual.ordinal;
+  delete visual.shotKey;
+  return createHash('sha256').update(JSON.stringify(visual)).digest('hex');
 }
 
 /** reference subjects of a stored shot row; legacy rows may lack propSlugs. */
@@ -65,7 +77,7 @@ function materializeBible(db: Database.Database, document: Extract<Document, { k
   for (const subject of subjects) {
     const id = bySlug.get(subject.slug);
     if (id) {
-      db.prepare('UPDATE characters SET name = ?, kind = ?, description_json = ?, updated_at = ? WHERE id = ?')
+      db.prepare('UPDATE characters SET name = ?, kind = ?, description_json = ?, retired_at = NULL, updated_at = ? WHERE id = ?')
         .run(subject.name, subject.kind, subject.content, timestamp, id);
     } else {
       db.prepare(`INSERT INTO characters
@@ -76,26 +88,62 @@ function materializeBible(db: Database.Database, document: Extract<Document, { k
   }
 }
 
+type StoredShot = { id: string; shot_key: string; ordinal: number; duration_seconds: number; content_json: string; retired_at: string | null };
+type ListedShot = Extract<Document, { kind: 'shot_list' }>['content']['shots'][number];
+
+const sameShot = (row: StoredShot, shot: ListedShot) =>
+  row.duration_seconds === shot.durationSeconds && shotFingerprint(JSON.parse(row.content_json)) === shotFingerprint(shot);
+/** dialogue and subtitle: burned into the cut and its subtitle file, never into a frame */
+const captions = (shot: unknown) => {
+  const { dialogue, subtitle } = JSON.parse(normalizeElement(ShotListShot, shot)) as { dialogue?: string; subtitle?: string };
+  return JSON.stringify([dialogue ?? null, subtitle ?? null]);
+};
+const sameCaptions = (row: StoredShot, shot: ListedShot) => captions(JSON.parse(row.content_json)) === captions(shot);
+
+/** The row a keyed shot writes to: the one with its key, listed or back from history. Its position never decides it. */
+const rowFor = <T extends StoredShot>(rows: T[], shot: ListedShot): T | undefined => rows.find((row) => row.shot_key === shot.shotKey);
+const storedShots = (db: Database.Database, projectId: string) =>
+  // listed rows first, in timeline order, so a keyless shot takes the listed twin before one from history
+  db.prepare(`SELECT id, coalesce(shot_key, id) AS shot_key, ordinal, duration_seconds, content_json, stale_at, retired_at,
+      (SELECT stale_at IS NOT NULL FROM assets WHERE id = shots.approved_keyframe_asset_id) AS frame_stale
+    FROM shots WHERE project_id = ? ORDER BY retired_at IS NOT NULL, ordinal`)
+    .all(projectId) as Array<StoredShot & { stale_at: string | null; frame_stale: number | null }>;
+
+/**
+ * The one owner of shot identity: every shot of the list gets its stable key and its position as ordinal. A shot keeps its key;
+ * a shot without one (writer output, a version saved before keys existed) takes the key of an unclaimed row with the same
+ * content, else a new key. Never the row at its position, so a frame never moves to another shot's content.
+ */
+function withShotKeys(db: Database.Database, document: Extract<Document, { kind: 'shot_list' }>): Extract<Document, { kind: 'shot_list' }> {
+  const rows = storedShots(db, document.projectId);
+  const claimed = new Set(document.content.shots.flatMap((shot) => shot.shotKey ? [shot.shotKey] : []));
+  const shots = document.content.shots.map((shot, index) => {
+    const shotKey = shot.shotKey ?? rows.find((row) => !claimed.has(row.shot_key) && sameShot(row, shot))?.shot_key ?? randomUUID();
+    claimed.add(shotKey);
+    return { ...shot, shotKey, ordinal: index + 1 };
+  });
+  return { ...document, content: { shots } };
+}
+
 function materializeShotList(
   db: Database.Database,
   document: Extract<Document, { kind: 'shot_list' }>,
   timestamp: string,
 ): void {
-  const current = db.prepare('SELECT id, ordinal FROM shots WHERE project_id = ?')
-    .all(document.projectId) as Array<{ id: string; ordinal: number }>;
-  const byOrdinal = new Map(current.map((row) => [row.ordinal, row.id]));
-
+  const current = storedShots(db, document.projectId);
   for (const shot of document.content.shots) {
-    const id = byOrdinal.get(shot.ordinal);
+    const row = rowFor(current, shot);
     const content = JSON.stringify(shot);
-    if (id) {
-      db.prepare('UPDATE shots SET duration_seconds = ?, content_json = ?, updated_at = ? WHERE id = ?')
-        .run(shot.durationSeconds, content, timestamp, id);
+    if (row) {
+      // a shot that only moved keeps its last write time, so a version made before the move still waits for review
+      const touched = row.retired_at !== null || !sameShot(row, shot) || !sameCaptions(row, shot) ? timestamp : null;
+      db.prepare('UPDATE shots SET shot_key = ?, ordinal = ?, duration_seconds = ?, content_json = ?, retired_at = NULL, updated_at = coalesce(?, updated_at) WHERE id = ?')
+        .run(shot.shotKey, shot.ordinal, shot.durationSeconds, content, touched, row.id);
     } else {
       db.prepare(`INSERT INTO shots
-        (id, project_id, ordinal, duration_seconds, content_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(randomUUID(), document.projectId, shot.ordinal, shot.durationSeconds, content, timestamp, timestamp);
+        (id, project_id, shot_key, ordinal, duration_seconds, content_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), document.projectId, shot.shotKey, shot.ordinal, shot.durationSeconds, content, timestamp, timestamp);
     }
   }
 }
@@ -105,13 +153,19 @@ function staleDocumentDependents(
   timestamp: string,
   impact: StalenessImpact,
 ): void {
-  const documentIds = impact.stale.documents.ids;
+  const documentIds = [...impact.stale.documents.ids, ...impact.history.documents];
   if (documentIds.length) db.prepare(`UPDATE documents SET status = 'stale', updated_at = ? WHERE id IN (${documentIds.map(() => '?').join(',')})`).run(timestamp, ...documentIds);
   const characterIds = impact.stale.characters.ids;
   if (characterIds.length) db.prepare(`UPDATE characters SET stale_at = ?, updated_at = ? WHERE stale_at IS NULL AND id IN (${characterIds.map(() => '?').join(',')})`).run(timestamp, timestamp, ...characterIds);
   const shotIds = impact.stale.shots.ids;
   if (shotIds.length) db.prepare(`UPDATE shots SET stale_at = ?, updated_at = ? WHERE stale_at IS NULL AND id IN (${shotIds.map(() => '?').join(',')})`).run(timestamp, timestamp, ...shotIds);
   staleImpactAssets(db, timestamp, impact.stale.assets);
+  if (impact.history.assets.length) staleAssets(db, timestamp, `id IN (${impact.history.assets.map(() => '?').join(',')})`, impact.history.assets);
+  // a row that left its document keeps its row and assets but is no longer part of the episode
+  for (const table of ['characters', 'shots'] as const) {
+    const ids = impact.retired[table].ids;
+    if (ids.length) db.prepare(`UPDATE ${table} SET retired_at = ?, updated_at = ? WHERE id IN (${ids.map(() => '?').join(',')})`).run(timestamp, timestamp, ...ids);
+  }
 }
 
 function staleImpactAssets(
@@ -131,23 +185,66 @@ const emptyImpact = (): StalenessImpact => ({
     documents: bucket([]), characters: bucket([]), shots: bucket([]),
     assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as AssetKind[]).map((kind) => [kind, bucket([])])) as Record<AssetKind, ImpactBucket>,
   },
+  retired: { characters: bucket([]), shots: bucket([]) },
+  added: { shots: [] },
+  lines: { shots: [] },
+  history: { documents: [], assets: [] },
+  subjects: {},
   episodeHasPath: false,
 });
 
+/** listed rows whose key the approved document no longer names. */
+function addRetired(db: Database.Database, impact: StalenessImpact, table: 'characters' | 'shots', projectId: string, keys: Array<string | number>): void {
+  const key = table === 'shots' ? 'coalesce(shot_key, id)' : 'slug';
+  const rows = db.prepare(`SELECT id FROM ${table} WHERE project_id = ? AND ${listed()} AND ${key} NOT IN (${keys.map(() => '?').join(',')}) ORDER BY id`)
+    .all(projectId, ...keys) as Array<{ id: string }>;
+  impact.retired[table] = bucket(rows.map(({ id }) => id));
+}
+
+/**
+ * A current asset is one a user sees: a listed shot's or character's approved version or a newer one waiting for review, or the
+ * newest cut. Older versions go stale with it, as history, so they cannot be approved again, but are not counted.
+ */
+const currentAsset = `CASE
+  WHEN a.shot_id IS NOT NULL THEN (SELECT s.retired_at IS NULL AND a.version >= coalesce((SELECT v.version FROM assets v
+    WHERE v.id = CASE a.kind WHEN 'clip' THEN s.approved_clip_asset_id ELSE s.approved_keyframe_asset_id END), 0) FROM shots s WHERE s.id = a.shot_id)
+  WHEN a.character_id IS NOT NULL THEN (SELECT c.retired_at IS NULL AND a.version >= coalesce((SELECT v.version FROM assets v WHERE v.id = c.approved_asset_id), 0)
+    FROM characters c WHERE c.id = a.character_id)
+  ELSE a.version = (SELECT max(v.version) FROM assets v WHERE v.project_id = a.project_id AND v.kind = a.kind AND v.shot_id IS NULL AND v.character_id IS NULL)
+END`;
 function addAssets(db: Database.Database, impact: StalenessImpact, where: string, values: unknown[]): void {
-  const rows = db.prepare(`SELECT id, kind FROM assets WHERE stale_at IS NULL AND ${where} ORDER BY id`).all(...values) as Array<{ id: string; kind: AssetKind }>;
-  for (const row of rows) impact.stale.assets[row.kind].ids.push(row.id);
+  const rows = db.prepare(`SELECT id, kind, coalesce(${currentAsset}, 0) AS current FROM assets a WHERE stale_at IS NULL AND ${where} ORDER BY id`).all(...values) as Array<{ id: string; kind: AssetKind; current: number }>;
+  for (const row of rows) {
+    if (row.current) impact.stale.assets[row.kind].ids.push(row.id);
+    else impact.history.assets.push(row.id);
+  }
   for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) impact.stale.assets[kind].count = impact.stale.assets[kind].ids.length;
 }
 function finishImpact(db: Database.Database, projectId: string, impact: StalenessImpact): StalenessImpact {
+  const ids = (table: 'characters' | 'shots') => [...new Set([...impact.stale[table].ids, ...impact.retired[table].ids])];
+  const characterIds = ids('characters');
+  const shotIds = ids('shots');
+  if (characterIds.length) {
+    for (const row of db.prepare(`SELECT id, kind, name FROM characters WHERE id IN (${characterIds.map(() => '?').join(',')})`).all(...characterIds) as Array<{ id: string; kind: CharacterKind; name: string }>) {
+      impact.subjects[row.id] = { kind: row.kind, name: row.name };
+    }
+  }
+  if (shotIds.length) {
+    for (const row of db.prepare(`SELECT id, ordinal FROM shots WHERE id IN (${shotIds.map(() => '?').join(',')})`).all(...shotIds) as Array<{ id: string; ordinal: number }>) {
+      impact.subjects[row.id] = { kind: 'shot', ordinal: row.ordinal };
+    }
+  }
   const episode = db.prepare("SELECT local_path FROM assets WHERE project_id = ? AND kind = 'episode' ORDER BY created_at DESC LIMIT 1").get(projectId) as { local_path: string } | undefined;
   impact.episodeHasPath = Boolean(episode?.local_path);
   return impact;
 }
 function addDocumentKinds(db: Database.Database, impact: StalenessImpact, projectId: string, kinds: DocumentKind[]): void {
   if (kinds.length === 0) return;
-  const rows = db.prepare(`SELECT id FROM documents WHERE project_id = ? AND status != 'stale' AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY id`).all(projectId, ...kinds) as Array<{ id: string }>;
-  impact.stale.documents.ids.push(...rows.map((row) => row.id));
+  // current: each kind's approved and latest versions; older drafts are history
+  const rows = db.prepare(`SELECT id, status = 'approved' OR version = (SELECT max(version) FROM documents v WHERE v.project_id = d.project_id AND v.kind = d.kind) AS current
+    FROM documents d WHERE project_id = ? AND status != 'stale' AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY id`).all(projectId, ...kinds) as Array<{ id: string; current: number }>;
+  impact.stale.documents.ids.push(...rows.filter((row) => row.current).map((row) => row.id));
+  impact.history.documents.push(...rows.filter((row) => !row.current).map((row) => row.id));
   impact.stale.documents.count = impact.stale.documents.ids.length;
 }
 
@@ -168,23 +265,58 @@ export function approvedBible(db: Database.Database, projectId: string) {
 function bibleNarrative(bible: Extract<Document, { kind: 'bible' }>['content']) {
   return JSON.stringify({ ...bible, visualRules: undefined });
 }
+/** the guide's story without its cast and props: a change here can reach any shot */
+const castless = (bible: Extract<Document, { kind: 'bible' }>['content']) => JSON.stringify({ ...bible, visualRules: undefined, characters: undefined, props: undefined });
 
-/** Pure read-only forecast shared by the impact endpoint and approval's stale rules. */
-export function planDocumentStaleness(db: Database.Database, document: Document): StalenessImpact {
-  const impact = emptyImpact();
-  if (document.kind === 'bible') {
-    const previous = approvedBible(db, document.projectId);
-    const next = Bible.parse(document.content);
-    const narrativeChanged = !previous || bibleNarrative(previous) !== bibleNarrative(next);
-    const styleChanged = previous && styleFingerprint(previous.visualRules) !== styleFingerprint(next.visualRules);
-    if (narrativeChanged || styleChanged) {
-      addAssets(db, impact, "project_id = ? AND kind IN ('keyframe', 'clip', 'episode')", [document.projectId]);
+/** A shot-list approval: retired, added, and changed shots by key; frames go stale only when their shot's picture changed. */
+function planShotListStaleness(db: Database.Database, document: Extract<Document, { kind: 'shot_list' }>, impact: StalenessImpact): StalenessImpact {
+  const { shots } = withShotKeys(db, document).content;
+  const current = storedShots(db, document.projectId);
+  addRetired(db, impact, 'shots', document.projectId, shots.map((shot) => shot.shotKey!));
+  const listedKeys = current.filter((row) => row.retired_at === null).map((row) => row.shot_key);
+  // a shot added, taken out, or moved changes the cut
+  let changed = listedKeys.join() !== shots.map((shot) => shot.shotKey).join();
+  let captionsChanged = false;
+  const renamed: Record<string, number> = {};
+  for (const shot of shots) {
+    const row = rowFor(current, shot);
+    const back = row?.retired_at !== null;
+    // the first shot list adds to nothing: only an episode that already has shots gains one
+    if (back && listedKeys.length) impact.added.shots.push(shot.ordinal);
+    if (!row) continue;
+    // a caption edit changes the burned-in cut and its subtitle file, not the frames (as the captions job does)
+    if (!sameCaptions(row, shot)) {
+      changed = captionsChanged = true;
+      if (!back) impact.lines.shots.push(shot.ordinal);
     }
-    if (styleChanged) addAssets(db, impact, "project_id = ? AND kind = 'character_ref'", [document.projectId]);
-    if (!narrativeChanged) return finishImpact(db, document.projectId, impact);
+    // a retired row keeps its frames as history; one that comes back unchanged brings them back, current unless they went stale meanwhile
+    if (sameShot(row, shot) && !(back && row.frame_stale)) continue;
+    changed = true;
+    renamed[row.id] = shot.ordinal;
+    if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
+    addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
+  }
+  if (changed) addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
+  if (captionsChanged) addAssets(db, impact, "project_id = ? AND kind = 'subtitle'", [document.projectId]);
+  impact.stale.shots.count = impact.stale.shots.ids.length;
+  finishImpact(db, document.projectId, impact);
+  // a stale shot is named by its place in the new list, a retired one by the place it leaves
+  for (const [id, ordinal] of Object.entries(renamed)) impact.subjects[id] = { kind: 'shot', ordinal };
+  return impact;
+}
+
+/** A guide change: retired cast, changed cast with their references, and the shots and outputs they reach. */
+function planBibleStaleness(db: Database.Database, document: Extract<Document, { kind: 'bible' }>, impact: StalenessImpact): StalenessImpact {
+  const previous = approvedBible(db, document.projectId);
+  const next = Bible.parse(document.content);
+  addRetired(db, impact, 'characters', document.projectId, [...next.characters, ...(next.props ?? [])].map(({ slug }) => slug));
+  const narrativeChanged = !previous || bibleNarrative(previous) !== bibleNarrative(next);
+  const styleChanged = previous && styleFingerprint(previous.visualRules) !== styleFingerprint(next.visualRules);
+  if (!narrativeChanged && !styleChanged) return finishImpact(db, document.projectId, impact);
+  // the cast and props whose guide entry changed or left it: their shots go stale, the others keep their frames
+  const changedSlugs = new Set<string>();
+  if (narrativeChanged) {
     addDocumentKinds(db, impact, document.projectId, ['script', 'shot_list']);
-    const shots = db.prepare("SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal").all(document.projectId) as Array<{ id: string }>;
-    impact.stale.shots.ids.push(...shots.map((row) => row.id));
     const current = db.prepare('SELECT id, slug, kind, description_json, stale_at FROM characters WHERE project_id = ? ORDER BY slug').all(document.projectId) as Array<{ id: string; slug: string; kind: CharacterKind; description_json: string; stale_at: string | null }>;
     const bySlug = new Map<string, { kind: CharacterKind; normalized: string }>([
       ...document.content.characters.map((character) => [character.slug, { kind: 'character' as const, normalized: normalizeElement(BibleCharacter, character) }] as const),
@@ -192,29 +324,42 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
     ]);
     for (const row of current) {
       const next = bySlug.get(row.slug);
+      // a character or prop that leaves the guide is retired with its reference, not made stale
+      if (!next) {
+        if (impact.retired.characters.ids.includes(row.id)) changedSlugs.add(row.slug);
+        continue;
+      }
       const schema = row.kind === 'prop' ? BibleProp : BibleCharacter;
-      if (next && next.kind === row.kind && normalizeStoredJson(schema, row.description_json) === next.normalized) continue;
+      if (next.kind === row.kind && normalizeStoredJson(schema, row.description_json) === next.normalized) continue;
+      changedSlugs.add(row.slug);
       if (row.stale_at === null) impact.stale.characters.ids.push(row.id);
       if (!styleChanged) addAssets(db, impact, "character_id = ? AND kind = 'character_ref'", [row.id]);
     }
-  } else if (document.kind === 'script') {
-    addDocumentKinds(db, impact, document.projectId, ['shot_list']);
-    addAssets(db, impact, 'project_id = ? AND kind IN (\'keyframe\', \'clip\', \'episode\')', [document.projectId]);
-    const rows = db.prepare("SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL ORDER BY ordinal").all(document.projectId) as Array<{ id: string }>;
-    impact.stale.shots.ids.push(...rows.map((row) => row.id));
-  } else {
-    const current = db.prepare('SELECT id, ordinal, duration_seconds, content_json, stale_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<{ id: string; ordinal: number; duration_seconds: number; content_json: string; stale_at: string | null }>;
-    const byOrdinal = new Map(document.content.shots.map((shot) => [shot.ordinal, shot]));
-    let changed = byOrdinal.size !== current.length;
-    for (const row of current) {
-      const shot = byOrdinal.get(row.ordinal);
-      if (shot && row.duration_seconds === shot.durationSeconds && normalizeStoredJson(ShotListShot, row.content_json) === normalizeElement(ShotListShot, shot)) continue;
-      changed = true;
-      if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
-      addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
-    }
-    if (changed) addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
   }
+  // a style change or a story change outside the cast reaches every shot; a cast change only the shots that show it
+  const everyShot = Boolean(styleChanged) || !previous || castless(previous) !== castless(next);
+  const shots = (db.prepare('SELECT id, content_json, stale_at, retired_at FROM shots WHERE project_id = ? ORDER BY ordinal').all(document.projectId) as Array<{ id: string; content_json: string; stale_at: string | null; retired_at: string | null }>)
+    .filter((row) => everyShot || storedReferenceSlugs(row.content_json).some((slug) => changedSlugs.has(slug)));
+  if (narrativeChanged) impact.stale.shots.ids.push(...shots.filter((row) => row.stale_at === null && row.retired_at === null).map((row) => row.id));
+  if (everyShot) addAssets(db, impact, "project_id = ? AND kind IN ('keyframe', 'clip')", [document.projectId]);
+  else for (const row of shots) addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
+  addAssets(db, impact, "project_id = ? AND kind = 'episode'", [document.projectId]);
+  if (styleChanged) addAssets(db, impact, "project_id = ? AND kind = 'character_ref'", [document.projectId]);
+  impact.stale.shots.count = impact.stale.shots.ids.length;
+  impact.stale.characters.count = impact.stale.characters.ids.length;
+  return finishImpact(db, document.projectId, impact);
+}
+
+/** Pure read-only forecast shared by the impact endpoint and approval's stale rules. */
+export function planDocumentStaleness(db: Database.Database, document: Document): StalenessImpact {
+  const impact = emptyImpact();
+  if (document.kind === 'bible') return planBibleStaleness(db, document, impact);
+  if (document.kind === 'shot_list') return planShotListStaleness(db, document, impact);
+  // a script change
+  addDocumentKinds(db, impact, document.projectId, ['shot_list']);
+  addAssets(db, impact, 'project_id = ? AND kind IN (\'keyframe\', \'clip\', \'episode\')', [document.projectId]);
+  const rows = db.prepare(`SELECT id FROM shots WHERE project_id = ? AND stale_at IS NULL AND ${listed()} ORDER BY ordinal`).all(document.projectId) as Array<{ id: string }>;
+  impact.stale.shots.ids.push(...rows.map((row) => row.id));
   impact.stale.shots.count = impact.stale.shots.ids.length;
   impact.stale.characters.count = impact.stale.characters.ids.length;
   return finishImpact(db, document.projectId, impact);
@@ -239,23 +384,33 @@ export function setDocumentStatus(
   db: Database.Database,
   id: string,
   status: Document['status'],
-): Document | undefined {
+  expectedApprovedId?: string | null,
+): Document | { conflict: true; currentApprovedId: string | null } | undefined {
   return db.transaction(() => {
     const row = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as DocumentRow | undefined;
     if (!row) return undefined;
+    if (expectedApprovedId !== undefined) {
+      // the impact the user confirmed was planned against this approved version; any other one means it is out of date
+      const current = db.prepare("SELECT id FROM documents WHERE project_id = ? AND kind = ? AND status = 'approved'").get(row.project_id, row.kind) as { id: string } | undefined;
+      if ((current?.id ?? null) !== expectedApprovedId) return { conflict: true as const, currentApprovedId: current?.id ?? null };
+    }
     const timestamp = now();
 
     if (status === 'approved') {
-      const document = mapDocument({ ...row, status: 'approved', updated_at: timestamp });
+      let document = mapDocument({ ...row, status: 'approved', updated_at: timestamp });
+      if (document.kind === 'shot_list') document = withShotKeys(db, document);
       const impact = planDocumentStaleness(db, document);
       db.prepare(`UPDATE documents
         SET status = 'draft', updated_at = ?
         WHERE project_id = ? AND kind = ? AND status = 'approved' AND id != ?`)
         .run(timestamp, row.project_id, row.kind, id);
-      db.prepare("UPDATE documents SET status = 'approved', updated_at = ? WHERE id = ?")
-        .run(timestamp, id);
+      db.prepare("UPDATE documents SET status = 'approved', updated_at = ?, approved_at = ? WHERE id = ?")
+        .run(timestamp, timestamp, id);
       if (document.kind === 'bible') materializeBible(db, document, timestamp);
-      if (document.kind === 'shot_list') materializeShotList(db, document, timestamp);
+      if (document.kind === 'shot_list') {
+        materializeShotList(db, document, timestamp);
+        db.prepare('UPDATE documents SET content_json = ? WHERE id = ?').run(JSON.stringify(document.content), row.id);
+      }
       staleDocumentDependents(db, timestamp, impact);
     } else {
       db.prepare('UPDATE documents SET status = ?, updated_at = ? WHERE id = ?')
@@ -267,30 +422,35 @@ export function setDocumentStatus(
 }
 
 export function isAssetSourceCurrent(db: Database.Database, assetId: string): boolean {
-  const asset = db.prepare(`SELECT project_id, shot_id, kind, metadata_json, stale_at
+  const asset = db.prepare(`SELECT project_id, character_id, shot_id, kind, metadata_json, stale_at
     FROM assets WHERE id = ?`).get(assetId) as {
       project_id: string;
+      character_id: string | null;
       shot_id: string | null;
       kind: string;
       metadata_json: string;
       stale_at: string | null;
     } | undefined;
   if (!asset || asset.stale_at !== null) return false;
-  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown; styleFingerprint?: string };
+  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown; styleFingerprint?: string; shotFingerprint?: string };
   if (metadata.styleFingerprint !== undefined) {
     const bible = approvedBible(db, asset.project_id);
     if (!bible || styleFingerprint(bible.visualRules) !== metadata.styleFingerprint) return false;
   }
+  if (asset.kind === 'character_ref') return Boolean(db.prepare(`SELECT 1 FROM characters WHERE id = ? AND ${listed()}`).get(asset.character_id));
   if (asset.kind !== 'keyframe' && asset.kind !== 'clip') return true;
   if (!asset.shot_id) return false;
 
-  const shot = db.prepare(`SELECT project_id, content_json, approved_keyframe_asset_id
+  const shot = db.prepare(`SELECT project_id, content_json, approved_keyframe_asset_id, retired_at
     FROM shots WHERE id = ?`).get(asset.shot_id) as {
       project_id: string;
       content_json: string;
       approved_keyframe_asset_id: string | null;
+      retired_at: string | null;
     } | undefined;
-  if (!shot || shot.project_id !== asset.project_id) return false;
+  if (!shot || shot.project_id !== asset.project_id || shot.retired_at !== null) return false;
+  // older assets carry no fingerprint; approval staleness already covered their shot content
+  if (metadata.shotFingerprint !== undefined && metadata.shotFingerprint !== shotFingerprint(JSON.parse(shot.content_json))) return false;
 
   if (asset.kind === 'clip') {
     return typeof metadata.sourceAssetId === 'string'

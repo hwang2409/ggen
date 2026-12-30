@@ -16,6 +16,11 @@ const renderAt = async (path: string, api = installFakeApi()) => {
 };
 const slow = { timeout: 4000 };
 const card = (name: string) => screen.getByRole('article', { name });
+const confirmImpact = async () => {
+  const sheet = (await screen.findByText(/’s reference change will make/)).closest('dialog')!;
+  fireEvent.click(within(sheet).getByText('Confirm approval'));
+};
+
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
@@ -37,11 +42,13 @@ describe('cast & look', () => {
   });
 
   it('replaces an approved reference only on request and keeps every version', async () => {
-    await renderAt('/projects/ninety-days/cast');
+    const api = installFakeApi({ production: 'board' });
+    await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     const mara = card('Mara Quell');
     fireEvent.click(within(mara).getByRole('button', { name: 'v1' }));
     fireEvent.click(within(mara).getByRole('button', { name: 'Use v1 instead of v3' }));
+    await confirmImpact();
     await waitFor(() => expect(within(card('Mara Quell')).getByText('approved v1')).toBeInTheDocument(), slow);
     expect(within(card('Mara Quell')).getAllByRole('button', { name: /^v\d/ }).map((b) => b.textContent)).toEqual(['v1', 'v2', 'v3']);
   });
@@ -100,6 +107,19 @@ describe('cast & look', () => {
     expect(within(card('Mara Quell')).getByRole('button', { name: /^Generate v4/ })).toBeEnabled();
   });
 
+  it('follows a running server pipeline job for every character it plans, started or not, after a reload', async () => {
+    const api = installFakeApi();
+    const [julian, celeste] = ['Julian Vance', 'Celeste Vance'].map((name) => api.characters.find((c) => c.name === name)!);
+    // the server's shape: one attempt per started item, keyed `character:<id>:reference`; the rest wait in input.itemIds
+    const job = api.queueJob('character_ref', [`character:${julian.id}:reference`]);
+    Object.assign(job, { type: 'pipeline', status: 'running', input: { action: 'character-references', intent: 'default', itemIds: [julian.id, celeste.id], requests: [], estimates: [] } });
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    await waitFor(() => expect(within(card('Julian Vance')).getByRole('status')).toHaveTextContent(/generating v3/), slow);
+    expect(within(card('Celeste Vance')).getByRole('status')).toHaveTextContent(/generating v1/);
+    expect(api.writes()).toEqual([]);
+  });
+
   it('sends one reference job when two Generate buttons are clicked in the same turn', async () => {
     const api = await renderAt('/projects/ninety-days/cast');
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
@@ -133,6 +153,70 @@ describe('cast & look', () => {
     expect(api.jobs.map((j) => j.items.map((i) => i.itemKey))).toEqual([[celeste], [julian]]);
   });
 
+  it('generates every missing reference with one job from "Generate all", priced by the server', async () => {
+    const api = installFakeApi();
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
+    api.assets = api.assets.filter((a) => a.characterId !== julian.id);
+    julian.approvedAssetId = null;
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const all = screen.queryByRole('button', { name: /^Generate all 2\s*up to \$0\.02$/ });
+    expect(all, 'one action generates every missing reference').toBeInTheDocument();
+    expect(all).toHaveClass('primary');
+    fireEvent.click(all!);
+    for (const name of ['Julian Vance', 'Celeste Vance']) expect(within(card(name)).getByRole('status')).toHaveTextContent(/generating v1/);
+    expect(card('Mara Quell')).toHaveTextContent('Generate opens again when the 2 running references are done.');
+    for (const name of ['Julian Vance', 'Celeste Vance']) await waitFor(() => expect(within(card(name)).getByText('v1 ready for review')).toBeInTheDocument(), slow);
+    expect(api.jobs.map((j) => j.items.map((i) => i.itemKey))).toEqual([[julian.id, celeste.id]]);
+    expect(screen.queryByRole('button', { name: /^Generate all/ })).not.toBeInTheDocument();
+  });
+
+  it('says on each card what its own reference may have cost when the "Generate all" job fails', async () => {
+    const api = installFakeApi();
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    api.assets = api.assets.filter((a) => a.characterId !== julian.id);
+    julian.approvedAssetId = null;
+    api.failNextJob('The provider timed out after 60 s');
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(screen.getByRole('button', { name: /^Generate all 2\s*up to \$0\.02$/ }));
+    for (const name of ['Julian Vance', 'Celeste Vance']) {
+      const alert = await within(card(name)).findByRole('alert', {}, slow);
+      expect(alert, 'each card names its own reference price, not the whole job').toHaveTextContent('It may have been charged up to $0.01; the ledger settles it.');
+    }
+  });
+
+  it('says which shots use each character, and puts the next step at the top once every reference is approved', async () => {
+    const api = installFakeApi();
+    api.projects[0].providerMode = 'mock';
+    const list = api.documents.find((d) => d.kind === 'shot_list')!;
+    list.status = 'approved';
+    // Mara is in every shot
+    const mara = api.characters.find((c) => c.name === 'Mara Quell')!;
+    for (const shot of (list.content as { shots: { castSlugs: string[] }[] }).shots) if (!shot.castSlugs.includes(mara.slug)) shot.castSlugs = [...shot.castSlugs, mara.slug];
+    for (const character of api.characters) {
+      const asset = { ...api.assets.find((a) => a.kind === 'character_ref')!, id: uid(700 + api.assets.length), characterId: character.id, version: 9, provider: 'mock' };
+      api.assets.push(asset);
+      character.approvedAssetId = asset.id;
+    }
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const celeste = card('Celeste Vance');
+    expect(celeste).toHaveTextContent('used in shots 4, 6');
+    const shotCount = (list.content as { shots: unknown[] }).shots.length;
+    expect(card('Mara Quell'), 'a subject in every shot is counted, not listed').toHaveTextContent(`used in all ${shotCount} shots`);
+    expect(celeste).not.toHaveTextContent('In use for every keyframe.');
+    expect(celeste).toHaveTextContent('In use for every keyframe that shows them');
+    expect(celeste).toHaveTextContent('v9 · free preview');
+    expect(celeste).not.toHaveTextContent(/mock/);
+    const next = screen.getAllByRole('link', { name: 'Production board' });
+    expect(next).toHaveLength(1);
+    expect(next[0]).toHaveClass('primary');
+    // above the cards, not below the fold
+    expect(next[0].compareDocumentPosition(card('Mara Quell')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('keeps the approved cast visible after a newer bible draft is saved, and names the draft', async () => {
     const api = installFakeApi();
     const approved = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved')!;
@@ -142,17 +226,58 @@ describe('cast & look', () => {
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     expect(within(card('Mara Quell')).getByText('approved v3')).toBeInTheDocument();
     expect(screen.getByText('1 of 3 approved')).toBeInTheDocument();
-    expect(screen.getByText(/Newer bible draft\./).parentElement).toHaveTextContent(`Bible v${version} is draft; this cast follows approved v${approved.version} until you approve the newer one.`);
+    expect(screen.getByText(/Newer series guide draft\./).parentElement).toHaveTextContent(`Series guide v${version} is draft; this cast follows approved v${approved.version} until you approve the newer one.`);
   });
 
   it('approves a stored reference through the server, which owns the stale marking', async () => {
-    const api = await renderAt('/projects/ninety-days/cast');
+    const api = installFakeApi({ production: 'board' });
+    await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);
     fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    await confirmImpact();
     await waitFor(() => expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument(), slow);
     const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
     expect(api.requests).toContain(`PATCH /api/characters/${julian.id}/approved-asset`);
     expect(julian.approvedAssetId).toBe(api.assets.find((a) => a.characterId === julian.id && a.version === 2)!.id);
+  });
+
+  it('cancelling the impact sheet writes nothing, and a reference changed elsewhere meanwhile is refused with a fresh 409', async () => {
+    const api = installFakeApi({ production: 'board' });
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    const before = api.requests.length;
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    let sheet = (await screen.findByText(/’s reference change will make/, {}, slow)).closest('dialog')!;
+    expect(sheet).toHaveTextContent(/^.*Julian Vance’s reference change will make \d+ keyframes and \d+ clips stale\./);
+    fireEvent.click(within(sheet).getByText('Cancel'));
+    await waitFor(() => expect(screen.queryByText(/’s reference change will make/)).not.toBeInTheDocument());
+    expect(api.writes(before)).toEqual([]);
+
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    sheet = (await screen.findByText(/’s reference change will make/, {}, slow)).closest('dialog')!;
+    // another tab approves Julian's v1 while the sheet is open
+    const julian = api.characters.find((c) => c.name === 'Julian Vance')!;
+    julian.approvedAssetId = api.assets.find((a) => a.characterId === julian.id && a.version === 1)!.id;
+    fireEvent.click(within(sheet).getByText('Confirm approval'));
+    expect(await within(card('Julian Vance')).findByText('v2 was not approved: Julian Vance changed elsewhere meanwhile.', {}, slow)).toBeInTheDocument();
+    expect(within(card('Julian Vance')).getByText(/The impact you confirmed is out of date/)).toBeInTheDocument();
+    expect(julian.approvedAssetId).toBe(api.assets.find((a) => a.characterId === julian.id && a.version === 1)!.id);
+  });
+
+  it('approves a reference with no downstream assets without opening the impact sheet', async () => {
+    const api = installFakeApi();
+    const original = api.handle;
+    api.handle = ((method: string, path: string, body: unknown) => path.endsWith('/impact') && (body as { characterId?: string }).characterId
+      ? Promise.resolve(Response.json({ stale: {
+        documents: { count: 0, ids: [] }, characters: { count: 0, ids: [] }, shots: { count: 0, ids: [] },
+        assets: { character_ref: { count: 0, ids: [] }, keyframe: { count: 0, ids: [] }, clip: { count: 0, ids: [] }, episode: { count: 0, ids: [] }, subtitle: { count: 0, ids: [] } },
+      }, retired: { characters: { count: 0, ids: [] }, shots: { count: 0, ids: [] } }, added: { shots: [] }, lines: { shots: [] }, history: { documents: [], assets: [] }, subjects: {}, episodeHasPath: true }))
+      : original(method, path, body)) as typeof api.handle;
+    await renderAt('/projects/ninety-days/cast', api);
+    await screen.findByRole('heading', { name: 'Cast references' }, slow);
+    fireEvent.click(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' }));
+    expect(screen.queryByRole('dialog', { name: 'Confirm approval impact', hidden: true })).not.toBeInTheDocument();
+    await waitFor(() => expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument(), slow);
   });
 
   describe('mock fast review', () => {
@@ -176,18 +301,22 @@ describe('cast & look', () => {
       const row = { ...api.characters[0], id: uid(591), name: prop.name, slug: prop.slug, description: prop, kind: 'prop' as const, approvedAssetId: null };
       api.characters.push(row);
       await renderAt('/projects/ninety-days/cast', api);
-      const section = within(await screen.findByRole('region', { name: 'Props' }, slow));
-      const watch = within(section.getByRole('article', { name: 'Watch' }));
+      const propCard = await screen.findByRole('article', { name: 'Watch' }, slow);
+      // one contact sheet: the prop sits in the cast's grid, after the cast, and says it is a prop
+      expect(propCard.parentElement).toBe(card('Mara Quell').parentElement);
+      expect([...propCard.parentElement!.children].at(-1)).toBe(propCard);
+      const watch = within(propCard);
+      expect(watch.getByText('prop')).toBeInTheDocument();
       expect(watch.getByText(prop.description)).toBeInTheDocument();
       expect(watch.getByText('used in shots 1, 3')).toBeInTheDocument();
       fireEvent.click(watch.getByRole('button', { name: /^Generate v1/ }));
       await watch.findByRole('button', { name: 'Approve v1' }, slow);
-      const batch = screen.getByRole('button', { name: 'Approve 2 mock references' });
+      const batch = screen.getByRole('button', { name: 'Approve 2 references' });
       expect(batch).toHaveClass('primary');
       expect(within(card('Julian Vance')).getByRole('button', { name: 'Approve v2' })).not.toHaveClass('primary');
       const before = api.requests.length;
       fireEvent.click(batch);
-      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 2 mock references. Every earlier version is kept.');
+      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 2 references. Every earlier version is kept.');
       expect(watch.getByText('approved v1')).toBeInTheDocument();
       expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument();
       expect(within(card('Mara Quell')).getByText('approved v3')).toBeInTheDocument();
@@ -195,7 +324,7 @@ describe('cast & look', () => {
         `PATCH /api/characters/${api.characters.find((c) => c.name === 'Julian Vance')!.id}/approved-asset`,
         `PATCH /api/characters/${row.id}/approved-asset`,
       ]);
-      expect(screen.queryByRole('button', { name: /mock reference/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Approve [0-9]+ reference/ })).not.toBeInTheDocument();
     });
 
     it('stops at the first refusal, says how many were approved and why, and retries only the rest', async () => {
@@ -207,14 +336,14 @@ describe('cast & look', () => {
       api.failNext(new RegExp(`PATCH .*${celeste.id}/approved-asset`));
       await renderAt('/projects/ninety-days/cast', api);
       await screen.findByRole('heading', { name: 'Cast references' }, slow);
-      fireEvent.click(screen.getByRole('button', { name: 'Approve 2 mock references' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Approve 2 references' }));
       const alert = await screen.findByRole('alert', {}, slow);
-      expect(alert).toHaveTextContent('Approved 1 of 2 mock references.');
+      expect(alert).toHaveTextContent('Approved 1 of 2 references.');
       expect(alert).toHaveTextContent('Celeste Vance was not approved:');
       expect(within(card('Julian Vance')).getByText('approved v2')).toBeInTheDocument();
       const before = api.requests.length;
       fireEvent.click(within(alert).getByRole('button', { name: 'Approve 1 remaining' }));
-      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 1 mock reference.');
+      expect(await screen.findByRole('status', {}, slow)).toHaveTextContent('Approved 1 reference.');
       expect(api.writes(before)).toEqual([`PATCH /api/characters/${celeste.id}/approved-asset`]);
       expect(within(card('Celeste Vance')).getByText('approved v1')).toBeInTheDocument();
     });

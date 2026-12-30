@@ -1,13 +1,16 @@
 import fsp from 'node:fs/promises';
+import { serve } from './support/listen.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { styleFromSeed } from '../src/shared/style';
-import { sampleBible } from '../src/shared/schema/fixtures';
+import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
+import type { BibleInput } from '../src/shared/schema';
+import { withNamedCast } from '../src/server/pipeline/shot-list';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { JobRegistry, JobWorker, getJob, missingApprovedClipOrdinals, registerAssemblyHandler, releaseReservedAttempts, runGeneration } from '../src/server/jobs';
+import { JobRegistry, JobWorker, getJob, missingApprovedClips, registerAssemblyHandler, releaseReservedAttempts, runGeneration } from '../src/server/jobs';
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { styleReferenceIssues } from '../src/server/pipeline/style-reference';
@@ -149,6 +152,122 @@ describe('microdrama pipeline', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   }, 30_000);
 
+  type Change = (context: ReturnType<typeof setup>) => { retiredOrdinal?: number; staleSlugs: string[] };
+  const changes: Array<{ name: string; change: Change }> = [{
+    name: 'a script change and a shorter shot list regenerate every listed shot and assemble only current shots',
+    change: (context) => {
+      const documents = createDocumentRepository(context.db);
+      const script = documents.list(context.project.id, 'script').at(-1)!;
+      if (script.kind !== 'script') throw new Error('expected script');
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'script', content: { ...script.content, title: 'script v2' } }).id, 'approved');
+      const shotList = documents.list(context.project.id, 'shot_list').at(-1)!;
+      if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', content: { ...shotList.content, shots: shotList.content.shots.slice(0, -1) } }).id, 'approved');
+      return { retiredOrdinal: shotList.content.shots.at(-1)!.ordinal, staleSlugs: [] };
+    },
+  }, {
+    name: 'a bible change regenerates the stale character and prop references, then every keyframe follows them',
+    change: (context) => {
+      const documents = createDocumentRepository(context.db);
+      const bible = documents.list(context.project.id, 'bible').at(-1)!;
+      if (bible.kind !== 'bible') throw new Error('expected bible');
+      const [lead, ...cast] = bible.content.characters;
+      const [prop, ...props] = bible.content.props ?? [];
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'bible', content: {
+        ...bible.content,
+        characters: [{ ...lead, wardrobe: 'a rain-dark trench coat' }, ...cast],
+        props: [{ ...prop, description: 'a frayed amber scarf' }, ...props],
+      } }).id, 'approved');
+      // the bible change stales the script and shot list; the writer re-approves them unchanged
+      approveLatestDocument(context.db, context.project.id, 'script');
+      approveLatestDocument(context.db, context.project.id, 'shot_list');
+      return { staleSlugs: [lead.slug, prop.slug] };
+    },
+  }];
+
+  it.each(changes)('$name', async ({ change }) => {
+    const context = setup();
+    await prepareThroughShots(context);
+    for (const action of ['character-references', 'keyframes', 'clips'] as const) await approveGeneratedAssets(context, action);
+    const { retiredOrdinal, staleSlugs } = change(context);
+    const shotRows = () => context.db.prepare('SELECT id, ordinal, content_json, approved_clip_asset_id FROM shots WHERE project_id = ? ORDER BY ordinal').all(context.project.id) as Array<{ id: string; ordinal: number; content_json: string; approved_clip_asset_id: string }>;
+    const currentOrdinals = shotRows().map(({ ordinal }) => ordinal).filter((ordinal) => ordinal !== retiredOrdinal);
+    const characterIds = (db: typeof context.db, slugs: string[]) => (db.prepare(`SELECT id FROM characters WHERE project_id = ? AND slug IN (${slugs.map(() => '?').join(',')}) ORDER BY id`)
+      .all(context.project.id, ...slugs) as Array<{ id: string }>).map(({ id }) => id);
+
+    // a restart reads the same state from the database
+    const reopened = openDatabase(path.join(context.root, 'db.sqlite'));
+    databases.push(reopened);
+    expect(missingApprovedClips(reopened, context.project.id).map(({ ordinal }) => ordinal), 'every current shot needs a new clip').toEqual(currentOrdinals);
+    expect([...planPipelineAction(reopened, context.pipeline, context.project.id, 'character-references')!.resolvedItemIds].sort(), 'stale references are regenerable')
+      .toEqual(characterIds(reopened, staleSlugs));
+    const refused = enqueuePipelineAction(context, 'assembly');
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(JSON.stringify(getJob(context.db, refused.id)!.error), 'assembly names every current shot without a current clip')
+      .toContain(`missing approved clips for shots: ${currentOrdinals.join(', ')}`);
+
+    if (staleSlugs.length) {
+      const before = new Set(createAssetRepository(context.db).list(context.project.id, 'character_ref').map(({ id }) => id));
+      const first = enqueuePipelineAction(context, 'character-references');
+      expect(enqueuePipelineAction(context, 'character-references').id, 'a duplicate request joins the running job').toBe(first.id);
+      await run(context.worker, context.db, first.id);
+      const fresh = createAssetRepository(context.db).list(context.project.id, 'character_ref').filter(({ id }) => !before.has(id));
+      expect(fresh.map(({ characterId }) => characterId).sort(), 'one new reference per stale entity').toEqual(characterIds(context.db, staleSlugs));
+      for (const asset of fresh) expect(approveCharacterAsset(context.db, asset.characterId!, asset.id)).toBe('updated');
+      expect(context.db.prepare('SELECT count(*) AS count FROM characters WHERE project_id = ? AND stale_at IS NOT NULL').get(context.project.id), 'approval clears staleness').toEqual({ count: 0 });
+    }
+    expect(planPipelineAction(context.db, context.pipeline, context.project.id, 'keyframes')!.resolvedItemIds, 'stale current shots are regenerable').toHaveLength(currentOrdinals.length);
+    const { assets: keyframes } = await approveGeneratedAssets(context, 'keyframes');
+    const approvedRefs = new Map((context.db.prepare('SELECT slug, approved_asset_id FROM characters WHERE project_id = ?').all(context.project.id) as Array<{ slug: string; approved_asset_id: string }>).map((row) => [row.slug, row.approved_asset_id]));
+    for (const shot of shotRows().filter(({ ordinal }) => ordinal !== retiredOrdinal)) {
+      const content = JSON.parse(shot.content_json) as { castSlugs: string[]; propSlugs?: string[] };
+      const keyframe = keyframes.find(({ shotId, staleAt }) => shotId === shot.id && staleAt === null)!;
+      expect((keyframe.metadata as { referenceAssetIds: string[] }).referenceAssetIds, `shot ${shot.ordinal} keyframe uses the approved references`)
+        .toEqual(expect.arrayContaining([...content.castSlugs, ...(content.propSlugs ?? [])].map((slug) => approvedRefs.get(slug))));
+    }
+    await approveGeneratedAssets(context, 'clips');
+    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal)).toEqual([]);
+    const assembly = enqueuePipelineAction(context, 'assembly');
+    await run(context.worker, context.db, assembly.id);
+    const episode = createAssetRepository(context.db).list(context.project.id, 'episode').at(-1)!;
+    expect((episode.metadata as { sourceClipAssetIds: string[] }).sourceClipAssetIds, 'the episode holds every current shot and no retired shot')
+      .toEqual(shotRows().filter(({ ordinal }) => ordinal !== retiredOrdinal).map(({ approved_clip_asset_id }) => approved_clip_asset_id));
+  }, 60_000);
+
+  it('publishes a stale keyframe when the shot list changes that shot during the provider await', async () => {
+    let changeShot = () => {};
+    const context = setup('mock', undefined, () => {
+      const base = new MockProvider();
+      return {
+        name: 'mock',
+        estimate: (request) => base.estimate(request),
+        submit: (request, options) => base.submit(request, options),
+        poll: (submitted) => base.poll(submitted),
+        collect: async (submitted, status) => {
+          const result = await base.collect(submitted, status);
+          if (submitted.request.kind === 'keyframe') changeShot();
+          return result;
+        },
+      };
+    });
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    const documents = createDocumentRepository(context.db);
+    const shotList = documents.list(context.project.id, 'shot_list').at(-1)!;
+    if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+    const shot = context.db.prepare('SELECT id FROM shots WHERE project_id = ? AND ordinal = ?').get(context.project.id, shotList.content.shots[0].ordinal) as { id: string };
+    changeShot = () => {
+      changeShot = () => {};
+      const shots = shotList.content.shots.map((entry, index) => index === 0 ? { ...entry, action: 'changed during the provider await' } : entry);
+      setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', content: { ...shotList.content, shots } }).id, 'approved');
+    };
+    const job = enqueuePipelineAction(context, 'keyframes', [shot.id]);
+    await run(context.worker, context.db, job.id);
+    const [keyframe] = createAssetRepository(context.db).list(context.project.id, 'keyframe');
+    expect(approveShotAsset(context.db, shot.id, keyframe.id, 'keyframe'), 'a keyframe of the old shot content cannot be approved').toBe('stale_source');
+    expect(keyframe.staleAt).not.toBeNull();
+  }, 30_000);
+
   it('deduplicates overlapping actions before reservation, submission, and publication', async () => {
     const context = setup();
     const submit = vi.fn(async (request: GenerationRequest, options: { reservationId: string }) => ({
@@ -268,7 +387,7 @@ describe('microdrama pipeline', () => {
     expect(published.staleAt !== null).toBe(expectedStale);
     expect(approveShotAsset(context.db, shot.id, asset.id, assetKind)).toBe(expectedApproval);
     if (kind === 'keyframe' && expectedApproval === 'updated') await approveGeneratedAssets(context, 'clips');
-    expect(missingApprovedClipOrdinals(context.db, context.project.id).length === 0).toBe(expectedAssemblyOpen);
+    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal).length === 0).toBe(expectedAssemblyOpen);
   });
 
   it('does not publish a second document when recovery starts after atomic publication', async () => {
@@ -299,15 +418,13 @@ describe('microdrama pipeline', () => {
     expect(overlapping.id).toBe(first.id);
     expect(first.provider).toBe('mock');
     expect(second.provider).toBe('fal');
-    const app = createApp({ db: context.db, assetsRoot: path.join(context.root, 'route-assets') }).listen(0);
+    const app = await serve(createApp({ db: context.db, assetsRoot: path.join(context.root, 'route-assets') }));
     try {
-      const address = app.address();
-      if (!address || typeof address === 'string') throw new Error('server did not start');
-      const response = await fetch(`http://127.0.0.1:${address.port}/api/projects/${context.project.id}/actions/bible`, {
+      const response = await fetch(`${app.url}/api/projects/${context.project.id}/actions/bible`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'mock' }),
       });
       expect(response.status).toBe(400);
-    } finally { await new Promise<void>((resolve) => app.close(() => resolve())); }
+    } finally { await app.close(); }
   });
 
   it('continues a partial batch and a retry reserves and submits only the missing item', async () => {
@@ -529,6 +646,7 @@ describe('microdrama pipeline', () => {
       return Boolean(content.subtitle?.trim() || content.dialogue?.trim());
     })).toBe(true);
     expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'keyframe' || kind === 'clip')).toEqual(visualBefore);
+    expect(missingApprovedClips(context.db, context.project.id).map(({ ordinal }) => ordinal), 'captions keep every approved clip current').toEqual([]);
     expect(createAssetRepository(context.db).list(context.project.id).filter(({ kind }) => kind === 'episode' || kind === 'subtitle').every(({ staleAt }) => staleAt !== null)).toBe(true);
     expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(first.id)).toEqual({ count: 1 });
     expect(activeReservationsForJob(context.db, first.id)).toHaveLength(0);
@@ -679,4 +797,39 @@ describe('microdrama pipeline', () => {
     expect(metadata).toMatchObject({ jobId: job.id, itemKey: `shot:${shotId}:keyframe`, providerRequestId: 'fal-provenance-1' });
     expect(metadata.referenceAssetIds).toEqual(expect.any(Array));
   }, 20_000);
+});
+
+describe('shot cast', () => {
+  it('puts every character a generated shot names in its action or line into that shot\'s cast', async () => {
+    const context = setup();
+    // the logline the ux pass used: the mock writer names Vale in shot 4 but leaves him out of its cast
+    context.db.prepare('UPDATE projects SET logline = ?, target_seconds = 45 WHERE id = ?')
+      .run('A lighthouse keeper\'s parrot is the only witness to a murder, and it repeats the killer\'s last words in the keeper\'s own voice.', context.project.id);
+    await prepareThroughShots(context);
+    const documents = createDocumentRepository(context.db);
+    const bible = documents.list(context.project.id, 'bible').at(-1)!;
+    const list = documents.list(context.project.id, 'shot_list').at(-1)!;
+    if (bible.kind !== 'bible' || list.kind !== 'shot_list') throw new Error('expected a bible and a shot list');
+    const named = list.content.shots.map((shot) => bible.content.characters
+      .filter(({ name }) => new RegExp(`\\b${name.split(' ')[0]}\\b`).test(`${shot.action} ${shot.dialogue ?? ''} ${shot.subtitle ?? ''}`))
+      .filter(({ slug }) => !shot.castSlugs.includes(slug)).map(({ name }) => `${shot.ordinal}: ${name}`));
+    expect(named.flat(), 'named characters missing from the cast').toEqual([]);
+    const shot4 = context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal = 4').get(context.project.id) as { content_json: string };
+    expect(JSON.parse(shot4.content_json).castSlugs).toEqual(['lead', 'rival']);
+  });
+
+  it.each([
+    ['a title is not a name', 'Dr. Lin', 'Dr. Patel steps in.', []],
+    ['a form of address is not a name', 'Grandma Rose', 'Grandma knits.', []],
+    ['the full name with a title still matches', 'Dr. Lin', 'Dr. Lin steps in.', ['lin']],
+    ['a first word two characters share does not match', 'Celeste Vance', 'Celeste Moreau waits.', ['moreau']],
+    ['a unique first word matches', 'Mara Vance', 'Mara waits.', ['lin']],
+  ])('matches a named character only by a full name or a unique, non-title first word: %s', (_case, name, action, expected) => {
+    const characters = [
+      { slug: 'lin', name },
+      { slug: 'moreau', name: name.startsWith('Celeste') ? 'Celeste Moreau' : 'Okafor Brown' },
+    ] as unknown as BibleInput['characters'];
+    const shot = { ...sampleShotList.shots[0], action, dialogue: undefined, subtitle: undefined, castSlugs: [], propSlugs: [] };
+    expect(withNamedCast({ shots: [shot] }, { characters }).shots[0].castSlugs).toEqual(expected);
+  });
 });

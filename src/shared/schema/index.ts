@@ -36,7 +36,10 @@ const BibleStyle = StyleSeed.extend({
 /** One project's progress for the start list: GET /api/projects/summaries answers one per project, archived included. */
 export const ProjectSummary = z.object({
   projectId: Id,
+  /** Where the work is now: the start list opens the project here. */
   stage: z.enum(['story', 'cast', 'board', 'review']),
+  /** The furthest stage that is open: the stage tabs up to it are links. */
+  reached: z.enum(['story', 'cast', 'board', 'review']),
   stageLabel: text(80),
   needsReview: z.number().int().min(0),
   stale: z.number().int().min(0),
@@ -44,6 +47,10 @@ export const ProjectSummary = z.object({
   keyframesApproved: z.number().int().min(0),
   clipsApproved: z.number().int().min(0),
   episodeReady: z.boolean(),
+  /** The approved script's title, else the newest draft's. */
+  scriptTitle: text(200).optional(),
+  /** The best still for the project: the episode's poster, else the first approved keyframe in shot order. */
+  thumbnailAssetId: Id.optional(),
 }).strict();
 export type ProjectSummary = z.infer<typeof ProjectSummary>;
 
@@ -140,6 +147,8 @@ export const Script = z.object({
 export type ScriptInput = z.infer<typeof Script>;
 
 export const ShotListShot = z.object({
+  /** Stable identity for this shot. Older documents omit it; the server assigns one on approval. */
+  shotKey: z.string().uuid().optional(),
   ordinal: z.number().int().positive(),
   durationSeconds: z.number().int().min(SHOT_SECONDS_MIN).max(SHOT_SECONDS_MAX),
   castSlugs: z.array(text(100)).max(30),
@@ -157,7 +166,10 @@ export type ShotListShot = z.infer<typeof ShotListShot>;
 
 export const ShotList = z.object({
   shots: z.array(ShotListShot).min(SHOT_COUNT_FLOOR).max(SHOT_COUNT_MAX),
-}).strict();
+}).strict().refine((value) => {
+  const keys = value.shots.flatMap((shot) => (shot.shotKey ? [shot.shotKey] : []));
+  return new Set(keys).size === keys.length;
+}, 'shot keys must be unique');
 export type ShotListInput = z.infer<typeof ShotList>;
 
 /** Ordered reference subjects for one shot: cast members followed by props. */
@@ -178,6 +190,8 @@ const DocumentBase = z.object({
   status: DocumentStatus,
   sourceDocumentId: Id.nullable(),
   storyWarnings: z.array(z.string()).optional(),
+  /** When this version was last approved; kept after a newer version replaces it. */
+  approvedAt: timestamp.nullable(),
   createdAt: timestamp,
   updatedAt: timestamp,
 }).strict();
@@ -194,7 +208,8 @@ export const CreateDocument = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('shot_list'), content: ShotList, sourceDocumentId: Id.nullable().optional() }).strict(),
 ]);
 export type CreateDocumentInput = z.infer<typeof CreateDocument>;
-export const UpdateDocumentStatus = z.object({ status: DocumentStatus }).strict();
+/** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
+export const UpdateDocumentStatus = z.object({ status: DocumentStatus, expectedApprovedId: Id.nullable().optional() }).strict();
 export type UpdateDocumentStatusInput = z.infer<typeof UpdateDocumentStatus>;
 
 export const CharacterKind = z.enum(['character', 'prop']);
@@ -227,17 +242,34 @@ export const Shot = z.object({
   updatedAt: timestamp,
 }).strict();
 export type Shot = z.infer<typeof Shot>;
+/** A shot as `GET /projects/:id/shots` lists it. `clipCurrent`: assembly would cut its approved clip now (the server's `missingApprovedClips` rule). */
+export const ListedShot = Shot.extend({ clipCurrent: z.boolean() }).strict();
+export type ListedShot = z.infer<typeof ListedShot>;
 
 export const AssetKind = z.enum(['character_ref', 'keyframe', 'clip', 'episode', 'subtitle']);
 export type AssetKind = z.infer<typeof AssetKind>;
 const StalenessIds = z.object({ count: z.number().int().min(0), ids: z.array(Id) }).strict();
 export const StalenessImpact = z.object({
+  // only current items: a document's latest and approved versions, an asset at or above its slot's approved version (the newest cut)
   stale: z.object({
     documents: StalenessIds,
     characters: StalenessIds,
     shots: StalenessIds,
     assets: z.record(AssetKind, StalenessIds),
   }).strict(),
+  // rows whose slug or shot key leaves the approved document: kept as history, never generated or assembled
+  retired: z.object({ characters: StalenessIds, shots: StalenessIds }).strict(),
+  // shots the approval adds to an episode that already has shots (new, or back from history), by their position in the new list
+  added: z.object({ shots: z.array(z.number().int().positive()) }).strict(),
+  // listed shots whose line on screen (dialogue or subtitle) changes, by their position in the new list
+  lines: z.object({ shots: z.array(z.number().int().positive()) }).strict(),
+  // older versions the same write marks stale, so they cannot be approved again; history, so never counted or shown
+  history: z.object({ documents: z.array(Id), assets: z.array(Id) }).strict(),
+  // what each character and shot id above is, so a sentence can say "the prop Amber scarf" or "shot 05", not "1 character"
+  subjects: z.record(Id, z.discriminatedUnion('kind', [
+    z.object({ kind: z.enum(['character', 'prop']), name: z.string() }).strict(),
+    z.object({ kind: z.literal('shot'), ordinal: z.number().int().positive() }).strict(),
+  ])),
   episodeHasPath: z.boolean(),
 }).strict();
 export type StalenessImpact = z.infer<typeof StalenessImpact>;
@@ -283,7 +315,7 @@ export const UpdateDocumentStatusRequest = UpdateDocumentStatus;
 export const UpdateDocumentStatusResponse = Document;
 export const StalenessImpactResponse = StalenessImpact;
 export const ListCharactersResponse = z.array(Character);
-export const ListShotsResponse = z.array(Shot);
+export const ListShotsResponse = z.array(ListedShot);
 export const ListAssetsResponse = z.array(Asset);
 export const GetAssetResponse = Asset;
 /** GET /api/projects/:id/export/handoff/status: whether the handoff download would be served now; `reason` is the server's refusal. */

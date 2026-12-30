@@ -1,8 +1,8 @@
 import fs from 'node:fs';
+import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
@@ -21,11 +21,10 @@ async function setup() {
   cleanup.push(directory);
   const db=openDatabase(path.join(directory,'db.sqlite'));
   const assetsRoot=path.join(directory,'assets');
-  const server=createApp({db,assetsRoot}).listen(0);
-  await new Promise<void>((resolve) => server.once('listening',resolve));
-  const base=`http://127.0.0.1:${(server.address() as {port:number}).port}/api`;
+  const server = await serve(createApp({db,assetsRoot}));
+  const base=`${server.url}/api`;
   const request=(route:string,init?:RequestInit) => fetch(`${base}${route}`,{...init,headers:{'content-type':'application/json',...init?.headers}});
-  const close=async() => { await new Promise<void>((resolve,reject) => (server as Server).close((error) => error ? reject(error) : resolve())); db.close(); };
+  const close=async() => { await server.close(); db.close(); };
   return {db,assetsRoot,request,close};
 }
 
@@ -129,6 +128,20 @@ describe('slice 1 routes', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toContain('application/x-subrip');
       expect(response.headers.get('content-disposition')).toBe('attachment; filename="a-dangerous-title-yes-v1.srt"');
+    } finally { await app.close(); }
+  });
+
+  it('names an episode download after the script title, unless the user renamed the project', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'A courier has one last secret.'})})).json());
+      app.db.prepare(`INSERT INTO documents (id, project_id, kind, version, status, content_json, created_at, updated_at) VALUES (?, ?, 'script', 1, 'approved', ?, ?, ?)`)
+        .run(crypto.randomUUID(),project.id,JSON.stringify({title:'Café: Last Delivery'}),new Date().toISOString(),new Date().toISOString());
+      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('mp4'),{projectId:project.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+      const filename=async () => (await app.request(`/assets/${asset.id}?download=1`)).headers.get('content-disposition');
+      expect(await filename()).toBe('attachment; filename="cafe-last-delivery-v1.mp4"');
+      await app.request(`/projects/${project.id}`,{method:'PATCH',body:JSON.stringify({title:'Night Shift'})});
+      expect(await filename()).toBe('attachment; filename="night-shift-v1.mp4"');
     } finally { await app.close(); }
   });
 

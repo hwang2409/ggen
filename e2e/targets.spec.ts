@@ -131,14 +131,13 @@ test.describe('390 px', () => {
         await page.goto(`/projects/${ninetyDaysId}/${cast ? 'cast' : `story?shot=${shotId(8)}`}`);
         await expect(page.getByRole('heading', { name: cast ? 'Cast references' : 'Shot list', level: 1 })).toBeVisible();
         const shot = page.getByRole('group', { name: 'Shot 08' });
-        if (!cast) {
+        if (cast) {
+          await expect(page.getByRole('article', { name: 'Amber scarf' })).toHaveCount(withProps ? 1 : 0);
+        } else {
           await expect(shot).toBeFocused();
           await expect(page.getByRole('link', { name: 'Back to shot 08' })).toBeInViewport({ ratio: 1 });
-        }
-        await expect(page.getByRole(cast ? 'region' : 'group', { name: 'Props', exact: true })).toHaveCount(withProps ? 1 : 0);
-        if (withProps) {
-          if (cast) await expect(page.getByRole('article', { name: 'Amber scarf' })).toBeVisible();
-          else await expect(page.getByRole('button', { name: 'Shot 08: Amber scarf prop', pressed: true })).toBeVisible();
+          await expect(shot.getByRole('group', { name: 'Props in frame' })).toHaveCount(withProps ? 1 : 0);
+          if (withProps) await expect(shot.getByRole('button', { name: 'Shot 08: Amber scarf prop', pressed: true })).toBeVisible();
         }
         await page.evaluate(() => document.fonts.ready);
         expect(await page.evaluate(() => document.documentElement.scrollWidth), 'document width').toBeLessThanOrEqual(390);

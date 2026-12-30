@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-// GET /api/spend (src/server/routes/spend.ts, `getSpendSummary` in src/server/spend/index.ts). Money is integer USD micros.
+// GET /api/spend and POST /api/spend/resume (src/server/routes/spend.ts, `getSpendSummary` in src/server/spend/index.ts). Money is integer USD micros.
 const micros = z.number().int().nonnegative();
 
 export const SpendLineItem = z.object({
@@ -31,9 +31,35 @@ export const SpendSummaryResponse = z.object({
   availableToPlannedUsdMicros: micros,
   availableToHardUsdMicros: micros,
   paidDisabled: z.boolean(),
+  // while paused: the settled entry whose charge passed its reservation; POST /api/spend/resume clears the pause
+  paidPausedBy: SpendLineItem.nullable(),
+  paidResumedAt: z.string().datetime().nullable(),
   lineItems: z.array(SpendLineItem),
 }).strict();
 export type SpendSummaryResponse = z.infer<typeof SpendSummaryResponse>;
+
+// POST /api/spend/resume answers 409 with this while a paid call is open: each open call, its job and project, and since when
+export const OpenReservation = z.object({
+  reservationId: z.string().min(1),
+  operation: z.string().min(1),
+  kind: z.string().nullable(),
+  model: z.string().nullable(),
+  // true once the call was sent to the provider (a `submitted` row), so only the provider's answer closes it
+  submitted: z.boolean(),
+  since: z.string().datetime(),
+  jobId: z.string().nullable(),
+  jobStatus: z.string().nullable(),
+  projectId: z.string().nullable(),
+  projectTitle: z.string().nullable(),
+}).strict();
+export type OpenReservation = z.infer<typeof OpenReservation>;
+export const ResumeRefusedResponse = z.object({
+  error: z.literal('reservations_open'),
+  openReservations: z.number().int().positive(),
+  message: z.string(),
+  open: z.array(OpenReservation),
+}).strict();
+export type ResumeRefusedResponse = z.infer<typeof ResumeRefusedResponse>;
 
 export const ProjectSpendStage = z.enum(['story', 'references', 'keyframes', 'clips', 'assembly']);
 export type ProjectSpendStage = z.infer<typeof ProjectSpendStage>;
@@ -71,3 +97,13 @@ export const FinishEstimateResponse = z.object({
   stages: z.array(FinishEstimateStage),
 }).strict();
 export type FinishEstimateResponse = z.infer<typeof FinishEstimateResponse>;
+
+// GET /api/projects/:id/writing-estimate: the most a paid AI writing pass (series guide, script, shot list) would reserve, in any mode; read-only
+export const WritingEstimateResponse = z.object({
+  projectId: z.string().min(1),
+  maxReservationUsdMicros: micros,
+  model: z.string().min(1),
+  // the parts of that sum, one call each: a chained rewrite of script and shot list is priced before the new script exists
+  byKind: z.object({ bible: micros, script: micros, shot_list: micros }).strict(),
+}).strict();
+export type WritingEstimateResponse = z.infer<typeof WritingEstimateResponse>;

@@ -24,6 +24,7 @@ export const deliveryFailures: [name: string, mutate: Mutate, label: string, why
   ['a hook without a line', (api) => caption(api, 1, undefined), 'Hook', /no line/, 1],
   ['a last shot without a line', (api) => caption(api, 10, undefined), 'Cliffhanger', /no line/, 10],
   ['a subtitle past the caption limit', (api) => caption(api, 4, 'She won’t last a week, and everyone in this registry office already knows exactly why.'), 'Subtitles', /86 characters.*84/, 4],
+  ['a subtitle too fast to read', (api) => caption(api, 1, 'Ninety days, one signature, and a husband who never asked her name.'), 'Subtitles', /67 characters in 3\.0 s, 22 a second; keep it at 17 or less/, 1],
   ['a cut without subtitles', (api) => { asset(api, episodeId).metadata = { subtitleMode: 'none' }; }, 'Subtitles', /no burned-in subtitles/, null],
   ['a stale clip', (api) => { asset(api, shot(api, 6).approvedClipAssetId!).staleAt = at; }, 'Assets', /06 stale/, 6],
   ['a missing clip', (api) => { shot(api, 6).approvedClipAssetId = null; }, 'Assets', /06 missing/, 6],

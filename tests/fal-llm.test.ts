@@ -2,6 +2,7 @@ import { characterPrompt, keyframePrompt, propPrompt } from '../src/server/provi
 import { motionPrompt } from '../src/server/providers/fal/video.js';
 import { sampleShotList } from '../src/shared/schema/fixtures.js';
 import fs from 'node:fs';
+import { serve, type Served } from './support/listen.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,7 @@ import { createJob, getJob } from '../src/server/jobs/store.js';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator.js';
 import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server/jobs/worker.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
+import { READING_CHARS_PER_SECOND_MAX } from '../src/shared/captions.js';
 
 const bible = { premise: 'Ava finds a secret.', genre: 'thriller', tropes: ['secret'], visualRules: { aspect: '9:16' as const, palette: ['red'], lensLighting: ['close lens'] }, characters: [{ slug: 'ava', name: 'Ava', role: 'detective', description: 'sharp', wardrobe: 'black coat', identityRules: ['short hair'] }], props: [], relationships: [], locations: [{ slug: 'station', name: 'station', description: 'empty' }], promises: [], continuityNotes: [] };
 const run5Fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'run5', `${name}.json`), 'utf8').trim();
@@ -32,10 +34,10 @@ const smokeRequest = { kind: 'bible' as const, input: {
   tropes: ['supernatural mystery'], targetSeconds: 12,
 } };
 const databases: Database.Database[] = [];
-const servers: Array<ReturnType<ReturnType<typeof createApp>['listen']>> = [];
+const servers: Served[] = [];
 const temporaryDirectories: string[] = [];
 
-function infeasibleShotListApp() {
+async function infeasibleShotListApp() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-infeasible-shot-list-'));
   temporaryDirectories.push(directory);
   const db = openDatabase(path.join(directory, 'db.sqlite'));
@@ -50,14 +52,14 @@ function infeasibleShotListApp() {
   db.prepare('UPDATE projects SET target_seconds = 61 WHERE id = ?').run(project.id);
   const storage = createAssetStorage(db, path.join(directory, 'assets'));
   const constructProvider = vi.fn(() => new FalLlmProvider());
-  const server = createApp({ db, generation: createGenerationRuntime(storage, { fal: constructProvider }) }).listen(0);
+  const server = await serve(createApp({ db, generation: createGenerationRuntime(storage, { fal: constructProvider }) }));
   servers.push(server);
-  return { db, constructProvider, url: `http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/${project.id}` };
+  return { db, constructProvider, url: `${server.url}/api/projects/${project.id}` };
 }
 
 beforeEach(() => { vi.clearAllMocks(); resetFalClientForTests(); process.env.FAL_KEY = 'test'; delete process.env.FAL_AI_KEY; });
 afterEach(async () => {
-  while (servers.length) await new Promise<void>((resolve) => servers.pop()!.close(() => resolve()));
+  while (servers.length) await servers.pop()!.close();
   while (databases.length) databases.pop()!.close();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => fsp.rm(directory, { recursive: true, force: true })));
 });
@@ -106,10 +108,9 @@ describe('anime writing and media prompts', () => {
     const document = createDocumentRepository(db).list(project.id, 'bible').at(-1)!;
     if (document.kind !== 'bible') throw new Error('expected bible');
     expect(document.content.characters[0].name).toBe('Ava');
-    const server = createApp({ db, generation }).listen(0);
+    const server = await serve(createApp({ db, generation }));
     servers.push(server);
-    await new Promise<void>((resolve) => server.once('listening', resolve));
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/projects/${project.id}/documents`;
+    const url = `${server.url}/api/projects/${project.id}/documents`;
     const edited = { ...document.content, characters: [{ ...bible.characters[0], wardrobe: 'A COWBOY BEBOP jacket' }] };
     const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'bible', sourceDocumentId: document.id, content: edited }) });
     expect(response.status).toBe(400);
@@ -221,9 +222,9 @@ describe('fal llm provider', () => {
     const registry = new JobRegistry();
     registerGenerationHandler(registry, 'generate', new FalLlmProvider());
     submit.mockRejectedValue(Object.assign(new Error('terminal submit failure'), { status: httpStatus }));
-    const server = createApp({ db }).listen(0);
+    const server = await serve(createApp({ db }));
     servers.push(server);
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const url = server.url;
 
     await new JobWorker(db, registry).runOnce();
 
@@ -260,9 +261,9 @@ describe('fal llm provider', () => {
       status: 422,
       body: { detail: [{ loc: ['body'], msg: 'Reasoning is mandatory for this endpoint and cannot be disabled.', type: 'input_value_error' }] },
     }));
-    const server = createApp({ db }).listen(0);
+    const server = await serve(createApp({ db }));
     servers.push(server);
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const url = server.url;
 
     await worker.runOnce();
     const stuck = await fetch(`${url}/api/jobs/${job.id}`).then((response) => response.json());
@@ -346,7 +347,7 @@ describe('fal llm provider', () => {
     ['generate', { kind: 'shot_list', target: { scope: 'project' } }],
     ['actions/shot-list', {}],
   ])('rejects an impossible stored target through %s before provider construction or spend', async (route, body) => {
-    const { db, constructProvider, url } = infeasibleShotListApp();
+    const { db, constructProvider, url } = await infeasibleShotListApp();
     const response = await fetch(`${url}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
     expect(response.status).toBe(422);
@@ -399,6 +400,8 @@ describe('prompt format contract', () => {
     expect(prompt).not.toContain('"additionalProperties"');
     expect(prompt).toContain('actual dialogue or short on-screen text');
     expect(prompt).toContain('no third-person stage directions');
+    // the same reading speed the review screen's delivery check warns past
+    expect(prompt).toContain(`at most ${READING_CHARS_PER_SECOND_MAX} characters per second of its shot`);
   });
 
   it('omits the recorded full schema echo from repair while retaining repair guidance', () => {

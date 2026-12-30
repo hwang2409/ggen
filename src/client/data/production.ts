@@ -2,8 +2,8 @@
 // This module keeps only the board's view of a job; the transport shapes live in src/shared.
 import {
   AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, ListShotsResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
-  type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
-  type ShotListInput, type SubtitleMode,
+  type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem, type ListedShot,
+  type ShotListInput, type SubtitleMode, scriptHookLine,
 } from '../../shared';
 import type { SpendSummary } from './fixtures';
 import { assetUrl as fileUrl, call, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs } from './api';
@@ -13,7 +13,7 @@ export { isActive } from '../../shared/progress';
 export { ApiError } from './api';
 
 export type ShotContent = ShotListInput['shots'][number];
-export type BoardShot = Shot & { content: ShotContent };
+export type BoardShot = ListedShot & { content: ShotContent };
 export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
 
 /** Files stream from `GET /api/assets/:id`. */
@@ -73,6 +73,8 @@ export type Production = {
   bible: BibleInput | null;
   /** The episode's own title, from the approved script (else the newest); null before there is a readable script. */
   scriptTitle: string | null;
+  /** The script's hook when the script says it as a line: delivery checks that a shot in the first 3 s still says it. */
+  hookLine: string | null;
   spend: SpendSummary;
   entries: SpendEntry[];
 };
@@ -100,6 +102,8 @@ export type ProductionApi = {
 };
 
 export const loadSpend = () => call('/spend', SpendSummaryResponse).then(spendView);
+/** `POST /api/spend/resume`: clears the overrun pause; 409 `reservations_open` while a paid call is still open. */
+export const resumePaid = () => call('/spend/resume', SpendSummaryResponse, { method: 'POST', body: {} }).then(spendView);
 
 // ---------- server shapes to board shapes ----------
 
@@ -126,6 +130,10 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
     plannedCapUsdMicros: spend.plannedCapUsdMicros,
     hardCapUsdMicros: spend.hardCapUsdMicros,
     paidDisabled: spend.paidDisabled,
+    pausedBy: spend.paidPausedBy && {
+      operation: spend.paidPausedBy.operation, model: spend.paidPausedBy.model, estimatedUsdMicros: spend.paidPausedBy.estimatedUsdMicros,
+      actualUsdMicros: spend.paidPausedBy.actualUsdMicros ?? 0, createdAt: spend.paidPausedBy.createdAt,
+    },
     callsByModel: [...calls.values()].filter((row) => row.usdMicros > 0),
     unattributedUsdMicros: (spend.unattributedSettledUsdMicros ?? 0) + (spend.unattributedReservedUsdMicros ?? 0),
   };
@@ -158,13 +166,17 @@ const attemptStatus: Record<ServerJobItem['state'], JobItemStatus> = {
   released: 'failed', ambiguous: 'failed', failed: 'failed',
 };
 
+/** The shot or character an attempt makes: pipeline item keys read `shot:<id>:keyframe` (src/server/pipeline/orchestrator.ts `mediaItem`). */
+const subjectOf = (itemKey: string) => /^(?:shot|character):([^:]+):/.exec(itemKey)?.[1] ?? itemKey;
+
 /** One attempt as a board item: an unconfirmed submission may have been charged; a released one was not. */
 function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
   const status = item.state === 'released' && cancelled ? 'cancelled' : attemptStatus[item.state];
-  if (status !== 'failed') return { shotId: item.itemKey, status, error: null };
+  const shotId = subjectOf(item.itemKey);
+  if (status !== 'failed') return { shotId, status, error: null };
   const mayHaveBeenCharged = item.state === 'ambiguous' || errorField(item.error, 'code') === 'needs_reconcile';
   return {
-    shotId: item.itemKey, status,
+    shotId, status,
     error: {
       title: mayHaveBeenCharged ? 'The provider did not confirm this call' : 'The provider call failed',
       cause: `${(errorField(item.error, 'message') ?? errorField(item.error, 'reason') ?? 'No reason was recorded').replace(/\.?$/, '.')}`,
@@ -172,6 +184,16 @@ function itemView(item: ServerJobItem, cancelled: boolean): JobItem {
       mayHaveBeenCharged,
     },
   };
+}
+
+/**
+ * A pipeline job lists an attempt only once its item starts; the rest of its planned shots (`input.itemIds`) wait in order,
+ * so each card of a batch shows its place from the first poll. A finished job never reached the ones still waiting.
+ */
+function planned(job: ServerJob, started: JobItem[], waiting: JobItemStatus): JobItem[] {
+  const ids = (job.input as { itemIds?: unknown } | null)?.itemIds;
+  if (!Array.isArray(ids)) return started;
+  return ids.map((id) => started.find((item) => item.shotId === id) ?? { shotId: String(id), status: waiting, error: null });
 }
 
 /** Every job type the server creates, so a reload finds a running job again and keeps polling it. */
@@ -182,7 +204,7 @@ export function jobView(job: ServerJob, model: string | null = null): Job | null
   const cancelled = job.status === 'cancelled' || job.status === 'cancel_requested';
   const items: JobItem[] = type === 'assemble'
     ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
-    : job.items.map((item) => itemView(item, cancelled));
+    : planned(job, job.items.map((item) => itemView(item, cancelled)), status === 'queued' || status === 'running' ? 'queued' : 'cancelled');
   return {
     id: job.id, type, subtitleMode: job.type === 'assemble' && (job.input as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required', provider: job.provider, model, status,
     progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),
@@ -215,6 +237,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       const bible = bibleDocument ? Bible.safeParse(bibleDocument.content).data ?? null : null;
       const scriptDocument = newest(documents.filter((d) => d.status === 'approved'), 'script') ?? newest(documents, 'script');
       const scriptTitle = scriptDocument?.kind === 'script' ? scriptDocument.content.title : null;
+      const hookLine = scriptDocument?.kind === 'script' ? scriptHookLine(scriptDocument.content) : null;
       const shots = rawShots.map((shot) => {
         const content = shotContent.safeParse(shot.content);
         if (!content.success) throw new Error(`Shot ${shot.ordinal} has content the board cannot read`);
@@ -226,7 +249,7 @@ export function createProductionApi(projectId: string): ProductionApi {
       }));
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {
-        shotList, bible, scriptTitle, entries, spend: spendView(spend), shots, assets, characters,
+        shotList, bible, scriptTitle, hookLine, entries, spend: spendView(spend), shots, assets, characters,
         jobs: jobs.map((job) => jobView(job, spend.lineItems.find((line) => line.jobId === job.id && line.model)?.model ?? null)).filter((j): j is Job => j !== null),
       };
     },

@@ -1,10 +1,11 @@
 import type Database from 'better-sqlite3';
 import type { Asset, Character, Document, DocumentKind, ProjectSummary, Shot } from '../../../shared/schema';
-import { approvedOf, castCards, latest, shotViews, stageFromCounts } from '../../../shared/progress';
+import { approvedOf, castCards, latest, scriptTitleOf, shotViews, stageFromCounts, thumbnailOf } from '../../../shared/progress';
 import { mapAsset, type AssetRow } from './assets';
 import { mapCharacter, type CharacterRow } from './characters';
 import { mapDocument, type DocumentRow } from './documents';
 import { mapShot, type ShotRow } from './shots';
+import { listed } from './listed';
 
 export type SummaryRow = {
   project_id: string;
@@ -24,7 +25,7 @@ export type SummaryRow = {
 
 type StageRow = Pick<SummaryRow, 'episode_ready' | 'shots' | 'clips_approved' | 'keyframes_approved' | 'documents' | 'bible_approved' | 'script_approved' | 'shot_list_approved' | 'characters' | 'characters_approved'>;
 
-export function deriveProjectStage(row: StageRow): { stage: ProjectSummary['stage']; stageLabel: string } {
+export function deriveProjectStage(row: StageRow): Pick<ProjectSummary, 'stage' | 'stageLabel' | 'reached'> {
   return stageFromCounts({
     episodeReady: Boolean(row.episode_ready), shots: row.shots, clipsApproved: row.clips_approved,
     keyframesApproved: row.keyframes_approved, bibleApproved: row.bible_approved === 1,
@@ -75,6 +76,8 @@ function summarizeProject(documents: Document[], characters: Character[], shots:
     keyframesApproved,
     clipsApproved,
     episodeReady,
+    scriptTitle: scriptTitleOf(documents),
+    thumbnailAssetId: thumbnailOf(shots, assets),
   };
 }
 
@@ -83,8 +86,8 @@ export function createProjectSummaryRepository(db: Database.Database) {
     list(): ProjectSummary[] {
       const projects = db.prepare('SELECT id FROM projects ORDER BY created_at DESC').all() as Array<{ id: string }>;
       const documents = groupByProject((db.prepare('SELECT * FROM documents').all() as DocumentRow[]).map(mapDocument) as Document[]);
-      const characters = groupByProject((db.prepare('SELECT * FROM characters').all() as CharacterRow[]).map(mapCharacter) as Character[]);
-      const shots = groupByProject((db.prepare('SELECT * FROM shots').all() as ShotRow[]).map(mapShot) as Shot[]);
+      const characters = groupByProject((db.prepare(`SELECT * FROM characters WHERE ${listed()}`).all() as CharacterRow[]).map(mapCharacter) as Character[]);
+      const shots = groupByProject((db.prepare(`SELECT * FROM shots WHERE ${listed()}`).all() as ShotRow[]).map(mapShot) as Shot[]);
       const assets = groupByProject((db.prepare('SELECT * FROM assets').all() as AssetRow[]).map(mapAsset) as Asset[]);
 
       return projects.map(({ id }) => ({

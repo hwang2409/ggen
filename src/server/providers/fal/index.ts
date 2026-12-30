@@ -71,14 +71,29 @@ const bibleFixture = (): BibleInput => ({
   relationships: [], locations: [{ slug: 'place', name: 'place', description: 'place' }], promises: [], continuityNotes: [],
 });
 
+type WritingInput = { logline: string; targetSeconds: number; bible?: BibleInput; script?: ScriptInput };
+
+/** The three writing calls of one episode: series guide, script, shot list; priced from real documents when they exist. */
+function writingRequests({ logline, targetSeconds, bible = bibleFixture(), script }: WritingInput): GenerationRequest[] {
+  script ??= { title: 'concept estimate', targetSeconds, hook: { text: 'hook', tag: 'hook' }, beats: [{ visual: 'visual' }], cliffhanger: { text: 'cliffhanger', tag: 'cliffhanger' } };
+  return [
+    { kind: 'bible', input: { logline, targetSeconds } },
+    { kind: 'script', input: { bible, targetSeconds } },
+    { kind: 'shotList', input: { bible, script, targetSeconds } },
+  ];
+}
+
+/** Most a paid writing pass (series guide, script, shot list) reserves for one episode of this project. Read-only; calls nothing. */
+export function estimateFalWritingPass(provider: FalEstimator, input: WritingInput): { usdMicros: number; model: string; byKind: { bible: number; script: number; shot_list: number } } {
+  const [bible, script, shotList] = writingRequests(input).map((request) => provider.estimate(request));
+  return { usdMicros: bible.usdMicros + script.usdMicros + shotList.usdMicros, model: bible.model, byKind: { bible: bible.usdMicros, script: script.usdMicros, shot_list: shotList.usdMicros } };
+}
+
 export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeconds, castCount, maxShots }: FirstPassInput): number {
   const bible = bibleFixture();
   const mediaProfile = NewProject.shape.visualStyle.parse(undefined);
-  const script: ScriptInput = { title: 'concept estimate', targetSeconds, hook: { text: 'hook', tag: 'hook' }, beats: [{ visual: 'visual' }], cliffhanger: { text: 'cliffhanger', tag: 'cliffhanger' } };
   const requests: GenerationRequest[] = [
-    { kind: 'bible', input: { logline: 'concept estimate', targetSeconds } },
-    { kind: 'script', input: { bible, targetSeconds } },
-    { kind: 'shotList', input: { bible, script, targetSeconds } },
+    ...writingRequests({ logline: 'concept estimate', targetSeconds, bible }),
     ...Array.from({ length: castCount }, () => ({ kind: 'characterReference', input: { mediaProfile, character: bible.characters[0], visualRules: bible.visualRules } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, () => ({ kind: 'keyframe', input: { mediaProfile, shot: { castSlugs: ['lead'] } as ShotListInput['shots'][number], referenceAssets: [{ assetId: 'estimate', localPath: 'estimate' }], visualRules: bible.visualRules } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'clip', input: { mediaProfile, shot: {} as ShotListInput['shots'][number], keyframe: { assetId: 'estimate', localPath: 'estimate' }, durationSeconds: Math.floor(targetSeconds / maxShots) + (index < targetSeconds % maxShots ? 1 : 0) } } as GenerationRequest)),

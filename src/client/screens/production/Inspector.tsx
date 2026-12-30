@@ -1,13 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { Asset, BibleInput, EstimateResponse, ProviderMode } from '../../../shared';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { onScreenCaption, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { Link } from '../../route';
 import { Button } from '../../ui/Button';
-import { AlertIcon, CrossIcon, LockIcon, RefreshIcon } from '../../ui/icons';
+import { AlertIcon, CrossIcon, LockIcon, PauseIcon, PlayIcon, RefreshIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
-import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, type CastReference, type ShotView } from './model';
+import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, timecode, type CastReference, type ShotView } from './model';
 import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
@@ -25,6 +25,8 @@ type Props = {
   bible: BibleInput;
   /** The shot's cast and props beside their approved references, from `castReferences`. */
   references: CastReference[];
+  /** Per kind, why a new one waits on the running job of that kind (`jobLock`); approvals stay open. */
+  waits: Record<'keyframe' | 'clip', string | null>;
   busy: boolean;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
   storyHref: string;
@@ -36,7 +38,7 @@ type Props = {
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
 /** Shot inspector: the one place to read a shot's state, pick its versions, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, bible, references, busy, storyHref, onClose, actions }: Props) {
+export function Inspector({ view, index, total, provider, spend, bible, references, waits, busy, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
   // a layout effect, so focus is on the heading in the same commit the inspector shows
@@ -93,7 +95,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
               : <StatusMarker tone="draft">none yet</StatusMarker>}</dd></div>
             <div><dt>Clip</dt><dd>{active ? <StatusMarker tone={active.item.status === 'queued' ? 'queued' : active.item.status === 'downloading' ? 'downloading' : 'generating'}>{active.item.status}</StatusMarker>
               : error ? <StatusMarker tone="failed">{`${error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
-              : clip ? <StatusMarker tone="complete">{`v${clip.version} in use`}</StatusMarker>
+              : clip ? <StatusMarker tone={view.clipCurrent ? 'complete' : 'stale'}>{`v${clip.version} ${view.clipCurrent ? 'in use' : 'stale'}`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
             <div><dt>{shot.content.propSlugs?.length ? 'Cast and prop references' : 'Cast references'}</dt><dd className="flex flex-col gap-2">
               {references.length === 0 && location === null ? <span className="text-12 text-fg-3">none</span> : null}
@@ -114,7 +116,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
             <Link href={`${storyHref}?shot=${encodeURIComponent(shot.id)}`} className="btn text sm -mr-2 no-underline">Edit in shot list</Link>
           </div>
           <dl className="inspector-facts inspector-text">
-            <div><dt>Subtitle</dt><dd className="serif text-16">{shot.content.subtitle ?? <span className="text-fg-3">none</span>}</dd></div>
+            <div><dt>Line on screen</dt><dd className="serif text-16">{onScreenCaption(shot.content) ?? <span className="text-fg-3">none</span>}</dd></div>
             <div><dt>Image prompt</dt><dd className="font-mono text-12">{shot.content.imagePrompt}</dd></div>
             <div><dt>Motion prompt</dt><dd className="font-mono text-12">{shot.content.motionPrompt}</dd></div>
           </dl>
@@ -139,14 +141,17 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 
       <div className="inspector-f">
         {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
+        {/* a shot inside the running job already says so on its primary ("In queue", "Drawing") */}
+        {!active && waits.keyframe && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.keyframe}</p>}
+        {!active && animatable && waits.clip && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.clip}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {error || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
           ) : (
             <Button variant="text" estimate={estimateLabel(keyframeEstimate?.maxReservationUsdMicros ?? null, provider)} onClick={() => actions.generate('keyframe')}
-              disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate))}>New keyframe</Button>
+              disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(waits.keyframe)}>New keyframe</Button>
           )}
-          <PrimaryAction view={view} provider={provider} estimate={next} lock={lock} busy={busy} actions={actions} />
+          <PrimaryAction view={view} provider={provider} estimate={next} lock={lock ?? (animatable ? waits.clip : waits.keyframe)} busy={busy} actions={actions} />
         </div>
       </div>
     </aside>
@@ -166,8 +171,10 @@ function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view
   if (!keyframe) return <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('keyframe')}>{lock && <LockIcon />}Draw keyframe</Button>;
   const retry = failure?.job.type === 'clip';
   const label = retry ? 'Retry clip' : clip ? `New clip ${seconds(shot.durationSeconds)}` : `Animate ${seconds(shot.durationSeconds)}`;
+  // a done shot whose clip is in the cut has no next step: another clip is an option, not the thing to do (and in paid mode it spends)
+  const done = !retry && clip !== null && view.clipCurrent;
   return (
-    <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('clip')}>
+    <Button variant={done ? 'secondary' : 'primary'} estimate={price} disabled={off} onClick={() => actions.generate('clip')}>
       {lock ? <LockIcon /> : retry && <RefreshIcon />}{label}
     </Button>
   );
@@ -182,7 +189,7 @@ function CastReferenceRow({ name, reference, issue }: CastReference) {
         : <span className="ref-img empty" aria-hidden="true" />}
       <span className="flex flex-col min-w-0">
         <span className="text-13 text-fg ellip" title={name}>{name}</span>
-        {reference && <span className="text-12 text-fg-3 num">v{reference.version} · {reference.provider === 'mock' ? 'mock' : 'paid'}</span>}
+        {reference && <span className="text-12 text-fg-3 num">v{reference.version} · {reference.provider === 'mock' ? 'free' : 'paid'}</span>}
         {issue && <StatusMarker tone={reference ? 'stale' : 'draft'}>{issue}</StatusMarker>}
       </span>
     </li>
@@ -207,8 +214,6 @@ function ShotMedia({ view, total }: { view: ShotView; total: number }) {
   // the clip opens on the keyframe it was animated from, so nothing jumps when the video loads; older clips without one fall back
   const source = (playable?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   const poster = view.keyframes.find((a) => a.id === source) ?? view.keyframes.find((a) => a.id === shot.approvedKeyframeAssetId) ?? keyframe;
-  // ←/→ seek inside the player; they must not also step to the next shot
-  const keepArrows = (event: KeyboardEvent) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') event.stopPropagation(); };
   return (
     <div className="inspector-media" style={{ width: mediaWidth }}>
       {playable && (
@@ -221,17 +226,32 @@ function ShotMedia({ view, total }: { view: ShotView; total: number }) {
           ))}
         </div>
       )}
-      {showClip ? (
-        <div className="frame">
-          <video key={playable.id} src={assetUrl(playable)} poster={poster ? assetUrl(poster) : undefined} controls preload="metadata" playsInline
-            aria-label={`Shot ${pad2(shot.ordinal)} clip v${playable.version}`} onError={() => setBroken(playable.id)} onKeyDown={keepArrows} />
-          <span className="mk">clip v{playable.version}</span>
-        </div>
-      ) : (
+      {showClip ? <ClipPlayer key={playable.id} clip={playable} poster={poster} label={`Shot ${pad2(shot.ordinal)} clip v${playable.version}`} onError={() => setBroken(playable.id)} /> : (
         <ShotFrame view={view} total={total} width={mediaWidth} mark={keyframe ? `keyframe v${keyframe.version}` : undefined} />
       )}
       {note && <p className="text-12 text-fg-3">{note}</p>}
     </div>
+  );
+}
+
+/** The clip with the review player's controls: one play/pause button and the time, no native bar. Click the picture to play too. */
+function ClipPlayer({ clip, poster, label, onError }: { clip: Asset; poster: Asset | null; label: string; onError: () => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const toggle = () => { const el = video.current; if (!el) return; if (el.paused) void el.play(); else el.pause(); };
+  return (
+    <>
+      <div className="frame">
+        <video ref={video} src={assetUrl(clip)} poster={poster ? assetUrl(poster) : undefined} preload="metadata" playsInline aria-label={label} onError={onError} onClick={toggle}
+          onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)} />
+        <span className="mk">clip v{clip.version}</span>
+      </div>
+      <div className="player-controls">
+        <Button className="size-11 shrink-0 !px-0" onClick={toggle} aria-label={playing ? 'Pause clip' : 'Play clip'}>{playing ? <PauseIcon /> : <PlayIcon className="i fill" />}</Button>
+        <span className="num text-12"><span className="text-fg" aria-live="off">{timecode(time)}</span><span className="text-fg-3"> / {timecode(clip.durationSeconds ?? 0)}</span></span>
+      </div>
+    </>
   );
 }
 

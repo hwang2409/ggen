@@ -28,6 +28,25 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
   const [pending, setPending] = useState<Record<string, P>>({});
   const [unrefreshed, setUnrefreshed] = useState<{ title: string; detail: string } | null>(null);
   const [reloading, setReloading] = useState(false);
+  const [approvalLocked, setApprovalLocked] = useState(false);
+  const approvalLock = useRef(false);
+  const beginApproval = () => {
+    if (approvalLock.current) return false;
+    approvalLock.current = true;
+    setApprovalLocked(true);
+    return true;
+  };
+  const endApproval = () => {
+    approvalLock.current = false;
+    setApprovalLocked(false);
+  };
+  const confirming = useRef(false);
+  /** Runs the confirmed approval held by the lock, then ends the lock. A second confirm in the same tick is ignored, so it cannot end the lock while the first still writes. */
+  const confirmApproval = async (write: () => Promise<void>) => {
+    if (!approvalLock.current || confirming.current) return;
+    confirming.current = true;
+    try { await write(); } finally { confirming.current = false; endApproval(); }
+  };
 
   const reload = async () => {
     setReloading(true);
@@ -79,5 +98,5 @@ export function useMutations<P>(refresh: () => Promise<WorkshopData>) {
     </div>
   );
 
-  return { run, pending, refreshAlert };
+  return { run, pending, refreshAlert, approvalLocked, beginApproval, endApproval, confirmApproval };
 }

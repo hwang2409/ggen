@@ -56,6 +56,32 @@ describe('start screen', () => {
     expect(within(row).getAllByText(logline)).toHaveLength(1);
   });
 
+  it('titles an unrenamed project by its script, keeps the logline under it, and shows its first approved keyframe', async () => {
+    const api = installFakeApi({ production: 'board' });
+    const { logline } = api.projects[0];
+    api.projects[0] = { ...api.projects[0], title: logline };
+    renderAt('/', api);
+    const row = within(await screen.findByRole('list')).getByRole('link');
+    expect(within(row).getByText('The Signature')).toHaveAttribute('title', 'The Signature');
+    expect(within(row).getByText(logline)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rename The Signature' })).toBeInTheDocument();
+    const shot1 = api.shots.find((shot) => shot.projectId === ninetyDaysId && shot.ordinal === 1)!;
+    expect(shot1.approvedKeyframeAssetId).not.toBeNull();
+    const still = row.querySelector('.frame img');
+    expect(still).toHaveAttribute('src', `/api/assets/${shot1.approvedKeyframeAssetId}`);
+    expect(still).toHaveAttribute('loading', 'lazy');
+    expect(still).toHaveAttribute('alt', '');
+  });
+
+  it('keeps a renamed title over the script title, and the empty frame when nothing is approved', async () => {
+    renderAt('/', installFakeApi());
+    const row = within(await screen.findByRole('list')).getByRole('link');
+    expect(within(row).getByText('Ninety Days a Wife')).toBeInTheDocument();
+    expect(within(row).queryByText('The Signature')).not.toBeInTheDocument();
+    expect(row.querySelector('.frame')).toHaveClass('empty');
+    expect(row.querySelector('.frame img')).toBeNull();
+  });
+
   // each pair shares a title; the label grows only as far as the rendered text needs: seconds, milliseconds, then an id tail
   const twinCases: { scenario: string; created: [string, string]; quiet: Record<string, 'seconds' | 'millis' | 'id'> }[] = [
     { scenario: 'different seconds', created: ['2026-12-27T10:58:08.000Z', '2026-12-27T10:58:21.271Z'], quiet: { UTC: 'seconds', 'America/New_York': 'seconds' } },
@@ -196,7 +222,7 @@ describe('start screen', () => {
     renderAt('/', installFakeApi({ seed: false }));
     expect(await screen.findByRole('heading', { name: 'No projects yet' })).toBeInTheDocument();
     // first-run copy explains its one production term
-    expect(screen.getByText(/^A project holds one episode/)).toHaveTextContent(/its series bible \(characters, places and look\), script/);
+    expect(screen.getByText(/^A project holds one episode/)).toHaveTextContent(/its series guide \(characters, places and look; also called a production bible\), script/);
     fireEvent.click(screen.getByRole('button', { name: 'Use this logline' }));
     expect((screen.getByLabelText(/Logline/) as HTMLTextAreaElement).value).toContain('90-day marriage contract');
   });
@@ -233,7 +259,7 @@ describe('start screen', () => {
   it('creates a mock project by default and opens its story stage', async () => {
     const api = renderAt('/', installFakeApi({ seed: false }));
     await screen.findByRole('heading', { name: 'No projects yet' });
-    expect(screen.getByRole('radio', { name: /mock/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /free local preview/ })).toBeChecked();
     expect(screen.getByRole('radio', { name: '45 s' })).toBeChecked();
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
     fireEvent.click(screen.getByRole('button', { name: 'revenge' }));
@@ -242,25 +268,26 @@ describe('start screen', () => {
 
     await waitFor(() => expect(window.location.pathname).toMatch(/^\/projects\/[^/]+\/story$/));
     expect(await screen.findByRole('link', { name: /story/, current: 'page' })).toBeInTheDocument();
-    expect(screen.getByText('mock')).toBeInTheDocument();
+    // the mode badge names the mode in plain words, not the internal 'mock'
+    expect(document.querySelector('.topbar .mode')).toHaveTextContent(/^free local preview$/);
     expect(api.projects).toEqual([expect.objectContaining({ providerMode: 'mock', targetSeconds: 45, tropes: ['revenge'] })]);
   });
   it('sets the paid provider apart and switches to it only after one explicit confirm', async () => {
     const api = renderAt('/', installFakeApi({ seed: false }));
     await screen.findByRole('heading', { name: 'No projects yet' });
-    const fal = screen.getByRole('radio', { name: /^fal/ });
+    const fal = screen.getByRole('radio', { name: /^paid AI \(fal\.ai\)/ });
     // the provider name is explained as paid AI generation; paid stays explicit
-    expect(fal).toHaveAccessibleName(/^fal · paid\s*AI writing, frames and clips from fal\.ai, a paid service\. Spends from the \$22 plan;/);
+    expect(fal).toHaveAccessibleName(/^paid AI \(fal\.ai\) · paid\s*AI writing, frames and clips from fal\.ai, a paid service\. Spends from the \$22 plan;/);
     fireEvent.click(fal);
     expect(fal).not.toBeChecked();
-    expect(screen.getByRole('radio', { name: /mock/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /free local preview/ })).toBeChecked();
     const confirm = screen.getByRole('group', { name: 'Confirm paid provider' });
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Keep mock' }));
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Keep free local preview' }));
     expect(screen.queryByRole('group', { name: 'Confirm paid provider' })).toBeNull();
     expect(fal).not.toBeChecked();
 
     fireEvent.click(fal);
-    fireEvent.click(within(screen.getByRole('group', { name: 'Confirm paid provider' })).getByRole('button', { name: 'Use fal · paid' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Confirm paid provider' })).getByRole('button', { name: 'Use paid AI (fal.ai)' }));
     expect(fal).toBeChecked();
     fireEvent.change(screen.getByLabelText(/Logline/), { target: { value: 'A night nurse discovers the patient in bed four is the husband who faked his own death last spring.' } });
     fireEvent.click(screen.getByRole('button', { name: /Start a new episode/ }));

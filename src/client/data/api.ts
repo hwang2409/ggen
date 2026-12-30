@@ -1,16 +1,16 @@
-import { StalenessImpactResponse, type Project } from '../../shared';
+import type { Project } from '../../shared';
 // Every call to the local server's /api routes. Responses are parsed with the shared schemas, so a contract drift
 // fails here with a named error instead of somewhere in a screen.
 import { z, type ZodType } from 'zod';
 import {
-  Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, FinishEstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
-  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
+  Character, CreateDocumentResponse, CreateProjectResponse, EstimateResponse, FinishEstimateResponse, WritingEstimateResponse, GenerateResponse, GetJobResponse, ListAssetsResponse, ListCharactersResponse,
+  ListDocumentsResponse, ListJobsResponse, ListProjectsResponse, ListProjectSummariesResponse, ListShotsResponse, ProjectSpendResponse, StalenessImpactResponse, UpdateDocumentStatusResponse, UpdateProjectResponse,
   type AssetKind, type CreateDocumentRequest, type CreateProjectRequest, type DocumentStatus, type GenerateRequest, type UpdateProjectRequest,
 } from '../../shared';
 
-/** A refused request: the route's status, its readable text, and its `error` code when it sent one. */
+/** A refused request: the route's status, its readable text, its `error` code when it sent one, and its body. */
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string, readonly body?: unknown) { super(message); }
 }
 
 const patchListeners = new Set<() => void>();
@@ -28,8 +28,8 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
   if (!response.ok) {
     const error = (body as { error?: string; blockedReason?: string; issues?: { path?: (string | number)[]; message?: string }[] } | undefined);
     const issue = error?.issues?.[0];
-    if (error?.blockedReason) throw new ApiError(response.status, `The server refused to queue it: ${error.blockedReason}`, error.error);
-    throw new ApiError(response.status, issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`, error?.error);
+    if (error?.blockedReason) throw new ApiError(response.status, `The server refused to queue it: ${error.blockedReason}`, error.error, body);
+    throw new ApiError(response.status, issue ? `The server rejected ${issue.path?.join('.') || 'the request'}: ${issue.message}` : `The server answered ${response.status}${error?.error ? ` (${error.error})` : ''}`, error?.error, body);
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new Error(`The server sent an unexpected ${path} response`);
@@ -39,7 +39,7 @@ export async function call<T>(path: string, schema: ZodType<T>, init?: { method:
 
 export const id = (value: string) => encodeURIComponent(value);
 
-const HealthResponse = z.object({ media: z.object({ ready: z.boolean(), error: z.string().nullable() }) });
+const HealthResponse = z.object({ falKeyPresent: z.boolean(), media: z.object({ ready: z.boolean(), error: z.string().nullable() }) });
 export const loadHealth = () => call('/health', HealthResponse);
 
 export const listProjects = () => call('/projects', ListProjectsResponse);
@@ -49,10 +49,16 @@ export const updateProject = (projectId: string, input: UpdateProjectRequest) =>
 export const createProject = (input: CreateProjectRequest) => call('/projects', CreateProjectResponse, { method: 'POST', body: input });
 export const createStyleDraft = (projectId: string, seed: Project['styleSeed']) => call(`/projects/${id(projectId)}/style-draft`,
   z.union([z.object({ documentId: z.string() }), z.object({ jobId: z.string() })]), { method: 'POST', body: seed });
-export const documentImpact = (projectId: string, documentId: string) => call(`/projects/${id(projectId)}/impact?documentId=${id(documentId)}`, StalenessImpactResponse);
 export const listDocuments = (projectId: string) => call(`/projects/${id(projectId)}/documents`, ListDocumentsResponse);
+/** Plans what approving a document would mark stale; `candidate` is unsaved content to plan instead of the stored one. Nothing is written. */
+export const documentImpact = (projectId: string, documentId: string, candidate?: unknown) =>
+  call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { documentId, content: candidate } });
+export const characterReferenceImpact = (projectId: string, characterId: string, assetId: string) =>
+  call(`/projects/${id(projectId)}/impact`, StalenessImpactResponse, { method: 'POST', body: { characterId, assetId } });
 export const createDocument = (projectId: string, input: CreateDocumentRequest) => call(`/projects/${id(projectId)}/documents`, CreateDocumentResponse, { method: 'POST', body: input });
-export const setDocumentStatus = (documentId: string, status: DocumentStatus) => call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status } });
+/** With `expectedApprovedId` an approval writes only while that is still the approved version of its kind (null: none), else 409 `approval changed`. */
+export const setDocumentStatus = (documentId: string, status: DocumentStatus, expectedApprovedId?: string | null) =>
+  call(`/documents/${id(documentId)}/status`, UpdateDocumentStatusResponse, { method: 'PATCH', body: { status, expectedApprovedId } });
 /**
  * Points a character at one stored reference; the server marks shots that used the old one stale in the same write.
  * With `expectedApprovedId` the server writes only while that is still the approved one (null: none), else 409 `approval changed`.
@@ -80,3 +86,5 @@ export const loadProjectSpend = (projectId: string) => Promise.all([
   call(`/projects/${id(projectId)}/finish-estimate`, FinishEstimateResponse),
 ]).then(([spent, finish]) => ({ spent, finish }));
 export type ProjectSpend = Awaited<ReturnType<typeof loadProjectSpend>>;
+/** The most a paid AI writing pass would reserve for this project, also in free mode; read-only. */
+export const writingEstimate = (projectId: string) => call(`/projects/${id(projectId)}/writing-estimate`, WritingEstimateResponse);

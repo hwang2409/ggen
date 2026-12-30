@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Project, ProjectSummary, ProviderMode, UpdateProjectRequest } from '../../shared';
+import { projectTitle } from '../../shared/progress';
+import { assetUrl } from '../data/api';
 import { countWords, exampleLogline, falFirstPassUsdMicros, loglineError, tropeOptions, type NewProjectInput } from '../data/fixtures';
 import { Link, stagePath, stages, useLeaveGuard } from '../route';
 import { Button } from '../ui/Button';
@@ -9,6 +11,7 @@ import { Field } from '../ui/Field';
 import { Frame } from '../ui/Frame';
 import { AlertIcon, CheckIcon, CrossIcon } from '../ui/icons';
 import { ModeBadge } from '../ui/ModeBadge';
+import { PaidQuestion } from '../shell/ModeSwitch';
 import { StatusMarker } from '../ui/StatusMarker';
 import { usd } from '../ui/SpendMeter';
 
@@ -88,7 +91,7 @@ function ProjectList(props: ListProps) {
           <Frame width={45} />
           <div className="flex-1 min-w-0">
             <h3 className="serif text-20">{sample.title}</h3>
-            <p className="text-13 text-fg-3">A finished, read-only 45 s mock cut. No generation or spend.</p>
+            <p className="text-13 text-fg-3">A finished, read-only 45 s episode made in free local preview. No generation or spend.</p>
           </div>
           <Button size="sm" className="max-[699px]:col-start-2 max-[699px]:justify-self-start" onClick={() => void props.onOpenSample(sample)}>Open sample episode</Button>
         </div>
@@ -120,7 +123,7 @@ function UserProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExam
   if (load.projects.length === 0) {
     return (
       <EmptyState title="No projects yet">
-        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its series bible (characters, places and look), script, shot list, frames and clips. Start with a logline — mock mode costs nothing.</p>
+        <p className="text-fg-3 max-w-[420px] -mt-4">A project holds one episode: its series guide (characters, places and look; also called a production bible), script, shot list, frames and clips. Start with a logline — free local preview costs nothing.</p>
         <div className="flex flex-col gap-2 p-4 bg-ink-1 border border-line rounded-sm max-w-[480px]">
           <span className="text-12 text-fg-3">Example logline</span>
           <span className="serif text-[17px]/6">“{exampleLogline}”</span>
@@ -130,10 +133,12 @@ function UserProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExam
     );
   }
   const shown = load.projects.filter((project) => isArchived(project) === (filter === 'archived'));
+  const summaryOf = (id: string) => load.summaries?.find((s) => s.projectId === id);
+  const titleOf = (project: Project) => projectTitle(project, summaryOf(project.id)?.scriptTitle);
   const undo = archived && filter === 'active' && (
     <div role="status" className="flex items-center gap-3 px-4 min-h-11 text-13 text-fg-2 border border-line rounded-sm">
       <span className={undoError ? 'flex-1 min-w-0 text-red-text' : 'flex-1 min-w-0 ellip'}>
-        {undoError ? `${undoError}. It is still archived.` : `Archived “${archived.title}”. Nothing was deleted.`}
+        {undoError ? `${undoError}. It is still archived.` : `Archived “${titleOf(archived)}”. Nothing was deleted.`}
       </span>
       <Button ref={undoRef} variant="text" size="sm" onClick={() => onUpdate(archived.id, { status: 'active' }).then(
         () => { setArchived(undefined); setUndoError(undefined); },
@@ -158,12 +163,11 @@ function UserProjectList({ load, filter, setFilter, onRetry, onUpdate, onUseExam
       </>
     );
   }
-  const summaryOf = (id: string) => load.summaries?.find((s) => s.projectId === id);
   // rows that share a title show when each was made, so their actions can be told apart:
   // seconds normally, milliseconds when two land in one second, then the shortest id tail that differs.
   // every step compares the label people see, not the instant: a DST fold or another year can print the same
   const createdLabel = (project: Project) => {
-    const twins = shown.filter((other) => other !== project && other.title === project.title);
+    const twins = shown.filter((other) => other !== project && titleOf(other) === titleOf(project));
     if (twins.length === 0) return undefined;
     const seconds = createdStamp(project.createdAt);
     const sameSecond = twins.filter((other) => createdStamp(other.createdAt) === seconds);
@@ -202,7 +206,9 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
   const confirmRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (mode === 'archive') confirmRef.current?.focus(); }, [mode]);
   const archived = isArchived(project);
-  const name = created ? `${project.title} (created ${created})` : project.title;
+  const title = projectTitle(project, summary?.scriptTitle);
+  const name = created ? `${title} (created ${created})` : title;
+  const frame = <Frame width={45}>{summary?.thumbnailAssetId && <img src={assetUrl(summary.thumbnailAssetId)} alt="" loading="lazy" decoding="async" />}</Frame>;
 
   const run = async (input: UpdateProjectRequest, after: () => void) => {
     setBusy(true);
@@ -219,22 +225,22 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
   // leaving rename or archive returns focus to the action that opened it
   const back = (trigger: typeof renameRef) => { setMode('view'); setError(undefined); requestAnimationFrame(() => trigger.current?.focus()); };
 
-  if (mode === 'rename') return <RenameForm project={project} busy={busy} error={error} onCancel={() => back(renameRef)} onSave={(title) => run({ title }, () => back(renameRef))} />;
+  if (mode === 'rename') return <RenameForm project={project} title={title} frame={frame} busy={busy} error={error} onCancel={() => back(renameRef)} onSave={(title) => run({ title }, () => back(renameRef))} />;
 
   const stageIndex = summary ? stages.findIndex((s) => s.key === summary.stage) : -1;
   return (
     <div>
       {/* phone: the actions move under the row, so the title keeps the width */}
       <div className="flex gap-2 max-[699px]:flex-col max-[699px]:gap-0">
-        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex gap-4 p-4 max-[699px]:pb-3 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
-          <Frame width={45} />
+        <Link href={stagePath(project.id, summary?.stage ?? 'story')} className="group flex items-start gap-4 p-4 max-[699px]:pb-3 flex-1 min-w-0 rounded-sm text-inherit no-underline transition-colors duration-[var(--dur-1)] hover:bg-ink-1 hover:outline hover:outline-line-strong focus-visible:bg-ink-1">
+          {frame}
           <div className="flex flex-col gap-1 flex-1 min-w-0">
             <div className="flex justify-between gap-3 items-baseline">
-              <span className="serif text-20 ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere max-[699px]:whitespace-normal max-[699px]:wrap-anywhere max-[699px]:line-clamp-2 max-[699px]:group-focus-visible:line-clamp-none" title={project.title}>{project.title}</span>
+              <span className="serif text-20 ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere max-[699px]:whitespace-normal max-[699px]:wrap-anywhere max-[699px]:line-clamp-2 max-[699px]:group-focus-visible:line-clamp-none" title={title}>{title}</span>
               <span className="num text-12 text-fg-3 flex-none">{relativeTime(project.updatedAt)}</span>
             </div>
             {/* a new project's title is its logline: say it once */}
-            {project.title !== project.logline && <span className="ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
+            {title !== project.logline && <span className="ellip group-focus-visible:whitespace-normal group-focus-visible:wrap-anywhere text-13 text-fg-3" title={project.logline}>{project.logline}</span>}
             {created && <span className="num text-12 text-fg-3">created {created}</span>}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
               {summary && (
@@ -270,18 +276,18 @@ function ProjectRow({ project, summary, created, onUpdate, onArchived }: RowProp
   );
 }
 
-function RenameForm({ project, busy, error, onCancel, onSave }: { project: Project; busy: boolean; error?: string; onCancel: () => void; onSave: (title: string) => void }) {
-  const [title, setTitle] = useState(project.title);
+function RenameForm({ project, title: shownTitle, frame, busy, error, onCancel, onSave }: { project: Project; title: string; frame: ReactNode; busy: boolean; error?: string; onCancel: () => void; onSave: (title: string) => void }) {
+  const [title, setTitle] = useState(shownTitle);
   const [empty, setEmpty] = useState(false);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!title.trim()) { setEmpty(true); return; }
-    if (title.trim() === project.title) { onCancel(); return; }
+    if (title.trim() === shownTitle) { onCancel(); return; }
     onSave(title.trim());
   };
   return (
-    <form noValidate onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel(); }} className="flex gap-4 p-4">
-      <Frame width={45} />
+    <form noValidate onSubmit={submit} onKeyDown={(event) => { if (event.key === 'Escape') onCancel(); }} className="flex items-start gap-4 p-4">
+      {frame}
       <div className="flex flex-col gap-3 flex-1 min-w-0">
         <Field label="Project title" error={empty ? 'Give the project a title.' : error && `${error}. The old title is kept.`}>
           {(control) => <input {...control} autoFocus className="input" maxLength={200} value={title} onChange={(event) => { setTitle(event.target.value); setEmpty(false); }} />}
@@ -400,13 +406,13 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
             <label className="radio">
               <input className="sr-only" type="radio" name="provider" value="mock" checked={providerMode === 'mock'} onChange={() => { setProviderMode('mock'); setConfirmFal(false); }} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">mock <span className="text-fg-3 num">· $0</span></span><span className="d2 block">Template writing and local frames. Nothing leaves this machine.</span></span>
+              <span><span className="t block">free local preview <span className="text-fg-3 num">· $0</span></span><span className="d2 block">Template writing and local frames. Nothing leaves this machine.</span></span>
             </label>
             <label className="radio paid">
               {/* paid needs one explicit confirm below; choosing it only opens that */}
               <input className="sr-only" type="radio" name="provider" value="fal" checked={providerMode === 'fal'} onChange={() => setConfirmFal(true)} />
               <span className="o" aria-hidden="true" />
-              <span><span className="t block">fal <span className="paid-tag">· paid</span></span><span className="d2 block num">AI writing, frames and clips from fal.ai, a paid service. <span className="paid-tag">{plannedCapUsdMicros !== null ? <>Spends from the {usd(plannedCapUsdMicros, { whole: true })} plan;</> : 'Spends real money;'}</span> first pass up to {usd(falFirstPassUsdMicros)}.</span></span>
+              <span><span className="t block">paid AI (fal.ai) <span className="paid-tag">· paid</span></span><span className="d2 block num">AI writing, frames and clips from fal.ai, a paid service. <span className="paid-tag">{plannedCapUsdMicros !== null ? <>Spends from the {usd(plannedCapUsdMicros, { whole: true })} plan;</> : 'Spends real money;'}</span> first pass up to {usd(falFirstPassUsdMicros)}.</span></span>
             </label>
           </div>
         )}
@@ -414,9 +420,9 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
       {confirmFal && (
         <div className="banner max-[699px]:flex-wrap max-[699px]:gap-y-3" role="group" aria-label="Confirm paid provider">
           <AlertIcon className="i size-[18px] text-amber" />
-          <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-[calc(100%-34px)]"><span className="what">Use paid AI generation (fal.ai) for this project?</span> Each generate button then spends real money{plannedCapUsdMicros !== null && <> from the {usd(plannedCapUsdMicros, { whole: true })} plan</>}. Creating the project costs nothing.</p>
-          <Button variant="text" size="sm" onClick={() => setConfirmFal(false)}>Keep mock</Button>
-          <Button size="sm" onClick={() => { setProviderMode('fal'); setConfirmFal(false); }}>Use fal · paid</Button>
+          <p className="flex-1 text-13 text-fg-2 max-[699px]:basis-[calc(100%-34px)]"><PaidQuestion plannedCapUsdMicros={plannedCapUsdMicros} free="Creating the project costs nothing." /></p>
+          <Button variant="text" size="sm" onClick={() => setConfirmFal(false)}>Keep free local preview</Button>
+          <Button size="sm" onClick={() => { setProviderMode('fal'); setConfirmFal(false); }}>Use paid AI (fal.ai)</Button>
         </div>
       )}
       {createError && (
@@ -425,8 +431,8 @@ function NewProjectForm({ logline, setLogline, onCreate, plannedCapUsdMicros, of
         </div>
       )}
       <div className="flex items-center gap-4 max-[699px]:flex-wrap max-[699px]:gap-y-2">
-        <Button type="submit" variant="primary" busy={busy} aria-label={createError ? 'Try again' : 'Start a new episode'} estimate={providerMode === 'mock' ? '$0 · mock' : '$0 now · fal'}>{createError ? 'Try again' : 'Start a new episode'}</Button>
-        <span className="text-12 text-fg-3">{providerMode === 'mock' ? 'You can switch a project to paid fal generation later.' : 'Nothing is charged until you press a generate button.'}</span>
+        <Button type="submit" variant="primary" busy={busy} aria-label={createError ? 'Try again' : 'Start a new episode'} estimate={providerMode === 'mock' ? '$0 · free local preview' : '$0 now · paid AI (fal.ai)'}>{createError ? 'Try again' : 'Start a new episode'}</Button>
+        <span className="text-12 text-fg-3">{providerMode === 'mock' ? 'You can switch this project to paid AI (fal.ai) later.' : 'Nothing is charged until you press a generate button.'}</span>
       </div>
     </form>
   );

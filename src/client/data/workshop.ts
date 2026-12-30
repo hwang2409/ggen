@@ -1,11 +1,11 @@
 // Story and cast data for the workshop and cast screens. `WorkshopApi` is the seam the screens use; every call goes
 // to /api (api.ts). Generation is a server job: estimate first, queue it with one write, then poll it to the end.
-import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot } from '../../shared';
+import type { Asset, Character, Document, DocumentKind, DocumentStatus, EstimateResponse, GenerateRequest, Project, Shot, StalenessImpact, WritingEstimateResponse } from '../../shared';
 import {
-  approveCharacterAsset, createDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
-  setDocumentStatus, type Job,
+  approveCharacterAsset, characterReferenceImpact, createDocument, createStyleDraft, documentImpact, estimateGeneration, generate, getJob, listAssets, listCharacters, listDocuments, listJobs, listShots,
+  setDocumentStatus, writingEstimate, type Job,
 } from './api';
-import { generationJobKind } from './production';
+import { generationJobKind, jobView } from './production';
 
 export { approvedOf, castCards, latest } from '../../shared/progress';
 
@@ -25,9 +25,39 @@ export type WorkshopData = {
   references: Asset[];
   /** The board's shot rows, so a `?shot=<id>` link from the board opens that shot in the shot list. */
   shots: Shot[];
-  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse> };
-  jobs: RunningJob[];
+  /** `missingReferences`: one job for every character without a current reference. `writing`: what a paid AI writing pass would reserve, and its part per document (the free placeholder label, the chained rewrite); null when it did not load. */
+  estimates: { documents: Record<DocumentKind, EstimateResponse>; references: Record<string, EstimateResponse>; missingReferences: EstimateResponse; writing: WritingEstimateResponse | null };
+  jobs: RunningJob[];  /** The provider of the newest finished job that wrote each document kind: a paid project still shows a free placeholder until AI rewrites it. */
+  writtenBy: Partial<Record<DocumentKind, string>>;
+  /** Documents a finished writer job wrote; every other version is the user's own (an edit, a restore, a seeded sample). */
+  writerDocumentIds: string[];
 };
+
+type ListedShots = Extract<Document, { kind: 'shot_list' }>['content']['shots'];
+/**
+ * The user's own edits in the newest shot list that a rewrite would replace: shots changed and added since the newest version a
+ * writer wrote (else v1), by their number now, and how many of that version's shots were taken out. Null when there are none.
+ * A shot is the same shot by its key, else by identical content, else (without keys) by its action.
+ */
+export function shotListEdits(documents: Document[], writerDocumentIds: string[]): { version: number; changed: number[]; added: number[]; removed: number } | null {
+  const lists = documents.filter((d): d is Extract<Document, { kind: 'shot_list' }> => d.kind === 'shot_list').sort((a, b) => b.version - a.version);
+  const [newest] = lists;
+  if (!newest || writerDocumentIds.includes(newest.id)) return null;
+  const base = lists.find((d) => writerDocumentIds.includes(d.id)) ?? lists.at(-1)!;
+  const body = (shot: ListedShots[number]) => JSON.stringify({ ...shot, ordinal: undefined, shotKey: undefined });
+  const unmatched = [...base.content.shots];
+  const take = (same: (old: ListedShots[number]) => boolean) => { const at = unmatched.findIndex(same); return at < 0 ? undefined : unmatched.splice(at, 1)[0]; };
+  // by key, else identical content; then a shot left over with the same action is that shot with a new line or prompt
+  const twins = newest.content.shots.map((shot) => take((old) => (shot.shotKey && old.shotKey ? old.shotKey === shot.shotKey : body(old) === body(shot))));
+  const changed: number[] = [];
+  const added: number[] = [];
+  newest.content.shots.forEach((shot, index) => {
+    const twin = twins[index] ?? (shot.shotKey ? undefined : take((old) => !old.shotKey && old.action === shot.action));
+    if (!twin) added.push(index + 1);
+    else if (body(twin) !== body(shot)) changed.push(index + 1);
+  });
+  return changed.length || added.length || unmatched.length ? { version: newest.version, changed, added, removed: unmatched.length } : null;
+}
 
 export type ContentOf<K extends DocumentKind> = Extract<Document, { kind: K }>['content'];
 export type NewDocument = { [K in DocumentKind]: { kind: K; content: ContentOf<K>; sourceDocumentId: string | null } }[DocumentKind];
@@ -41,10 +71,11 @@ export type WorkshopApi = {
   waitForJob(jobId: string, onState?: (state: JobState, documentId: string | null) => void): Promise<string | null>;
   /** Saves edits as a new draft version and returns it; versions never overwrite. */
   createStyleDraft: typeof createStyleDraft;
-  documentImpact: typeof documentImpact;
   saveDocument(projectId: string, input: NewDocument): Promise<Document>;
   /** Approving also marks downstream work stale and creates character rows, on the server, in the same write. */
-  setDocumentStatus(documentId: string, status: DocumentStatus): Promise<void>;
+  setDocumentStatus(documentId: string, status: DocumentStatus, expectedApprovedId?: string | null): Promise<void>;
+  documentImpact(projectId: string, documentId: string, candidate?: ContentOf<DocumentKind>): Promise<StalenessImpact>;
+  characterReferenceImpact(projectId: string, characterId: string, assetId: string): Promise<StalenessImpact>;
   /** Points the character at one reference version; older versions stay. `expectedApprovedId`: see `approveCharacterAsset`. */
   approveReference(characterId: string, assetId: string, expectedApprovedId?: string | null): Promise<void>;
 };
@@ -77,7 +108,9 @@ const documentIdOf = (job: Job): string | null => {
 const asRunning = (job: Job): RunningJob | null => {
   const kind = generationJobKind(job);
   if (ended.has(job.status) || !kind || !screenKinds.has(kind)) return null;
-  return { id: job.id, state: stateOf(job), kind: kind as ScreenKind, itemKeys: job.items.map((i) => i.itemKey), startedAt: Date.parse(job.createdAt), documentId: documentIdOf(job) };
+  // the board's job view reads `character:<id>:reference` keys and the planned ids not started yet
+  const itemKeys = jobView(job)?.items.map((i) => i.shotId) ?? [];
+  return { id: job.id, state: stateOf(job), kind: kind as ScreenKind, itemKeys, startedAt: Date.parse(job.createdAt), documentId: documentIdOf(job) };
 };
 
 const sleep = () => new Promise((resolve) => setTimeout(resolve, 1000));
@@ -89,17 +122,25 @@ export function createWorkshopApi(): WorkshopApi {
         listDocuments(project.id), listCharacters(project.id), listAssets(project.id, 'character_ref'), listJobs(project.id), listShots(project.id),
       ]);
       const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
-      const [documentPrices, referencePrices] = await Promise.all([
+      const [documentPrices, referencePrices, missingReferences, writing] = await Promise.all([
         Promise.all(kinds.map((kind) => estimateGeneration(project.id, { kind, target: { scope: 'project' } }))),
         Promise.all(characters.map((c) => estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'character', characterId: c.id } }))),
+        estimateGeneration(project.id, { kind: 'character_ref', target: { scope: 'missing' } }),
+        // only a price in a label: the story still loads without it
+        writingEstimate(project.id).catch(() => null),
       ]);
       return {
         documents, characters, references, shots,
         estimates: {
           documents: Object.fromEntries(kinds.map((k, i) => [k, documentPrices[i]])) as Record<DocumentKind, EstimateResponse>,
           references: Object.fromEntries(characters.map((c, i) => [c.id, referencePrices[i]])),
+          missingReferences,
+          writing,
         },
         jobs: jobs.map(asRunning).filter((j): j is RunningJob => j !== null),
+        writtenBy: Object.fromEntries([...jobs].filter((j) => j.status === 'complete' && kinds.includes(generationJobKind(j) as DocumentKind))
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((j) => [generationJobKind(j), j.provider])),
+        writerDocumentIds: jobs.filter((j) => j.status === 'complete').map(documentIdOf).filter((documentId): documentId is string => documentId !== null),
       };
     },
     generate: async (projectId, request) => (await generate(projectId, request)).jobId,
@@ -124,11 +165,12 @@ export function createWorkshopApi(): WorkshopApi {
       }
     },
     createStyleDraft,
-    documentImpact,
     saveDocument: (projectId, input) => createDocument(projectId, input),
-    async setDocumentStatus(documentId, status) {
-      await setDocumentStatus(documentId, status);
+    async setDocumentStatus(documentId, status, expectedApprovedId) {
+      await setDocumentStatus(documentId, status, expectedApprovedId);
     },
+    documentImpact,
+    characterReferenceImpact,
     async approveReference(characterId, assetId, expectedApprovedId) {
       await approveCharacterAsset(characterId, assetId, expectedApprovedId);
     },

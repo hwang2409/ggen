@@ -1,4 +1,4 @@
-import type { Asset, Document, DocumentKind, ProjectSummary } from './schema';
+import type { Asset, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
 import type { WorkshopData } from '../client/data/workshop';
 import type { BoardShot, Job, JobItem, Production } from '../client/data/production';
 
@@ -8,6 +8,53 @@ export const latest = (documents: Document[], kind: DocumentKind) => newest(docu
 /** Newest approved version of one kind: what downstream work is built from, even when a newer draft exists. */
 export const approvedOf = <K extends DocumentKind>(documents: Document[], kind: K) =>
   newest(documents.filter((d) => d.kind === kind && d.status === 'approved')) as Extract<Document, { kind: K }> | undefined;
+
+/** A new project's title: its logline, cut at a word boundary to fit 200 characters. */
+export function loglineTitle(logline: string): string {
+  if (logline.length <= 200) return logline;
+  const prefix = logline.slice(0, 199);
+  const boundary = prefix.lastIndexOf(' ');
+  return `${(boundary > 0 ? prefix.slice(0, boundary) : prefix).trim()}…`;
+}
+
+/** The script's title: the approved version's, else the newest version's. */
+export const scriptTitleOf = (documents: Document[]): string | undefined => {
+  const title = ((approvedOf(documents, 'script') ?? latest(documents, 'script'))?.content as { title?: unknown } | undefined)?.title;
+  return typeof title === 'string' && title.trim() ? title.trim() : undefined;
+};
+
+/**
+ * A script title that is the logline cut short (older free-preview scripts cut it mid-word: "…on the Wedding N") ends at its last
+ * whole word with an ellipsis; a title that ends where the logline's clause ends ("In a Small Town") is whole and kept.
+ */
+function wholeTitle(title: string, logline: string) {
+  const rest = logline.slice(title.length);
+  if (!rest || logline.slice(0, title.length).toLowerCase() !== title.toLowerCase() || /^\s*[,.!?;:]/.test(rest)) return title;
+  const words = /^\s/.test(rest) ? title : title.replace(/\S*$/, '');
+  return `${words.replace(/[\s—–-]+$/, '')}…`;
+}
+
+/** The name a project shows: a title the user gave it, else its script's title, else its logline. */
+export const projectTitle = (project: Pick<Project, 'title' | 'logline'>, scriptTitle: string | undefined) =>
+  project.title === loglineTitle(project.logline) ? (scriptTitle ? wholeTitle(scriptTitle, project.logline) : project.title) : project.title;
+
+/**
+ * The current episode's poster (the keyframe its first clip was made from), else the first approved keyframe in shot order.
+ * Never a stale asset or one of a shot that is no longer listed (`shots` holds listed shots only).
+ */
+export function thumbnailOf(shots: Shot[], assets: Asset[]): string | undefined {
+  const byId = new Map(assets.map((asset) => [asset.id, asset]));
+  const listedShots = new Set(shots.map((shot) => shot.id));
+  const meta = (asset: Asset | undefined) => (asset?.metadata ?? {}) as { sourceClipAssetIds?: unknown; sourceAssetId?: unknown };
+  const keyframe = (id: unknown) => {
+    const asset = typeof id === 'string' ? byId.get(id) : undefined;
+    return asset?.kind === 'keyframe' && asset.staleAt === null && asset.shotId !== null && listedShots.has(asset.shotId) ? asset : undefined;
+  };
+  const episode = assets.filter((asset) => asset.kind === 'episode').sort((a, b) => b.version - a.version)[0];
+  const clips = episode?.staleAt === null ? meta(episode).sourceClipAssetIds : undefined;
+  const poster = keyframe(meta(Array.isArray(clips) ? byId.get(clips[0] as string) : undefined).sourceAssetId);
+  return (poster ?? [...shots].sort((a, b) => a.ordinal - b.ordinal).map((shot) => keyframe(shot.approvedKeyframeAssetId)).find(Boolean))?.id;
+}
 
 /** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */
 export const castCards = (data: WorkshopData, selected: Record<string, string>) => data.characters.map((character) => {
@@ -20,14 +67,18 @@ export const isActive = (job: Job) => job.status === 'queued' || job.status === 
 
 /** One shot with everything the card and inspector read, newest versions first. */
 export type ShotView = {
+  /** current timeline position; ordinal is display data and may be renumbered */
+  index: number;
   shot: BoardShot;
   keyframes: Asset[];
   clips: Asset[];
   /** A keyframe made since the shot's last approval and not approved yet, else the approved one. */
   keyframe: Asset | null;
   keyframeApproved: boolean;
-  /** The approved clip: what assembly cuts. */
+  /** The approved clip, current or not. */
   clip: Asset | null;
+  /** The approved clip is what assembly cuts now, as the server says (`ListedShot.clipCurrent`); the board's clip steps and assembly count read it. */
+  clipCurrent: boolean;
   /** A clip made since the shot's last approval and not approved yet. */
   pendingClip: Asset | null;
   /** The shot's item in a running job. `position` counts within that job. */
@@ -48,7 +99,7 @@ const pending = (versions: Asset[], approved: Asset | undefined, shot: BoardShot
 
 export function shotViews(production: Production): ShotView[] {
   const jobs = production.jobs.filter(shotJob).sort(newestFirst);
-  return production.shots.map((shot) => {
+  return production.shots.map((shot, index) => {
     const versions = (kind: Asset['kind']) => production.assets.filter((a) => a.shotId === shot.id && a.kind === kind).sort((a, b) => b.version - a.version);
     const keyframes = versions('keyframe');
     const clips = versions('clip');
@@ -56,52 +107,62 @@ export function shotViews(production: Production): ShotView[] {
     const approvedClip = clips.find((a) => a.id === shot.approvedClipAssetId);
     const keyframe = pending(keyframes, approvedKeyframe, shot) ?? approvedKeyframe ?? null;
     const latest = jobs.find((job) => job.items.some((item) => item.shotId === shot.id));
-    const index = latest?.items.findIndex((item) => item.shotId === shot.id) ?? -1;
-    const item = latest?.items[index];
+    const itemIndex = latest?.items.findIndex((item) => item.shotId === shot.id) ?? -1;
+    const item = latest?.items[itemIndex];
     const done = item && (item.status === 'complete' || item.status === 'failed' || item.status === 'cancelled');
     return {
+      index,
       shot,
       keyframes,
       clips,
       keyframe,
       keyframeApproved: keyframe !== null && keyframe === approvedKeyframe,
       clip: approvedClip ?? null,
+      clipCurrent: shot.clipCurrent,
       pendingClip: pending(clips, approvedClip, shot),
-      active: latest && item && isActive(latest) && !done ? { job: latest, item, position: index + 1 } : null,
+      active: latest && item && isActive(latest) && !done ? { job: latest, item, position: itemIndex + 1 } : null,
       failure: latest && item?.status === 'failed' ? { job: latest, item } : null,
       stale: shot.staleAt !== null,
     };
   });
 }
 
-export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing'; shots: BoardShot[] };
+export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing' | 'all'; shots: BoardShot[] };
 
-/** The bulk actions the board offers: keyframes never drawn, stale keyframes to redo, and clips missing behind an approved keyframe. */
-export function batchPlans(views: ShotView[]): { missingKeyframes: BatchPlan; staleKeyframes: BatchPlan; missingClips: BatchPlan } {
+/**
+ * The bulk actions the board offers: keyframes never drawn, stale keyframes to redo, and clips behind a current approved keyframe:
+ * never made, or approved but no longer current (`clipCurrent`). Each plan starts as one job for its shots.
+ */
+export function batchPlans(views: ShotView[]): { keyframes: BatchPlan; clips: BatchPlan } {
   const idle = views.filter((v) => !v.active && !v.failure);
+  const animatable = idle.filter((v) => !v.stale && v.keyframeApproved && !v.clipCurrent && !v.pendingClip);
+  const combine = (type: BatchPlan['type'], missing: BoardShot[], stale: BoardShot[]): BatchPlan => ({
+    type, why: missing.length > 0 && stale.length > 0 ? 'all' : missing.length > 0 ? 'missing' : 'stale', shots: [...missing, ...stale],
+  });
   return {
-    missingKeyframes: { type: 'keyframe', why: 'missing', shots: idle.filter((v) => !v.keyframe).map((v) => v.shot) },
-    staleKeyframes: { type: 'keyframe', why: 'stale', shots: idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot) },
-    missingClips: { type: 'clip', why: 'missing', shots: idle.filter((v) => !v.stale && v.keyframeApproved && !v.clip && !v.pendingClip).map((v) => v.shot) },
+    keyframes: combine('keyframe', idle.filter((v) => !v.keyframe).map((v) => v.shot), idle.filter((v) => v.stale && v.keyframeApproved).map((v) => v.shot)),
+    clips: combine('clip', animatable.filter((v) => !v.clip).map((v) => v.shot), animatable.filter((v) => v.clip).map((v) => v.shot)),
   };
 }
 
 export type StageCounts = Pick<ProjectSummary, 'episodeReady' | 'shots' | 'clipsApproved' | 'keyframesApproved'> & { bibleApproved: boolean; scriptApproved: boolean; shotListApproved: boolean; characters: number; charactersApproved: number; documents: number };
 
-export function stageFromCounts(row: StageCounts): Pick<ProjectSummary, 'stage' | 'stageLabel'> {
+/** `reached`: the furthest stage that is open (cast opens with an approved series guide). `stage`: where the work is now, so story until its last document is approved. */
+export function stageFromCounts(row: StageCounts): Pick<ProjectSummary, 'stage' | 'stageLabel' | 'reached'> {
   const storyReady = row.bibleApproved && row.scriptApproved && row.shotListApproved;
   const castReady = storyReady && row.characters === row.charactersApproved;
-  let stage: ProjectSummary['stage'] = 'story';
-  if (row.episodeReady || (row.shots > 0 && row.clipsApproved === row.shots)) stage = 'review';
-  else if (row.shots > 0 || castReady) stage = 'board';
-  else if (row.bibleApproved) stage = 'cast';
+  let reached: ProjectSummary['stage'] = 'story';
+  if (row.episodeReady || (row.shots > 0 && row.clipsApproved === row.shots)) reached = 'review';
+  else if (row.shots > 0 || castReady) reached = 'board';
+  else if (row.bibleApproved) reached = 'cast';
+  const stage = reached === 'cast' && !storyReady ? 'story' : reached;
   let stageLabel = 'no draft yet';
   if (row.episodeReady) stageLabel = 'episode assembled';
   else if (row.clipsApproved > 0) stageLabel = `${row.clipsApproved}/${row.shots} clips`;
   else if (row.shots > 0) stageLabel = `${row.keyframesApproved}/${row.shots} keyframes`;
   else if (row.shotListApproved) stageLabel = 'shot list approved';
   else if (row.scriptApproved) stageLabel = 'script approved';
-  else if (row.bibleApproved) stageLabel = 'series bible approved';
-  else if (row.documents > 0) stageLabel = 'series bible draft';
-  return { stage, stageLabel };
+  else if (row.bibleApproved) stageLabel = 'series guide approved';
+  else if (row.documents > 0) stageLabel = 'series guide draft';
+  return { stage, stageLabel, reached };
 }

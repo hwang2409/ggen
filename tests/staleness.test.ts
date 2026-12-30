@@ -1,16 +1,19 @@
 import { createDocumentRepository } from '../src/server/db/repositories';
+import { isAssetSourceCurrent, shotFingerprint } from '../src/server/pipeline/staleness';
 import type { BibleInput } from '../src/shared/schema';
 import fs from 'node:fs';
+import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
-import type { Asset, Character, Document, Shot, StalenessImpact } from '../src/shared/schema';
+import type { Asset, Character, Document, ListedShot, Shot, StalenessImpact } from '../src/shared/schema';
 import { styleFromSeed } from '../src/shared/style';
+import { shotViews } from '../src/shared/progress';
+import type { Production } from '../src/client/data/production';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
 const cleanup: string[] = [];
@@ -26,15 +29,14 @@ async function setup() {
   const assetsRoot = path.join(directory, 'assets');
   const generation = createGenerationRuntime(createAssetStorage(db, assetsRoot));
   const worker = createDefaultWorker(db, generation);
-  const server = createApp({ db, assetsRoot, generation }).listen(0);
-  await new Promise<void>((resolve) => server.once('listening', resolve));
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+  const server = await serve(createApp({ db, assetsRoot, generation }));
+  const base = `${server.url}/api`;
   const request = (route: string, init?: RequestInit) => fetch(`${base}${route}`, {
     ...init,
     headers: { 'content-type': 'application/json', ...init?.headers },
   });
   const close = async () => {
-    await new Promise<void>((resolve, reject) => (server as Server).close((error) => error ? reject(error) : resolve()));
+    await server.close();
     db.close();
   };
   return { db, assetsRoot, request, close, worker };
@@ -56,6 +58,15 @@ const shotList = {
     action: `action ${index + 1}`,
   })),
 };
+
+/** The fixture's shots as the editor sends them: with the stable keys the first approval gave them, matched here by their first position. */
+const keyed = (fixture: Fixture, shots: typeof shotList.shots) => shots.map((shot) => ({
+  ...shot,
+  shotKey: (fixture.db.prepare('SELECT shot_key FROM shots WHERE id = ?').get(fixture.shots.find((row) => row.ordinal === shot.ordinal)!.id) as { shot_key: string }).shot_key,
+}));
+
+/** The impact preview request: it reads only, and carries the candidate in its body. */
+const impactRequest = (body: object): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
@@ -232,7 +243,8 @@ describe('approved artifact staleness table', () => {
         avaCharacter: true,
         benCharacter: true,
         avaRef: true,
-        benRef: true,
+        // ben leaves the guide: he is retired with his reference, not made stale
+        benRef: false,
         shots: [true, true, true, true, true, true, true],
         keyframes: [true, true, true, true, true, true, true],
         clips: [true, true, true, true, true, true, true],
@@ -259,16 +271,17 @@ describe('approved artifact staleness table', () => {
       name: 'shot list approval stales only changed and removed shot outputs plus the episode',
       change: async (fixture) => {
         const document = await fixture.postDocument(fixture.project.id, 'shot_list', {
-          shots: shotList.shots.slice(0, 6).map((shot) => shot.ordinal === 1 ? { ...shot, action: 'changed action' } : shot),
+          shots: keyed(fixture, shotList.shots.slice(0, 6)).map((shot) => shot.ordinal === 1 ? { ...shot, action: 'changed action' } : shot),
         });
         await fixture.approveDocument(document.id);
       },
       expected: {
         ...fresh,
         shotListDocuments: ['draft', 'approved'],
+        // shot 07 leaves the list (not listed), and its frames are retired with it, not stale
         shots: [true, false, false, false, false, false, true],
-        keyframes: [true, false, false, false, false, false, true],
-        clips: [true, false, false, false, false, false, true],
+        keyframes: [true, false, false, false, false, false, false],
+        clips: [true, false, false, false, false, false, false],
         episode: true,
       },
     },
@@ -410,6 +423,10 @@ function staleIds(fixture: Fixture) {
     assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as const).map((kind) => [
       kind, ids('SELECT id FROM assets WHERE project_id = ? AND kind = ? AND stale_at IS NOT NULL ORDER BY id', kind),
     ])),
+    retired: {
+      characters: ids('SELECT id FROM characters WHERE project_id = ? AND retired_at IS NOT NULL ORDER BY id'),
+      shots: ids('SELECT id FROM shots WHERE project_id = ? AND retired_at IS NOT NULL ORDER BY id'),
+    },
   };
 }
 
@@ -424,17 +441,34 @@ function expectImpact(fixture: Fixture, before: ReturnType<typeof staleIds>, pre
     characters: newlyStale(before.characters, after.characters),
     shots: newlyStale(before.shots, after.shots),
     assets: Object.fromEntries(Object.entries(after.assets).map(([kind, ids]) => [kind, newlyStale(before.assets[kind], ids)])),
+    retired: { characters: newlyStale(before.retired.characters, after.retired.characters), shots: newlyStale(before.retired.shots, after.retired.shots) },
   };
   const sorted = ({ count, ids }: { count: number; ids: string[] }) => ({ count, ids: [...ids].sort() });
+  // the write also marks the older versions the preview lists as history; they are written, never counted
+  const withHistory = (current: { ids: string[] }, history: string[], among: string[]) => {
+    const ids = [...current.ids, ...history.filter((id) => among.includes(id))];
+    return { count: ids.length, ids: ids.sort() };
+  };
+  const allAssets = Object.values(actual.assets).flatMap(({ ids }) => ids);
   expect({
-    documents: sorted(preview.stale.documents),
+    documents: withHistory(preview.stale.documents, preview.history.documents, actual.documents.ids),
     characters: sorted(preview.stale.characters),
     shots: sorted(preview.stale.shots),
-    assets: Object.fromEntries(Object.entries(preview.stale.assets).map(([kind, value]) => [kind, sorted(value)])),
+    assets: Object.fromEntries(Object.entries(preview.stale.assets).map(([kind, value]) => [kind, withHistory(value, preview.history.assets, actual.assets[kind].ids)])),
+    retired: { characters: sorted(preview.retired.characters), shots: sorted(preview.retired.shots) },
   }).toEqual(actual);
+  expect(new Set([...preview.history.documents, ...preview.history.assets]).size, 'every history id the preview lists is written stale')
+    .toBe([...preview.history.documents.filter((id) => actual.documents.ids.includes(id)), ...preview.history.assets.filter((id) => allAssets.includes(id))].length);
 }
 
 describe('staleness impact planning', () => {
+  it('keeps a shot fingerprint across caption text edits and changes it for a visual edit', () => {
+    const shot = { ...sampleShotList.shots[0], dialogue: 'You lied.', subtitle: 'You lied.' };
+    expect(shotFingerprint({ ...shot, dialogue: 'You lied to me.' }), 'a dialogue rewrite keeps keyframes and clips current').toBe(shotFingerprint(shot));
+    expect(shotFingerprint({ ...shot, subtitle: 'You lied to me.' }), 'a subtitle rewrite keeps keyframes and clips current').toBe(shotFingerprint(shot));
+    expect(shotFingerprint({ ...shot, action: 'changed action' })).not.toBe(shotFingerprint(shot));
+  });
+
   it('applies exactly the style-only redraft preview without touching approved story documents', async () => {
     const fixture = await createFixture();
     try {
@@ -450,7 +484,7 @@ describe('staleness impact planning', () => {
       expect(style).toMatchObject({ reference: 'Cowboy Bebop', status: 'resolved' });
       expect({ ...candidate.content, visualRules: rules }).toEqual(fixture.firstBible.content);
       const before = staleIds(fixture);
-      const preview = await json<StalenessImpact>(`/projects/${project.id}/impact?documentId=${candidate.id}`);
+      const preview = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: candidate.id }));
       expect(preview.stale.documents.ids).toEqual([]);
       expect(preview.stale.assets.character_ref.count).toBe(fixture.characterRefs.size);
       expect(preview.stale.assets.keyframe.count).toBe(fixture.keyframes.size);
@@ -489,7 +523,7 @@ describe('staleness impact planning', () => {
         ? createDocumentRepository(fixture.db).create(fixture.project.id, { kind: 'bible', content })
         : await fixture.postDocument(fixture.project.id, 'bible', content);
       const before = staleIds(fixture);
-      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact?documentId=${candidate.id}`);
+      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: candidate.id }));
       expect(staleIds(fixture)).toEqual(before);
       const ids = (assets: Map<unknown, Asset>) => [...assets.values()].map(({ id }) => id).sort();
       expect(impact.stale.assets.character_ref.ids).toEqual(styleChanged ? ids(fixture.characterRefs) : []);
@@ -517,10 +551,26 @@ describe('staleness impact planning', () => {
         characters: [{ ...bible.characters[0], description: 'changed card' }],
       });
       const before = staleIds(fixture);
-      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact?documentId=${candidate.id}`);
-      expect(impact.stale.characters).toEqual({ count: 1, ids: [ben.id] });
+      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: candidate.id }));
+      expect(impact.stale.characters, 'a character that leaves is retired, not stale').toEqual({ count: 0, ids: [] });
+      expect(impact.retired.characters, 'ben leaves the bible').toEqual({ count: 1, ids: [ben.id] });
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, impact);
+      expect((await fixture.json<Character[]>(`/projects/${fixture.project.id}/characters`)).map(({ slug }) => slug), 'a retired character is not listed').toEqual(['ava', ...bible.props.map(({ slug }) => slug)]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('never counts a fresh reference of a retired character as current', async () => {
+    const fixture = await createFixture();
+    try {
+      const [ava, ben] = fixture.characters;
+      expect(isAssetSourceCurrent(fixture.db, fixture.characterRefs.get('ben')!.id), 'a listed character keeps its fresh reference').toBe(true);
+      // the race: ben leaves the bible while his reference is still publishing, so nothing staled it
+      fixture.db.prepare('UPDATE characters SET retired_at = ? WHERE id = ?').run(staleTimestamp, ben.id);
+      expect(isAssetSourceCurrent(fixture.db, fixture.characterRefs.get('ben')!.id), 'a retired character\'s reference is not current').toBe(false);
+      expect(isAssetSourceCurrent(fixture.db, fixture.characterRefs.get(ava.slug)!.id)).toBe(true);
     } finally {
       await fixture.close();
     }
@@ -534,9 +584,129 @@ describe('staleness impact planning', () => {
         shots: shotList.shots.slice(0, 6).map((shot) => shot.ordinal === 1 ? { ...shot, action: 'changed action' } : shot),
       });
       const before = staleIds(fixture);
-      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact?documentId=${candidate.id}`);
+      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: candidate.id }));
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, impact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('matches approval through shot removal, a script change, and a returning shot while listing only current shots', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, json } = fixture;
+      const approveWithPreview = async (kind: 'script' | 'shot_list', content: unknown) => {
+        const candidate = await fixture.postDocument(project.id, kind, content);
+        const before = staleIds(fixture);
+        const impact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: candidate.id }));
+        await fixture.approveDocument(candidate.id);
+        expectImpact(fixture, before, impact);
+        return impact;
+      };
+      const listed = async () => (await json<Shot[]>(`/projects/${project.id}/shots`)).map((shot) => ({ ordinal: shot.ordinal, stale: shot.staleAt !== null }));
+      const removed = fixture.shots[6];
+
+      const removal = await approveWithPreview('shot_list', { shots: keyed(fixture, shotList.shots.slice(0, 6)) });
+      expect(removal.stale.shots.ids, 'the removed shot is retired, not stale').toEqual([]);
+      expect(removal.retired.shots.ids, 'only the removed shot leaves').toEqual([removed.id]);
+      expect(removal.stale.assets.clip.ids, 'its clip leaves with it, nothing goes stale').toEqual([]);
+      expect(await listed(), 'a retired shot is not listed').toEqual(fixture.shots.slice(0, 6).map(({ ordinal }) => ({ ordinal, stale: false })));
+
+      const script = await approveWithPreview('script', { ...sampleScript, title: 'script v2' });
+      expect([...script.stale.shots.ids].sort(), 'a script change stales only listed shots').toEqual(fixture.shots.slice(0, 6).map(({ id }) => id).sort());
+      expect(await listed(), 'stale shots stay in the list until regenerated').toEqual(fixture.shots.slice(0, 6).map(({ ordinal }) => ({ ordinal, stale: true })));
+
+      const removedWhileStale = await approveWithPreview('shot_list', { shots: keyed(fixture, [...shotList.shots.slice(0, 5), shotList.shots[6]]) });
+      expect(removedWhileStale.stale.shots.ids, 'the removed shot 06 was already stale; shot 07 comes back with frames that went stale meanwhile').toEqual([removed.id]);
+      expect(removedWhileStale.retired.shots.ids, 'the preview names the already-stale shot that leaves').toEqual([fixture.shots[5].id]);
+
+      const returning = await approveWithPreview('shot_list', { shots: keyed(fixture, shotList.shots) });
+      expect(returning.stale.assets.episode.ids, 'the episode was already stale').toEqual([]);
+      expect(await listed(), 'a returning ordinal reuses its row and still needs regeneration').toEqual(fixture.shots.map(({ ordinal }) => ({ ordinal, stale: true })));
+      expect((await json<Shot[]>(`/projects/${project.id}/shots`)).at(-1)!.id).toBe(removed.id);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('names what each impacted row is: a removed prop is a prop, and a removed middle shot keeps the other shots current', async () => {
+    const fixture = await createFixture({ ...bible, props: [{ slug: 'watch', name: 'Watch', description: 'Brass case with a blue dial' }] });
+    try {
+      const { project, json } = fixture;
+      const watch = fixture.characters.find(({ slug }) => slug === 'watch')!;
+      const withoutProp = await fixture.postDocument(project.id, 'bible', { ...bible, props: [] });
+      const propImpact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: withoutProp.id }));
+      expect(propImpact.retired.characters.ids).toEqual([watch.id]);
+      expect(propImpact.subjects?.[watch.id], 'the impact says the retired row is a prop').toEqual({ kind: 'prop', name: 'Watch' });
+
+      const third = fixture.shots[2];
+      const candidate = await fixture.postDocument(project.id, 'shot_list', { shots: keyed(fixture, shotList.shots.filter(({ ordinal }) => ordinal !== 3)) });
+      const before = staleIds(fixture);
+      const shotImpact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: candidate.id }));
+      expect(shotImpact.retired.shots.ids, 'only shot 03 leaves').toEqual([third.id]);
+      expect(shotImpact.stale.shots.ids, 'the shots around the removed one stay current, and the removed one is retired, not stale').toEqual([]);
+      expect(shotImpact.subjects?.[third.id], 'the impact names the retired shot').toEqual({ kind: 'shot', ordinal: 3 });
+      await fixture.approveDocument(candidate.id);
+      expectImpact(fixture, before, shotImpact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('gives a new shot at a retired ordinal its own row, so the board shows no frame of the retired shot', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, json } = fixture;
+      const approveWithPreview = async (shots: typeof shotList.shots) => {
+        const candidate = await fixture.postDocument(project.id, 'shot_list', { shots });
+        const before = staleIds(fixture);
+        const impact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: candidate.id }));
+        await fixture.approveDocument(candidate.id);
+        expectImpact(fixture, before, impact);
+      };
+      const board = async () => shotViews({
+        shots: await json<ListedShot[]>(`/projects/${project.id}/shots`),
+        assets: await json<Asset[]>(`/projects/${project.id}/assets`),
+        jobs: [],
+      } as unknown as Production);
+      const retired = fixture.shots[2];
+      await approveWithPreview(keyed(fixture, shotList.shots.filter(({ ordinal }) => ordinal !== 3)));
+      // "Add after" shot 02 takes the free ordinal 3 with new content
+      await approveWithPreview([...keyed(fixture, shotList.shots.slice(0, 2)), { ...shotList.shots[2], action: 'a new shot' }, ...keyed(fixture, shotList.shots.slice(3))]);
+      const added = (await board()).find(({ shot }) => (shot.content as { action?: string }).action === 'a new shot')!;
+      expect({ keyframe: added.keyframe?.id ?? null, clip: added.clip?.id ?? null, approvedKeyframe: added.shot.approvedKeyframeAssetId }, 'the board shows no frame or clip of the retired shot')
+        .toEqual({ keyframe: null, clip: null, approvedKeyframe: null });
+      expect(added.shot.id, 'the new shot does not take the retired row').not.toBe(retired.id);
+      expect(added.clipCurrent, 'the server does not count the retired shot\'s clip for the new shot').toBe(false);
+      expect((await board()).filter(({ shot }) => shot.ordinal !== 3).every(({ clipCurrent }) => clipCurrent), 'untouched shots keep their current clips').toBe(true);
+      expect((await board()).map(({ shot }) => shot.ordinal), 'one board card per ordinal').toEqual(shotList.shots.map(({ ordinal }) => ordinal));
+
+      // the same shot coming back unchanged reuses its retired row and frames, current again: nothing to regenerate
+      const kept = fixture.shots[3];
+      await approveWithPreview(keyed(fixture, shotList.shots.filter(({ ordinal }) => ordinal !== 4)));
+      await approveWithPreview([...keyed(fixture, shotList.shots.slice(0, 2)), { ...shotList.shots[2], action: 'a new shot' }, ...keyed(fixture, shotList.shots.slice(3))]);
+      const returned = (await board()).find(({ shot }) => shot.ordinal === 4)!;
+      expect({ id: returned.shot.id, keyframe: returned.keyframe?.id, stale: returned.stale }, 'a returning unchanged shot keeps its row and frame, current')
+        .toEqual({ id: kept.id, keyframe: fixture.keyframes.get(4)!.id, stale: false });
+      expect(returned.clipCurrent, 'a returning unchanged shot\'s clip is current again').toBe(true);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('keeps the approval time of a version that a newer approval replaced', async () => {
+    const fixture = await createFixture();
+    try {
+      const { project, json } = fixture;
+      const first = (await json<Document[]>(`/projects/${project.id}/documents`)).find((d) => d.kind === 'script' && d.version === 1)!;
+      expect(first.approvedAt, 'an approved version says when it was approved').toBe(first.updatedAt);
+      const second = await fixture.postDocument(project.id, 'script', { ...sampleScript, title: 'script v2' });
+      await fixture.approveDocument(second.id);
+      const [v1, v2] = (await json<Document[]>(`/projects/${project.id}/documents`)).filter((d) => d.kind === 'script');
+      expect(v1.status).toBe('draft');
+      expect(v1.approvedAt, 'the replaced version keeps its own approval time').toBe(first.approvedAt);
+      expect(v2.approvedAt).toBe(v2.updatedAt);
     } finally {
       await fixture.close();
     }
@@ -553,7 +723,7 @@ describe('staleness impact planning', () => {
         shots: fixture.db.prepare('SELECT id, stale_at, updated_at FROM shots').all(),
         assets: fixture.db.prepare('SELECT id, stale_at FROM assets').all(),
       };
-      const response = await fixture.request(`/projects/${fixture.project.id}/impact?documentId=${candidate.id}`);
+      const response = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: candidate.id }));
       expect(response.status).toBe(200);
       const impact = await response.json() as StalenessImpact;
       expect(impact.stale.documents).toEqual({ count: 1, ids: [fixture.firstShotList.id] });
@@ -570,6 +740,82 @@ describe('staleness impact planning', () => {
       }).toEqual(before);
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, beforeStale, impact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('plans the exact unsaved document candidate without writing it', async () => {
+    const fixture = await createFixture();
+    try {
+      const bibleCandidate = { ...bible, characters: bible.characters.map((character, index) => index === 0 ? { ...character, role: 'changed only in preview' } : character) };
+      const bibleResponse = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: fixture.firstBible.id, content: bibleCandidate }));
+      expect(bibleResponse.status).toBe(200);
+      const bibleImpact = await bibleResponse.json() as { stale: { characters: { count: number; ids: string[] } } };
+      expect(bibleImpact.stale.characters).toEqual({ count: 1, ids: [fixture.characters[0].id] });
+
+      const shotCandidate = { ...shotList, shots: keyed(fixture, shotList.shots).map((shot, index) => index === 0 ? { ...shot, action: 'changed only in preview' } : shot) };
+      const shotResponse = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: fixture.firstShotList.id, content: shotCandidate }));
+      expect(shotResponse.status).toBe(200);
+      const shotImpact = await shotResponse.json() as StalenessImpact;
+      expect(shotImpact.stale.shots).toEqual({ count: 1, ids: [fixture.shots[0].id] });
+
+      // saving the candidate and approving it (what the confirm does) stales exactly what the preview listed
+      const beforeStale = staleIds(fixture);
+      const saved = await fixture.postDocument(fixture.project.id, 'shot_list', shotCandidate);
+      await fixture.approveDocument(saved.id);
+      expectImpact(fixture, beforeStale, shotImpact);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('plans a long unsaved shot list that would not fit in a URL (16 KB header limit)', async () => {
+    const fixture = await createFixture();
+    try {
+      // every shot rewritten with long but schema-valid prompts, as a paid writer or an edit can produce
+      const candidate = { shots: shotList.shots.map((shot) => ({ ...shot, imagePrompt: `${shot.action}: ${'rain on glass, neon reflections, '.repeat(55)}`.trim(), continuityNotes: 'wet hair, torn sleeve, ring on the left hand; '.repeat(40).trim() })) };
+      expect(JSON.stringify(candidate).length).toBeGreaterThan(16_384);
+      const response = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: fixture.firstShotList.id, content: candidate }));
+      expect(response.status).toBe(200);
+      const impact = await response.json() as StalenessImpact;
+      // a writer's rewrite carries no shot keys; no shot matches an old one by content, so every old shot leaves and every new one is added
+      expect(impact.retired.shots).toEqual({ count: fixture.shots.length, ids: fixture.shots.map(({ id }) => id).sort() });
+      expect(impact.added.shots).toEqual(shotList.shots.map(({ ordinal }) => ordinal));
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('adds nothing for the first shot list, so its approval asks nothing', async () => {
+    const fixture = await createFixture();
+    try {
+      const project = await fixture.json<{ id: string }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'A second episode with no shots yet.' }) });
+      await fixture.approveDocument((await fixture.postDocument(project.id, 'bible', bible)).id);
+      await fixture.approveDocument((await fixture.postDocument(project.id, 'script', sampleScript)).id);
+      const first = await fixture.postDocument(project.id, 'shot_list', shotList);
+      const impact = await fixture.json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ documentId: first.id }));
+      expect(impact.added.shots, 'an episode with no shots gains none').toEqual([]);
+      expect({ lines: impact.lines.shots, retired: impact.retired.shots.count }, 'and loses none').toEqual({ lines: [], retired: 0 });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('refuses a document approval planned against an approved version that changed meanwhile', async () => {
+    const fixture = await createFixture();
+    try {
+      const planned = await fixture.postDocument(fixture.project.id, 'script', { ...sampleScript, title: 'planned script' });
+      const rival = await fixture.postDocument(fixture.project.id, 'script', { ...sampleScript, title: 'approved elsewhere' });
+      await fixture.approveDocument(rival.id);
+      const before = staleIds(fixture);
+      const refused = await fixture.request(`/documents/${planned.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'approved', expectedApprovedId: fixture.script.id }) });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: 'approval changed', currentApprovedId: rival.id });
+      expect(fixture.db.prepare('SELECT status FROM documents WHERE id = ?').get(planned.id)).toEqual({ status: 'draft' });
+      expect(staleIds(fixture)).toEqual(before);
+      const fresh = await fixture.request(`/documents/${planned.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'approved', expectedApprovedId: rival.id }) });
+      expect(fresh.status).toBe(200);
     } finally {
       await fixture.close();
     }
@@ -597,7 +843,7 @@ describe('staleness impact planning', () => {
       });
       const before = staleIds(fixture);
       const affectedShots = fixture.shots.filter(({ ordinal }) => ordinal !== 2);
-      const response = await fixture.request(`/projects/${fixture.project.id}/impact?characterId=${fixture.characters[0].id}&assetId=${candidate.id}`);
+      const response = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ characterId: fixture.characters[0].id, assetId: candidate.id }));
       expect(response.status).toBe(200);
       const impact = await response.json() as StalenessImpact;
       await fixture.json(`/characters/${fixture.characters[0].id}/approved-asset`, {
@@ -623,11 +869,11 @@ describe('staleness impact planning', () => {
     const fixture = await createFixture();
     try {
       const project = `/projects/${fixture.project.id}`;
-      const documentId = `documentId=${fixture.firstBible.id}`;
-      const characterId = `characterId=${fixture.characters[0].id}`;
-      const assetId = `assetId=${fixture.characterRefs.get('ava')!.id}`;
-      for (const query of ['', characterId, assetId, `${documentId}&${characterId}`, `${documentId}&${characterId}&${assetId}`]) {
-        expect((await fixture.request(`${project}/impact?${query}`)).status, query).toBe(400);
+      const documentId = fixture.firstBible.id;
+      const characterId = fixture.characters[0].id;
+      const assetId = fixture.characterRefs.get('ava')!.id;
+      for (const query of [{}, { characterId }, { assetId }, { documentId, characterId }, { documentId, characterId, assetId }, { documentId, content: { title: 'not a bible' } }]) {
+        expect((await fixture.request(`${project}/impact`, impactRequest(query))).status, JSON.stringify(query)).toBe(400);
       }
       const documents = await fixture.json<Document[]>(`${project}/documents?kind=bible&impactDocumentId=${fixture.script.id}`);
       expect(documents.map(({ id }) => id)).toEqual([fixture.firstBible.id]);
@@ -639,12 +885,12 @@ describe('staleness impact planning', () => {
   it('rejects missing and cross-project impact targets', async () => {
     const fixture = await createFixture();
     try {
-      const missing = await fixture.request(`/projects/${fixture.project.id}/impact?documentId=00000000-0000-4000-8000-000000000000`);
+      const missing = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: '00000000-0000-4000-8000-000000000000' }));
       expect(missing.status).toBe(404);
       const other = await fixture.json<{ id: string }>('/projects', { method: 'POST', body: JSON.stringify({ logline: 'other' }) });
-      const mismatch = await fixture.request(`/projects/${other.id}/impact?documentId=${fixture.firstBible.id}`);
+      const mismatch = await fixture.request(`/projects/${other.id}/impact`, impactRequest({ documentId: fixture.firstBible.id }));
       expect(mismatch.status).toBe(404);
-      const characterMismatch = await fixture.request(`/projects/${other.id}/impact?characterId=${fixture.characters[0].id}&assetId=${fixture.characterRefs.get('ava')!.id}`);
+      const characterMismatch = await fixture.request(`/projects/${other.id}/impact`, impactRequest({ characterId: fixture.characters[0].id, assetId: fixture.characterRefs.get('ava')!.id }));
       expect(characterMismatch.status).toBe(404);
     } finally {
       await fixture.close();
@@ -724,7 +970,7 @@ describe('staleness impact planning', () => {
       const newWatchRef = await storage.put(Buffer.from('watch-v2'), { projectId: project.id, characterId: watch.id, kind: 'character_ref', mime: 'image/png', provider: 'mock' });
       const pseudoFixture = { db: app.db, project } as Fixture;
       const before = staleIds(pseudoFixture);
-      const impact = await json<StalenessImpact>(`/projects/${project.id}/impact?characterId=${watch.id}&assetId=${newWatchRef.id}`);
+      const impact = await json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ characterId: watch.id, assetId: newWatchRef.id }));
       await json(`/characters/${watch.id}/approved-asset`, { method: 'PATCH', body: JSON.stringify({ assetId: newWatchRef.id }) });
 
       expectImpact(pseudoFixture, before, impact);
@@ -761,7 +1007,7 @@ describe('staleness impact planning', () => {
       };
       const candidate = await fixture.postDocument(fixture.project.id, 'shot_list', legacyInput);
       const before = staleIds(fixture);
-      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact?documentId=${candidate.id}`);
+      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: candidate.id }));
       await fixture.approveDocument(candidate.id);
       expectImpact(fixture, before, impact);
       expect(impact.stale.shots).toEqual({ count: 0, ids: [] });
