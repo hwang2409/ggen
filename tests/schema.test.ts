@@ -58,8 +58,8 @@ describe('shared schemas', () => {
 
   it('ties document content to its discriminant', () => {
     const base={id:crypto.randomUUID(),projectId:crypto.randomUUID(),version:1,status:'draft',sourceDocumentId:null,approvedAt:null,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
-    expect(() => Document.parse({...base,kind:'bible',content:{not:'a bible'}})).toThrow();
-    expect(Document.parse({...base,kind:'script',content:sampleScript}).kind).toBe('script');
+    expect(() => Document.parse({...base,episodeId:null,kind:'bible',content:{not:'a bible'}})).toThrow();
+    expect(Document.parse({...base,episodeId:crypto.randomUUID(),kind:'script',content:sampleScript}).kind).toBe('script');
   });
 
   it('requires a promotion response to carry a whole project', () => {
@@ -67,7 +67,7 @@ describe('shared schemas', () => {
     const id = '00000000-0000-4000-8000-000000000001';
     const concept = { id, logline: 'x', tropes: [], hookSentence: null, castCount: null, locationCount: null, targetSeconds: 45, status: 'promoted', promotedProjectId: id,
       createdAt: at, updatedAt: at, estimatedFirstEpisodeUsdMicros: null, estimateBasis: null };
-    const project = { id, title: 'x', logline: 'x', tropes: [], providerMode: 'mock', styleSeed: { mode: 'photoreal' }, targetSeconds: 45, status: 'active', createdAt: at, updatedAt: at };
+    const project = { id, latestEpisode: { id: crypto.randomUUID(), number: 1 }, title: 'x', logline: 'x', tropes: [], providerMode: 'mock', styleSeed: { mode: 'photoreal' }, targetSeconds: 45, status: 'active', createdAt: at, updatedAt: at };
     expect(PromoteConceptResponse.safeParse({ concept, project }).success).toBe(true);
     expect(PromoteConceptResponse.safeParse({ concept, project: { id } }).success, 'a partial project is refused').toBe(false);
   });

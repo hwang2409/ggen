@@ -308,7 +308,7 @@ describe('cast & look', () => {
       const watch = within(propCard);
       expect(watch.getByText('prop')).toBeInTheDocument();
       expect(watch.getByText(prop.description)).toBeInTheDocument();
-      expect(watch.getByText('used in shots 1, 3')).toBeInTheDocument();
+      expect(watch.getByText('used in shots 1, 3 in this episode')).toBeInTheDocument();
       fireEvent.click(watch.getByRole('button', { name: /^Generate v1/ }));
       await watch.findByRole('button', { name: 'Approve v1' }, slow);
       const batch = screen.getByRole('button', { name: 'Approve 2 references' });
