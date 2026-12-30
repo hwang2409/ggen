@@ -22,7 +22,10 @@ const render$ = async (path: string) => {
   window.history.replaceState(null, '', path);
   vi.resetModules(); // a fresh App, as a page load
   const { default: App } = await import('../../src/client/App');
-  render(<App />);
+  const { container } = render(<App />);
+  // The loading shell has a spend meter too. Its DOM is replaced when the selected episode mounts.
+  // Wait for the workspace (board or review, including its own loading/error states) before querying it.
+  await waitFor(() => expect(container.querySelector('[data-stage] main')).toBeInTheDocument());
 };
 const open = async (path: string, production: ProductionVariant = 'board', spend: SpendVariant = 'normal', before?: (api: FakeApi) => void): Promise<FakeApi> => {
   const api = installFakeApi({ production, spend });
@@ -1142,23 +1145,24 @@ describe('episode review', () => {
   });
 
   it('never lets an old handoff answer that arrives after a rebuild overwrite the newer one', async () => {
-    const api = await open(review, 'episode', 'normal', (fake) => { fake.handoffReason = 'asset source is no longer current'; });
-    // the first status answer is computed now (unavailable) but delivered only on release
-    const serve = globalThis.fetch;
+    // Hold the first status response from before mount; `open` now waits for the episode workspace.
     let release!: () => void;
     let held: Promise<Response> | undefined;
-    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
-      if (held || !input.endsWith('/export/handoff/status?episode=1')) return serve(input, init);
-      const answer = serve(input, init);
-      held = new Promise<Response>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('the held handoff status response was not released within 10 s')), 10_000);
-        release = () => { clearTimeout(timer); resolve(answer); };
-      });
-      return held;
-    });
-    // the stub goes in before the first load finishes, so the first status request is the held one
-    const delivery = await screen.findByRole('region', { name: 'Episode' });
     try {
+      const api = await open(review, 'episode', 'normal', (fake) => {
+        fake.handoffReason = 'asset source is no longer current';
+        const serve = globalThis.fetch;
+        vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+          if (held || !input.endsWith('/export/handoff/status?episode=1')) return serve(input, init);
+          const answer = serve(input, init);
+          held = new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('the held handoff status response was not released within 10 s')), 10_000);
+            release = () => { clearTimeout(timer); resolve(answer); };
+          });
+          return held;
+        });
+      });
+      const delivery = await screen.findByRole('region', { name: 'Episode' });
       await waitFor(() => expect(held).toBeDefined());
       delete api.handoffReason;
       fireEvent.click(within(delivery).getByRole('button', { name: /Rebuild edit/ }));
