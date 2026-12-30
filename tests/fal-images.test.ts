@@ -70,7 +70,7 @@ it('round-trips a server-built anime keyframe prompt through the asset list sche
     episodeId: '00000000-0000-4000-8000-000000000004', characterId: null,
     shotId: '00000000-0000-4000-8000-000000000003', kind: 'keyframe', version: 1,
     provider: 'fal', model: 'seedream', sourceUrl: null, mime: 'image/png', width: 720, height: 1280,
-    durationSeconds: null, prompt, seed: 42, costUsdMicros: 40_000, metadata: {}, staleAt: null,
+    durationSeconds: null, prompt, seed: 42, costUsdMicros: 40_000, metadata: {}, driftCheck: null, staleAt: null,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
   expect(ListAssetsResponse.parse(JSON.parse(JSON.stringify([asset])))).toEqual([asset]);
