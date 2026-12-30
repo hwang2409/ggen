@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
-import type { OpenReservation, ProjectSpendResponse, ProjectSpendStage } from '../../shared/schema/spend.js';
+import type { OpenReservation, ProjectSpendResponse, ProjectSpendStage, UpdateSpendSettingsRequest } from '../../shared/schema/spend.js';
 
 export type Reservation = {
   reservationId: string;
@@ -398,6 +398,17 @@ function unattributedTotals(db: Database.Database): { settled: number; reserved:
       )
   `).get() as { value: number };
   return { settled: settled.value, reserved: reserved.value };
+}
+
+/** Returns null if the hard cap would be below committed spend. Serialize with reservations and settlements. */
+export function updateSpendSettings(db: Database.Database, caps: UpdateSpendSettingsRequest): SpendSummary | null {
+  return beginImmediate(db, () => {
+    const { settled, reserved } = totals(db);
+    if (caps.hardCapUsdMicros < settled + reserved) return null;
+    db.prepare('UPDATE settings SET planned_cap_usd_micros = ?, hard_cap_usd_micros = ? WHERE id = 1')
+      .run(caps.plannedCapUsdMicros, caps.hardCapUsdMicros);
+    return getSpendSummary(db);
+  });
 }
 
 /** Reservations with no settled or released row: reserved, or submitted to the provider and not yet answered. */

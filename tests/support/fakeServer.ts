@@ -2,7 +2,7 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  CreateConceptsRequest, CreateDocument, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject,
+  CreateConceptsRequest, CreateDocument, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
   type SpendLineItem, type SpendSummaryResponse,
 } from '../../src/shared';
@@ -332,6 +332,17 @@ export function createFakeServer({ seed = true, concepts = false, production, sp
       return json(200, api.projects[index]);
     }
     if (path === '/api/spend' && method === 'GET') return json(200, api.spend);
+    if (path === '/api/spend/settings' && method === 'PATCH') {
+      const caps = UpdateSpendSettingsRequest.safeParse(body);
+      if (!caps.success) return json(400, { error: 'Invalid caps.' });
+      const used = api.spend.settledUsdMicros + api.spend.reservedUsdMicros;
+      if (caps.data.hardCapUsdMicros < used) return json(409, { error: 'The hard cap cannot be lower than settled plus reserved spend.' });
+      Object.assign(api.spend, caps.data, {
+        availableToPlannedUsdMicros: Math.max(0, caps.data.plannedCapUsdMicros - used),
+        availableToHardUsdMicros: caps.data.hardCapUsdMicros - used,
+      });
+      return json(200, api.spend);
+    }
     // resumePaid (src/server/spend/index.ts): a no-op unless paused; refused while any reservation is open
     if (path === '/api/spend/resume' && method === 'POST') {
       if (!api.spend.paidDisabled) return json(200, api.spend);

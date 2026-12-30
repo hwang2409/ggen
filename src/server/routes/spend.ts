@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type Database from 'better-sqlite3';
-import { getSpendSummary, getProjectSpend, activeReservationsForJob, OpenReservationsError, resumePaid } from '../spend/index.js';
+import { UpdateSpendSettingsRequest } from '../../shared/schema/spend.js';
+import { getSpendSummary, getProjectSpend, activeReservationsForJob, OpenReservationsError, resumePaid, updateSpendSettings } from '../spend/index.js';
 import { createProjectRepository } from '../db/repositories/projects.js';
 import { activePipelineItems, planPipelineAction, type PipelineAction } from '../pipeline/orchestrator.js';
 import type { GenerationRuntime } from '../generation/stages.js';
@@ -54,6 +55,16 @@ export function spendRouter(db: Database.Database, generation: GenerationRuntime
   const documents = createDocumentRepository(db);
   let writingEstimator: FalLlmProvider | undefined;
   router.get('/spend', (_request, response) => response.json(getSpendSummary(db)));
+  router.patch('/spend/settings', (request, response) => {
+    const body = UpdateSpendSettingsRequest.safeParse(request.body);
+    if (!body.success) {
+      const issue = body.error.issues[0];
+      return response.status(400).json({ error: issue?.code === 'custom' ? issue.message : 'Enter both caps as positive whole USD micros.' });
+    }
+    const spend = updateSpendSettings(db, body.data);
+    if (!spend) return response.status(409).json({ error: 'The hard cap cannot be lower than settled plus reserved spend.' });
+    return response.json(spend);
+  });
   // the user's explicit resume after an overrun pause; nothing resumes on its own
   router.post('/spend/resume', (_request, response) => {
     try {
