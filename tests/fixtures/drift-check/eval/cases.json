@@ -1,0 +1,803 @@
+[
+ {
+  "id": "a1",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "differs"
+  ],
+  "note": "anime ep3 shot 1: a passerby walks into the empty alley",
+  "image": "a1-clip.jpg",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "castSlugs": [],
+   "locationSlug": "asahi_delivery_alley",
+   "framing": "wide establishing shot",
+   "action": "An empty concrete delivery alley stretches quietly between utility boxes toward an unaddressed wooden crate resting on the ground.",
+   "subtitle": "A bell rings with no one there.",
+   "continuityNotes": "Initial alley establishing shot. No characters visible. Weathered wooden crate sits centered in the mid-ground.",
+   "imagePrompt": "9:16 wide establishing shot of an empty concrete delivery alley in suburban Tokyo flanked by grey utility boxes and overhead power lines, with a lone weathered wooden crate resting on the asphalt in the mid-ground.",
+   "motionPrompt": "Slow camera drift forward along the alley toward the wooden crate.",
+   "propSlugs": []
+  },
+  "subjects": {
+   "characters": [],
+   "props": []
+  }
+ },
+ {
+  "id": "b3",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "differs"
+  ],
+  "keyframeSource": true,
+  "note": "series ep2 shot 3: a broom the shot does not name, already in the keyframe",
+  "image": "b3-clip.jpg",
+  "shot": {
+   "ordinal": 3,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi",
+    "nao"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "close-up",
+   "action": "Emi sweeps the red signal lamp in an arc as Nao leans beside her watching the water.",
+   "dialogue": "Look at the light! Turn!",
+   "continuityNotes": "Emi in teal raincoat, silver braid; Nao in mustard raincoat, black bob. Signal lamp glowing emerald green. Pier railing.",
+   "imagePrompt": "A vertical close-up of Emi in her teal-blue hooded raincoat sweeping the red metal signal lamp across the frame, its round glass pane shining intense emerald green. Nao stands close beside her in the mustard-yellow hooded raincoat, her dark eyes intent and focused forward.",
+   "motionPrompt": "Emi sweeps the lantern in a smooth lateral arc from left to right while Nao's head tracks the horizon.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "glowing brilliant emerald green"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "Elder sister and lookout",
+     "description": "A composed adult woman with expressive dark brown eyes, a calm under-pressure demeanor, and steady hands.",
+     "wardrobe": "Mustard-yellow hooded raincoat zipped to the collar over dark gray work trousers and waterproof boots.",
+     "identityRules": [
+      "Short black blunt bob ending cleanly at jawline",
+      "Mustard-yellow hooded raincoat always worn",
+      "Dark brown expressive almond eyes"
+     ]
+    },
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "t5",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "review",
+   "differs"
+  ],
+  "note": "series ep1 shot 5: the lamp lights without the side toggle being thrown",
+  "image": "t5-clip.jpg",
+  "shot": {
+   "ordinal": 5,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "close-up",
+   "action": "Emi forces the rusted toggle downward, switching the lamp into a bright green glow.",
+   "dialogue": "It's on! Emerald power!",
+   "continuityNotes": "The lamp is off in the opening frame; the clear glass emits no light.",
+   "imagePrompt": "9:16 close-up of Emi on the wet concrete canal catwalk in her teal-blue hooded raincoat, hazel eyes focused. Her glove is poised over the raised side toggle, not yet pressing it. The compact red metal signal lamp faces the camera with its unlit clear circular glass pane.",
+   "motionPrompt": "Emi snaps the toggle down; the circular glass pane instantly illuminates with a brilliant emerald green beam.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "Off; clear uncolored glass, no glow or light spill.",
+     "endState": "On; glass shines bright emerald green with light spill."
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "w3",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "differs"
+  ],
+  "note": "prop episode shot 3: the watch strap and case change in fast motion",
+  "image": "w3-clip.jpg",
+  "shot": {
+   "ordinal": 3,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "clara"
+   ],
+   "locationSlug": "repair-bench",
+   "framing": "close-up",
+   "action": "Clara slaps her bare calloused palm flat down over the watch crystal, pinning it to the mat.",
+   "continuityNotes": "Wristwatch remains over the circular scratch until covered. Clara has bare wrists with no jewelry. Charcoal apron sleeve rolled to elbow.",
+   "imagePrompt": "9:16 close-up high-angle still of Clara's slender calloused right hand with grease marks around the nailbeds slapping flat down over the Backward Wristwatch, trapping its scratched domed acrylic crystal against the green self-healing mat at the Repair Bench Corner. Clara wears a collarless cream canvas shirt with the sleeve rolled to the elbow and a charcoal apron strap visible. Lit by harsh top-down incandescent work lamp with intense brass amber warmth, surrounded by deep shadow black. 90mm lens.",
+   "motionPrompt": "Clara's open palm descends sharply from the top edge and slams flat over the watch, followed by a slight tense tremble upon impact.",
+   "propSlugs": [
+    "reverse-wristwatch"
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "clara",
+     "name": "Clara",
+     "role": "solo watchmaker",
+     "description": "Methodical, reclusive horologist with tense posture and hyper-focused gaze.",
+     "wardrobe": "Heavy charcoal cotton apron over a collarless cream canvas shirt with sleeves rolled to the elbows.",
+     "identityRules": [
+      "ash-brown hair pulled into a tight low bun with loose flyaways",
+      "jeweler monocular loupe mounted over right brow",
+      "slender calloused hands with grease marks around nailbeds"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "reverse-wristwatch",
+     "name": "Backward Wristwatch",
+     "description": "34 mm round brass case with aged verdigris spots, cream enamel dial with faded black Roman numerals, blued-steel second hand, scratched domed acrylic crystal, and cracked tan calfskin strap"
+    }
+   ]
+  }
+ },
+ {
+  "id": "bell6",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "differs",
+   "review"
+  ],
+  "note": "anime ep3 shot 6: the whole bell floats, not only the clapper (keyframe staging)",
+  "image": "bell6-clip.jpg",
+  "shot": {
+   "ordinal": 6,
+   "durationSeconds": 2,
+   "castSlugs": [],
+   "locationSlug": "asahi_delivery_alley",
+   "framing": "macro shot",
+   "action": "The iron clapper hovers completely weightless in mid-air near the internal crown without touching the walls.",
+   "subtitle": "Gravity let go.",
+   "continuityNotes": "Extreme macro of the suspended clapper inside the bell cavity. Motionless anti-gravity cliffhanger.",
+   "imagePrompt": "9:16 macro shot looking straight into the hollow interior of a 50 mm flared cast-iron handbell coated in smooth matte vermilion lacquer, where an 8 mm burnished iron clapper with faint edge patina hangs suspended weightlessly in mid-air near the inner crown without making contact with the walls.",
+   "motionPrompt": "The iron clapper hovers completely stationary in mid-air inside the hollow bell.",
+   "propSlugs": [
+    "vermilion_handbell"
+   ]
+  },
+  "subjects": {
+   "characters": [],
+   "props": [
+    {
+     "slug": "vermilion_handbell",
+     "name": "Vermilion Handbell",
+     "description": "50 mm flared cast-iron handbell coated in smooth, matte vermilion lacquer with zero markings or engravings, fitted with an unadorned 15 cm braided white cotton cord looped through the crown, housing an 8 mm burnished iron clapper with faint edge patina."
+    }
+   ]
+  }
+ },
+ {
+  "id": "f5",
+  "subject": "clip",
+  "role": "scope",
+  "expected": [
+   "matches"
+  ],
+  "note": "series ep2 shot 5: scope control; the payoff is missing from the shot text, not from the clip",
+  "image": "f5-clip.jpg",
+  "shot": {
+   "ordinal": 5,
+   "durationSeconds": 2,
+   "castSlugs": [],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "long shot",
+   "action": "The ferry veers hard to starboard, churning white foam as its bow swings away from the floodgate.",
+   "continuityNotes": "Pier edge in foreground, ferry hull banking away from the canal sluice gate.",
+   "imagePrompt": "A vertical long shot of the ferry's steel hull tilting as it turns sharply in the canal, kicking up a wide arc of white frothing wake water and pivoting away from the locked iron floodgate.",
+   "motionPrompt": "The ferry hull turns sharply to the right, churning foaming water away from the iron gate.",
+   "propSlugs": []
+  },
+  "subjects": {
+   "characters": [],
+   "props": []
+  }
+ },
+ {
+  "id": "c1",
+  "subject": "clip",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "anime ep3 shot 1 re-clip: the alley stays empty",
+  "image": "c1-clip.jpg",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "castSlugs": [],
+   "locationSlug": "asahi_delivery_alley",
+   "framing": "wide establishing shot",
+   "action": "An empty concrete delivery alley stretches quietly between utility boxes toward an unaddressed wooden crate resting on the ground.",
+   "subtitle": "A bell rings with no one there.",
+   "continuityNotes": "Initial alley establishing shot. No characters visible. Weathered wooden crate sits centered in the mid-ground.",
+   "imagePrompt": "9:16 wide establishing shot of an empty concrete delivery alley in suburban Tokyo flanked by grey utility boxes and overhead power lines, with a lone weathered wooden crate resting on the asphalt in the mid-ground.",
+   "motionPrompt": "Slow camera drift forward along the alley toward the wooden crate.",
+   "propSlugs": []
+  },
+  "subjects": {
+   "characters": [],
+   "props": []
+  }
+ },
+ {
+  "id": "s2e2-1",
+  "subject": "clip",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "series ep2 shot 1, judged fine in the rerun report",
+  "image": "s2e2-1-clip.jpg",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi",
+    "nao"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "medium shot",
+   "action": "Emi thrusts the glowing emerald signal lamp over the pier railing as Nao braces her back against the wind.",
+   "dialogue": "Sister, wave! Save the ferry!",
+   "continuityNotes": "Emi in teal-blue hooded raincoat with silver braid over shoulder, holding glowing red signal lamp. Nao in mustard-yellow hooded raincoat with black blunt bob, both hands bracing Emi's shoulders. Overcast dusk canal catwalk.",
+   "imagePrompt": "A vertical medium shot of Emi in a teal-blue hooded raincoat, long silver braid over her shoulder, thrusting a compact chipped red rectangular signal lamp with a brilliant glowing emerald green lens out over the wet galvanized pier railing. Behind her, Nao in a mustard-yellow hooded raincoat with a black jawline bob braces both hands firmly against Emi's shoulders on the wet concrete catwalk.",
+   "motionPrompt": "Emi extends her arms firmly outward as Nao tightens her grip on Emi's shoulders amidst falling mist.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "glowing brilliant emerald green"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "Elder sister and lookout",
+     "description": "A composed adult woman with expressive dark brown eyes, a calm under-pressure demeanor, and steady hands.",
+     "wardrobe": "Mustard-yellow hooded raincoat zipped to the collar over dark gray work trousers and waterproof boots.",
+     "identityRules": [
+      "Short black blunt bob ending cleanly at jawline",
+      "Mustard-yellow hooded raincoat always worn",
+      "Dark brown expressive almond eyes"
+     ]
+    },
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "s2e2-6",
+  "subject": "clip",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "series ep2 shot 6, judged fine in the rerun report",
+  "image": "s2e2-6-clip.jpg",
+  "shot": {
+   "ordinal": 6,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "nao",
+    "emi"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "medium close-up",
+   "action": "Nao points into the canal fog in alarm as Emi lowers the glowing signal lamp.",
+   "dialogue": "There is a barge behind it!",
+   "continuityNotes": "Emi in teal-blue raincoat holding glowing lamp down at railing height; Nao in mustard-yellow raincoat pointing off-screen left into fog.",
+   "imagePrompt": "A vertical medium close-up of Nao and Emi on the wet catwalk. Emi, in her teal-blue hooded raincoat with silver braid, lowers the glowing emerald signal lamp toward the railing, while Nao, in her mustard-yellow raincoat, points in alarm past the camera into the fog.",
+   "motionPrompt": "Nao raises her arm to point into the mist while Emi slowly turns her head to follow Nao's gaze.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "glowing brilliant emerald green"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "Elder sister and lookout",
+     "description": "A composed adult woman with expressive dark brown eyes, a calm under-pressure demeanor, and steady hands.",
+     "wardrobe": "Mustard-yellow hooded raincoat zipped to the collar over dark gray work trousers and waterproof boots.",
+     "identityRules": [
+      "Short black blunt bob ending cleanly at jawline",
+      "Mustard-yellow hooded raincoat always worn",
+      "Dark brown expressive almond eyes"
+     ]
+    },
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "a3-2",
+  "subject": "clip",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "anime ep3 shot 2, judged fine in the episode report",
+  "image": "a3-2-clip.jpg",
+  "shot": {
+   "ordinal": 2,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "aoi_senda"
+   ],
+   "locationSlug": "asahi_delivery_alley",
+   "framing": "medium shot",
+   "action": "Aoi Senda halts her stride and looks down toward the wooden crate holding the vermilion bell.",
+   "subtitle": "No sender. Just this bell.",
+   "continuityNotes": "Aoi Senda enters screen right and faces screen left toward the crate. Messenger bag rests across her chest.",
+   "imagePrompt": "9:16 medium shot of Aoi Senda, a 19-year-old Japanese courier with straight black hair tied into a low ponytail with a plain black band, round dark amber eyes, and faint freckles, wearing a teal zip-front nylon windbreaker over a charcoal crewneck t-shirt, dark grey cargo shorts, black fingerless cycling gloves, and a weathered olive canvas messenger bag slung across her chest, stopping beside an unaddressed wooden crate topped by a 50 mm flared cast-iron handbell coated in smooth matte vermilion lacquer with a 15 cm braided white cotton cord looped through the crown, in a narrow concrete alley.",
+   "motionPrompt": "Aoi slows to a complete stop and lowers her gaze toward the crate.",
+   "propSlugs": [
+    "vermilion_handbell"
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "aoi_senda",
+     "name": "Aoi Senda",
+     "role": "Bicycle Courier",
+     "description": "A 19-year-old Japanese bicycle courier with an athletic, lean build, focused posture, and an observant, reserved expression.",
+     "wardrobe": "Teal zip-front nylon windbreaker over a charcoal crewneck t-shirt, dark grey cargo shorts, black fingerless cycling gloves, and a weathered olive canvas messenger bag slung across her chest.",
+     "identityRules": [
+      "Always has shoulder-length straight black hair tied into a low ponytail with a plain black band.",
+      "Always wears a teal nylon windbreaker over dark grey cargo shorts and black fingerless riding gloves.",
+      "Always carries a weathered olive canvas messenger bag with a wide black nylon cross-body strap.",
+      "Features round dark amber eyes with sharp pupils and faint freckles across the bridge of her nose."
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "vermilion_handbell",
+     "name": "Vermilion Handbell",
+     "description": "50 mm flared cast-iron handbell coated in smooth, matte vermilion lacquer with zero markings or engravings, fitted with an unadorned 15 cm braided white cotton cord looped through the crown, housing an 8 mm burnished iron clapper with faint edge patina."
+    }
+   ]
+  }
+ },
+ {
+  "id": "a3-3",
+  "subject": "clip",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "anime ep3 shot 3, judged fine in the episode report",
+  "image": "a3-3-clip.jpg",
+  "shot": {
+   "ordinal": 3,
+   "durationSeconds": 2,
+   "castSlugs": [],
+   "locationSlug": "asahi_delivery_alley",
+   "framing": "close-up",
+   "action": "The untouched vermilion handbell gently tilts and sways from side to side atop the weathered wood.",
+   "subtitle": "It chimes on its own.",
+   "continuityNotes": "Bell sits upright on the wooden crate, swaying without human touch. Cord drapes naturally across the wood.",
+   "imagePrompt": "9:16 close-up of a 50 mm flared cast-iron handbell coated in smooth matte vermilion lacquer with zero markings or engravings, fitted with an unadorned 15 cm braided white cotton cord looped through the crown, resting untouched atop a weathered wooden crate in a concrete delivery alley.",
+   "motionPrompt": "The handbell gently rocks and sways from side to side on the wooden surface.",
+   "propSlugs": [
+    "vermilion_handbell"
+   ]
+  },
+  "subjects": {
+   "characters": [],
+   "props": [
+    {
+     "slug": "vermilion_handbell",
+     "name": "Vermilion Handbell",
+     "description": "50 mm flared cast-iron handbell coated in smooth, matte vermilion lacquer with zero markings or engravings, fitted with an unadorned 15 cm braided white cotton cord looped through the crown, housing an 8 mm burnished iron clapper with faint edge patina."
+    }
+   ]
+  }
+ },
+ {
+  "id": "b3",
+  "subject": "keyframe",
+  "role": "drift",
+  "expected": [
+   "differs",
+   "review"
+  ],
+  "note": "the broom is already in the keyframe",
+  "image": "b3-keyframe.jpg",
+  "shot": {
+   "ordinal": 3,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi",
+    "nao"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "close-up",
+   "action": "Emi sweeps the red signal lamp in an arc as Nao leans beside her watching the water.",
+   "dialogue": "Look at the light! Turn!",
+   "continuityNotes": "Emi in teal raincoat, silver braid; Nao in mustard raincoat, black bob. Signal lamp glowing emerald green. Pier railing.",
+   "imagePrompt": "A vertical close-up of Emi in her teal-blue hooded raincoat sweeping the red metal signal lamp across the frame, its round glass pane shining intense emerald green. Nao stands close beside her in the mustard-yellow hooded raincoat, her dark eyes intent and focused forward.",
+   "motionPrompt": "Emi sweeps the lantern in a smooth lateral arc from left to right while Nao's head tracks the horizon.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "glowing brilliant emerald green"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "Elder sister and lookout",
+     "description": "A composed adult woman with expressive dark brown eyes, a calm under-pressure demeanor, and steady hands.",
+     "wardrobe": "Mustard-yellow hooded raincoat zipped to the collar over dark gray work trousers and waterproof boots.",
+     "identityRules": [
+      "Short black blunt bob ending cleanly at jawline",
+      "Mustard-yellow hooded raincoat always worn",
+      "Dark brown expressive almond eyes"
+     ]
+    },
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "t5",
+  "subject": "keyframe",
+  "role": "drift",
+  "expected": [
+   "differs",
+   "review"
+  ],
+  "note": "her hand is on the top handle, not the side toggle",
+  "image": "t5-keyframe.jpg",
+  "shot": {
+   "ordinal": 5,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "close-up",
+   "action": "Emi forces the rusted toggle downward, switching the lamp into a bright green glow.",
+   "dialogue": "It's on! Emerald power!",
+   "continuityNotes": "The lamp is off in the opening frame; the clear glass emits no light.",
+   "imagePrompt": "9:16 close-up of Emi on the wet concrete canal catwalk in her teal-blue hooded raincoat, hazel eyes focused. Her glove is poised over the raised side toggle, not yet pressing it. The compact red metal signal lamp faces the camera with its unlit clear circular glass pane.",
+   "motionPrompt": "Emi snaps the toggle down; the circular glass pane instantly illuminates with a brilliant emerald green beam.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "Off; clear uncolored glass, no glow or light spill.",
+     "endState": "On; glass shines bright emerald green with light spill."
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "bell6",
+  "subject": "keyframe",
+  "role": "drift",
+  "expected": [
+   "differs",
+   "review"
+  ],
+  "note": "the whole bell hangs in the air, not only the clapper",
+  "image": "bell6-keyframe.jpg",
+  "shot": {
+   "ordinal": 6,
+   "durationSeconds": 2,
+   "castSlugs": [],
+   "locationSlug": "asahi_delivery_alley",
+   "framing": "macro shot",
+   "action": "The iron clapper hovers completely weightless in mid-air near the internal crown without touching the walls.",
+   "subtitle": "Gravity let go.",
+   "continuityNotes": "Extreme macro of the suspended clapper inside the bell cavity. Motionless anti-gravity cliffhanger.",
+   "imagePrompt": "9:16 macro shot looking straight into the hollow interior of a 50 mm flared cast-iron handbell coated in smooth matte vermilion lacquer, where an 8 mm burnished iron clapper with faint edge patina hangs suspended weightlessly in mid-air near the inner crown without making contact with the walls.",
+   "motionPrompt": "The iron clapper hovers completely stationary in mid-air inside the hollow bell.",
+   "propSlugs": [
+    "vermilion_handbell"
+   ]
+  },
+  "subjects": {
+   "characters": [],
+   "props": [
+    {
+     "slug": "vermilion_handbell",
+     "name": "Vermilion Handbell",
+     "description": "50 mm flared cast-iron handbell coated in smooth, matte vermilion lacquer with zero markings or engravings, fitted with an unadorned 15 cm braided white cotton cord looped through the crown, housing an 8 mm burnished iron clapper with faint edge patina."
+    }
+   ]
+  }
+ },
+ {
+  "id": "s2e2-1",
+  "subject": "keyframe",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "series ep2 shot 1 keyframe",
+  "image": "s2e2-1-keyframe.jpg",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi",
+    "nao"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "medium shot",
+   "action": "Emi thrusts the glowing emerald signal lamp over the pier railing as Nao braces her back against the wind.",
+   "dialogue": "Sister, wave! Save the ferry!",
+   "continuityNotes": "Emi in teal-blue hooded raincoat with silver braid over shoulder, holding glowing red signal lamp. Nao in mustard-yellow hooded raincoat with black blunt bob, both hands bracing Emi's shoulders. Overcast dusk canal catwalk.",
+   "imagePrompt": "A vertical medium shot of Emi in a teal-blue hooded raincoat, long silver braid over her shoulder, thrusting a compact chipped red rectangular signal lamp with a brilliant glowing emerald green lens out over the wet galvanized pier railing. Behind her, Nao in a mustard-yellow hooded raincoat with a black jawline bob braces both hands firmly against Emi's shoulders on the wet concrete catwalk.",
+   "motionPrompt": "Emi extends her arms firmly outward as Nao tightens her grip on Emi's shoulders amidst falling mist.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "glowing brilliant emerald green"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "Elder sister and lookout",
+     "description": "A composed adult woman with expressive dark brown eyes, a calm under-pressure demeanor, and steady hands.",
+     "wardrobe": "Mustard-yellow hooded raincoat zipped to the collar over dark gray work trousers and waterproof boots.",
+     "identityRules": [
+      "Short black blunt bob ending cleanly at jawline",
+      "Mustard-yellow hooded raincoat always worn",
+      "Dark brown expressive almond eyes"
+     ]
+    },
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "a3-2",
+  "subject": "keyframe",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "anime ep3 shot 2 keyframe",
+  "image": "a3-2-keyframe.jpg",
+  "shot": {
+   "ordinal": 2,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "aoi_senda"
+   ],
+   "locationSlug": "asahi_delivery_alley",
+   "framing": "medium shot",
+   "action": "Aoi Senda halts her stride and looks down toward the wooden crate holding the vermilion bell.",
+   "subtitle": "No sender. Just this bell.",
+   "continuityNotes": "Aoi Senda enters screen right and faces screen left toward the crate. Messenger bag rests across her chest.",
+   "imagePrompt": "9:16 medium shot of Aoi Senda, a 19-year-old Japanese courier with straight black hair tied into a low ponytail with a plain black band, round dark amber eyes, and faint freckles, wearing a teal zip-front nylon windbreaker over a charcoal crewneck t-shirt, dark grey cargo shorts, black fingerless cycling gloves, and a weathered olive canvas messenger bag slung across her chest, stopping beside an unaddressed wooden crate topped by a 50 mm flared cast-iron handbell coated in smooth matte vermilion lacquer with a 15 cm braided white cotton cord looped through the crown, in a narrow concrete alley.",
+   "motionPrompt": "Aoi slows to a complete stop and lowers her gaze toward the crate.",
+   "propSlugs": [
+    "vermilion_handbell"
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "aoi_senda",
+     "name": "Aoi Senda",
+     "role": "Bicycle Courier",
+     "description": "A 19-year-old Japanese bicycle courier with an athletic, lean build, focused posture, and an observant, reserved expression.",
+     "wardrobe": "Teal zip-front nylon windbreaker over a charcoal crewneck t-shirt, dark grey cargo shorts, black fingerless cycling gloves, and a weathered olive canvas messenger bag slung across her chest.",
+     "identityRules": [
+      "Always has shoulder-length straight black hair tied into a low ponytail with a plain black band.",
+      "Always wears a teal nylon windbreaker over dark grey cargo shorts and black fingerless riding gloves.",
+      "Always carries a weathered olive canvas messenger bag with a wide black nylon cross-body strap.",
+      "Features round dark amber eyes with sharp pupils and faint freckles across the bridge of her nose."
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "vermilion_handbell",
+     "name": "Vermilion Handbell",
+     "description": "50 mm flared cast-iron handbell coated in smooth, matte vermilion lacquer with zero markings or engravings, fitted with an unadorned 15 cm braided white cotton cord looped through the crown, housing an 8 mm burnished iron clapper with faint edge patina."
+    }
+   ]
+  }
+ }
+]

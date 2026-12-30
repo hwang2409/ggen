@@ -24,7 +24,7 @@ import { MockProvider } from '../src/server/providers/mock';
 import type { GenerationProvider, GenerationRequest } from '../src/server/providers/types';
 
 type Recorded = { case: string; verdict: string; shot: ShotListShot; subjects: DriftCheckSubjects; output: string; usage: { cost: number; completion_tokens: number } };
-const recorded = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'clip-check', 'recorded.json'), 'utf8')) as Recorded[];
+const recorded = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'drift-check', 'recorded.json'), 'utf8')) as Recorded[];
 const strip = vi.fn(async () => Buffer.from('strip'));
 const still = vi.fn(async () => Buffer.from('still'));
 
