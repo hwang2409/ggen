@@ -47,12 +47,37 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
     const script = content as ScriptInput;
     required(issues, 'title', script.title, 'The title');
     required(issues, 'hook.text', script.hook.text, 'The hook');
+    if (script.question && script.question.trim().length > 300) {
+      issues.question = 'Keep the episode question under 300 characters.';
+    }
     script.beats.forEach((b, i) => {
       required(issues, `beats.${i}.visual`, b.visual, 'The beat');
       subtitle(issues, `beats.${i}.dialogue`, b.dialogue && splitDialogue(b.dialogue).line);
       subtitle(issues, `beats.${i}.caption`, b.caption);
     });
+    if (script.payoff && script.payoff.text.trim().length > 2_000) {
+      issues['payoff.text'] = 'Keep the payoff under 2000 characters.';
+    }
     required(issues, 'cliffhanger.text', script.cliffhanger.text, 'The cliffhanger');
+    if (script.memory) {
+      const happened = script.memory.happened.map((s) => s.trim()).filter(filled);
+      const openThreads = script.memory.openThreads.map((s) => s.trim()).filter(filled);
+      const stateChanges = script.memory.stateChanges;
+      if (happened.length > 0 || openThreads.length > 0 || stateChanges.length > 0) {
+        if (happened.length === 0) issues['memory.happened'] = 'Add at least one event that happened in this episode, one per line.';
+        else if (happened.length > 3) issues['memory.happened'] = 'Keep at most 3 happened lines.';
+        else if (happened.some((line) => line.length > 200)) issues['memory.happened'] = 'Keep each happened line under 200 characters.';
+        if (openThreads.length > 6) issues['memory.openThreads'] = 'Keep at most 6 open threads.';
+        else if (openThreads.some((line) => line.length > 200)) issues['memory.openThreads'] = 'Keep each open thread under 200 characters.';
+        if (stateChanges.length > 10) issues['memory.stateChanges'] = 'Keep at most 10 state changes.';
+        stateChanges.forEach((change, i) => {
+          required(issues, `memory.stateChanges.${i}.slug`, change.slug, 'The character slug');
+          if (change.slug.trim().length > 100) issues[`memory.stateChanges.${i}.slug`] = 'Keep the character slug under 100 characters.';
+          required(issues, `memory.stateChanges.${i}.state`, change.state, 'The character state');
+          if (change.state.trim().length > 200) issues[`memory.stateChanges.${i}.state`] = 'Keep the character state under 200 characters.';
+        });
+      }
+    }
   } else {
     (content as ShotListInput).shots.forEach((s, i) => {
       if (!(s.durationSeconds >= 2 && s.durationSeconds <= 5)) issues[`shots.${i}.durationSeconds`] = 'Clips are 2–5 s in v0. Split the beat into two shots or shorten it.';
@@ -68,9 +93,35 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
 
 /** What gets saved: list fields are edited as one item per line, so blank lines and blank tropes drop out. */
 export function clean<K extends DocumentKind>(kind: K, content: ContentOf<K>): ContentOf<K> {
+  const keep = (items: string[]) => items.map((s) => s.trim()).filter(filled);
+  if (kind === 'script') {
+    const script = structuredClone(content as ScriptInput);
+    if (script.question !== undefined) {
+      const question = script.question.trim();
+      if (question) script.question = question;
+      else delete script.question;
+    }
+    if (script.payoff !== undefined) {
+      const payoff = script.payoff.text.trim();
+      if (payoff) script.payoff = { text: payoff, tag: script.payoff.tag.trim() || 'payoff' };
+      else delete script.payoff;
+    }
+    if (script.memory !== undefined) {
+      const happened = keep(script.memory.happened);
+      const openThreads = keep(script.memory.openThreads);
+      const stateChanges = script.memory.stateChanges
+        .map((change) => ({ slug: change.slug.trim(), state: change.state.trim() }))
+        .filter((change) => change.slug || change.state);
+      if (happened.length || openThreads.length || stateChanges.length) {
+        script.memory = { happened, openThreads, stateChanges };
+      } else {
+        delete script.memory;
+      }
+    }
+    return script as ContentOf<K>;
+  }
   if (kind !== 'bible') return content;
   const bible = structuredClone(content as BibleInput);
-  const keep = (items: string[]) => items.map((s) => s.trim()).filter(filled);
   bible.tropes = keep(bible.tropes);
   bible.visualRules.palette = keep(bible.visualRules.palette);
   bible.visualRules.lensLighting = keep(bible.visualRules.lensLighting);

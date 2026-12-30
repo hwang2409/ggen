@@ -5,12 +5,14 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  AssetKind, CreateDocument, DocumentKind, GenerateRequest, Id, NewProject, StalenessImpactResponse, UpdateDocumentStatus, UpdateProject,
+  AssetKind, CreateDocument, CreateEpisodeResponse, DocumentKind, EpisodeNumber, GenerateRequest, GetEpisodeMemoryResponse, Id,
+  ListEpisodesResponse, NewProject, StalenessImpactResponse, UpdateDocumentStatus, UpdateEpisode, UpdateEpisodeResponse, UpdateProject,
 } from '../../shared/schema';
 import {
-  createAssetRepository, createCharacterRepository, createDocumentRepository,
+  createAssetRepository, createCharacterRepository, createDocumentRepository, createEpisodeRepository,
   createProjectRepository, createProjectSummaryRepository, createShotRepository,
 } from '../db/repositories';
+import { memoryDigest, seriesMemory } from '../pipeline/series-memory.js';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
 import { missingApprovedClips } from '../jobs/assemble.js';
@@ -34,11 +36,19 @@ const parse = <T>(value:unknown, schema:ZodType<T>):T => {
   error.issues=result.error.issues;
   throw error;
 };
+const parseEpisodeNumber = (value: unknown): number => {
+  const result = EpisodeNumber.safeParse(typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : value);
+  if (result.success) return result.data;
+  const error = new Error('episode must be a positive integer') as HttpError;
+  error.status = 400;
+  throw error;
+};
 const notFound=(response:Response) => response.status(404).json({error:'not found'});
 
 export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   const router=Router();
   const projects=createProjectRepository(db);
+  const episodes=createEpisodeRepository(db);
   const summaries=createProjectSummaryRepository(db);
   const documents=createDocumentRepository(db);
   const characters=createCharacterRepository(db);
@@ -64,6 +74,36 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if (rejectProjectWrite(request.params.id, response)) return;
     const project=projects.update(request.params.id,parse(request.body,UpdateProject));
     return project ? response.json(project) : notFound(response);
+  });
+  router.get('/projects/:id/episodes',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    return response.json(ListEpisodesResponse.parse(summaries.listEpisodes(request.params.id)));
+  });
+  router.post('/projects/:id/episodes',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    if (rejectProjectWrite(request.params.id, response)) return;
+    const created = episodes.createNextIfReady(request.params.id);
+    if ('blocked' in created) return response.status(409).json({ error: `approve episode ${created.number}'s script first` });
+    return response.status(201).json(CreateEpisodeResponse.parse(created.episode));
+  });
+  router.patch('/projects/:id/episodes/:number',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    if (rejectProjectWrite(request.params.id, response)) return;
+    const number = parseEpisodeNumber(request.params.number);
+    parse(request.body, UpdateEpisode);
+    const updated = db.transaction(() => {
+      const episode = episodes.get(request.params.id, number);
+      if (!episode) return undefined;
+      return episodes.setMemoryDigest(episode.id, memoryDigest(seriesMemory(db, request.params.id, episode.number)));
+    })();
+    return updated ? response.json(UpdateEpisodeResponse.parse(updated)) : notFound(response);
+  });
+  router.get('/projects/:id/episodes/:number/memory',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    const number = parseEpisodeNumber(request.params.number);
+    const episode = episodes.get(request.params.id, number);
+    if (!episode) return notFound(response);
+    return response.json(GetEpisodeMemoryResponse.parse(seriesMemory(db, request.params.id, episode.number)));
   });
   router.get('/projects/:id/documents',(request,response) => {
     if (!projects.exists(request.params.id)) return notFound(response);

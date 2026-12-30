@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Bible, Document, NewProject, Script, ShotList, type CreateProjectRequest } from '../src/shared/schema';
+import { Bible, Document, Episode, EpisodeSummary, NewProject, Script, SeriesMemory, ShotList, type CreateProjectRequest } from '../src/shared/schema';
 import { PromoteConceptResponse } from '../src/shared/schema/concepts';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures';
 
@@ -70,5 +70,30 @@ describe('shared schemas', () => {
     const project = { id, latestEpisode: { id: crypto.randomUUID(), number: 1 }, title: 'x', logline: 'x', tropes: [], providerMode: 'mock', styleSeed: { mode: 'photoreal' }, targetSeconds: 45, status: 'active', createdAt: at, updatedAt: at };
     expect(PromoteConceptResponse.safeParse({ concept, project }).success).toBe(true);
     expect(PromoteConceptResponse.safeParse({ concept, project: { id } }).success, 'a partial project is refused').toBe(false);
+  });
+
+  it('parses scripts with and without question, payoff, and memory, and validates Episode/SeriesMemory schemas', () => {
+    expect(Script.parse(sampleScript)).toEqual(sampleScript);
+    const extended = {
+      ...sampleScript,
+      question: 'Will Ava escape the rooftop?',
+      payoff: { text: 'Ava leaps across the alley and escapes.', tag: 'payoff' },
+      memory: {
+        happened: ['Ava escaped with the ledger.'],
+        openThreads: ['Who tipped off the guards?'],
+        stateChanges: [{ slug: 'ava', state: 'On the run with proof.' }],
+      },
+    };
+    expect(Script.parse(extended)).toEqual(extended);
+    expect(() => Script.parse({ ...extended, memory: { happened: [], openThreads: [], stateChanges: [] } })).toThrow();
+    expect(() => Script.parse({ ...extended, memory: { happened: ['a', 'b', 'c', 'd'], openThreads: [], stateChanges: [] } })).toThrow();
+    expect(() => Script.parse({ ...extended, memory: { happened: ['a'], openThreads: ['1', '2', '3', '4', '5', '6', '7'], stateChanges: [] } })).toThrow();
+    expect(() => Script.parse({ ...extended, memory: { happened: ['a'], openThreads: [], stateChanges: [], extra: true } })).toThrow();
+
+    const now = '2026-12-30T00:00:00.000Z';
+    const ep = { id: crypto.randomUUID(), projectId: crypto.randomUUID(), number: 2, memoryDigest: null, createdAt: now, updatedAt: now };
+    expect(Episode.parse(ep)).toEqual(ep);
+    expect(EpisodeSummary.parse({ id: ep.id, number: 2, stage: 'story', reached: 'cast', episodeReady: false, continuityChanged: true }).continuityChanged).toBe(true);
+    expect(SeriesMemory.parse({ episodes: [{ number: 1, title: 'Pilot' }], openThreads: [], characterState: { ava: 'Alert.' }, previousCliffhanger: null }).episodes).toHaveLength(1);
   });
 });

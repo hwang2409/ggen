@@ -1,13 +1,15 @@
 import { z } from 'zod';
 import { TARGET_SECONDS_MIN, TARGET_SECONDS_MAX, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX, SHOT_SECONDS_MIN, SHOT_SECONDS_MAX } from '../shot-limits.js';
 
+import { EpisodeNumber } from './episode.js';
+
 const text = (max = 2_000) => z.string().trim().min(1).max(max);
 const optionalText = (max = 2_000) => text(max).optional();
 const nullableText = (max = 2_000) => text(max).nullable();
 const timestamp = z.string().datetime();
 
 export const Id = z.string().refine((value) => z.string().uuid().safeParse(value).success || /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value), 'expected a UUID or ULID');
-export { EpisodeNumber } from './episode.js';
+export { EpisodeNumber };
 export const ProviderMode = z.enum(['mock', 'fal']);
 export type ProviderMode = z.infer<typeof ProviderMode>;
 
@@ -38,13 +40,15 @@ const BibleStyle = StyleSeed.extend({
   avoidTerms: StyleAvoidTerms.optional(),
 });
 
+const ProjectStage = z.enum(['story', 'cast', 'board', 'review']);
+
 /** One project's progress for the start list: GET /api/projects/summaries answers one per project, archived included. */
 export const ProjectSummary = z.object({
   projectId: Id,
   /** Where the work is now: the start list opens the project here. */
-  stage: z.enum(['story', 'cast', 'board', 'review']),
+  stage: ProjectStage,
   /** The furthest stage that is open: the stage tabs up to it are links. */
-  reached: z.enum(['story', 'cast', 'board', 'review']),
+  reached: ProjectStage,
   stageLabel: text(80),
   needsReview: z.number().int().min(0),
   stale: z.number().int().min(0),
@@ -58,6 +62,46 @@ export const ProjectSummary = z.object({
   thumbnailAssetId: Id.optional(),
 }).strict();
 export type ProjectSummary = z.infer<typeof ProjectSummary>;
+
+export const Episode = z.object({
+  id: Id,
+  projectId: Id,
+  number: EpisodeNumber,
+  memoryDigest: nullableText(128),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+}).strict();
+export type Episode = z.infer<typeof Episode>;
+
+export const EpisodeSummary = z.object({
+  id: Id,
+  number: EpisodeNumber,
+  scriptTitle: text(200).optional(),
+  stage: ProjectStage,
+  reached: ProjectStage,
+  episodeReady: z.boolean(),
+  thumbnailAssetId: Id.optional(),
+  continuityChanged: z.boolean(),
+}).strict();
+export type EpisodeSummary = z.infer<typeof EpisodeSummary>;
+
+export const UpdateEpisode = z.object({ acceptMemory: z.literal(true) }).strict();
+export type UpdateEpisodeInput = z.infer<typeof UpdateEpisode>;
+
+export const SeriesMemoryEpisode = z.object({
+  number: EpisodeNumber,
+  title: text(200),
+  happened: z.array(text(200)).min(1).max(3).optional(),
+}).strict();
+export type SeriesMemoryEpisode = z.infer<typeof SeriesMemoryEpisode>;
+
+export const SeriesMemory = z.object({
+  episodes: z.array(SeriesMemoryEpisode),
+  openThreads: z.array(text(200)).max(6),
+  characterState: z.record(text(100), text(200)),
+  previousCliffhanger: nullableText(),
+}).strict();
+export type SeriesMemory = z.infer<typeof SeriesMemory>;
 
 export const Project = z.object({
   latestEpisode: z.object({ id: Id, number: z.number().int().positive() }).strict(),
@@ -139,16 +183,26 @@ export const Bible = z.object({
 }, 'character and prop slugs must be unique');
 export type BibleInput = z.infer<typeof Bible>;
 
+export const ScriptMemory = z.object({
+  happened: z.array(text(200)).min(1).max(3),
+  openThreads: z.array(text(200)).max(6),
+  stateChanges: z.array(z.object({ slug: text(100), state: text(200) }).strict()).max(10),
+}).strict();
+export type ScriptMemory = z.infer<typeof ScriptMemory>;
+
 export const Script = z.object({
   title: text(200),
   targetSeconds: z.number().int().min(TARGET_SECONDS_MIN).max(TARGET_SECONDS_MAX),
+  question: text(300).optional(),
   hook: Tagged,
   beats: z.array(z.object({
     visual: text(),
     dialogue: optionalText(),
     caption: optionalText(),
   }).strict()).min(1).max(100),
+  payoff: Tagged.optional(),
   cliffhanger: Tagged,
+  memory: ScriptMemory.optional(),
 }).strict();
 export type ScriptInput = z.infer<typeof Script>;
 
@@ -314,6 +368,11 @@ export const GetProjectResponse = Project;
 export const UpdateProjectRequest = UpdateProject;
 export const UpdateProjectResponse = Project;
 export const ListProjectSummariesResponse = z.array(ProjectSummary);
+export const ListEpisodesResponse = z.array(EpisodeSummary);
+export const CreateEpisodeResponse = Episode;
+export const UpdateEpisodeRequest = UpdateEpisode;
+export const UpdateEpisodeResponse = Episode;
+export const GetEpisodeMemoryResponse = SeriesMemory;
 export const ListDocumentsResponse = z.array(Document);
 export const CreateDocumentRequest = CreateDocument;
 export const CreateDocumentResponse = Document;
@@ -337,6 +396,11 @@ export type ListProjectsResponse = z.infer<typeof ListProjectsResponse>;
 export type GetProjectResponse = z.infer<typeof GetProjectResponse>;
 export type UpdateProjectRequest = z.infer<typeof UpdateProjectRequest>;
 export type UpdateProjectResponse = z.infer<typeof UpdateProjectResponse>;
+export type ListEpisodesResponse = z.infer<typeof ListEpisodesResponse>;
+export type CreateEpisodeResponse = z.infer<typeof CreateEpisodeResponse>;
+export type UpdateEpisodeRequest = z.infer<typeof UpdateEpisodeRequest>;
+export type UpdateEpisodeResponse = z.infer<typeof UpdateEpisodeResponse>;
+export type GetEpisodeMemoryResponse = z.infer<typeof GetEpisodeMemoryResponse>;
 export type ListDocumentsResponse = z.infer<typeof ListDocumentsResponse>;
 export type CreateDocumentRequest = z.infer<typeof CreateDocumentRequest>;
 export type CreateDocumentResponse = z.infer<typeof CreateDocumentResponse>;

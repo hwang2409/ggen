@@ -5,6 +5,7 @@ import { Bible, BibleCharacter, BibleProp, ShotListShot, referenceSlugs, type As
 import { styleFingerprint } from '../../shared/style.js';
 import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
 import { listed } from '../db/repositories/listed.js';
+import { memoryDigest, seriesMemory } from './series-memory.js';
 
 const now = () => new Date().toISOString();
 
@@ -413,6 +414,14 @@ export function setDocumentStatus(
       db.prepare("UPDATE documents SET status = 'approved', updated_at = ?, approved_at = ? WHERE id = ?")
         .run(timestamp, timestamp, id);
       if (document.kind === 'bible') materializeBible(db, document, timestamp);
+      if (document.kind === 'script') {
+        const episode = db.prepare('SELECT number FROM episodes WHERE id = ?').get(document.episodeId) as { number: number } | undefined;
+        if (episode) {
+          const digest = memoryDigest(seriesMemory(db, document.projectId, episode.number));
+          db.prepare('UPDATE episodes SET memory_digest = ?, updated_at = ? WHERE id = ?')
+            .run(digest, timestamp, document.episodeId);
+        }
+      }
       if (document.kind === 'shot_list') {
         materializeShotList(db, document, timestamp);
         db.prepare('UPDATE documents SET content_json = ? WHERE id = ?').run(JSON.stringify(document.content), row.id);
