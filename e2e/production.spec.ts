@@ -63,6 +63,13 @@ test('the mock contact sheet reviews by keyboard: a 44 px pick per ready card, n
   const enter = page.getByRole('button', { name: 'Review 9 keyframes' });
   await expect(enter).toBeVisible();
   const before = await places();
+  // the free preview burns its words into the frame's top 21% (src/server/providers/mock: y 64-272 of 1280): marks and picks stay below it
+  const belowBand = (selector: string) => page.locator('.shot-grid > li').first().evaluate((li, sel) => {
+    const frame = li.querySelector('.frame')!.getBoundingClientRect();
+    const over = li.querySelector(sel)!.getBoundingClientRect();
+    return over.top - frame.top >= frame.height * 0.215;
+  }, selector);
+  expect(await belowBand('.frame .mk'), 'the HOOK mark clears the burned text').toBe(true);
 
   await enter.click();
   await expect(enter).toHaveAttribute('aria-pressed', 'true');
@@ -71,6 +78,8 @@ test('the mock contact sheet reviews by keyboard: a 44 px pick per ready card, n
   expect(await places(), 'entering review moves no card').toEqual(before);
   const target = (await page.locator('.shot-pick').first().boundingBox())!;
   expect([target.width, target.height]).toEqual([44, 44]);
+  expect(await belowBand('.frame .mk'), 'the HOOK mark stays put in review mode').toBe(true);
+  expect(await belowBand('.shot-pick .box'), 'the pick clears the burned text').toBe(true);
   // keyboard: Space unpicks shot 02; Tab passes shot 03's card and lands on its pick
   await page.keyboard.press('Space');
   await expect(pick('02')).not.toBeChecked();

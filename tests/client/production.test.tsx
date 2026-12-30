@@ -339,6 +339,17 @@ describe('production board', () => {
     expect(api.jobs.at(-1)!.items.map((i) => i.itemKey)).toEqual([shotId(6), shotId(7)]);
   });
 
+  it('marks a free preview frame only with what its burned text does not say: HOOK and CLIFFHANGER, never a second "free preview"', async () => {
+    await open(board, 'board', 'normal', (server) => {
+      server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+      server.assets = server.assets.map((a) => (a.kind === 'keyframe' ? { ...a, provider: 'mock' } : a));
+    });
+    await screen.findByRole('list', { name: 'Shots in timeline order' });
+    expect(card('01').querySelector('.frame .mk')).toHaveTextContent(/^HOOK$/);
+    expect(card('03').querySelector('.frame img')).toBeInTheDocument();
+    expect(card('03').querySelector('.frame .mk')).toBeNull();
+  });
+
   it('starts the missing-keyframes batch in mock mode and every keyframe lands on its card', async () => {
     const api = await open(board, 'board', 'normal', (server) => {
       server.projects[0] = { ...server.projects[0], providerMode: 'mock' };

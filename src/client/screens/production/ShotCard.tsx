@@ -20,7 +20,7 @@ export function clipHistory({ clip, clips }: Pick<ShotView, 'clip' | 'clips'>) {
   return { retries, redos: Math.max(0, clips.length - 1 - retries) };
 }
 
-/** The keyframe as a 9:16 frame with its corner mark and ordinal/duration overlay; the scan line while it generates. */
+/** The keyframe as a 9:16 frame with its mark (clear of the burned top band) and ordinal/duration overlay; the scan line while it generates. */
 export function ShotFrame({ view, total, width, mark }: { view: ShotView; total: number; width: number; mark?: string }) {
   const { shot, keyframe, active, failure } = view;
   const tag = shotTag(view.index, total);
@@ -28,7 +28,7 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
   const corner = mark ?? (failure ? `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed`
     : generating ? (active.job.type === 'clip' ? 'animating' : 'drawing')
     : active?.item.status === 'downloading' ? 'downloading'
-    : tag ? tag.toUpperCase() : keyframe?.provider === 'mock' ? 'free preview' : null);
+    : tag ? tag.toUpperCase() : null);
   const red = !mark && (Boolean(failure) || corner === 'HOOK' || corner === 'CLIFFHANGER');
   return (
     <div className={['frame', generating && 'scan generating', failure && 'failed'].filter(Boolean).join(' ')} style={{ width }}>
