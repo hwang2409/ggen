@@ -3,7 +3,7 @@ import { readableCaption, type BibleInput, type DocumentKind } from '../../../sh
 
 export type DiffRow = { label: string; before: string; after: string };
 
-const labels: Record<string, string> = { visualRules: 'Visual rules', continuityNotes: 'Continuity notes', targetSeconds: 'Target length', castSlugs: 'Cast', propSlugs: 'Props', locationSlug: 'Location', durationSeconds: 'Duration', imagePrompt: 'Image prompt', motionPrompt: 'Motion prompt', lineOnScreen: 'Line on screen' };
+const labels: Record<string, string> = { visualRules: 'Visual rules', continuityNotes: 'Continuity notes', targetSeconds: 'Target length', castSlugs: 'Cast', propSlugs: 'Props', propStates: 'Prop states', locationSlug: 'Location', durationSeconds: 'Duration', imagePrompt: 'Image prompt', motionPrompt: 'Motion prompt', lineOnScreen: 'Line on screen' };
 const label = (key: string) => labels[key] ?? key.replace(/([A-Z])/g, ' $1').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 type Item = Record<string, unknown>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

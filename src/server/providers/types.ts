@@ -90,7 +90,7 @@ export type GenerationRequest =
         mediaProfile?: MediaProfile;
         referenceAssets: Array<{ assetId: string; localPath: string }>;
         visualRules: BibleInput['visualRules'];
-        props?: BibleProp[];
+        subjects?: Pick<BibleInput, 'characters' | 'props'>;
         seed?: number;
       };
     }

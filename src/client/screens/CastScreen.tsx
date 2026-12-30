@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Asset, BibleInput, Character, EstimateResponse, Project, StalenessImpact } from '../../shared';
+import { predatesNeutralPropRule } from '../../shared/prop-reference';
 import { assetUrl } from '../data/api';
 import { approvedOf, castCards, latest, type JobState, type RunningJob, type WorkshopApi } from '../data/workshop';
 import { Link, useStagePath } from '../route';
@@ -162,6 +163,7 @@ export function CastScreen({ project, episode, api }: Props) {
   // screen order: cast first, then props, so the primary action follows what the user sees
   const cards = [...cast, ...props];
   const shots = approvedOf(data.documents, 'shot_list')?.content.shots;
+  const overriddenProps = new Set(shots?.flatMap((shot) => shot.propStates?.map(({ slug }) => slug) ?? []));
   // a character or prop with no current reference: "Generate all" queues one job for all of them
   const missing = cards.filter(({ versions }) => versions.every((v) => v.staleAt !== null));
   const approvedCount = cards.filter((c) => c.character.approvedAssetId).length;
@@ -179,6 +181,7 @@ export function CastScreen({ project, episode, api }: Props) {
   const renderCard = ({ character, versions, shown, awaiting }: (typeof cards)[number]) => (
     <CastCard key={character.id} character={character} info={character.kind === 'prop' ? undefined : bible.characters.find((c) => c.slug === character.slug)}
       propDescription={character.kind === 'prop' ? bible.props?.find((p) => p.slug === character.slug)?.description : undefined}
+      hasPropOverride={character.kind === 'prop' && overriddenProps.has(character.slug)}
       shotCount={shots?.length ?? 0} usedIn={shots?.filter((shot) => (character.kind === 'prop' ? shot.propSlugs ?? [] : shot.castSlugs).includes(character.slug)).map((shot) => shot.ordinal)} versions={versions} shown={shown} awaiting={awaiting}
       primary={primaryId === character.id} locked={review.busy || previewing || approvalLocked || Boolean(impactPreview) || Boolean(repricing)} startedAt={pending[character.id]} waitingFor={waitingFor} jobState={jobStates[character.id] ?? 'queued'} failure={failures[character.id]}
       estimate={data.estimates.references[character.id]}
@@ -255,6 +258,7 @@ type CardProps = {
   character: Character;
   info?: BibleInput['characters'][number];
   propDescription?: string;
+  hasPropOverride: boolean;
   usedIn?: number[];
   /** The approved shot list's shot count: a subject in every shot reads "used in all 11 shots". */
   shotCount: number;
@@ -276,7 +280,7 @@ type CardProps = {
   onApprove: (asset: Asset) => void;
 };
 
-function CastCard({ character, info, propDescription, usedIn, shotCount, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
+function CastCard({ character, info, propDescription, hasPropOverride, usedIn, shotCount, versions, shown, awaiting, primary, locked, startedAt, waitingFor, jobState, failure, estimate, onSelect, onGenerate, onApprove }: CardProps) {
   const Heading = 'h2';
   const generating = startedAt !== undefined && startedAt > 0;
   const approving = startedAt === -1;
@@ -317,6 +321,9 @@ function CastCard({ character, info, propDescription, usedIn, shotCount, version
             </ul>
           )}
           {propDescription && <p className="text-13 leading-[18px] text-fg-2">{propDescription}</p>}
+          {hasPropOverride && predatesNeutralPropRule(approved) && (
+            <p className="text-13 leading-[18px] text-fg-2">Generate a new reference for consistent prop states across shots.</p>
+          )}
           {versions.length > 0 && (
             <div className="flex flex-col gap-2 mt-1">
               <span className="text-12 text-fg-3">Versions</span>

@@ -41,6 +41,34 @@ describe('cast & look', () => {
     expect(screen.queryByRole('button', { name: /mock/ })).not.toBeInTheDocument();
   });
 
+  it.each([
+    { name: 'current rule with the original wording', rule: 1, prompt: 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).', hint: false },
+    { name: 'current rule with revised wording', rule: 1, prompt: 'Depict the lantern before it is lit.', hint: false },
+    { name: 'missing marker despite neutral wording', prompt: 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).', hint: true },
+    { name: 'missing marker and missing prompt', hint: true },
+    { name: 'mock reference without a marker', provider: 'mock' as const, hint: false },
+    { name: 'no approved shot override', hasOverride: false, prompt: 'One object only.', hint: false },
+    { name: 'character card', kind: 'character' as const, prompt: 'One person only.', hint: false },
+  ])('shows a prop reference regeneration hint only when needed ($name)', async ({ rule, prompt = null, provider = 'fal', kind = 'prop' as const, hasOverride = true, hint }) => {
+    const api = installFakeApi({ production: 'board' });
+    const prop = { slug: 'lantern', name: 'Lantern', description: 'Amber paper with a diagonal tear.' };
+    const bible = api.documents.find((d) => d.kind === 'bible' && d.status === 'approved');
+    const list = api.documents.find((d) => d.kind === 'shot_list' && d.status === 'approved');
+    if (bible?.kind !== 'bible' || list?.kind !== 'shot_list') throw new Error('Expected approved story documents');
+    bible.content.props = [prop];
+    list.content.shots[0].propSlugs = [prop.slug];
+    if (hasOverride) list.content.shots[0].propStates = [{ slug: prop.slug, state: 'lit' }];
+    const row = { ...api.characters[0], ...prop, description: prop, kind, id: uid(593), approvedAssetId: uid(594) };
+    api.characters.push(row);
+    api.assets.push({ ...api.assets[0], id: row.approvedAssetId, characterId: row.id, version: 1, provider, prompt, metadata: rule === undefined ? {} : { propReferenceRule: rule } });
+
+    await renderAt('/projects/ninety-days/cast', api);
+    const lantern = within(await screen.findByRole('article', { name: prop.name }, slow));
+    const advice = lantern.queryByText('Generate a new reference for consistent prop states across shots.');
+    if (hint) expect(advice).toBeInTheDocument();
+    else expect(advice).not.toBeInTheDocument();
+  });
+
   it('replaces an approved reference only on request and keeps every version', async () => {
     const api = installFakeApi({ production: 'board' });
     await renderAt('/projects/ninety-days/cast', api);

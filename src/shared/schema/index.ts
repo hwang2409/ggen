@@ -210,6 +210,8 @@ export const Script = z.object({
 }).strict();
 export type ScriptInput = z.infer<typeof Script>;
 
+export const PROP_STATE_MAX = 100;
+
 export const ShotListShot = z.object({
   /** Stable identity for this shot. Older documents omit it; the server assigns one on approval. */
   shotKey: z.string().uuid().optional(),
@@ -225,7 +227,15 @@ export const ShotListShot = z.object({
   imagePrompt: text(),
   motionPrompt: text(),
   propSlugs: z.array(text(100)).max(5).default([]),
-}).strict();
+  propStates: z.array(z.object({ slug: text(100), state: text(PROP_STATE_MAX) }).strict()).max(5).optional(),
+}).strict().superRefine(({ propSlugs, propStates }, ctx) => {
+  const seen = new Set<string>();
+  propStates?.forEach(({ slug }) => {
+    const message = !propSlugs.includes(slug) ? 'Prop state requires a prop in frame' : seen.has(slug) ? 'Set only one state per prop' : null;
+    if (message) ctx.addIssue({ code: 'custom', path: ['propStates', slug], message });
+    seen.add(slug);
+  });
+});
 export type ShotListShot = z.infer<typeof ShotListShot>;
 
 export const ShotList = z.object({

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { Bible, referenceSlugs, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type Project, type ShotListInput } from '../../shared/schema/index.js';
+import { NEUTRAL_PROP_REFERENCE_RULE_VERSION } from '../../shared/prop-reference.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import {
   createAssetRepository,
@@ -254,7 +255,7 @@ function mediaPrompt(request: GenerationRequest): string {
       ? propPrompt(request.input.prop, request.input.visualRules)
       : characterPrompt(request.input.character, request.input.visualRules);
   }
-  if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.props);
+  if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.subjects);
   if (request.kind === 'clip') return motionPrompt(request.input);
   throw new Error('document requests do not have media prompts');
 }
@@ -307,6 +308,7 @@ async function publishMedia(
         referenceAssetIds,
         ...(result.media ? { media: result.media } : {}),
         ...(request.input.visualRules ? { styleFingerprint: styleFingerprint(request.input.visualRules) } : {}),
+        ...(request.kind === 'characterReference' && 'prop' in request.input ? { propReferenceRule: NEUTRAL_PROP_REFERENCE_RULE_VERSION } : {}),
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
         ...(request.kind !== 'characterReference' ? { shotFingerprint: shotFingerprint(request.input.shot) } : {}),
       },
@@ -515,6 +517,14 @@ function shotForWork(id: string, shotRows: ShotRow[]): { row: ShotRow; content: 
   return { row, content: JSON.parse(row.content_json) as ShotListInput['shots'][number] };
 }
 
+function mediaSubjects(shot: ShotListInput['shots'][number], bible: BibleInput): Pick<BibleInput, 'characters' | 'props'> {
+  const slugs = new Set(referenceSlugs(shot));
+  return {
+    characters: bible.characters.filter(({ slug }) => slugs.has(slug)),
+    props: (bible.props ?? []).filter(({ slug }) => slugs.has(slug)),
+  };
+}
+
 function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
   const { content } = shotForWork(id, shotRows);
   const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
@@ -522,11 +532,6 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
     const assetId = bySlug.get(slug)?.approved_asset_id;
     if (!assetId) throw new Error(`missing approved reference for ${slug}`);
     return { assetId, localPath: deps.storage.pathForTrustedAsset(assetId) };
-  });
-  const propsBySlug = new Map((bible.props ?? []).map((prop) => [prop.slug, prop]));
-  const props = (content.propSlugs ?? []).flatMap((slug) => {
-    const prop = propsBySlug.get(slug);
-    return prop ? [prop] : [];
   });
   return {
     itemKey: `shot:${id}:keyframe`,
@@ -536,7 +541,7 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
         shot: content,
         referenceAssets,
         visualRules: bible.visualRules,
-        ...(props.length ? { props } : {}),
+        subjects: mediaSubjects(content, bible),
       },
     },
     identity: { shotId: id },
@@ -546,7 +551,6 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
 function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
-  const slugs = new Set(referenceSlugs(content));
   return {
     itemKey: `shot:${id}:clip`,
     request: { kind: 'clip', input: {
@@ -554,10 +558,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: Bi
       keyframe: { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) },
       durationSeconds: row.duration_seconds,
       visualRules: bible.visualRules,
-      subjects: {
-        characters: bible.characters.filter(({ slug }) => slugs.has(slug)),
-        props: (bible.props ?? []).filter(({ slug }) => slugs.has(slug)),
-      },
+      subjects: mediaSubjects(content, bible),
     } },
     identity: { shotId: id },
   };

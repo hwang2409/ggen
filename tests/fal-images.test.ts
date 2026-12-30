@@ -63,7 +63,7 @@ it('round-trips a server-built anime keyframe prompt through the asset list sche
   const prompt = keyframePrompt({
     ...shot, propSlugs: [prop.slug],
     imagePrompt: 'A courier holds the bell at arm’s length beneath a flickering alley lamp. '.repeat(21).trim(),
-  }, { ...visualRules, style }, 2, [prop]);
+  }, { ...visualRules, style }, 2, { props: [prop], characters: [] });
   expect(prompt.length).toBeGreaterThan(2_800);
   const asset = {
     id: '00000000-0000-4000-8000-000000000001', projectId: '00000000-0000-4000-8000-000000000002',
@@ -407,7 +407,7 @@ describe('fal image provider', () => {
           { assetId: watchRef.id, localPath: storage.pathForTrustedAsset(watchRef.id) },
         ],
         visualRules,
-        props: [watch],
+        subjects: { props: [watch], characters: [] },
       },
     }, { reservationId: 'reservation-1' });
     expect(fal.queue.submit).toHaveBeenCalledWith('blackforestlabs/flux-3/klein/edit-image', {
@@ -419,7 +419,7 @@ describe('fal image provider', () => {
     const bindingLines = calls[0][1].input.prompt.split('\n').filter((line) => line.startsWith('- '));
     expect(bindingLines).toHaveLength(2);
     expect(bindingLines[1]).toBe(
-      '- the second image is the canonical design reference for the Watch (38 mm brushed steel case, cream dial, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. if the shot direction describes this object differently, this reference wins.',
+      '- the second image is the canonical design reference for the Watch (38 mm brushed steel case, cream dial, brown leather strap); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.',
     );
     db.close();
   });
@@ -441,7 +441,7 @@ describe('fal image provider', () => {
       const upload = async (...args: unknown[]) => (args[0] as Blob).size === pngBytes.length ? 'https://upload.invalid/cast' : 'https://upload.invalid/prop';
       if (kind === 'keyframe') fal.storage.upload.mockImplementationOnce(upload).mockImplementationOnce(upload);
       const request = kind === 'keyframe'
-        ? { kind, input: { mediaProfile: 'anime' as const, shot: { ...shot, propSlugs: [watch.slug] }, referenceAssets, visualRules, props: [watch] } }
+        ? { kind, input: { mediaProfile: 'anime' as const, shot: { ...shot, propSlugs: [watch.slug] }, referenceAssets, visualRules, subjects: { props: [watch], characters: [] } } }
         : { kind, input: { mediaProfile: 'anime' as const, character, visualRules } };
       const endpoint = `fal-ai/bytedance/seedream/v4.5/${kind === 'keyframe' ? 'edit' : 'text-to-image'}`;
       const estimate = provider.estimate(request);
@@ -501,7 +501,7 @@ const imagePromptsFor = (rules: Parameters<typeof characterPrompt>[1]) => [
 it('retains the exact legacy image prompts in photoreal mode', () => {
   const legacy = [
     `Canonical character reference for Maya, detective. One person only. sharp eyes. Stable facial geometry and visible identity. Distinctive identity anchors: short hair. Exact canonical wardrobe: blue coat. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, uncluttered studio background, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, palette blue, lens and lighting guidance soft light. No text, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`,
-    `Canonical product reference of Watch. brass case. One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette blue, lens and lighting guidance soft light. No hands, no person, no added text, no logo, no collage, no duplicate object.`,
+    `Canonical product reference of Watch. brass case. Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit). One object only, isolated, centered, full object visible, markings legible, neutral seamless background, even soft light, vertical 9:16 composition with safe margins, palette blue, lens and lighting guidance soft light. No hands, no person, no added text, no logo, no collage, no duplicate object.`,
     `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\nReference binding:\n- the first image is the canonical identity and wardrobe reference for maya; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.\n\nTarget frame: close-up. waits. Shot image direction: unused. Location: roof. Continuity: keep the coat. Preserve screen direction and eyelines. Palette blue; lens and lighting guidance soft light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, split screen, collage, or motion blur.`,
   ];
   expect(imagePromptsFor(visualRules)).toEqual(legacy);

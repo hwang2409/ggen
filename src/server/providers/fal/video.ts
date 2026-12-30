@@ -11,6 +11,7 @@ import type { createAssetStorage } from '../../assets/storage.js';
 import { falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalVideo, downloadTurboVideo, FalMediaContentError, uploadTrustedAsset } from './media.js';
 import { falMediaProfile } from './profiles.js';
+import { characterAnchors, distinctCastRule, propStateBlock, shortAnchor } from './subject-prompts.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type ClipRequest = Extract<GenerationRequest, { kind: 'clip' }>;
@@ -26,32 +27,26 @@ function clipRequest(request: GenerationRequest): ClipRequest {
 // Wan 2.7 documents 5,000 characters. Turbo publishes no prompt limit; use the same ceiling.
 const MAX_CLIP_PROMPT = 5_000;
 
-function shortAnchor(text: string, limit: number): string {
-  const compact = text.replace(/\s+/g, ' ').trim();
-  const points = Array.from(compact);
-  if (points.length <= limit) return compact;
-  const excerpt = points.slice(0, limit - 1).join('');
-  return `${excerpt.replace(/\s+\S*$/, '')}…`;
-}
-
 export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: Pick<ClipRequest['input'], 'shot' | 'durationSeconds' | 'mediaProfile' | 'subjects'>): string {
   const action = `Action: ${shot.action}`;
   const constraints = [
     `Animate the keyframe as one continuous ${durationSeconds}-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move.`,
     'No new people or objects enter the frame.',
     ...(shot.castSlugs.length ? [] : ['The frame stays empty of people.']),
+    ...(shot.castSlugs.length >= 2 ? [distinctCastRule] : []),
+    propStateBlock(shot, subjects?.props),
     'Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.',
     ...(mediaProfile === 'anime' ? ['Keep clean line art and flat cel shading stable.'] : []),
-  ].join(' ');
+  ].filter(Boolean).join(' ');
 
   const slugs = [...new Set(referenceSlugs(shot))];
   const cameraMotion = 'Camera/motion: ';
   const inFrame = 'In frame (cast and props): ';
   const separator = '; ';
   const rosterOverhead = slugs.length ? inFrame.length + separator.length * (slugs.length - 1) + 1 : 0;
-  const detailBudget = MAX_CLIP_PROMPT - Array.from(action).length - constraints.length - cameraMotion.length - 2 - rosterOverhead;
+  const detailBudget = MAX_CLIP_PROMPT - Array.from(action).length - Array.from(constraints).length - cameraMotion.length - 2 - rosterOverhead;
   // Leave room for each anchor's name (up to 40 characters) and some detail.
-  const motion = shortAnchor(shot.motionPrompt, detailBudget - 50 * slugs.length);
+  const motion = shortAnchor(shot.motionPrompt, detailBudget - 45 * slugs.length);
   const opening = `${action}\n${cameraMotion}${motion}`;
   if (!slugs.length) return `${opening}\n${constraints}`;
 
@@ -62,7 +57,7 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: 
     const character = characters.get(slug);
     const prop = props.get(slug);
     const name = shortAnchor(character?.name ?? prop?.name ?? slug, Math.min(40, perSubject));
-    const detail = character ? `${character.identityRules[0]}; ${character.wardrobe}` : prop?.description;
+    const detail = character ? characterAnchors(character, perSubject - Array.from(name).length - 3) : prop?.description;
     return detail ? `${name} (${shortAnchor(detail, perSubject - Array.from(name).length - 3)})` : name;
   });
   return `${opening}\n${inFrame}${anchors.join(separator)}\n${constraints}`;

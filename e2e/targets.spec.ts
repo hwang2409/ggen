@@ -124,6 +124,7 @@ test.describe('390 px', () => {
           if (bible?.kind !== 'bible' || list?.kind !== 'shot_list') throw new Error('Expected approved story documents');
           bible.content.props = [prop];
           list.content.shots[7].propSlugs = [prop.slug];
+          list.content.shots[7].propStates = [{ slug: prop.slug, state: 'Still folded' }];
           server.characters.push({ ...server.characters[0], ...prop, id: uid(200), kind: 'prop', approvedAssetId: null });
         }
         await page.clock.setFixedTime(at);
@@ -151,6 +152,14 @@ test.describe('390 px', () => {
         if (withProps && !cast) {
           await shot.evaluate((row) => row.scrollIntoView({ block: 'start' }));
           await expect(page).toHaveScreenshot('shot-editor-390.png');
+          const state = shot.getByRole('textbox', { name: 'Shot 08: Amber scarf state' });
+          await expect(state).toHaveValue('Still folded');
+          await state.fill('Unfolded');
+          await expect(state).toHaveValue('Unfolded');
+          await shot.getByRole('button', { name: 'Shot 08: Amber scarf prop' }).click();
+          await expect(state).toHaveCount(0);
+          await shot.getByRole('button', { name: 'Shot 08: Amber scarf prop' }).click();
+          await expect(state).toHaveValue('');
         }
       });
     }

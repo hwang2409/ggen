@@ -1,7 +1,7 @@
 import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { captionField, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
+import { captionField, PROP_STATE_MAX, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
 import { DEFAULT_MOTION_PROMPT, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX } from '../../../shared/shot-limits';
 import { DocField } from '../../ui/DocField';
 import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
@@ -313,6 +313,7 @@ export function addShotAfter(shots: ShotListInput['shots'], i: number): ShotList
   const lengths = shots.map((shot) => shot.durationSeconds).sort((a, b) => a - b);
   next.splice(i + 1, 0, {
     ordinal, durationSeconds: lengths[Math.floor(lengths.length / 2)] ?? 4, castSlugs: [...before.castSlugs], propSlugs: [...(before.propSlugs ?? [])], locationSlug: before.locationSlug,
+    ...(before.propStates?.length ? { propStates: structuredClone(before.propStates) } : {}),
     framing: before.framing, action: '', continuityNotes: 'Continues from the previous shot.', imagePrompt: '', motionPrompt: DEFAULT_MOTION_PROMPT,
   });
   next.forEach((shot, index) => { shot.ordinal = index + 1; });
@@ -329,6 +330,20 @@ export function shotListRules(shots: ShotListInput['shots'], targetSeconds: numb
   if (off < 0) rules.push(`${-off} s under the ${targetSeconds} s target. Lengthen a shot or add one to match it.`);
   if (off > 0) rules.push(`${off} s over the ${targetSeconds} s target. Shorten a shot or remove one to match it.`);
   return rules;
+}
+
+function setPropState(shot: ShotListInput['shots'][number], slug: string, state: string) {
+  const states = shot.propStates ?? [];
+  const entry = states.find((entry) => entry.slug === slug);
+  if (!state.trim()) {
+    const remaining = states.filter((entry) => entry.slug !== slug);
+    if (remaining.length) shot.propStates = remaining;
+    else delete shot.propStates;
+  } else if (entry) {
+    entry.state = state;
+  } else {
+    shot.propStates = [...states, { slug, state }];
+  }
 }
 
 export function ShotListDoc(props: ShotListProps) {
@@ -423,10 +438,18 @@ export function ShotListDoc(props: ShotListProps) {
                         onClick={() => edit((d) => {
                           const slugs = d.shots[i].propSlugs ?? [];
                           d.shots[i].propSlugs = inShot ? slugs.filter((s) => s !== slug) : [...slugs, slug];
+                          if (inShot) setPropState(d.shots[i], slug, '');
                         })}>{inShot && <CheckIcon />}{name}</button>;
                     })}
                   </div>
                 )}
+                {propsList.filter(({ slug }) => shot.propSlugs?.includes(slug)).map(({ slug, name }) => (
+                  <div key={slug}>
+                    {field(`shots.${i}.propStates.${slug}`, `Shot ${n}: ${name} state`, shot.propStates?.find((entry) => entry.slug === slug)?.state ?? '',
+                      (d, v) => setPropState(d.shots[i], slug, v),
+                      { look: 'small', caption: `${name} state`, placeholder: 'Optional · e.g. unlit', maxLength: PROP_STATE_MAX })}
+                  </div>
+                ))}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
                 {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { if (d.shots[i].imagePrompt === d.shots[i].action) d.shots[i].imagePrompt = v; d.shots[i].action = v; }, { placeholder: 'Describe what happens in this shot' })}
                 {/* the one line burned in for this shot (subtitle, else dialogue); clearing it leaves the shot silent */}
