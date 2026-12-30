@@ -17,7 +17,7 @@ import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '.
 import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
 import { missingApprovedClips } from '../jobs/assemble.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, planShotAssetStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
@@ -25,6 +25,7 @@ const ImpactQuery = z.union([
   // content: the unsaved candidate, so the preview counts exactly what approval will write (a body: long shot lists outgrow a URL)
   z.object({ documentId: Id, content: z.unknown().optional() }).strict(),
   z.object({ characterId: Id, assetId: Id }).strict(),
+  z.object({ shotId: Id, assetId: Id }).strict(),
 ]);
 
 type HttpError = Error & { status?:number; issues?:unknown };
@@ -120,6 +121,10 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
       if (query.content === undefined) return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, document)));
       const candidate = parse({ kind: document.kind, content: query.content, ...(document.kind === 'bible' ? {} : { episodeId: document.episodeId }) }, CreateDocument);
       return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, { ...document, content: candidate.content } as typeof document)));
+    }
+    if ('shotId' in query) {
+      const impact = planShotAssetStaleness(db, request.params.id, query.shotId, query.assetId);
+      return impact ? response.json(StalenessImpactResponse.parse(impact)) : notFound(response);
     }
     const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;
     if (!character || character.project_id !== request.params.id) return notFound(response);

@@ -51,10 +51,6 @@ function staleAssets(
   db.prepare(`UPDATE assets SET stale_at = ? WHERE stale_at IS NULL AND ${where}`).run(timestamp, ...values);
 }
 
-function staleEpisode(db: Database.Database, timestamp: string, projectId: string, episodeId: string): void {
-  staleAssets(db, timestamp, "project_id = ? AND episode_id = ? AND kind IN ('episode', 'subtitle')", [projectId, episodeId]);
-}
-
 function materializeBible(db: Database.Database, document: Extract<Document, { kind: 'bible' }>, timestamp: string): void {
   const current = db.prepare('SELECT id, slug FROM characters WHERE project_id = ?')
     .all(document.projectId) as Array<{ id: string; slug: string }>;
@@ -397,6 +393,21 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
   return finishImpact(db, character.project_id, impact, episodes);
 }
 
+/** Plan before changing the approval pointer so current and historical assets are classified from the same state as the preview. */
+export function planShotAssetStaleness(db: Database.Database, projectId: string, shotId: string, assetId: string): StalenessImpact | undefined {
+  const target = db.prepare(`SELECT s.episode_id, a.kind,
+      CASE a.kind WHEN 'keyframe' THEN s.approved_keyframe_asset_id ELSE s.approved_clip_asset_id END AS approved_id
+    FROM shots s JOIN assets a ON a.shot_id = s.id AND a.project_id = s.project_id
+    WHERE s.project_id = ? AND s.id = ? AND a.id = ? AND a.kind IN ('keyframe', 'clip')`)
+    .get(projectId, shotId, assetId) as { episode_id: string; kind: 'keyframe' | 'clip'; approved_id: string | null } | undefined;
+  if (!target) return undefined;
+  const impact = emptyImpact();
+  if (target.approved_id === assetId) return finishImpact(db, projectId, impact, []);
+  if (target.kind === 'keyframe') addAssets(db, impact, "shot_id = ? AND kind = 'clip'", [shotId]);
+  addAssets(db, impact, "project_id = ? AND episode_id = ? AND kind IN ('episode', 'subtitle')", [projectId, target.episode_id]);
+  return finishImpact(db, projectId, impact, [target.episode_id]);
+}
+
 export function setDocumentStatus(
   db: Database.Database,
   id: string,
@@ -546,12 +557,11 @@ export function approveShotAsset(
   expectedApprovedId?: string | null,
 ): ApprovalResult {
   return db.transaction(() => {
-    const shot = db.prepare(`SELECT id, project_id, episode_id, approved_keyframe_asset_id, approved_clip_asset_id
+    const shot = db.prepare(`SELECT id, project_id, approved_keyframe_asset_id, approved_clip_asset_id
       FROM shots WHERE id = ?`)
       .get(shotId) as {
         id: string;
         project_id: string;
-        episode_id: string;
         approved_keyframe_asset_id: string | null;
         approved_clip_asset_id: string | null;
       } | undefined;
@@ -567,17 +577,13 @@ export function approveShotAsset(
       return { conflict: true, currentApprovedId: previous };
     }
 
+    const impact = planShotAssetStaleness(db, shot.project_id, shotId, assetId)!;
     const timestamp = now();
     const column = kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';
     db.prepare(`UPDATE shots SET ${column} = ?, stale_at = NULL, updated_at = ? WHERE id = ?`)
       .run(assetId, timestamp, shot.id);
     db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(assetId);
-    if (previous === assetId) return 'updated';
-
-    if (kind === 'keyframe') {
-      staleAssets(db, timestamp, "shot_id = ? AND kind = 'clip'", [shot.id]);
-    }
-    staleEpisode(db, timestamp, shot.project_id, shot.episode_id);
+    staleImpactAssets(db, timestamp, impact);
     return 'updated';
   })();
 }
