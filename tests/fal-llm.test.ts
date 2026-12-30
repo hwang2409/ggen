@@ -826,6 +826,52 @@ describe('fal llm behavior table', () => {
   it('rejects only an unknown location slug', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, locationSlug: 'missing' } : shot) }, '/shots/locationSlug: unknown location slug'));
   it('rejects only a noncontiguous ordinal', () => shotFailure({ ...shots, shots: shots.shots.map((shot, i) => i === 0 ? { ...shot, ordinal: 2 } : shot) }, '/shots/ordinal: must be contiguous'));
 
+  it('leaves headroom for the paid anime bible replay and reserves for one larger retry', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-anime-bible-'));
+    temporaryDirectories.push(directory);
+    const db = openDatabase(':memory:');
+    databases.push(db);
+    migrate(db);
+    const provider = new FalLlmProvider();
+    const deps = { providers: { fal: provider, mock: provider }, storage: createAssetStorage(db, directory) };
+    const project = createProjectRepository(db).create({
+      logline: 'A young courier discovers that a small vermilion bell rings on its own. The bell goes quiet when she grips it, then the clapper starts to rise straight up. End on the floating clapper. One original protagonist and one hero prop: a red handbell with a white cord and no markings. Include one empty establishing shot, simple motion, and short readable captions. No spoken dialogue, music or sound.',
+      genre: 'quiet magical realism', targetSeconds: 12, providerMode: 'fal', styleReference: 'Your Name',
+    });
+    const plan = () => planPipelineAction(db, deps, project.id, 'bible')!;
+    const enqueue = (value = plan()) => enqueuePipelinePlan(db, project.id, 'bible', value, 'default');
+    const registry = new JobRegistry();
+    registerPipelineHandler(registry, deps);
+    const worker = new JobWorker(db, registry);
+    submit.mockResolvedValueOnce({ request_id: 'anime-cutoff' }).mockResolvedValueOnce({ request_id: 'anime-retry-cutoff' });
+    status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockResolvedValue({ data: { output: '{"premise":"', finish_reason: 'length', usage: { cost: 0.02 } } });
+
+    const first = enqueue();
+    await worker.runOnce();
+    expect(getJob(db, first.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'truncated' } });
+    const retryPlan = plan();
+    const retry = enqueue(retryPlan);
+    expect(enqueue().id).toBe(retry.id);
+    await worker.runOnce();
+    expect(submit).toHaveBeenCalledTimes(2);
+    const [initial, retried] = submit.mock.calls.map(([, { input }]) => input);
+    expect(retried.max_tokens).toBeGreaterThan(initial.max_tokens);
+    // The exact live replay completed at 2,559 tokens, but another call hit 4,496
+    // at a 4,500 cap. Keep 30% headroom even over that observed cutoff.
+    expect(initial.max_tokens).toBeGreaterThanOrEqual(Math.ceil(4_496 * 1.3));
+    expect(initial.prompt).toContain('<style_reference>"Your Name"</style_reference>');
+    expect(retried).toEqual({ ...initial, max_tokens: 10_000 });
+    const bytes = Buffer.byteLength(retried.prompt, 'utf8') + Buffer.byteLength(retried.system_prompt, 'utf8');
+    const expectedReservation = Math.ceil((bytes + 512) * 1.5 + retried.max_tokens * 7.5);
+    expect(retryPlan.estimates[0].usdMicros).toBe(expectedReservation);
+    expect(db.prepare("SELECT estimated_usd_micros FROM spend_entries WHERE job_id = ? AND state = 'reserved'").get(retry.id))
+      .toEqual({ estimated_usd_micros: expectedReservation });
+    expect(getJob(db, retry.id)).toMatchObject({ status: 'failed', error: { outputErrorKind: 'truncated' } });
+    expect(plan).toThrow(/simplify the logline/i);
+    expect(await worker.runOnce()).toBe(false);
+  });
+
   const scriptRequest = { kind: 'script' as const, input: { bible, targetSeconds: 48 } };
   const shotListRequest = { kind: 'shotList' as const, input: { bible, script, targetSeconds: 48 } };
   const repair = { invalidOutput: 'x'.repeat(30_000), issues: ['y'.repeat(15_000)] };

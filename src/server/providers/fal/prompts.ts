@@ -119,7 +119,10 @@ function bibleStylePrompt(input: BiblePromptInput) {
   const repair = input.repair
     ? `\nCorrect the previous attempt. Validation issues: ${JSON.stringify(input.repair.issues).slice(0, 10_000)}${reference ? '' : `\nInvalid model output:\n${repairOutput(input.repair.invalidOutput)}`}` : '';
   const prompt = `${original}${label ? `\n\n<style_reference>${label}</style_reference>` : ''}${repair}`;
-  return { systemPrompt, prompt, temperature: input.repair ? 0 : config.temperature, maxTokens: (input.styleOnly ? 2000 : config.maxTokens) * (input.repair ? 2 : 1) };
+  // Live replay (Gemini through fal): 7,000 completed at 2,559 tokens;
+  // 4,500 cut off at 4,496. Reasoning shares this cap and varies between calls.
+  const maxTokens = input.styleOnly ? 2_000 : 7_000;
+  return { systemPrompt, prompt, temperature: input.repair ? 0 : config.temperature, maxTokens: input.repair ? 2 * maxTokens : input.afterTruncation ? 10_000 : maxTokens };
 }
 
 export function buildPrompt(kind: 'bible' | 'script' | 'shotList' | 'captions', input: unknown): { systemPrompt: string; prompt: string; temperature: number; maxTokens: number } {

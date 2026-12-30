@@ -95,7 +95,13 @@ async function submitAttempt(
   checkpoint?.('submitting');
   let submitted: SubmittedGeneration;
   try {
-    assertActiveReservation(db, attempt.reservationId);
+    const reservation = assertActiveReservation(db, attempt.reservationId);
+    // A pre-upgrade reservation may survive a restart before the larger anime
+    // bible cap is deployed. Never submit the new payload against the old amount.
+    if (provider.name === 'fal' && request.kind === 'bible' && request.input.style?.mode === 'anime' && !request.input.styleOnly
+        && provider.estimate(request).usdMicros > reservation.estimateUsdMicros) {
+      throw new ProviderTerminalError('The anime bible budget changed after this attempt was reserved. Start a new generation.', true);
+    }
     submitted = await provider.submit(request, { reservationId: attempt.reservationId });
   } catch (error) {
     const current = getAttempt(db, attempt.id);
