@@ -1,0 +1,168 @@
+import { describe, expect, it } from 'vitest';
+import { characterPrompt, keyframePrompt } from '../src/server/providers/fal/images';
+import { motionPrompt } from '../src/server/providers/fal/video';
+import { buildPrompt } from '../src/server/providers/fal/prompts';
+import { stateKeepsPropOut, withoutMeasurements } from '../src/server/providers/fal/subject-prompts';
+import { styleFromSeed } from '../src/shared/style';
+import type { BibleInput, ShotListShot } from '../src/shared/schema/index';
+
+// Subjects, palette and shots of a paid anime episode ("Wind on Kazamidani"), as its bible and shot list stored them.
+const kite = {
+  slug: 'red_kite', name: 'Red Diamond Kite',
+  description: 'The central hero prop crafted by both siblings, held by Hina for launch and controlled by Sota via the tension spool.',
+  neutralAppearance: 'A traditional diamond-shaped kite made of crimson ripstop nylon stretched over a light bamboo spar cross-frame, measuring sixty centimeters tall. A five-meter segmented tail of five white cotton ribbon bows trails from the bottom point, tethered to a cylindrical turned-pine string spool wrapped with eighty meters of bleached braided twine.',
+};
+const sota = {
+  slug: 'sota', name: 'Sota Morino', role: 'Cautious younger brother',
+  description: 'An earnest 8-year-old boy with soft rounded features and unruly black bangs, tasked with managing the kite spool despite his trembling grip.',
+  wardrobe: 'Faded forest-green fleece pullover hoodie featuring an embroidered white cresting-wave badge on the left chest, tan corduroy trousers, and navy sneakers with beige soles.',
+  identityRules: ['Forest-green hoodie with embroidered white wave patch on left chest', 'Rounded dark eyes with thick straight black bangs falling just above the brows', 'Always grips the wooden spool with both gloveless hands'],
+};
+const subjects: Pick<BibleInput, 'characters' | 'props'> = { characters: [sota], props: [kite] };
+const visualRules: BibleInput['visualRules'] = {
+  aspect: '9:16',
+  palette: ['ochre yellow', 'sage green', 'weathered slate gray', 'ocean vermilion', 'pale sea-mist white'],
+  lensLighting: ['Diffused daylight filtered through thick coastal cloud cover'],
+};
+const anime = { ...visualRules, style: styleFromSeed({ mode: 'anime' }) };
+const base: ShotListShot = {
+  shotKey: 'shot-2', ordinal: 2, durationSeconds: 2, castSlugs: ['sota'], locationSlug: 'cape_kazamidani', framing: 'close-up',
+  action: 'Sota clutches the wooden spool with both trembling hands, glancing warily upward.',
+  continuityNotes: 'The kite is not flying yet: no kite in the sky. The sea is slate gray.',
+  imagePrompt: 'Close-up. Sota grips a cylindrical turned-pine string spool with both gloveless hands on the windswept grassy bluff.',
+  motionPrompt: 'Sota\u2019s hands tremble slightly against the wooden spool.',
+  propSlugs: ['red_kite'],
+  propStates: [{ slug: 'red_kite', state: 'not flying yet: only the spool is in frame, held in both hands, twine slack' }],
+};
+// shot 4: the kite is in frame, held overhead
+const kiteShown: ShotListShot = { ...base, ordinal: 4, castSlugs: [], propStates: [{ slug: 'red_kite', state: 'held overhead by bamboo spars with ribbon tail trailing behind' }] };
+const inFrameLine = (prompt: string) => prompt.split('\n').find((line) => line.startsWith('In frame')) ?? '';
+
+describe('the clip roster of what is in frame', () => {
+  it('leaves out a tagged prop whose state keeps it out of frame', () => {
+    // shot 2 listed the whole kite as in frame, and the video model drew it before the payoff
+    const line = inFrameLine(motionPrompt({ shot: base, durationSeconds: 2, mediaProfile: 'anime', subjects }));
+    expect(line).toContain('Sota Morino');
+    expect(line).not.toContain('Red Diamond Kite');
+  });
+
+  it('keeps an in-frame prop with every named part of its design, and no measurements', () => {
+    const line = inFrameLine(motionPrompt({ shot: kiteShown, durationSeconds: 3, mediaProfile: 'anime', subjects }));
+    expect(line).toContain('Red Diamond Kite');
+    // the spool and the tail of bows come after the first 160 characters of the design
+    expect(line).toContain('white cotton ribbon bows');
+    expect(line).toContain('turned-pine string spool');
+    expect(line).not.toMatch(/sixty|centimeters|five-meter|eighty meters/);
+  });
+
+  it('keeps a prop that is out of frame at the start but enters on screen', () => {
+    const enters: ShotListShot = { ...base, propStates: [{ slug: 'red_kite', state: 'off screen', endState: 'rises into the top of the frame' }] };
+    expect(inFrameLine(motionPrompt({ shot: enters, durationSeconds: 2, mediaProfile: 'anime', subjects }))).toContain('Red Diamond Kite');
+  });
+});
+
+describe('keyframe prompts', () => {
+  it('frames the palette as accents, not the color of the sea or other named places', () => {
+    for (const rules of [anime, visualRules]) {
+      const prompt = keyframePrompt(kiteShown, rules, 1, subjects);
+      expect(prompt).not.toMatch(/Palette:? ochre/);
+      expect(prompt).toMatch(/Palette accents[^:]*not the literal colors of the sea[^:]*: ochre yellow, sage green, weathered slate gray, vermilion, pale white\./);
+      expect(prompt).not.toMatch(/ocean vermilion|sea-mist/);
+    }
+  });
+
+  it('sends no bible measurements in the reference text of a prop', () => {
+    const prompt = keyframePrompt(kiteShown, anime, 1, subjects);
+    expect(prompt).toContain('crimson ripstop nylon');
+    expect(prompt).toContain('turned-pine string spool wrapped with bleached braided twine');
+    expect(prompt).not.toMatch(/sixty|centimeters|five-meter|eighty meters/);
+  });
+
+  it('tells the model not to draw the whole prop when its state keeps it out of frame', () => {
+    expect(keyframePrompt(base, anime, 2, subjects)).toContain('Its shot state keeps the whole Red Diamond Kite out of frame');
+    expect(keyframePrompt(kiteShown, anime, 1, subjects)).not.toContain('out of frame');
+  });
+});
+
+describe('character references', () => {
+  it('draw the character with empty hands, even when an identity rule names a held prop', () => {
+    // Sota's rule "Always grips the wooden spool" gave his reference a kite and a wheel reel, which then replaced the kite's spool in shots
+    for (const rules of [anime, visualRules]) {
+      expect(characterPrompt(sota, rules)).toMatch(/empty, relaxed hands: no held objects, tools, or props, even if an anchor names one/);
+    }
+  });
+});
+
+describe('writer prompts', () => {
+  it('ask the bible for plain palette colors and identity rules without held objects', () => {
+    const { prompt } = buildPrompt('bible', { logline: 'Two siblings fly a kite above the sea.', targetSeconds: 18, style: { mode: 'anime' } });
+    expect(prompt).toMatch(/palette lists plain color names[^\n]*not "ocean vermilion"/);
+    expect(prompt).toMatch(/identityRules describe[^\n]*never an object the character holds/);
+  });
+
+  it('keep the end pose out of the start image prompt of a shot', () => {
+    const bible = { visualRules, characters: [sota], props: [kite], locations: [] } as unknown as BibleInput;
+    for (const anime of [true, false]) {
+      const { prompt } = buildPrompt('shotList', { bible, script: { title: 'Wind', beats: [] }, targetSeconds: 18, anime });
+      expect(prompt).toMatch(/imagePrompt shows only the opening moment[^\n]*write the end only in endState/);
+    }
+  });
+});
+
+describe('whether a prop state keeps the prop out of frame', () => {
+  const lantern = 'Jade Ferry Lantern';
+  const note = 'Folded Note';
+  const kiteName = kite.name;
+  it.each([
+    ['unlit; its green glow not yet visible', lantern],
+    ['dark; only a faint glow is visible', lantern],
+    ["the note's writing is not yet visible", note],
+    ['half out of frame', kiteName],
+    ['the kite is partly out of frame at top', kiteName],
+    ['off to the left but visible', kiteName],
+    ['not yet off the ground', kiteName],
+    ['leaning against the screen door', kiteName],
+  ])('keeps the prop on screen for "%s"', (state, name) => {
+    expect(stateKeepsPropOut(state, name)).toBe(false);
+  });
+
+  it.each([
+    ['off screen', kiteName],
+    ['out of frame', kiteName],
+    ['not flying yet: only the spool is in frame, held in both hands, twine slack', kiteName],
+    ['the kite is off screen', kiteName],
+    ['unlit; it is not yet in frame', lantern],
+  ])('keeps the prop out of frame for "%s"', (state, name) => {
+    expect(stateKeepsPropOut(state, name)).toBe(true);
+  });
+
+  it('drops a prop that is off screen for the whole clip from the roster', () => {
+    const away: ShotListShot = { ...base, propStates: [{ slug: 'red_kite', state: 'off screen' }] };
+    const line = inFrameLine(motionPrompt({ shot: away, durationSeconds: 2, mediaProfile: 'anime', subjects }));
+    expect(line).toContain('Sota Morino');
+    expect(line).not.toContain('Red Diamond Kite');
+  });
+});
+
+describe('palette accents', () => {
+  const accents = (palette: string[]) => /Palette accents[^:]*: (.*)\. Lens/.exec(keyframePrompt(kiteShown, { ...visualRules, palette }, 1, subjects))?.[1];
+  it.each([
+    'sand', 'dusk', 'moon', 'sky-blue', 'grass-green', 'sea green', 'sky blue', 'forest green', 'snow white', 'moss green', 'olive', 'pale sky-blue', 'desert sand', 'sea glass',
+  ])('keeps the color name "%s" whole', (color) => {
+    expect(accents([color])).toBe(color);
+  });
+
+  it('drops a place word from a color that keeps a distinct hue', () => {
+    expect(accents(['ocean vermilion', 'sand', 'dusk'])).toBe('vermilion, sand, dusk');
+  });
+});
+
+describe('measurements in bible text', () => {
+  it('drops the label of a measurement with its number', () => {
+    expect(withoutMeasurements('A tall woman, height 160 cm, with a red scarf.')).toBe('A tall woman, with a red scarf.');
+  });
+
+  it('keeps a number that is part of a marking', () => {
+    expect(withoutMeasurements('A ceramic plate marked 25cm on the rim.')).toBe('A ceramic plate marked 25cm on the rim.');
+  });
+});

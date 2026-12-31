@@ -561,7 +561,7 @@ it.each(['anime', 'photoreal'] as const)('keeps the series palette in %s keyfram
     for (const color of palette) expect(ref).not.toContain(color);
     expect(ref).toContain('plain, light neutral gray backdrop with no color swatches, stripes, or panels');
   }
-  expect(keyframe).toContain(`Palette${mode === 'anime' ? ':' : ''} ${palette.join(', ')}`);
+  expect(keyframe).toMatch(new RegExp(`Palette accents [^:]*: ${palette.join(', ')}\\.`));
 });
 
 it.each(['anime', 'photoreal'] as const)('keeps described prop markings legible without measurements or invented text in %s references', (mode) => {

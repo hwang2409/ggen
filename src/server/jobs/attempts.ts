@@ -258,12 +258,13 @@ export function ensureAttempts(
       if (existing && (existing.state !== 'released' || !mayStart)) found.set(item.itemKey, existing);
       else if (mayStart) missing.push({ ...item, attempt: (existing?.attempt ?? 0) + 1 });
     }
-    const reservations = reserveBatch(db, missing.map(({ estimate }) => ({
+    const reservations = reserveBatch(db, missing.map(({ itemKey, estimate }) => ({
       jobId,
       estimateUsdMicros: estimate.usdMicros,
       model: estimate.model,
       operation: estimate.operation,
-      kind: estimate.operation,
+      // a wardrobe call settles as part of its clip check; its own kind lets the review count it apart from the checks
+      kind: itemKey.endsWith(WARDROBE_ITEM) ? 'wardrobeCheck' : estimate.operation,
       repair: 'repair' in estimate && estimate.repair === true,
     })));
     missing.forEach((item, index) => {

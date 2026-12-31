@@ -386,13 +386,17 @@ function Review({ project, selection, nextEpisode, data, views, episode, assembl
   const endFrames = views.flatMap((v) => v.endKeyframes);
   const references = data.assets.filter((a) => a.kind === 'character_ref');
   const writing = entriesFor(['bible', 'script', 'shotList', 'captions', 'neutralAppearance']);
-  const checks = entriesFor(['keyframeCheck', 'clipCheck']);
+  // a wardrobe call is ledgered under its clip check, but it is its own call: its kind keeps it out of the drift-check count
+  const isWardrobe = (e: SpendEntry) => e.kind === 'wardrobeCheck';
+  const checks = entriesFor(['keyframeCheck', 'clipCheck']).filter((e) => !isWardrobe(e));
+  const wardrobe = data.entries.filter(isWardrobe);
   const named = [
     { label: `${keyframes.length} keyframes`, model: models(keyframes.map((a) => a.model)), usdMicros: spent(entriesFor(['keyframe'])) },
     ...(endFrames.length > 0 ? [{ label: `${endFrames.length} end frames`, model: models(endFrames.map((a) => a.model)), usdMicros: spent(entriesFor(['end_keyframe'])) }] : []),
     { label: `${references.length} references`, model: models(references.map((a) => a.model)), usdMicros: spent(entriesFor(['characterReference'])) },
     { label: 'series guide, script, shots', model: models(writing.map((e) => e.model)), usdMicros: spent(writing) },
     ...(checks.length > 0 ? [{ label: `${checks.length} drift checks`, model: models(checks.map((e) => e.model)), usdMicros: spent(checks) }] : []),
+    ...(wardrobe.length > 0 ? [{ label: `${wardrobe.length} wardrobe check${wardrobe.length === 1 ? '' : 's'}`, model: models(wardrobe.map((e) => e.model)), usdMicros: spent(wardrobe) }] : []),
   ];
   const clipCost = (v: ShotView) => v.clips.reduce((sum, a) => sum + a.costUsdMicros, 0);
   const episodeCost = spent(data.entries);
