@@ -104,7 +104,7 @@
  {
   "case": "t5",
   "source": "t5-strip (reasoning on)",
-  "verdict": "review",
+  "verdict": "matches",
   "shot": {
    "ordinal": 1,
    "durationSeconds": 2,
@@ -164,7 +164,7 @@
  {
   "case": "c1",
   "source": "c1-strip",
-  "verdict": "review",
+  "verdict": "matches",
   "shot": {
    "ordinal": 1,
    "durationSeconds": 2,
