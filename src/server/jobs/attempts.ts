@@ -94,10 +94,14 @@ export function jobAttempts(db: Database.Database, jobId: string): GenerationAtt
  */
 export const isAdvisoryItem = (itemKey: string): boolean => itemKey.endsWith(':check');
 
-/** Progress counts the work a job makes. Advisory checks count only in a job that runs checks alone. */
+const WARDROBE_ITEM = ':wardrobe:check';
+/** The wardrobe call of a clip check (`shot:<id>:clip:check` -> `shot:<id>:clip:wardrobe:check`): advisory, and part of that check. */
+export const wardrobeItemKey = (checkKey: string): string => checkKey.replace(/:check$/, WARDROBE_ITEM);
+
+/** Progress counts the work a job makes. Advisory checks count only in a job that runs checks alone; a wardrobe call is part of its check. */
 export function progressCount(itemKeys: Iterable<string>): number {
-  const keys = new Set(itemKeys);
-  return [...keys].filter((key) => !isAdvisoryItem(key)).length || keys.size;
+  const keys = [...new Set(itemKeys)];
+  return keys.filter((key) => !isAdvisoryItem(key)).length || keys.filter((key) => !key.endsWith(WARDROBE_ITEM)).length;
 }
 
 export type JobOutcome = {

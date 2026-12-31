@@ -1,5 +1,5 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
-import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject } from './drift-check.js';
+import { CAST_REFERENCES_MAX, checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, wardrobeCheckRequest, WardrobeCheckOutput, wardrobeFindings, withWardrobeFindings, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject, type WardrobeCheckRequest } from './drift-check.js';
 import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
@@ -14,8 +14,8 @@ import {
   createProjectRepository,
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
-import { createJob, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, RecoverableHandlerError, releaseReservedAttempts, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
-import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
+import { createJob, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, RecoverableHandlerError, releaseReservedAttempts, runGeneration, wardrobeItemKey, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
+import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CastReference, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
 import { characterPrompt, keyframeRequestPrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
@@ -313,8 +313,9 @@ export function enqueuePipelinePlan(
         estimates: [...plan.estimates],
         ...(plan.writingRetry ? { writingRetry: true } : {}),
       },
-      // a keyframe or clip and its check are one unit of progress
-      progressTotal: Math.max(resolved.length, plan.estimates.length - plan.requests.filter((request) => plannedDriftCheck(request, plan.provider)).length),
+      // a keyframe or clip and its check (with its wardrobe call) are one unit of progress
+      progressTotal: Math.max(resolved.length, plan.estimates.length
+        - plan.requests.flatMap((request) => chainedRequests(request, plan.provider)).filter((chained) => chained.kind !== 'neutralAppearance').length),
     });
   });
 }
@@ -626,6 +627,16 @@ function mediaSubjects(shot: ShotListInput['shots'][number], bible: BibleInput):
   };
 }
 
+/** The approved current reference of each cast member in the shot, in cast order and at most four: what the wardrobe call compares a clip with. */
+function castReferences(db: Database.Database, deps: PipelineDeps, shot: ShotListShot, characterRows: CharacterRow[]): CastReference[] {
+  const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
+  return shot.castSlugs.flatMap((slug) => {
+    const character = bySlug.get(slug);
+    const assetId = character?.kind === 'character' ? character.approved_asset_id : null;
+    return assetId && isAssetSourceCurrent(db, assetId) ? [{ slug, assetId, localPath: deps.storage.pathForTrustedAsset(assetId) }] : [];
+  }).slice(0, CAST_REFERENCES_MAX);
+}
+
 function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
@@ -661,8 +672,9 @@ function endKeyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, char
   return { ...mediaItem('end-keyframes', id), request: { ...work.request, input: { ...work.request.input, end: { start, endState: content.endState } } } };
 }
 
-function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput): MediaWork {
+function clipWork(db: Database.Database, id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput, characterRows: CharacterRow[]): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
+  const references = castReferences(db, deps, content, characterRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
   // the clip gate refuses a stale approved end frame, and a queued clip rechecks it before it reserves
   const end = clipEnd(row);
@@ -676,6 +688,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: Bi
       subjects: mediaSubjects(content, bible),
       later: laterShotActions(row, shotRows),
       ...(end ? { end: { ...end, localPath: deps.storage.pathForTrustedAsset(end.assetId) } } : {}),
+      ...(references.length ? { castReferences: references } : {}),
     } },
     identity: { shotId: id },
   };
@@ -683,7 +696,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: Bi
 
 class MediaStyleConflict extends Error {}
 
-function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
+function mediaWork(db: Database.Database, action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
   // Recheck against current provenance: a style-only approval can keep an older shot list.
   const issues = styleReferenceIssues(bible.visualRules.style, bible);
   if (action !== 'character-references') {
@@ -694,7 +707,7 @@ function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDe
   const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
     : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows)
     : action === 'end-keyframes' ? endKeyframeWork(id, deps, bible, characterRows, shotRows)
-    : action === 'clips' ? clipWork(id, deps, shotRows, bible) : undefined;
+    : action === 'clips' ? clipWork(db, id, deps, shotRows, bible, characterRows) : undefined;
   if (!work) throw new Error(`action ${action} does not generate media`);
   work.request.input.mediaProfile = effectiveStyle(bible.visualRules).mode;
   return work;
@@ -769,7 +782,7 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
     const characterRows = characters(db, job.projectId);
     const episodeId = planned.kind === 'characterReference' ? null : requireEpisodeId(job.episodeId);
     if (episodeId) approvedDocument(db, job.projectId, 'shot_list', episodeId);
-    const current = mediaWork(input.action, id, deps, bible, characterRows, episodeId ? shots(db, job.projectId, episodeId) : []);
+    const current = mediaWork(db, input.action, id, deps, bible, characterRows, episodeId ? shots(db, job.projectId, episodeId) : []);
     // the shot list may have changed this shot since the plan
     if (current.request.kind !== 'characterReference' && planned.kind !== 'characterReference'
       && shotFingerprint(current.request.input.shot) !== shotFingerprint(planned.input.shot)) return false;
@@ -865,12 +878,12 @@ function failureReason(error: unknown, attemptError: unknown): string {
  * The check lands on its keyframe or clip. A paid check also saves its item, so the job knows the settled attempt is handled.
  * An asset removed meanwhile has nowhere to hold the check: the item is still saved, so the check never fails the asset or job.
  */
-function saveDriftCheck(db: Database.Database, assetId: string, check: DriftCheck, item?: { context: Pick<JobContext, 'saveItemResult'>; itemKey: string }): void {
+function saveDriftCheck(db: Database.Database, assetId: string, check: DriftCheck, item?: { context: Pick<JobContext, 'saveItemResult'>; itemKeys: string[] }): void {
   const assets = createAssetRepository(db);
   db.transaction(() => {
     const landed = Boolean(assets.get(assetId));
     if (landed) assets.setDriftCheck(assetId, check);
-    item?.context.saveItemResult(item.itemKey, { assetId, state: landed ? check.state : 'skipped' });
+    for (const itemKey of item?.itemKeys ?? []) item!.context.saveItemResult(itemKey, { assetId, state: landed ? check.state : 'skipped' });
   })();
 }
 
@@ -895,10 +908,16 @@ async function runDriftCheck(
   itemKey: string,
   request: DriftCheckRequest,
   estimate?: CostEstimate,
+  wardrobeEstimate?: CostEstimate,
 ): Promise<void> {
   const subject = driftCheckSubject(request);
   const { endState } = request.input.shot;
   const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), ...(subject === 'clip' && endState ? { endState } : {}), laterFingerprint: laterFingerprint(request.input.later ?? []), checkedAt: new Date().toISOString() });
+  // only a check planned with its wardrobe call (and so priced with it) makes one
+  const wardrobe = wardrobeEstimate && wardrobeCheckRequest(request, provider);
+  const wardrobeKey = wardrobeItemKey(itemKey);
+  // reserve both calls before spending on either; on recovery the same attempts are reused
+  if (wardrobe) ensureAttempts(context.db, job.id, provider.name, [{ itemKey, estimate: estimate ?? provider.estimate(request) }, { itemKey: wardrobeKey, estimate: wardrobeEstimate }]);
   let check: DriftCheck;
   try {
     const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
@@ -919,33 +938,73 @@ async function runDriftCheck(
     if (!attempt || (attempt.state !== 'settled' && attempt.state !== 'failed')) return;
     check = { state: 'failed', reason: failureReason(error, attempt.error), costUsdMicros: settledUsdMicros(context.db, attempt.reservationId), ...base() };
   }
-  saveDriftCheck(context.db, checkedAsset(request).assetId, check, { context, itemKey });
+  // a failed clip check has nothing for the wardrobe findings to join; its reserved wardrobe call is released with the job
+  const outfit = wardrobe && check.state === 'done' ? await runWardrobeCheck(job, context, provider, wardrobeKey, wardrobe, wardrobeEstimate) : undefined;
+  if (outfit) {
+    const judged = withWardrobeFindings({ verdict: check.verdict!, findings: check.findings ?? [] }, outfit.findings);
+    check = { ...check, ...judged, costUsdMicros: (check.costUsdMicros ?? 0) + outfit.part.costUsdMicros, wardrobe: outfit.part };
+  }
+  saveDriftCheck(context.db, checkedAsset(request).assetId, check, { context, itemKeys: outfit ? [itemKey, wardrobeKey] : [itemKey] });
+}
+
+/**
+ * The wardrobe call after a done clip check: its findings, or a failed part when the ledger closed it without a usable
+ * answer (invalid or cut-off output, a refusal). It never fails the check or the clip. A cancelled call adds nothing.
+ */
+async function runWardrobeCheck(
+  job: Job,
+  context: JobContext,
+  provider: GenerationProvider,
+  itemKey: string,
+  request: WardrobeCheckRequest,
+  estimate: CostEstimate,
+): Promise<{ findings: NonNullable<DriftCheck['findings']>; part: NonNullable<DriftCheck['wardrobe']> } | undefined> {
+  try {
+    const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
+    if (result.kind !== 'wardrobeCheck') throw new Error('the wardrobe check returned the wrong result kind');
+    const findings = wardrobeFindings(WardrobeCheckOutput.parse(result.wardrobe), request.input.references, request.input.subjects);
+    return { findings, part: { state: 'done', model: result.model, costUsdMicros: result.actualUsdMicros } };
+  } catch (error) {
+    if (error instanceof GenerationCancelledError) return undefined;
+    const attempt = latestAttempt(context.db, job.id, itemKey);
+    if (attempt?.state === 'submitted' || attempt?.state === 'collected') {
+      throw new RecoverableHandlerError('the wardrobe check is still at fal', { cause: error });
+    }
+    if (!attempt || (attempt.state !== 'settled' && attempt.state !== 'failed')) return undefined;
+    const reason = failureReason(error, attempt.error).replace(/^The check/, 'The wardrobe check');
+    return { findings: [], part: { state: 'failed', reason, costUsdMicros: settledUsdMicros(context.db, attempt.reservationId) } };
+  }
 }
 
 /** The check of a shot's current clip, against the keyframe that clip was animated from. */
-function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], id: string): ClipCheckRequest {
+function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], characterRows: CharacterRow[], id: string): ClipCheckRequest {
   const { row, content } = shotForWork(id, shotRows);
   const clip = checkableClip(db, row);
   const keyframeId = (clip?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   if (!clip || typeof keyframeId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
+  const references = castReferences(db, deps, content, characterRows);
   return { kind: 'clipCheck', input: {
     shot: content, subjects: mediaSubjects(content, bible), later: laterShotActions(row, shotRows),
     keyframe: { assetId: keyframeId, localPath: deps.storage.pathForTrustedAsset(keyframeId) },
     clip: { assetId: clip.id, localPath: deps.storage.pathForTrustedAsset(clip.id) },
+    ...(references.length ? { castReferences: references } : {}),
   } };
 }
 
 async function runClipChecks(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput) {
+  // wardrobe calls follow the check estimates in item order
+  let chainedEstimateIndex = input.requests.length;
   for (const [index, id] of input.itemIds.entries()) {
     if (context.isCancellationRequested()) break;
     const request = input.requests[index];
     if (request.kind !== 'clipCheck') throw new Error('clip-checks plan contains a request that is not a clip check');
+    const wardrobeEstimate = wardrobeCheckRequest(request, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
     const itemKey = `shot:${id}:clip:check`;
     if (context.completedItemIds().has(itemKey)) continue;
     // a new clip, a stale clip, or a check written meanwhile makes this claim void
     if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId, { shot: request.input.shot, later: request.input.later ?? [] })) continue;
     if (provider.name === 'mock') saveDriftCheck(context.db, request.input.clip.assetId, skippedDriftCheck('clip', request.input.shot));
-    else await runDriftCheck(job, context, provider, itemKey, request, input.estimates[index]);
+    else await runDriftCheck(job, context, provider, itemKey, request, input.estimates[index], wardrobeEstimate);
   }
   return { completedItemIds: [...context.completedItemIds()] };
 }
@@ -973,6 +1032,7 @@ function withDriftCheck(
   request: GenerationRequest,
   assetKey: string,
   estimate: CostEstimate | undefined,
+  wardrobeEstimate: CostEstimate | undefined,
 ): DriftCheckChain {
   // an end keyframe has no check: the keyframe check judges the opening and would flag every good end frame
   if ((request.kind !== 'clip' && request.kind !== 'keyframe') || (request.kind === 'keyframe' && request.input.end)) {
@@ -984,11 +1044,14 @@ function withDriftCheck(
   const check = async (asset: Pick<Asset, 'id'>) => {
     if (!estimate || !checkClaimIsCurrent(db, job.id, itemKey, asset.id)) return;
     const published = driftCheckRequest(request, { assetId: asset.id, localPath: deps.storage.pathForTrustedAsset(asset.id) });
-    await runDriftCheck(job, context, provider, itemKey, published, estimate);
+    await runDriftCheck(job, context, provider, itemKey, published, estimate, wardrobeEstimate);
   };
   return {
     reserve(assetEstimate) {
-      if (estimate) ensureAttempts(db, job.id, provider.name, [{ itemKey: assetKey, estimate: assetEstimate }, { itemKey, estimate }]);
+      if (estimate) {
+        ensureAttempts(db, job.id, provider.name, [{ itemKey: assetKey, estimate: assetEstimate }, { itemKey, estimate },
+          ...(wardrobeEstimate ? [{ itemKey: wardrobeItemKey(itemKey), estimate: wardrobeEstimate }] : [])]);
+      }
     },
     async run(asset) {
       if (estimate) await check(asset);
@@ -1016,8 +1079,10 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
     let request = input.requests[index];
     const derive = neutralAppearanceRequest(request);
     const writerEstimate = derive ? input.estimates[chainedEstimateIndex++] : undefined;
-    const checkEstimate = plannedDriftCheck(request, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
-    const driftCheck = withDriftCheck(job, context, deps, provider, request, work.itemKey, checkEstimate);
+    const planned = plannedDriftCheck(request, provider);
+    const checkEstimate = planned ? input.estimates[chainedEstimateIndex++] : undefined;
+    const wardrobeEstimate = planned && wardrobeCheckRequest(planned, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
+    const driftCheck = withDriftCheck(job, context, deps, provider, request, work.itemKey, checkEstimate, wardrobeEstimate);
     if (context.completedItemIds().has(work.itemKey)) {
       await driftCheck.resume();
       continue;
@@ -1051,6 +1116,18 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
   }
   if (failures.length) throw new Error(`pipeline items failed: ${JSON.stringify(failures)}`);
   return { completedItemIds: [...context.completedItemIds()] };
+}
+
+/**
+ * The calls chained after one planned request, in the order their estimates follow the primary ones: the legacy prop
+ * writer, or the check of a paid shot keyframe or clip, and the wardrobe call after a clip check.
+ */
+function chainedRequests(request: GenerationRequest, provider: Pick<GenerationProvider, 'name'>): GenerationRequest[] {
+  const derive = neutralAppearanceRequest(request);
+  if (derive) return [derive];
+  const check = plannedDriftCheck(request, provider);
+  const wardrobe = wardrobeCheckRequest(check ?? request, provider);
+  return [...(check ? [check] : []), ...(wardrobe ? [wardrobe] : [])];
 }
 
 function pipelineProvider(deps: PipelineDeps, providerName: 'mock' | 'fal'): GenerationProvider {
@@ -1093,14 +1170,15 @@ export function planPipelineAction(
     : action === 'clip-checks' ? (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const shotRows = shots(db, projectId, requireEpisodeId(episodeId));
-        return resolvedItemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, id));
+        const characterRows = characters(db, projectId);
+        return resolvedItemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, characterRows, id));
       })()
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const characterRows = characters(db, projectId);
         const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
         return resolvedItemIds.map((id) => {
-          const work = mediaWork(action, id, deps, bible, characterRows, shotRows);
+          const work = mediaWork(db, action, id, deps, bible, characterRows, shotRows);
           if (provider.name === 'fal') assertMediaNotRejected(db, projectId, work.itemKey, work.request);
           return work.request;
         });
@@ -1113,14 +1191,8 @@ export function planPipelineAction(
     requests: Object.freeze([...requests]),
     estimates: Object.freeze([
       ...requests.map((request) => provider.estimate(request)),
-      // Keep primary estimates aligned with their requests, then add chained calls in item order:
-      // the legacy prop writer, and the check of every paid shot keyframe and clip.
-      ...requests.flatMap((request) => {
-        const derive = neutralAppearanceRequest(request);
-        if (derive) return [provider.estimate(derive)];
-        const check = plannedDriftCheck(request, provider);
-        return check ? [provider.estimate(check)] : [];
-      }),
+      // Keep primary estimates aligned with their requests, then add chained calls in item order.
+      ...requests.flatMap((request) => chainedRequests(request, provider).map((chained) => provider.estimate(chained))),
     ]),
   });
 }

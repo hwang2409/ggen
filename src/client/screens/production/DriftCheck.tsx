@@ -127,6 +127,7 @@ export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, pro
     <Panel label={label} title={verdictTitle(subject, verdict)} mark={mark} verdict={verdict}>
       {findings.length > 0 && <ul className="drift-findings">{findings.map((finding, index) => <li key={index}>{finding.text}</li>)}</ul>}
       {check.observed && <p className="text-13 text-fg-2">Seen: {check.observed}</p>}
+      {check.wardrobe?.state === 'failed' && <p className="text-13 text-fg-2">{check.wardrobe.reason ?? 'The wardrobe check failed.'} Clothing was not compared with the cast pictures.</p>}
       {offerEnd && (
         <div className="flex flex-col items-start gap-1">
           <p className="text-13 text-fg-2">Write where the action ends. The shot can then draw an end frame for the clip to end on.</p>

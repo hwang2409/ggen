@@ -31,6 +31,28 @@ export const DriftCheckOutput = z.object({
 });
 export type DriftCheckOutput = z.infer<typeof DriftCheckOutput>;
 
+/** A wardrobe call compares at most this many cast references with the clip. */
+export const CAST_REFERENCES_MAX = 4;
+const wardrobeSide = z.enum(['same', 'differs', 'hidden']);
+/**
+ * What the wardrobe call must return: per cast member, whether the clip's last frame keeps the outer clothing color,
+ * clothing shape, and hair of its first frame. Anything else is a failed wardrobe check, never a failure of the clip.
+ */
+export const WardrobeCheckOutput = z.object({
+  cast: z.array(z.object({
+    slug: z.string().trim().min(1).max(200),
+    // the outer garment as a short noun ("coat"), and its color in the first and last frame
+    garment: z.string().trim().max(200).default(''),
+    start: note,
+    end: note,
+    color: wardrobeSide,
+    silhouette: wardrobeSide,
+    hair: wardrobeSide,
+    note,
+  })).min(1).max(CAST_REFERENCES_MAX),
+});
+export type WardrobeCheckOutput = z.infer<typeof WardrobeCheckOutput>;
+
 /** What a check judges: a keyframe still before it is animated, or a published clip. */
 export type DriftCheckSubject = 'keyframe' | 'clip';
 export type DriftCheckSubjects = Pick<BibleInput, 'characters' | 'props'>;
@@ -286,9 +308,40 @@ export function judgeDriftCheck(subject: DriftCheckSubject, output: DriftCheckOu
   return { verdict, findings };
 }
 
+// a garment name the model gives is used only when it reads as a plain short noun phrase
+const GARMENT = /^[a-z][a-z -]{0,40}$/;
+const possessive = (name: string) => `${name}${/s$/i.test(name) ? "'" : "'s"}`;
+
+/**
+ * One clip finding per wardrobe part that changes between the first and last frame of the clip, worded for the user. A part
+ * the model could not see in either frame (`hidden`) is no finding, nor is a person who is not in the shot's references.
+ */
+export function wardrobeFindings(output: WardrobeCheckOutput, references: readonly { slug: string }[], subjects?: DriftCheckSubjects): Finding[] {
+  const cast = new Set(references.map(({ slug }) => slug));
+  const name = (slug: string) => subjects?.characters.find((item) => item.slug === slug)?.name ?? slug;
+  return output.cast.filter((item) => cast.has(item.slug)).flatMap((item) => {
+    const garment = item.garment.toLowerCase().replace(/\s+/g, ' ');
+    const owner = possessive(name(item.slug));
+    // the model's color words are not quoted: on a coat that turned gray it said "dark blue" to "slate blue"
+    const texts = [
+      item.color === 'differs' && `${owner} ${GARMENT.test(garment) ? garment : 'clothing'} changes color by the end of the clip`,
+      item.silhouette === 'differs' && `${owner} clothing changes shape by the end of the clip`,
+      item.hair === 'differs' && `${owner} hair changes by the end of the clip`,
+    ].filter((text): text is string => Boolean(text));
+    return texts.map((text) => ({ kind: 'cast' as const, source: 'clip' as const, text: shortAnchor(sentence(text), FINDING_MAX) }));
+  });
+}
+
+/** A clip check with the wardrobe findings added: any of them makes the clip differ from the shot. */
+export function withWardrobeFindings(judgement: DriftCheckJudgement, findings: readonly Finding[]): DriftCheckJudgement {
+  if (!findings.length) return judgement;
+  return { verdict: 'differs', findings: [...judgement.findings, ...findings].slice(0, FINDINGS_MAX) };
+}
+
 type CheckedRequest = Extract<GenerationRequest, { kind: 'keyframe' | 'clip' }>;
 export type DriftCheckRequest = Extract<GenerationRequest, { kind: 'keyframeCheck' | 'clipCheck' }>;
 export type ClipCheckRequest = Extract<DriftCheckRequest, { kind: 'clipCheck' }>;
+export type WardrobeCheckRequest = Extract<GenerationRequest, { kind: 'wardrobeCheck' }>;
 type Published = { assetId: string; localPath: string };
 
 export const driftCheckSubject = (request: DriftCheckRequest): DriftCheckSubject => request.kind === 'clipCheck' ? 'clip' : 'keyframe';
@@ -316,8 +369,21 @@ export function driftCheckRequest(request: CheckedRequest, published?: Published
     // the planned keyframe does not exist yet; the price does not depend on its path
     return { kind: 'keyframeCheck', input: { ...base, keyframe: published ?? { assetId: 'planned', localPath: 'planned' } } };
   }
-  const { keyframe } = request.input;
-  return { kind: 'clipCheck', input: { ...base, keyframe, clip: published ?? { assetId: keyframe.assetId, localPath: keyframe.localPath } } };
+  const { keyframe, castReferences } = request.input;
+  return { kind: 'clipCheck', input: {
+    ...base, keyframe, clip: published ?? { assetId: keyframe.assetId, localPath: keyframe.localPath },
+    ...(castReferences?.length ? { castReferences } : {}),
+  } };
+}
+
+/**
+ * The wardrobe call that follows a paid clip check: only when the shot has a cast member with an approved reference, so a
+ * shot with no cast costs nothing extra. A clip planned before the call carries no references and gets none.
+ */
+export function wardrobeCheckRequest(request: GenerationRequest, provider: Pick<GenerationProvider, 'name'>): WardrobeCheckRequest | undefined {
+  if (provider.name !== 'fal' || request.kind !== 'clipCheck' || !request.input.castReferences?.length) return undefined;
+  const { shot, subjects, castReferences, clip } = request.input;
+  return { kind: 'wardrobeCheck', input: { shot, ...(subjects ? { subjects } : {}), references: castReferences.slice(0, CAST_REFERENCES_MAX), clip } };
 }
 
 /** The asset a check lands on. */

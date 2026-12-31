@@ -29,10 +29,12 @@ describe('FalProvider', () => {
   it('sums the child estimates for a concept first pass using the new-project media profile', () => {
     const estimator = child('estimate');
     const total = estimateFalConceptFirstPass(estimator, { targetSeconds: 13, castCount: 2, maxShots: 6 });
-    // writing, cast references, keyframes, clips, and one check per clip and per keyframe
-    expect(total).toBe(29);
-    expect(estimator.estimate).toHaveBeenCalledTimes(3 + 2 + 6 + 6 + 6 + 6);
-    expect(vi.mocked(estimator.estimate).mock.calls.slice(17).map(([request]) => request.kind)).toEqual([...Array(6).fill('clipCheck'), ...Array(6).fill('keyframeCheck')]);
+    // writing, cast references, keyframes, clips, one check per clip and per keyframe, and one wardrobe call per clip
+    expect(total).toBe(35);
+    expect(estimator.estimate).toHaveBeenCalledTimes(3 + 2 + 6 + 6 + 6 + 6 + 6);
+    expect(vi.mocked(estimator.estimate).mock.calls.slice(17).map(([request]) => request.kind)).toEqual([...Array(6).fill('clipCheck'), ...Array(6).fill('keyframeCheck'), ...Array(6).fill('wardrobeCheck')]);
+    // each wardrobe call is priced with a reference per cast member
+    for (const [request] of vi.mocked(estimator.estimate).mock.calls.slice(29)) expect((request.input as { references: unknown[] }).references).toHaveLength(2);
     for (const [request] of vi.mocked(estimator.estimate).mock.calls.slice(3, 17)) {
       expect(request.input).toMatchObject({ mediaProfile: 'anime' });
     }

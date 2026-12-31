@@ -20,7 +20,7 @@ import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../s
 import { estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { CLIP_CHECK_SYSTEM_PROMPT, FalVisionProvider, KEYFRAME_CHECK_SYSTEM_PROMPT } from '../src/server/providers/fal/vision';
+import { CLIP_CHECK_SYSTEM_PROMPT, FalVisionProvider, KEYFRAME_CHECK_SYSTEM_PROMPT, WARDROBE_CHECK_SYSTEM_PROMPT } from '../src/server/providers/fal/vision';
 import { MockProvider } from '../src/server/providers/mock';
 import type { GenerationProvider, GenerationRequest } from '../src/server/providers/types';
 
@@ -28,6 +28,7 @@ type Recorded = { case: string; verdict: string; shot: ShotListShot; subjects: D
 const recorded = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'drift-check', 'recorded.json'), 'utf8')) as Recorded[];
 const strip = vi.fn(async () => Buffer.from('strip'));
 const still = vi.fn(async () => Buffer.from('still'));
+const ends = vi.fn(async (): Promise<[Buffer, Buffer]> => [Buffer.from('first'), Buffer.from('last')]);
 
 const roots: string[] = [];
 const databases: Array<ReturnType<typeof openDatabase>> = [];
@@ -37,18 +38,28 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fsp.rm(root, { recursive: true, force: true })));
 });
 
-/** fal replies with one recorded router result for every vision request. */
-function falReplies(data: Record<string, unknown>) {
-  submit.mockResolvedValue({ request_id: 'check-1' });
+/**
+ * fal replies with one recorded router result for every check, and with `wardrobe` for every wardrobe call; `__lead__` in
+ * the wardrobe output stands for the slug of the first person the call sent.
+ */
+function falReplies(data: Record<string, unknown>, wardrobe?: { output: string; usage: Record<string, number> }) {
+  let lead = '';
+  submit.mockImplementation(async (_endpoint: string, { input }: { input: { system_prompt: string; prompt: string } }) => {
+    if (input.system_prompt !== WARDROBE_CHECK_SYSTEM_PROMPT) return { request_id: 'check-1' };
+    lead = (JSON.parse(/People \(data\): (.*)/.exec(input.prompt)![1]) as Array<{ slug: string }>)[0].slug;
+    return { request_id: 'wardrobe-1' };
+  });
   status.mockResolvedValue({ status: 'COMPLETED' });
-  result.mockResolvedValue({ requestId: 'check-1', data });
+  result.mockImplementation(async (_endpoint: string, { requestId }: { requestId: string }) => ({
+    requestId, data: requestId === 'wardrobe-1' && wardrobe ? { ...wardrobe, output: wardrobe.output.replaceAll('__lead__', lead) } : data,
+  }));
 }
 
 /** Paid media comes from the mock renderer under the fal name; checks go through the real vision adapter and a stubbed fal client. */
 function paidClips(options: { afterClip?: () => void } = {}): GenerationProvider {
   const mock = new MockProvider();
-  const vision = new FalVisionProvider(strip, still);
-  const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck' || request.kind === 'keyframeCheck';
+  const vision = new FalVisionProvider(strip, still, ends);
+  const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck' || request.kind === 'keyframeCheck' || request.kind === 'wardrobeCheck';
   return {
     name: 'fal',
     estimate: (request) => isCheck(request) ? vision.estimate(request) : { usdMicros: 100_000, model: 'test-clip', operation: request.kind, repair: false },
@@ -83,6 +94,17 @@ function enqueue(context: Context, action: Exclude<PipelineAction, 'assembly'>, 
   return enqueuePipelinePlan(context.db, context.project.id, action, plan, itemIds ? 'explicit' : 'default');
 }
 
+/** A wardrobe answer for every reference sent: nothing changes. */
+const CLEAN_WARDROBE = '{"cast":[{"slug":"__lead__","garment":"coat","start":"navy","end":"navy","color":"same","silhouette":"same","hair":"same","note":""}]}';
+const COAT_TURNS_GRAY = '{"cast":[{"slug":"__lead__","garment":"Coat","start":"slate blue","end":"gray","color":"differs","silhouette":"same","hair":"same","note":"coat is gray in frame B"}]}';
+
+/** The bible characters in a shot's cast, in cast order. */
+function castOf(context: Context, shotId: string) {
+  const shot = JSON.parse((context.db.prepare('SELECT content_json FROM shots WHERE id = ?').get(shotId) as { content_json: string }).content_json) as ShotListShot;
+  const bible = createDocumentRepository(context.db).list(context.project.id, null, 'bible').at(-1)!.content as { characters: Array<{ slug: string; name: string }> };
+  return shot.castSlugs.map((slug) => bible.characters.find((item) => item.slug === slug)!);
+}
+
 /** A free preview through the approved cast references; returns shot 1. */
 async function readyForKeyframes(context: Context) {
   const { db, project } = context;
@@ -101,10 +123,14 @@ async function readyForKeyframes(context: Context) {
 const useConfiguredProvider = (context: Context) =>
   context.db.prepare('UPDATE projects SET provider_mode = ? WHERE id = ?').run(context.providerMode, context.project.id);
 
-/** A free preview through the approved keyframe of shot 1; the project then switches to its configured provider. */
-async function readyForClips(context: Context) {
+/**
+ * A free preview through the approved keyframe of shot 1; the project then switches to its configured provider. With
+ * `cast` shot 1 keeps its one cast member, whose approved reference its clip's wardrobe call reads; without it the shot has no cast.
+ */
+async function readyForClips(context: Context, { cast = false } = {}) {
   const { db, project } = context;
   const shot = { id: await readyForKeyframes(context) };
+  if (!cast) db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.castSlugs', json('[]')) WHERE id = ?").run(shot.id);
   enqueue(context, 'keyframes', [shot.id]);
   expect(await context.worker.runOnce()).toBe(true);
   const keyframe = createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe')[0];
@@ -311,7 +337,7 @@ describe('paid eval script', () => {
 });
 
 describe('automatic clip check', () => {
-  it('prices one clip as two calls: the clip and its check', async () => {
+  it('prices a clip of a shot with no cast as two calls: the clip and its check', async () => {
     const context = setup('fal', paidClips());
     const shotId = await readyForClips(context);
     const estimate = estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'clip', target: { scope: 'shot', shotId }, episode: 1 })!;
@@ -319,6 +345,88 @@ describe('automatic clip check', () => {
     // modeled maximum: sent bytes, framing, the strip image bound, and 3,000 completion tokens
     expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(27_500);
     expect(estimate.perCallUsdMicros[1]).toBeLessThan(33_500);
+  });
+
+  it('prices a clip with cast, and its on-demand check, with the wardrobe call from its real prompt and images', async () => {
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    const clip = estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'clip', target: { scope: 'shot', shotId }, episode: 1 })!;
+    expect(clip).toMatchObject({ calls: 3, perCallUsdMicros: [100_000, expect.any(Number), expect.any(Number)] });
+    // three 432x768 stills (one reference, the first and the last frame) at the per-image bound, and 3,000 completion tokens
+    const wardrobe = clip.perCallUsdMicros[2];
+    expect(wardrobe).toBeGreaterThan(3 * 1_800 * 1.5 + 3_000 * 7.5);
+    expect(wardrobe).toBeLessThan(36_000);
+    expect(clip.maxReservationUsdMicros).toBe(clip.perCallUsdMicros.reduce((sum, call) => sum + call, 0));
+
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage }, { output: CLEAN_WARDROBE, usage: { cost: 0.0091, completion_tokens: 700 } });
+    await runClip(context, shotId);
+    const sent = submit.mock.calls.find(([, { input }]) => input.system_prompt === WARDROBE_CHECK_SYSTEM_PROMPT)![1] as { input: { prompt: string; image_urls: string[] } };
+    const vision = new FalVisionProvider(strip, still, ends);
+    const people = JSON.parse(/People \(data\): (.*)/.exec(sent.input.prompt)![1]) as Array<{ slug: string }>;
+    expect(sent.input.image_urls).toHaveLength(people.length + 2);
+    // the reserve is the estimate of the request sent
+    const shot = JSON.parse((context.db.prepare('SELECT content_json FROM shots WHERE id = ?').get(shotId) as { content_json: string }).content_json) as ShotListShot;
+    const subjects = { characters: (createDocumentRepository(context.db).list(context.project.id, null, 'bible').at(-1)!.content as { characters: DriftCheckSubjects['characters'] }).characters.filter(({ slug }) => shot.castSlugs.includes(slug)), props: [] };
+    const planned = vision.estimate({ kind: 'wardrobeCheck', input: { shot, subjects, references: people.map(({ slug }) => ({ slug, assetId: 'x', localPath: 'x' })), clip: { assetId: 'x', localPath: 'x' } } });
+    expect(planned.usdMicros).toBe(wardrobe);
+
+    const recheck = () => estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'clip_check', target: { scope: 'shot', shotId }, episode: 1 })!;
+    context.db.prepare('UPDATE assets SET drift_check_json = NULL WHERE kind = ?').run('clip');
+    expect(recheck()).toMatchObject({ calls: 2, perCallUsdMicros: [expect.any(Number), wardrobe] });
+  });
+
+  it('flags clothing that changes color by the end of the clip, settles both calls as the clip check, and leaves the clip approvable', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage }, { output: COAT_TURNS_GRAY, usage: { cost: 0.0102, completion_tokens: 820 } });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    const { job, clip, ledger } = await runClip(context, shotId);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    expect([job.progressCurrent, job.progressTotal]).toEqual([1, 1]);
+    const lead = castOf(context, shotId)[0];
+    expect(clip?.driftCheck).toMatchObject({
+      state: 'done', verdict: 'differs', costUsdMicros: Math.ceil(recorded[0].usage.cost * 1_000_000) + 10_200,
+      wardrobe: { state: 'done', model: 'google/gemini-3.8-flash', costUsdMicros: 10_200 },
+    });
+    expect(clip?.driftCheck?.findings).toContainEqual({ kind: 'cast', source: 'clip', text: `${lead.name}'s coat changes color by the end of the clip.` });
+    // both calls are reserved and settled at their usage under the clip check
+    const settled = ledger.filter(({ state, operation }) => state === 'settled' && operation === 'clipCheck').map(({ actual }) => actual);
+    expect(settled).toEqual([Math.ceil(recorded[0].usage.cost * 1_000_000), 10_200]);
+    expect(ledger.filter(({ state, operation }) => state === 'reserved' && operation === 'clipCheck')).toHaveLength(2);
+    const wardrobeCall = submit.mock.calls.find(([, { input }]) => input.system_prompt === WARDROBE_CHECK_SYSTEM_PROMPT)![1] as { input: { model: string; reasoning: boolean; system_prompt: string; prompt: string } };
+    expect(wardrobeCall.input).toMatchObject({ model: 'google/gemini-3.8-flash', reasoning: true });
+    expect(`${wardrobeCall.input.system_prompt} ${wardrobeCall.input.prompt}`, 'no rule says light changes clothing color').not.toMatch(/\blight|shadow|tint/i);
+    // advice only: the clip is approved as any other
+    expect(() => approveShotAsset(context.db, shotId, clip!.id, 'clip')).not.toThrow();
+  });
+
+  it.each([
+    { label: 'malformed', data: { output: '{"cast":[{"slug":"x","color":"maybe"}]}', usage: { cost: 0.0058, completion_tokens: 400 } }, reason: /The wardrobe check returned output that the app could not read/, cost: 5_800 },
+    { label: 'empty', data: { output: '{"cast":[]}', usage: { cost: 0.0049, completion_tokens: 300 } }, reason: /could not read/, cost: 4_900 },
+  ])('saves a $label wardrobe answer as a failed wardrobe part and keeps the clip check, the clip and the job', async ({ data, reason, cost }) => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage }, data);
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    const { job, clip, ledger } = await runClip(context, shotId);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    expect(clip?.driftCheck).toMatchObject({ state: 'done', verdict: recorded[0].verdict, wardrobe: { state: 'failed', reason: expect.stringMatching(reason), costUsdMicros: cost } });
+    expect(clip?.driftCheck?.findings?.some(({ text }) => /changes (color|shape)|hair changes/.test(text))).toBe(false);
+    expect(ledger).toContainEqual(expect.objectContaining({ state: 'settled', operation: 'clipCheck', actual: cost }));
+    expect(ledger.filter(({ state }) => state === 'reserved' || state === 'submitted').length, 'no call is retried').toBe(ledger.filter(({ state }) => state === 'settled').length * 2);
+  });
+
+  it('sends no wardrobe call for a shot with no cast', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage }, { output: COAT_TURNS_GRAY, usage: { cost: 0.0102, completion_tokens: 820 } });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    const { job, clip, ledger } = await runClip(context, shotId);
+
+    expect(job.status).toBe('complete');
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(clip?.driftCheck).toMatchObject({ state: 'done', verdict: recorded[0].verdict });
+    expect(clip?.driftCheck).not.toHaveProperty('wardrobe');
+    expect(ledger.filter(({ operation }) => operation === 'clipCheck').map(({ state }) => state)).toEqual(['reserved', 'submitted', 'settled']);
   });
 
   it.each([

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { BibleStyle } from '../../shared/style.js';
 import type { CaptionLine } from '../../shared/captions.js';
 import type { BibleCharacter, BibleInput, BibleProp, ScriptInput, SeriesMemory, ShotListInput } from '../../shared/schema/index.js';
-import type { DriftCheckOutput } from '../pipeline/drift-check.js';
+import type { DriftCheckOutput, WardrobeCheckOutput } from '../pipeline/drift-check.js';
 
 export class ProviderTerminalError extends Error {
   constructor(
@@ -63,6 +63,9 @@ export type CharacterReferenceInput = { mediaProfile?: MediaProfile } & (
   | { character: BibleCharacter; visualRules: BibleInput['visualRules']; seed?: number }
   | { prop: BibleProp; visualRules: BibleInput['visualRules']; seed?: number });
 
+/** The approved current reference picture of one cast member in a shot: what the wardrobe check compares a clip with. */
+export type CastReference = { slug: string; assetId: string; localPath: string };
+
 export type SeriesContext = {
   episodeNumber: number;
   memory: SeriesMemory;
@@ -119,6 +122,8 @@ export type GenerationRequest =
         later?: string[];
         // the approved end keyframe the clip must end on, and the end state it shows
         end?: { assetId: string; localPath: string; endState: string };
+        // only the wardrobe check reads them; absent on clips planned before it
+        castReferences?: CastReference[];
       };
     }
   | {
@@ -142,13 +147,26 @@ export type GenerationRequest =
         keyframe: { assetId: string; localPath: string };
         // the published clip asset, already fitted to the shot length
         clip: { assetId: string; localPath: string };
+        castReferences?: CastReference[];
+      };
+    }
+  | {
+      // One vision call after a clip check: each cast member's approved reference beside the clip's first and last frames.
+      kind: 'wardrobeCheck';
+      input: {
+        shot: ShotListInput['shots'][number];
+        subjects?: Pick<BibleInput, 'characters' | 'props'>;
+        references: CastReference[];
+        clip: { assetId: string; localPath: string };
       };
     };
 
 export type GenerationKind = GenerationRequest['kind'];
 /** The ledger's name for a call: the request kind, except an end keyframe, which is its own call though it is a keyframe request. */
 export type SpendOperation = GenerationKind | 'end_keyframe';
-export const spendOperation = (request: GenerationRequest): SpendOperation => (request.kind === 'keyframe' && request.input.end ? 'end_keyframe' : request.kind);
+export const spendOperation = (request: GenerationRequest): SpendOperation => (request.kind === 'keyframe' && request.input.end ? 'end_keyframe'
+  // the wardrobe call is part of its clip check in the ledger
+  : request.kind === 'wardrobeCheck' ? 'clipCheck' : request.kind);
 
 export type CostEstimate = {
   usdMicros: number;
@@ -206,7 +224,8 @@ type MediaResult = {
 } & ResultMeta;
 
 export type GenerationResult = DocumentResult | CaptionResult | MediaResult | ({ kind: 'neutralAppearance'; neutralAppearance: string } & ResultMeta)
-  | ({ kind: 'keyframeCheck' | 'clipCheck'; check: DriftCheckOutput } & ResultMeta);
+  | ({ kind: 'keyframeCheck' | 'clipCheck'; check: DriftCheckOutput } & ResultMeta)
+  | ({ kind: 'wardrobeCheck'; wardrobe: WardrobeCheckOutput } & ResultMeta);
 
 export interface GenerationProvider {
   readonly name: 'mock' | 'fal';
