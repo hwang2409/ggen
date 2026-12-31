@@ -257,6 +257,17 @@ describe('later actions a check looks for early', () => {
     ['a relight after the lamp goes dark', {}, ['The lamp goes dark.', 'The lamp lights again.'], ['The lamp goes dark.']],
     ['a relight after the lamp dims', {}, ['The lamp dims.', 'The lamp lights again.'], ['The lamp dims.']],
     ['a relight after the lamp flickers out', {}, ['The lamp flickers out.', 'The lamp lights again.'], ['The lamp flickers out.']],
+    // a state word before a noun names the state of that noun, not of the verb after it
+    ['a glowing lantern that hangs', { action: 'The glowing lantern hangs above Mio.' }, ['The lantern ignites.'], []],
+    ['a lit lamp that hangs', { action: 'A lit lamp hangs by the door.' }, ['The lamp lights.'], []],
+    ['a lit lantern held up', { action: 'Mio holds the lit lantern up high.' }, ['The lantern ignites.'], []],
+    ['an open door that creaks', { action: 'The open door creaks.' }, ['Mio opens the door.'], []],
+    ['a broken vase on the floor', { action: 'The broken vase lies on the floor.' }, ['The vase breaks.'], []],
+    ['a pronoun names the nearest earlier noun', { action: 'Mio reaches the lamp and it lights.' }, ['The lamp lights.'], []],
+    ['a pronoun with no earlier noun names the shot object', { action: 'It lights.' }, ['The lamp lights.'], []],
+    ['the bare noun light names no lit state', { continuityNotes: "The lantern's light is faint." }, ['The lantern ignites.'], ['The lantern ignites.']],
+    ['a lamp that will be lit, read as the lamp', { continuityNotes: 'The lamp will be lit.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp not lit yet', { continuityNotes: 'The lamp is not lit yet.' }, ['The lamp lights.'], ['The lamp lights.']],
   ] as const)('%s', (_, written, later, kept) => {
     expect(earlyCandidates({ ...shot, ...written }, later, subjects)).toEqual(kept);
   });

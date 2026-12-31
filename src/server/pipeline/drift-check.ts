@@ -68,6 +68,8 @@ const NOT_OBJECTS = new Set(('the and with into onto from her his their its she 
   + 'look looks stare stares staring gaze gazes watch watches stand stands step steps hold holds grip grips reach reaches '
   + 'turn turns slide slides lift lifts lean leans move moves remain remains begin beginning into above below around '
   + 'very more one two directly firmly again later soon brilliant bright warm cold full are were been being has have had '
+  // helper verbs: "the lamp will be lit" is about the lamp, not "will"
+  + 'will would shall should could might must was become becomes seem seems '
   // the words of a several-word state ("switches the lamp off", "goes dark")
   + 'switche switch switched turned flick flicked power powered off dark out goe went blow blown blew flicker flickered').split(' '));
 
@@ -80,28 +82,47 @@ const objectWords = (text: string, people: ReadonlySet<string>) => (text.match(/
   .map((word) => word.replace(/'s$/, '').replace(/(?<=..)s$/, ''))
   .filter((word) => !NOT_OBJECTS.has(word) && !people.has(word));
 
+// a pronoun names the nearest earlier object of its sentence ("Mio waits by the lamp and it lights": the lamp)
+const PRONOUN = new Set(['it', 'they', 'them']);
+// a pronoun with no earlier object in its sentence can name any object of the shot: it matches every object
+const ANY_OBJECT = '*';
+
 /**
  * The state sides a text names, each paired with its own subject and object: the object of the verb ("opens the tower
- * door": door) and its subject ("the tower lamp lights": lamp), never another word of the text. Each clause is read
- * alone. `fallback` is the object of a text that names none itself, such as a prop state ("lit").
+ * door": door), the noun a state word stands before ("the lit lantern hangs": lantern), and its subject ("the tower
+ * lamp lights": lamp), never another word of the text. Each clause is read alone. `fallback` is the object of a text
+ * that names none itself, such as a prop state ("lit").
  */
 function stateChanges(text: string, people: ReadonlySet<string>, fallback: readonly string[] = []): StateChange[] {
-  return text.toLowerCase().split(/[.;!?,]+/).flatMap((clause) => STATE_PAIRS.flatMap((pair, index) => pair.flatMap((pattern, side) =>
-    [...clause.matchAll(pattern)].flatMap((match) => {
-      const before = clause.slice(0, match.index);
-      if (NEGATION.test(before) || NOT_YET.test(before)) return [];
-      const words = clause.slice(match.index).split(/\s+/);
-      const end = words.findIndex((word, at) => at > 0 && OBJECT_END.has(word) && !match[0].split(/\s+/).includes(word));
-      const object = objectWords(words.slice(0, end < 0 ? undefined : end).join(' '), people).at(-1);
-      const lead = before.split(/\s+/);
-      const subject = objectWords(lead.slice(lead.map((word) => OBJECT_END.has(word)).lastIndexOf(true) + 1).join(' '), people).at(-1);
-      const named = [object, subject].filter((word): word is string => word !== undefined);
-      const objects = new Set(named.length ? named : fallback);
-      return [{ pair: index, side: side as 0 | 1, objects }];
-    }))));
+  return text.toLowerCase().split(/[.;!?]+/).flatMap((sentence) => {
+    let start = 0;
+    return sentence.split(',').flatMap((clause) => {
+      const earlier = sentence.slice(0, start);
+      start += clause.length + 1;
+      return STATE_PAIRS.flatMap((pair, index) => pair.flatMap((pattern, side) => [...clause.matchAll(pattern)].flatMap((match) => {
+        const before = clause.slice(0, match.index);
+        if (NEGATION.test(before) || NOT_YET.test(before)) return [];
+        const antecedent = () => objectWords(earlier + before, people).at(-1) ?? ANY_OBJECT;
+        const after = clause.slice(match.index + match[0].length).split(/\s+/).filter(Boolean);
+        const end = after.findIndex((word) => OBJECT_END.has(word));
+        // a several-word state holds its object: "switches the lamp off"
+        const stretch = objectWords(`${match[0]} ${after.slice(0, end < 0 ? undefined : end).join(' ')}`, people);
+        // a state word right before a noun is its adjective: "the open door creaks" is about the door, not "creaks"
+        const adjective = after.length > 0 && objectWords(after[0], people).length > 0;
+        const objects = adjective ? stretch.slice(0, 2) : stretch.slice(-1);
+        if (!objects.length && PRONOUN.has(after[0]?.replace(/\W+$/, '') ?? '')) objects.push(antecedent());
+        const lead = before.split(/\s+/).filter(Boolean);
+        const subjectWords = lead.slice(lead.map((word) => OBJECT_END.has(word)).lastIndexOf(true) + 1);
+        const subject = objectWords(subjectWords.join(' '), people).at(-1)
+          ?? (PRONOUN.has(subjectWords.at(-1) ?? '') ? antecedent() : undefined);
+        const named = [...objects, ...(subject === undefined ? [] : [subject])];
+        return [{ pair: index, side: side as 0 | 1, objects: new Set(named.length ? named : fallback) }];
+      })));
+    });
+  });
 }
 
-const sameThing = (a: StateChange, b: StateChange) => [...a.objects].some((word) => b.objects.has(word));
+const sameThing = (a: StateChange, b: StateChange) => a.objects.has(ANY_OBJECT) || b.objects.has(ANY_OBJECT) || [...a.objects].some((word) => b.objects.has(word));
 
 /**
  * The later actions a check must look for early: those that make a state the shot may not show yet. A later action is
