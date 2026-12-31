@@ -57,17 +57,19 @@ export const showsEndFrame = (view: ShotView) => Boolean(view.shot.content.endSt
  * The shot's end frame (`end_keyframe`): the newest one under review, else the approved one, with the scan line while one is drawn.
  * `mark`: the corner label in the inspector; the board's small tile has none.
  */
-export function EndFrame({ view, width, mark }: { view: ShotView; width: number; mark: boolean }) {
+export function EndFrame({ view, width, mark }: { view: ShotView; width?: number; mark: boolean }) {
   const { shot, endKeyframe, active, failure } = view;
   const generating = active?.job.type === 'end_keyframe' && active.item.status === 'generating';
   const failed = failure?.job.type === 'end_keyframe';
-  const corner = failed ? 'end frame failed' : generating ? 'drawing' : endKeyframe ? `end frame v${endKeyframe.version}` : null;
+  // a stale end frame dims and says so, so it never reads as the one the clip ends on
+  const stale = !generating && !failed && endKeyframe !== null && endKeyframe.staleAt !== null;
+  const corner = failed ? 'end frame failed' : generating ? 'drawing' : endKeyframe ? `end frame v${endKeyframe.version}${stale ? ' stale' : ''}` : null;
   return (
-    <div className={['frame', generating && 'scan generating', failed && 'failed'].filter(Boolean).join(' ')} style={{ width }}>
+    <div className={['frame', generating && 'scan generating', failed && 'failed', stale && 'stale'].filter(Boolean).join(' ')} style={width ? { width } : undefined}>
       {endKeyframe
-        ? <img src={assetUrl(endKeyframe)} alt={`Shot ${pad2(shot.ordinal)} end frame v${endKeyframe.version}: ${shot.content.endState ?? ''}`} />
+        ? <img src={assetUrl(endKeyframe)} alt={`Shot ${pad2(shot.ordinal)} end frame v${endKeyframe.version}${stale ? ' (stale)' : ''}: ${shot.content.endState ?? ''}`} />
         : mark && <span className="frame-empty-label">no end frame</span>}
-      {mark && corner && <span className={failed ? 'mk red' : 'mk'}>{corner}</span>}
+      {mark && corner && <span className={failed ? 'mk red' : stale ? 'mk stale' : 'mk'}>{corner}</span>}
     </div>
   );
 }
@@ -112,14 +114,20 @@ export function ShotCard({ view: latest, total, cast, provider, spend, now, sele
   const note = shot.content.continuityNotes === sharedNote ? null : shot.content.continuityNotes;
   const line = onScreenCaption(shot.content);
   const drift = cardDrift(view);
-  // the small end frame tile: only once an end frame exists (or is being drawn) for a shot with an end position
-  const endTile = showsEndFrame(view) && (view.endKeyframe || view.active?.job.type === 'end_keyframe');
+  // a shot with an end position shows its end frame as a small tile inset in the start frame; before one exists, an empty "end" tile marks it
+  const endTile = showsEndFrame(view);
+  const end = view.endKeyframe;
+  const endLabel = !endTile ? '' : !end ? ', end position, no end frame yet'
+    : `, end frame v${end.version}${end.staleAt !== null ? ' stale' : view.endKeyframeApproved ? '' : ' needs review'}`;
   return (
     <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={note ? noteId : undefined}
-      aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}${drift.map((marker) => `, ${marker.title}`).join('')}${
-        endTile && view.endKeyframe ? `, end frame v${view.endKeyframe.version}${view.endKeyframeApproved ? '' : ' needs review'}` : ''}`}>
-      <ShotFrame view={view} total={total} width={96} />
-      {endTile && <span className="end-tile" aria-hidden="true"><EndFrame view={view} width={32} mark={false} /><span>end</span></span>}
+      aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}${drift.map((marker) => `, ${marker.title}`).join('')}${endLabel}`}>
+      <span className="frames">
+        <ShotFrame view={view} total={total} width={96} />
+        {endTile && <span className="end-tile" data-empty={end || view.active?.job.type === 'end_keyframe' ? undefined : true} aria-hidden="true">
+          <EndFrame view={view} mark={false} /><span className="end-label">end</span>
+        </span>}
+      </span>
       <span className="meta">
         <span className="head">
           {/* the frame's overlay already shows the shot number and length */}
@@ -139,7 +147,7 @@ export function ShotCard({ view: latest, total, cast, provider, spend, now, sele
             {drift.map((marker) => <span key={marker.subject} title={marker.title} className="inline-flex"><StatusMarker tone={marker.verdict === 'differs' ? 'warn' : 'draft'}>{marker.text}</StatusMarker></span>)}
           </span>
           {status.right?.waiting ? <StatusMarker tone="draft">{status.right.text}</StatusMarker>
-            : status.right && <span className="next num">{status.right.lock && <LockIcon className="i size-3.5" />}{status.right.text}</span>}
+            : status.right && <span className="next num" title={status.right.text}>{status.right.lock && <LockIcon className="i size-3.5" />}<span className="truncate">{status.right.text}</span></span>}
         </span>
       </span>
     </button>
