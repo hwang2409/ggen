@@ -28,7 +28,7 @@ import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server
 import { migrate, openDatabase } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { downloadFalVideo, downloadTurboVideo, removeDownloadedFile, turboRetime } from '../src/server/providers/fal/media';
+import { downloadFalVideo, downloadTurboVideo, removeDownloadedFile, turboRetime, turboSourceSeconds } from '../src/server/providers/fal/media';
 import { FalClipProvider, motionPrompt } from '../src/server/providers/fal/video';
 
 const WAN_ENDPOINT = 'fal-ai/wan/v2.7/image-to-video';
@@ -92,9 +92,67 @@ describe('Turbo retime', () => {
     expect(turboRetime(5.03125, 2)).toEqual({ startSeconds: 0, speed: 2.515625 });
     expect(turboRetime(5.129032, 2)).toMatchObject({ startSeconds: 0 });
     expect(turboRetime(8, 2)).toEqual({ startSeconds: expect.closeTo(2.8, 9), speed: expect.closeTo(2.6, 9) });
-    expect(() => turboRetime(1.9, 2)).toThrow('Turbo source is shorter than the shot');
-    expect(() => turboRetime(Number.NaN, 2)).toThrow('Turbo source is shorter than the shot');
+    // A paid source a little short of the shot is slowed down, down to 0.9x; only a shorter one is unusable.
+    expect(turboRetime(1.9, 2)).toEqual({ startSeconds: 0, speed: 0.95 });
+    expect(turboRetime(1.8, 2)).toEqual({ startSeconds: 0, speed: 0.9 });
+    expect(() => turboRetime(1.79, 2)).toThrow('Turbo source is too short for the shot');
+    expect(() => turboRetime(Number.NaN, 2)).toThrow('Turbo source is too short for the shot');
   });
+
+  it('reads the source length from the stream, or from the container when the stream has none', () => {
+    expect(turboSourceSeconds({ streams: [{ duration: '5.129032' }], format: { duration: '5.2' } })).toBe(5.129032);
+    expect(turboSourceSeconds({ streams: [{}], format: { duration: '5.03125' } })).toBe(5.03125);
+    expect(turboSourceSeconds({ streams: [{ duration: '0.000000' }], format: { duration: '5.03125' } })).toBe(5.03125);
+    expect(() => turboSourceSeconds({ streams: [{}], format: {} })).toThrow('Turbo source has no duration');
+  });
+
+  async function deliverTurbo(source: string, shotSeconds: number): Promise<number[]> {
+    const bytes = await fsp.readFile(source);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
+    const { path: output } = await downloadTurboVideo('https://v3.fal.media/ramp.mp4', shotSeconds);
+    try { return frameLumas(output); } finally { await removeDownloadedFile(output); }
+  }
+
+  // A real 31 fps Turbo source had 161 frames whose timestamps stop near 5.13 s while its container reports more:
+  // the last packet in decode order (a B-frame) carries a long duration that the last shown frame does not.
+  // Retimed by the reported length, its frames end early; the clone pad fills the gap (without it, 2 s gave 47 frames).
+  it.each([2, 3, 4, 5])('delivers a source whose duration outlasts its last frame as exactly %i s', async (shotSeconds) => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'turbo-clone-pad-'));
+    const encoded = path.join(scratch, 'encoded.mp4');
+    const source = path.join(scratch, 'source.mp4');
+    try {
+      await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=white:s=720x1280:r=31', '-frames:v', '161',
+        '-vf', 'fade=in:st=0:d=5.13,settb=1/15872,setpts=N*0.0320625/TB', '-fps_mode', 'passthrough', '-enc_time_base', '1/15872',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-x264-params', 'bframes=2:b-adapt=0', '-pix_fmt', 'yuv420p', encoded]);
+      await ffmpeg(['-y', '-i', encoded, '-c', 'copy', '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=if(eq(N\\,160)\\,DURATION*4\\,DURATION)', source]);
+      const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=duration,nb_frames', '-of', 'json', source], { encoding: 'utf8' }));
+      const lastFrame = Math.max(...execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', source], { encoding: 'utf8' }).trim().split('\n').map(Number));
+      expect(probe.streams[0].nb_frames).toBe('161');
+      expect(lastFrame).toBeCloseTo(5.13, 2);
+      expect(Number(probe.streams[0].duration)).toBeGreaterThan(5.2);
+      const lumas = await deliverTurbo(source, shotSeconds);
+      expect(lumas).toHaveLength(shotSeconds * 24);
+      expect(lumas[0]).toBeLessThan(25);
+      expect(lumas.at(-1)).toBeGreaterThan(220);
+    } finally {
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('slows a source slightly shorter than the shot down to exactly the shot, first frame to last', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'turbo-short-'));
+    const source = path.join(scratch, 'short.mp4');
+    try {
+      await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=white:s=720x1280:r=32:d=1.84375', '-vf', 'fade=in:st=0:d=1.84375',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', source]);
+      const lumas = await deliverTurbo(source, 2);
+      expect(lumas).toHaveLength(48);
+      expect(lumas[0]).toBeLessThan(25);
+      expect(lumas.at(-1)).toBeGreaterThan(220);
+    } finally {
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   // Turbo returns 161 frames at 31 or 32 fps. The old trim kept only the first shot-length seconds and dropped the payoff.
   it.each([[32, 2], [32, 5], [31, 2], [31, 3]])('delivers a %i fps source as exactly %i s, from its first frame to its last', async (fps, shotSeconds) => {
@@ -301,15 +359,18 @@ describe('fal clip provider', () => {
     }
   });
 
-  it('rejects a short Turbo source but settles its consumed clip price', async () => {
+  it.each([
+    { label: 'far too short', codec: 'libx264', error: 'Turbo source is too short for the shot' },
+    { label: 'not h264', codec: 'mpeg4', error: 'invalid Turbo source video' },
+  ])('rejects an unusable Turbo source ($label) but settles its consumed clip price', async ({ codec, error }) => {
     const { db, project, storage, request: base } = await setup();
     const request = { ...base, input: { ...base.input, mediaProfile: 'anime' as const, durationSeconds: 5 } };
     const provider = new FalClipProvider(storage);
     const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     fal.queue.result.mockResolvedValueOnce({ data: { video: { url: 'https://v3.fal.media/short.mp4' }, seed: 77 } });
-    const bytes = await videoFixture(2);
+    const bytes = await videoFixture(codec === 'mpeg4' ? 5 : 2, codec);
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
-    await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow('Turbo source is shorter than the shot');
+    await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow(error);
     expect(db.prepare('SELECT state, estimated_usd_micros, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', estimated_usd_micros: 100_000, actual_usd_micros: 100_000 });
   });
 

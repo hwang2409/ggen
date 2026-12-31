@@ -211,27 +211,39 @@ export function downloadSeedreamImage(url: string): Promise<MediaFile> {
  * Turbo has no length input and returns about 5 s (161 frames at 31-32 fps). 2.6x fits every source seen so far into
  * the 2 s minimum shot, so the clip keeps both the approved keyframe and the payoff; a longer source loses its start.
  */
-export const TURBO_MAX_SPEEDUP = 2.6;
+const TURBO_MAX_SPEEDUP = 2.6;
+/** A paid source a little shorter than the shot is slowed down to fit; only a source below 0.9x the shot is unusable. */
+const TURBO_MIN_SPEED = 0.9;
+
+/** The source length in seconds: the video stream's duration, or the container's when the stream reports none. */
+export function turboSourceSeconds(parsed: { streams?: Array<{ duration?: string }>; format?: { duration?: string } }): number {
+  const seconds = [parsed.streams?.[0]?.duration, parsed.format?.duration].map(Number).find((value) => value > 0);
+  if (seconds === undefined) throw new Error('Turbo source has no duration');
+  return seconds;
+}
 
 /**
  * How a Turbo source becomes a shot: the delivered clip always ends on the source's last frame, where the action pays off.
- * The whole source is sped up to the shot length; when that needs more than TURBO_MAX_SPEEDUP, the start is cut instead.
+ * The whole source is retimed to the shot length; when that needs more than TURBO_MAX_SPEEDUP, the start is cut instead.
  */
 export function turboRetime(sourceSeconds: number, shotSeconds: number): { startSeconds: number; speed: number } {
-  if (!(sourceSeconds >= shotSeconds) || !(shotSeconds > 0)) throw new Error('Turbo source is shorter than the shot');
+  if (!(sourceSeconds >= shotSeconds * TURBO_MIN_SPEED) || !(shotSeconds > 0)) throw new Error('Turbo source is too short for the shot');
   const startSeconds = Math.max(0, sourceSeconds - shotSeconds * TURBO_MAX_SPEEDUP);
   return { startSeconds, speed: (sourceSeconds - startSeconds) / shotSeconds };
 }
 
-/** Writes `output`: the retimed Turbo source as exactly `shotSeconds` of silent 24 fps H.264. */
-export async function normalizeTurboVideo(source: string, output: string, shotSeconds: number): Promise<void> {
+/**
+ * Writes `output`: the retimed Turbo source as exactly `shotSeconds` of silent 24 fps H.264. Some sources report a
+ * duration longer than their last frame reaches, so the last frame is cloned until the exact frame count is cut.
+ */
+async function normalizeTurboVideo(source: string, output: string, shotSeconds: number): Promise<void> {
   const parsed = await probe(source);
   const stream = parsed.streams?.[0];
   if (!parsed.format?.format_name?.split(',').includes('mp4')
     || stream?.codec_name !== 'h264' || stream.width !== WIDTH || stream.height !== HEIGHT) {
     throw new Error('invalid Turbo source video');
   }
-  const { startSeconds, speed } = turboRetime(Number(stream.duration), shotSeconds);
+  const { startSeconds, speed } = turboRetime(turboSourceSeconds(parsed), shotSeconds);
   await transcode(source, output, [
     '-vf', `trim=start=${startSeconds.toFixed(6)},setpts=(PTS-STARTPTS)/${speed.toFixed(6)},tpad=stop_mode=clone:stop_duration=1,fps=24,trim=end_frame=${shotSeconds * 24},setsar=1`,
     '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
