@@ -13,7 +13,7 @@ export function stripFrameTimes(durationSeconds: number): [number, number, numbe
 
 /**
  * One 1080x480 JPEG: approved keyframe | clip start | middle | end, each panel 270x480.
- * `clipPath` is the published clip, already trimmed to the shot; its length is probed, never assumed.
+ * `clipPath` is the published clip, already fitted to the shot length; its length is probed, never assumed.
  */
 export async function buildCheckStrip(keyframePath: string, clipPath: string): Promise<Buffer> {
   const tools = getMediaTools();

@@ -28,7 +28,7 @@ import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server
 import { migrate, openDatabase } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { downloadFalVideo, removeDownloadedFile } from '../src/server/providers/fal/media';
+import { downloadFalVideo, downloadTurboVideo, removeDownloadedFile, turboRetime } from '../src/server/providers/fal/media';
 import { FalClipProvider, motionPrompt } from '../src/server/providers/fal/video';
 
 const WAN_ENDPOINT = 'fal-ai/wan/v2.7/image-to-video';
@@ -78,6 +78,44 @@ afterEach(async () => {
   db = undefined;
   if (directory) await fsp.rm(directory, { recursive: true, force: true });
   await fsp.rm(mediaRoot, { recursive: true, force: true });
+});
+
+/** Mean luma of every frame; the fixture brightens from black to white over its whole length. */
+function frameLumas(file: string): number[] {
+  const out = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', 'signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-', '-f', 'null', '-'], { encoding: 'utf8' });
+  return [...out.matchAll(/YAVG=([\d.]+)/g)].map((match) => Number(match[1]));
+}
+
+describe('Turbo retime', () => {
+  it('fits the whole source into the shot, and cuts the start only above the speed cap', () => {
+    expect(turboRetime(5.03125, 5)).toEqual({ startSeconds: 0, speed: 1.00625 });
+    expect(turboRetime(5.03125, 2)).toEqual({ startSeconds: 0, speed: 2.515625 });
+    expect(turboRetime(5.129032, 2)).toMatchObject({ startSeconds: 0 });
+    expect(turboRetime(8, 2)).toEqual({ startSeconds: expect.closeTo(2.8, 9), speed: expect.closeTo(2.6, 9) });
+    expect(() => turboRetime(1.9, 2)).toThrow('Turbo source is shorter than the shot');
+    expect(() => turboRetime(Number.NaN, 2)).toThrow('Turbo source is shorter than the shot');
+  });
+
+  // Turbo returns 161 frames at 31 or 32 fps. The old trim kept only the first shot-length seconds and dropped the payoff.
+  it.each([[32, 2], [32, 5], [31, 2], [31, 3]])('delivers a %i fps source as exactly %i s, from its first frame to its last', async (fps, shotSeconds) => {
+    const sourceSeconds = 161 / fps;
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'turbo-retime-'));
+    const source = path.join(scratch, 'ramp.mp4');
+    await ffmpeg(['-y', '-f', 'lavfi', '-i', `color=c=white:s=720x1280:r=${fps}:d=${sourceSeconds}`, '-vf', `fade=in:st=0:d=${sourceSeconds}`,
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', source]);
+    const bytes = await fsp.readFile(source);
+    await fsp.rm(scratch, { recursive: true, force: true });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
+    const { path: output } = await downloadTurboVideo('https://v3.fal.media/ramp.mp4', shotSeconds);
+    try {
+      const lumas = frameLumas(output);
+      expect(lumas).toHaveLength(shotSeconds * 24);
+      expect(lumas[0]).toBeLessThan(25);
+      expect(lumas.at(-1)).toBeGreaterThan(220);
+    } finally {
+      await removeDownloadedFile(output);
+    }
+  }, 15_000);
 });
 
 describe('fal clip provider', () => {

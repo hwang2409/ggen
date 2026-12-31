@@ -207,27 +207,46 @@ export function downloadSeedreamImage(url: string): Promise<MediaFile> {
   }, { kind: 'image', mime: 'image/png', width: WIDTH, height: HEIGHT }, DOWNLOAD_DEADLINE_MS, os.tmpdir());
 }
 
+/**
+ * Turbo has no length input and returns about 5 s (161 frames at 31-32 fps). 2.6x fits every source seen so far into
+ * the 2 s minimum shot, so the clip keeps both the approved keyframe and the payoff; a longer source loses its start.
+ */
+export const TURBO_MAX_SPEEDUP = 2.6;
+
+/**
+ * How a Turbo source becomes a shot: the delivered clip always ends on the source's last frame, where the action pays off.
+ * The whole source is sped up to the shot length; when that needs more than TURBO_MAX_SPEEDUP, the start is cut instead.
+ */
+export function turboRetime(sourceSeconds: number, shotSeconds: number): { startSeconds: number; speed: number } {
+  if (!(sourceSeconds >= shotSeconds) || !(shotSeconds > 0)) throw new Error('Turbo source is shorter than the shot');
+  const startSeconds = Math.max(0, sourceSeconds - shotSeconds * TURBO_MAX_SPEEDUP);
+  return { startSeconds, speed: (sourceSeconds - startSeconds) / shotSeconds };
+}
+
+/** Writes `output`: the retimed Turbo source as exactly `shotSeconds` of silent 24 fps H.264. */
+export async function normalizeTurboVideo(source: string, output: string, shotSeconds: number): Promise<void> {
+  const parsed = await probe(source);
+  const stream = parsed.streams?.[0];
+  if (!parsed.format?.format_name?.split(',').includes('mp4')
+    || stream?.codec_name !== 'h264' || stream.width !== WIDTH || stream.height !== HEIGHT) {
+    throw new Error('invalid Turbo source video');
+  }
+  const { startSeconds, speed } = turboRetime(Number(stream.duration), shotSeconds);
+  await transcode(source, output, [
+    '-vf', `trim=start=${startSeconds.toFixed(6)},setpts=(PTS-STARTPTS)/${speed.toFixed(6)},tpad=stop_mode=clone:stop_duration=1,fps=24,trim=end_frame=${shotSeconds * 24},setsar=1`,
+    '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+  ]);
+}
+
 export function downloadTurboVideo(url: string, durationSeconds: number): Promise<MediaFile> {
-  const frameCount = durationSeconds * 24;
   return downloadFalMedia(url, {
     extension: 'mp4', mimes: ['video/mp4'], trustedHosts: FAL_MEDIA_HOSTS,
     normalize: async (source) => {
-      const parsed = await probe(source);
-      const stream = parsed.streams?.[0];
-      if (!parsed.format?.format_name?.split(',').includes('mp4')
-        || stream?.codec_name !== 'h264' || stream.width !== WIDTH || stream.height !== HEIGHT) {
-        throw new Error('invalid Turbo source video');
-      }
-      const duration = Number(stream.duration);
-      if (!Number.isFinite(duration) || duration < durationSeconds) throw new Error('Turbo source is shorter than the shot');
       const output = path.join(path.dirname(source), 'normalized.mp4');
-      await transcode(source, output, [
-        '-vf', `fps=24,trim=end_frame=${frameCount},setsar=1`,
-        '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
-      ]);
+      await normalizeTurboVideo(source, output, durationSeconds);
       return output;
     },
-  }, { kind: 'video', mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds, exactFrames: frameCount }, DOWNLOAD_DEADLINE_MS, os.tmpdir());
+  }, { kind: 'video', mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds, exactFrames: durationSeconds * 24 }, DOWNLOAD_DEADLINE_MS, os.tmpdir());
 }
 
 // Invalid content consumes spend. Transport failures can re-collect the same paid result.

@@ -130,7 +130,7 @@ export type GenerationRequest =
         shot: ShotListInput['shots'][number];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
         keyframe: { assetId: string; localPath: string };
-        // the published (trimmed) clip asset
+        // the published clip asset, already fitted to the shot length
         clip: { assetId: string; localPath: string };
       };
     };
