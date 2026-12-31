@@ -67,6 +67,9 @@ export type CharacterReferenceInput = { mediaProfile?: MediaProfile } & (
 /** The approved current reference picture of one cast member in a shot: what the wardrobe check compares a clip with. */
 export type CastReference = { slug: string; assetId: string; localPath: string };
 
+/** An edit of one keyframe version, sent as the first input image, by an instruction written from its check's findings. */
+export type KeyframeFix = { source: { assetId: string; localPath: string; version: number }; instruction: string };
+
 export type SeriesContext = {
   episodeNumber: number;
   memory: SeriesMemory;
@@ -109,6 +112,8 @@ export type GenerationRequest =
         seed?: number;
         // An end keyframe: the same shot at its last moment, edited from the approved start keyframe (the first input image).
         end?: { start: { assetId: string; localPath: string }; endState: string };
+        // A fix of a keyframe the check found different: version `source.version` (the first input image), edited by `instruction`.
+        fix?: KeyframeFix;
       };
     }
   | {

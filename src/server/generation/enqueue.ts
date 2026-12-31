@@ -88,7 +88,7 @@ function planGeneration(
   if (!project) return null;
   const adapter = adapterInput(input);
   try {
-    const pipeline = planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, projectId, adapter.action, input.episode, adapter.itemIds);
+    const pipeline = planPipelineAction(db, { storage: runtime.storage, providers: runtime.providers }, projectId, adapter.action, input.episode, adapter.itemIds, undefined, input.fix);
     return { pipeline, adapter, estimate: responseFor(db, input, project.providerMode, pipeline) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

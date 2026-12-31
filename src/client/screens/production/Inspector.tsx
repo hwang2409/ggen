@@ -1,6 +1,6 @@
 import { CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { onScreenCaption, startKeyframeShowsAction, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
+import { keyframeFixInstruction, onScreenCaption, startKeyframeShowsAction, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { Link } from '../../route';
@@ -10,13 +10,16 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
 import { assetNoun, estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, timecode, type CastReference, type ShotView } from './model';
 import { ContentRejectedPanel } from './ContentRejectedPanel';
-import { currentCheck, DriftPanel, skippedNote, type DriftAction } from './DriftCheck';
+import { currentCheck, DriftPanel, skippedNote, type DriftAction, type FixAction } from './DriftCheck';
 import { EndFrame, ShotFrame, showsEndFrame } from './ShotCard';
 
 export type InspectorKind = 'keyframe' | 'end_keyframe' | 'clip' | 'clip_check';
 export type InspectorActions = {
   generate: (kind: InspectorKind) => void;
   estimate: (kind: InspectorKind) => Promise<EstimateResponse>;
+  /** "Fix with edit": a new keyframe version edited from `assetId` by `instruction`, and its price. */
+  fix: (assetId: string, instruction: string) => void;
+  estimateFix: (assetId: string, instruction: string) => Promise<EstimateResponse>;
   useVersion: (asset: Asset) => void;
   /** The user does not use this end frame: it stops waiting for review and the clip runs without it. Nothing is deleted. */
   dismissEndKeyframe: (asset: Asset) => void;
@@ -105,6 +108,14 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   const clipCheck = currentCheck(view, 'clip');
   const keyframeCheck = currentCheck(view, 'keyframe');
   const estimateCheck = useCallback(() => estimate('clip_check'), [estimate]);
+  // the edit runs under the keyframe's own locks: one keyframe job per shot at a time
+  const fixedAsset = keyframeCheck?.asset;
+  const fix: FixAction | null = fixedAsset && keyframeCheck.check?.state === 'done' ? {
+    prefill: keyframeFixInstruction(keyframeCheck.check.findings ?? [], shot.content, bible.characters, bible.props ?? []),
+    estimate: (instruction) => actions.estimateFix(fixedAsset.id, instruction),
+    run: (instruction) => actions.fix(fixedAsset.id, instruction),
+    disabled: Boolean(active) || Boolean(waits.keyframe),
+  } : null;
   // the server checks the approved clip, else the newest current one; a check is offered only on that clip
   const checkable = clip && clip.staleAt === null ? clip : view.clips.find((c) => c.staleAt === null) ?? null;
   // one note per shot: free preview media skips both checks with the same words
@@ -189,7 +200,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 
         {clipCheck && <DriftPanel subject="clip" asset={clipCheck.asset} check={clipCheck.check} redraw={redraw} reclip={reclip} provider={provider} spend={spend} busy={busy} checking={checking}
           recheck={recheckable ? { estimate: estimateCheck, run: () => actions.generate('clip_check') } : null} endPositionHref={shot.content.endState ? null : storyHref} outdated={clipCheck.outdated} />}
-        {keyframeCheck && <DriftPanel subject="keyframe" asset={keyframeCheck.asset} check={keyframeCheck.check} redraw={redraw} reclip={reclip} recheck={null} provider={provider} spend={spend} busy={busy} checking={false} />}
+        {keyframeCheck && <DriftPanel subject="keyframe" asset={keyframeCheck.asset} check={keyframeCheck.check} redraw={redraw} reclip={reclip} fix={fix} recheck={null} provider={provider} spend={spend} busy={busy} checking={false} />}
         {skipped.map((note) => <p key={note} className="drift-note">{note}</p>)}
 
         <section aria-labelledby={`${shot.id}-text`} className="flex flex-col gap-3">
@@ -208,11 +219,12 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
         <section aria-label="History" className="flex flex-col">
           <h3 className="text-12 text-fg-3 font-normal pb-2 border-b border-line">History</h3>
           {[...view.clips, ...view.endKeyframes, ...view.keyframes].map((asset) => {
+            const editOf = (asset.metadata as { editOf?: { version?: unknown } } | null)?.editOf?.version;
             const inUse = asset.id === shot.approvedClipAssetId || asset.id === shot.approvedKeyframeAssetId || asset.id === shot.approvedEndKeyframeAssetId;
             return (
               <div key={asset.id} className="history-row num">
                 <span className="text-fg">{assetNoun(asset.kind)} v{asset.version}</span>
-                <span className="text-fg-3 ellip">{modelLabel(asset.model)}{asset.seed !== null && ` · seed ${asset.seed}`}</span>
+                <span className="text-fg-3 ellip">{modelLabel(asset.model)}{typeof editOf === 'number' && ` · edit of v${editOf}`}{asset.seed !== null && ` · seed ${asset.seed}`}</span>
                 <span className="text-fg-3">{cost(asset.costUsdMicros)}</span>
                 {inUse ? <StatusMarker tone="approved">in use</StatusMarker>
                   : canUseVersion(asset, view)

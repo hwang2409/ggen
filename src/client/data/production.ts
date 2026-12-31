@@ -37,6 +37,8 @@ export type JobItem = { shotId: string; status: JobItemStatus; error: JobError |
   shot?: ShotContent; keyframe?: { assetId: string }; referenceAssets?: { assetId: string }[];
   /** A clip request's end frame, or an end keyframe request's start frame and end position. */
   end?: { assetId: string } | { start: { assetId: string }; endState: string };
+  /** A keyframe fix: the version it edits and the instruction. */
+  fix?: { source: { assetId: string }; instruction: string };
 } };
 
 export type JobType = GenerationKind | 'assemble';

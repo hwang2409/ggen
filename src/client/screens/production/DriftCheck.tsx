@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { clipCheckOutdated, type Asset, type DriftCheck, type EstimateResponse, type ProviderMode } from '../../../shared';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { clipCheckOutdated, KEYFRAME_FIX_INSTRUCTION_MAX, type Asset, type DriftCheck, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { Link } from '../../route';
 import { Button } from '../../ui/Button';
@@ -49,12 +49,20 @@ export function cardDrift(view: ShotView): { subject: DriftSubject; verdict: 'di
 /** One priced action the panel offers: the inspector's own keyframe or clip generate, with its estimate and lock. */
 export type DriftAction = { label: string; estimate: string | undefined; disabled: boolean; onClick: () => void };
 
+/**
+ * "Fix with edit" on a keyframe that differs: a new version edited from this one by an instruction, for a defect a redraw
+ * repeats. `prefill` is written from the findings (`keyframeFixInstruction`); the user may change it before it runs.
+ */
+export type FixAction = { prefill: string; estimate: (instruction: string) => Promise<EstimateResponse>; run: (instruction: string) => void; disabled: boolean };
+
 type Props = {
   subject: DriftSubject;
   asset: Asset;
   check: DriftCheck | null;
   /** "Redraw keyframe": the inspector's keyframe generate; null when it cannot run here. */
   redraw: DriftAction | null;
+  /** "Fix with edit" of this keyframe; null on a clip. */
+  fix?: FixAction | null;
   /** "New clip": the inspector's clip generate; null when the keyframe is not approved. */
   reclip: DriftAction | null;
   /** The on-demand clip check (`clip-checks`), offered on an unchecked, failed, or outdated clip check; null on a keyframe. */
@@ -90,7 +98,7 @@ const footer: Record<DriftSubject, string> = {
 };
 
 /** Under the shot's media in the inspector: the verdict, its findings, what the model saw, and the step that fixes it. */
-export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy, checking, endPositionHref, outdated = false }: Props) {
+export function DriftPanel({ subject, asset, check, redraw, reclip, fix = null, recheck, provider, spend, busy, checking, endPositionHref, outdated = false }: Props) {
   const label = `${subjectName(subject)} v${asset.version} check`;
   // a skipped check is a note, not a panel: the inspector shows it once per shot (`skippedNote`)
   if (check?.state === 'skipped') return null;
@@ -121,6 +129,8 @@ export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, pro
   // a defect that starts in the keyframe needs a new keyframe first; a new clip from the same keyframe repeats it
   const fromKeyframe = findings.some((finding) => finding.source === 'keyframe');
   const actions = verdict === 'matches' ? [] : subject === 'keyframe' ? [redraw] : fromKeyframe ? [redraw, reclip] : [reclip];
+  // a keyframe the check found different can also be edited: a redraw repeats a defect the image model keeps drawing
+  const offerFix = subject === 'keyframe' && verdict === 'differs' && fix ? fix : null;
   const offerEnd = subject === 'clip' && verdict === 'differs' && endPositionHref && findings.some(endsWrong) ? endPositionHref : null;
   const mark = verdict === 'differs' ? <AlertIcon className="i text-amber" /> : verdict === 'review' ? <span className="d" /> : <CheckIcon className="i text-lime" />;
   return (
@@ -134,11 +144,12 @@ export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, pro
           <Link href={offerEnd} className="btn text sm -ml-2 no-underline">Add end position</Link>
         </div>
       )}
-      {actions.some(Boolean) && (
+      {(actions.some(Boolean) || offerFix) && (
         <div className="flex flex-wrap gap-2">
           {actions.map((action) => action && (
             <Button key={action.label} size="sm" estimate={action.estimate} disabled={busy || action.disabled} onClick={action.onClick}>{action.label}</Button>
           ))}
+          {offerFix && <FixWithEdit key={asset.id} fix={offerFix} version={asset.version} provider={provider} spend={spend} busy={busy} />}
         </div>
       )}
       <p className="text-12 text-fg-3">{footer[subject]}</p>
@@ -152,6 +163,54 @@ function Panel({ label, title, mark, verdict, children }: { label: string; title
       <h3 className="drift-h"><span className="drift-mark" aria-hidden="true">{mark}</span>{title}</h3>
       {children}
     </section>
+  );
+}
+
+/**
+ * "Fix with edit": prices the edit with its instruction first, as every paid action does, and opens the instruction to
+ * change before it runs. The server refuses an instruction that the provider's content check rejected before; that refusal
+ * is the lock line of the open editor, and holds "Run edit", until the instruction changes and is priced again.
+ */
+function FixWithEdit({ fix, version, provider, spend, busy }: { fix: FixAction; version: number; provider: ProviderMode; spend: SpendSummary; busy: boolean }) {
+  const id = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [open, setOpen] = useState(false);
+  const [instruction, setInstruction] = useState(fix.prefill);
+  const [estimate, setEstimate] = useState<{ instruction: string; answer: EstimateResponse } | null>(null);
+  // the board builds its actions on every render: the newest one asks, and only a new instruction or spend asks again
+  const ask = useRef(fix.estimate);
+  useLayoutEffect(() => { ask.current = fix.estimate; });
+  const text = instruction.trim();
+  useEffect(() => {
+    if (!text || text.length > KEYFRAME_FIX_INSTRUCTION_MAX) return;
+    let live = true;
+    // typing waits for a pause before it asks again
+    const timer = setTimeout(() => void ask.current(text).then((answer) => { if (live) setEstimate({ instruction: text, answer }); }, () => undefined), 300);
+    return () => { live = false; clearTimeout(timer); };
+  }, [text, spend.settledUsdMicros, spend.reservedUsdMicros]);
+  useEffect(() => { if (open) field.current?.focus(); }, [open]);
+  const current = estimate?.instruction === text ? estimate.answer : null;
+  const tooLong = text.length > KEYFRAME_FIX_INSTRUCTION_MAX;
+  // the cap holds every edit; a refusal of this instruction holds only "Run edit", so the editor still opens to change it
+  const capLock = paidLock(spend, provider, current?.maxReservationUsdMicros ?? null);
+  const lock = current?.blockedReason ?? capLock;
+  const price = estimateLabel(current, provider);
+  if (!open) {
+    return <Button size="sm" estimate={price} disabled={busy || fix.disabled || Boolean(capLock)} title={capLock ?? undefined} onClick={() => setOpen(true)}>Fix with edit</Button>;
+  }
+  return (
+    <div className="field basis-full mt-1">
+      <label className="flabel" htmlFor={id}>Edit instruction<span className="opt num">{text.length} / {KEYFRAME_FIX_INSTRUCTION_MAX}</span></label>
+      <textarea ref={field} id={id} className="input" rows={4} value={instruction} onChange={(event) => setInstruction(event.target.value)}
+        aria-invalid={tooLong || !text || undefined} aria-describedby={`${id}-help`} />
+      <p id={`${id}-help`} className="help">Edits keyframe v{version} with the cast and prop references. It makes a new version to review and check; v{version} stays.</p>
+      {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="primary" estimate={price} disabled={busy || fix.disabled || !text || tooLong || !current || Boolean(lock)}
+          onClick={() => { setOpen(false); fix.run(text); }}>Run edit</Button>
+        <Button size="sm" variant="text" onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
+    </div>
   );
 }
 

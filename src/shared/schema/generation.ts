@@ -11,7 +11,15 @@ const Target = z.discriminatedUnion('scope', [
   z.object({ scope: z.literal('shots'), shotIds: z.array(z.string().min(1)).min(1) }).strict(),
 ]);
 
-export const GenerateRequest = z.object({ kind: Kind, target: Target, episode: EpisodeNumber.optional(), repair: z.literal(true).optional() }).strict().superRefine((value, context) => {
+/** The longest edit instruction a keyframe fix sends. */
+export const KEYFRAME_FIX_INSTRUCTION_MAX = 1_000;
+/** "Fix with edit": a new version of one keyframe, edited from `assetId` by `instruction`, instead of a redraw. */
+const KeyframeFixRequest = z.object({ assetId: z.string().min(1), instruction: z.string().trim().min(1).max(KEYFRAME_FIX_INSTRUCTION_MAX) }).strict();
+
+export const GenerateRequest = z.object({ kind: Kind, target: Target, episode: EpisodeNumber.optional(), repair: z.literal(true).optional(), fix: KeyframeFixRequest.optional() }).strict().superRefine((value, context) => {
+  if (value.fix && (value.kind !== 'keyframe' || value.target.scope !== 'shot')) {
+    context.addIssue({ code: 'custom', path: ['fix'], message: 'a fix edits the keyframe of one shot' });
+  }
   const seriesWide = value.kind === 'bible' || value.kind === 'character_ref';
   if (seriesWide === (value.episode !== undefined)) {
     context.addIssue({ code: 'custom', path: ['episode'], message: seriesWide ? 'episode is not allowed' : 'episode is required' });

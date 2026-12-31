@@ -17,12 +17,12 @@ import { ensureAttempts, JobRegistry, JobWorker, getJob, recoverStaleJobs, reque
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, wardrobeFindings, WardrobeCheckOutput, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
 import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, setDocumentStatus } from '../src/server/pipeline/staleness';
-import { estimateGeneration } from '../src/server/generation/enqueue';
+import { enqueueGeneration, estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
 import { CLIP_CHECK_SYSTEM_PROMPT, FalVisionProvider, KEYFRAME_CHECK_SYSTEM_PROMPT, WARDROBE_CHECK_SYSTEM_PROMPT } from '../src/server/providers/fal/vision';
 import { MockProvider } from '../src/server/providers/mock';
-import type { GenerationProvider, GenerationRequest } from '../src/server/providers/types';
+import { ProviderTerminalError, type GenerationProvider, type GenerationRequest } from '../src/server/providers/types';
 
 type Recorded = { case: string; verdict: string; shot: ShotListShot; subjects: DriftCheckSubjects; output: string; usage: { cost: number; completion_tokens: number } };
 const recorded = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'drift-check', 'recorded.json'), 'utf8')) as Recorded[];
@@ -56,7 +56,7 @@ function falReplies(data: Record<string, unknown>, wardrobe?: { output: string; 
 }
 
 /** Paid media comes from the mock renderer under the fal name; checks go through the real vision adapter and a stubbed fal client. */
-function paidClips(options: { afterClip?: () => void; beforeClip?: (request: GenerationRequest) => void } = {}): GenerationProvider {
+function paidClips(options: { afterClip?: () => void; beforeClip?: (request: GenerationRequest) => void; onMedia?: (request: GenerationRequest) => void; rejects?: (request: GenerationRequest) => boolean } = {}): GenerationProvider {
   const mock = new MockProvider();
   const vision = new FalVisionProvider(strip, still, ends);
   const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck' || request.kind === 'keyframeCheck' || request.kind === 'wardrobeCheck';
@@ -66,11 +66,13 @@ function paidClips(options: { afterClip?: () => void; beforeClip?: (request: Gen
     submit: async (request, reservation) => {
       if (isCheck(request)) return vision.submit(request, reservation);
       if (request.kind === 'clip') options.beforeClip?.(request);
+      options.onMedia?.(request);
       return { ...await mock.submit(request, reservation), provider: 'fal' };
     },
     poll: (submitted) => isCheck(submitted.request) ? vision.poll(submitted) : mock.poll(submitted),
     async collect(submitted, state) {
       if (isCheck(submitted.request)) return vision.collect(submitted, state);
+      if (options.rejects?.(submitted.request)) throw new ProviderTerminalError('Rejected by the provider’s content check.', false, 'content_rejected');
       const clip = await mock.collect(submitted, state);
       if (submitted.kind === 'clip') options.afterClip?.();
       return clip;
@@ -950,5 +952,119 @@ describe('automatic keyframe check', () => {
     expect(keyframe?.driftCheck).toMatchObject({ state: 'skipped', reason: 'free preview keyframes are not checked', costUsdMicros: 0 });
     expect(submit).not.toHaveBeenCalled();
     expect(ledger.map(({ operation }) => operation)).not.toContain('keyframeCheck');
+  });
+});
+
+describe('fix with edit', () => {
+  const LIT = { observed: 'x', action: { verdict: 'shown', missing: '' }, cast: [], props: [], unexpected: [], early: [{ what: 'lit lantern', first: 'keyframe' }] };
+  const CLEAN = { ...LIT, early: [] };
+  const INSTRUCTION = 'Make the candle inside the lantern unlit: no flame, no glow, dark wick. Change nothing else.';
+  const ledgerOf = (context: Context, jobId: string) => context.db.prepare('SELECT state, operation, estimated_usd_micros AS estimated, actual_usd_micros AS actual FROM spend_entries WHERE job_id = ? ORDER BY created_at')
+    .all(jobId) as Array<{ state: string; operation: string; estimated: number; actual: number | null }>;
+
+  /** A paid keyframe of shot 1 that its check finds different: the lantern is lit early. */
+  async function differingKeyframe(options: Parameters<typeof paidClips>[0] = {}) {
+    falReplies({ output: JSON.stringify(LIT), usage: { cost: 0.0062, completion_tokens: 400 } });
+    const sent: GenerationRequest[] = [];
+    const context = setup('fal', paidClips({ ...options, onMedia: (request) => sent.push(request) }));
+    const shotId = await readyForKeyframes(context);
+    useConfiguredProvider(context);
+    enqueue(context, 'keyframes', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+    const source = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe').at(-1)!;
+    expect(source.driftCheck).toMatchObject({ state: 'done', verdict: 'differs' });
+    return { context, shotId, source, sent };
+  }
+  /** The check of the new version finds nothing; fal gives it its own request id. */
+  const cleanCheck = () => {
+    falReplies({ output: JSON.stringify(CLEAN), usage: { cost: 0.0051, completion_tokens: 300 } });
+    submit.mockImplementation(async () => ({ request_id: 'check-2' }));
+  };
+  const fixRequest = (shotId: string, assetId: string, instruction = INSTRUCTION) =>
+    ({ kind: 'keyframe' as const, target: { scope: 'shot' as const, shotId }, episode: 1, fix: { assetId, instruction } });
+
+  it('edits the checked version with the instruction, sends it first and the references after it, and records the edit', async () => {
+    const { context, shotId, source, sent } = await differingKeyframe();
+    cleanCheck();
+    const { job } = enqueueGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!;
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, job.id)!.status, JSON.stringify(getJob(context.db, job.id)!.error)).toBe('complete');
+
+    const edit = sent.at(-1)!;
+    if (edit.kind !== 'keyframe') throw new Error('expected a keyframe request');
+    const references = (source.metadata as { referenceAssetIds: string[] }).referenceAssetIds;
+    expect(references.length).toBeGreaterThan(0);
+    // the version it edits, then the same subject references the keyframe was drawn from
+    expect(edit.input.fix).toEqual({ source: { assetId: source.id, version: source.version, localPath: context.storage.pathForTrustedAsset(source.id) }, instruction: INSTRUCTION });
+    expect(edit.input.referenceAssets.map(({ assetId }) => assetId)).toEqual(references);
+    expect(edit.input.end).toBeUndefined();
+
+    const versions = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe');
+    expect(versions.map(({ version }) => version)).toEqual([1, 2]);
+    const fixed = versions[1];
+    expect(fixed.metadata).toMatchObject({ editOf: { assetId: source.id, version: 1, instruction: INSTRUCTION }, referenceAssetIds: references });
+    expect(fixed.prompt).toContain(INSTRUCTION.replace(/\.$/, ''));
+    expect(isAssetSourceCurrent(context.db, fixed.id)).toBe(true);
+    // never approved on its own: the user approves it, and the version it edits stays as it was
+    const approved = context.db.prepare('SELECT approved_keyframe_asset_id AS id FROM shots WHERE id = ?').get(shotId) as { id: string | null };
+    expect(approved.id).toBeNull();
+    expect(createAssetRepository(context.db).get(source.id)!.driftCheck).toMatchObject({ verdict: 'differs' });
+  });
+
+  it('prices, reserves, and settles the edit under the keyframe operation, then checks the new version once', async () => {
+    const { context, shotId, source } = await differingKeyframe();
+    const estimate = estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!;
+    expect(estimate).toMatchObject({ calls: 2, perCallUsdMicros: [100_000, expect.any(Number)] });
+    expect(estimate.blockedReason).toBeUndefined();
+    cleanCheck();
+    still.mockClear();
+    const { job } = enqueueGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!;
+    expect(await context.worker.runOnce()).toBe(true);
+
+    const fixed = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe').at(-1)!;
+    // the version this job paid for is the edit of version 1
+    expect(fixed.metadata).toMatchObject({ editOf: { assetId: source.id, version: 1 } });
+    const ledger = ledgerOf(context, job.id);
+    // both calls are reserved at their estimate before either is sent
+    expect(ledger.filter(({ state }) => state === 'reserved')).toEqual([
+      { state: 'reserved', operation: 'keyframe', estimated: estimate.perCallUsdMicros[0], actual: null },
+      { state: 'reserved', operation: 'keyframeCheck', estimated: estimate.perCallUsdMicros[1], actual: null },
+    ]);
+    expect(ledger.filter(({ state }) => state === 'settled')).toEqual([
+      { state: 'settled', operation: 'keyframe', estimated: estimate.perCallUsdMicros[0], actual: 0 },
+      { state: 'settled', operation: 'keyframeCheck', estimated: estimate.perCallUsdMicros[1], actual: 5_100 },
+    ]);
+    // the check judged the new version, not the one it edits
+    expect(still).toHaveBeenCalledExactlyOnceWith(context.storage.pathForTrustedAsset(fixed.id));
+    expect(fixed.driftCheck).toMatchObject({ state: 'done', verdict: 'matches', costUsdMicros: 5_100 });
+    // one edit and one check: no second job and no further call
+    expect(await context.worker.runOnce()).toBe(false);
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe')).toHaveLength(2);
+  });
+
+  it('refuses a fix of a stale keyframe, of a keyframe its check did not find different, or of another shot', async () => {
+    const { context, shotId, source } = await differingKeyframe();
+    // a stale version is redrawn, not edited: its shot or references changed since it was drawn
+    context.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), source.id);
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!.blockedReason).toMatch(/the keyframe to fix is stale/);
+    context.db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(source.id);
+    context.db.prepare("UPDATE assets SET drift_check_json = json_set(drift_check_json, '$.verdict', 'matches') WHERE id = ?").run(source.id);
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!.blockedReason).toMatch(/only a keyframe that its check found different/);
+    const other = (context.db.prepare('SELECT id FROM shots WHERE project_id = ? AND id != ? LIMIT 1').get(context.project.id, shotId) as { id: string }).id;
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(other, source.id))!.blockedReason).toMatch(/not a keyframe of this shot/);
+  });
+
+  it('blocks the same edit after a content rejection, and allows it once the instruction changes', async () => {
+    const { context, shotId, source } = await differingKeyframe({ rejects: (request) => request.kind === 'keyframe' && Boolean((request.input as { fix?: unknown }).fix) });
+    const { job } = enqueueGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!;
+    await context.worker.runOnce();
+    expect(getJob(context.db, job.id)).toMatchObject({ status: 'failed', error: { code: 'content_rejected' } });
+
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!.blockedReason)
+      .toMatch(/content check.*Change the edit instruction before regenerating\./i);
+    expect(() => enqueueGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))).toThrow(/content check/i);
+    // a changed instruction, or a plain redraw, is another request
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id, 'Put out the candle flame.'))!.blockedReason).toBeUndefined();
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'keyframe', target: { scope: 'shot', shotId }, episode: 1 })!.blockedReason).toBeUndefined();
   });
 });

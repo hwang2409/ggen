@@ -16,16 +16,27 @@ function imageRequest(request: GenerationRequest): ImageRequest {
   return request;
 }
 
+type KeyframeInput = Extract<GenerationRequest, { kind: 'keyframe' }>['input'];
+
+/**
+ * The input images of a keyframe request, in order: the frame it edits first (the keyframe version a fix edits, else the
+ * start frame of an end keyframe), then the references. A plain keyframe sends only its references.
+ */
+export function keyframeImages(input: Pick<KeyframeInput, 'referenceAssets' | 'end' | 'fix'>): Array<{ assetId: string; localPath: string }> {
+  const edited = input.fix?.source ?? input.end?.start;
+  return [...(edited ? [{ assetId: edited.assetId, localPath: edited.localPath }] : []), ...input.referenceAssets];
+}
+
 function checkReferences(request: ImageRequest): void {
   if (request.kind !== 'keyframe') return;
   const count = request.input.referenceAssets.length;
-  if (count + (request.input.end ? 1 : 0) > 10) throw new Error('keyframe supports at most 10 reference assets, counting the start frame of an end keyframe');
+  if (keyframeImages(request.input).length > 10) throw new Error('keyframe supports at most 10 reference assets, counting the frame an edit starts from');
   // the start frame of an end keyframe is not a reference: it never stands in for a missing one
   if (count < frameReferenceSlugs(request.input.shot, request.input.subjects?.props ?? [], request.input.end ? 'closing' : 'opening').length) throw new Error('keyframe requires at least one reference per cast member and prop');
 }
 
 function isTextOnlyKeyframe(request: ImageRequest): boolean {
-  return request.kind === 'keyframe' && request.input.referenceAssets.length === 0 && !request.input.end;
+  return request.kind === 'keyframe' && keyframeImages(request.input).length === 0;
 }
 
 function imageRoute(request: ImageRequest) {
@@ -90,10 +101,9 @@ export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules
   return `Canonical product reference of ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible, even soft light, vertical 9:16 composition with safe margins, lens and lighting guidance ${list(visualRules.lensLighting)}. ${referenceBackdrop} ${propSurface} No hands, no person, no collage, no duplicate object.`;
 }
 
-type KeyframeInput = Extract<GenerationRequest, { kind: 'keyframe' }>['input'];
-
-/** The prompt of a keyframe request: the opening still, or with `end`, the same shot at its last moment. */
-export function keyframeRequestPrompt(input: Pick<KeyframeInput, 'shot' | 'visualRules' | 'referenceAssets' | 'subjects' | 'end'>): string {
+/** The prompt of a keyframe request: the opening still, with `end` the same shot at its last moment, or with `fix` an edit of one version. */
+export function keyframeRequestPrompt(input: Pick<KeyframeInput, 'shot' | 'visualRules' | 'referenceAssets' | 'subjects' | 'end' | 'fix'>): string {
+  if (input.fix) return fixKeyframePrompt(input.shot, input.fix.instruction, input.referenceAssets.length, input.subjects, input.end ? 'closing' : 'opening');
   return input.end
     ? endKeyframePrompt(input.shot, input.visualRules, input.end.endState, input.referenceAssets.length, input.subjects)
     : keyframePrompt(input.shot, input.visualRules, input.referenceAssets.length, input.subjects);
@@ -165,6 +175,20 @@ export function endKeyframePrompt(
   const header = `Create the last frame of a vertical 9:16 microdrama shot.\n\n${start}\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}${tail}`;
   return style.mode === 'anime' ? `${header}\n\n${animeStyleBlock(style, 'keyframe')}` : header;
 }
+/**
+ * A fix of one keyframe version (the first image) by a written instruction, with the frame's references after it: the
+ * image model keeps the drawn frame and changes only what the instruction names, so a defect a redraw repeats can go.
+ */
+export function fixKeyframePrompt(
+  shot: ShotListInput['shots'][number],
+  instruction: string,
+  referenceCount: number,
+  subjects: Pick<BibleInput, 'characters' | 'props'> | undefined,
+  moment: 'opening' | 'closing' = 'opening',
+): string {
+  const binding = referenceBinding(shot, referenceCount, subjects, 1, moment);
+  return `Edit the first image, a keyframe of a vertical 9:16 microdrama shot. ${stripTrailingPeriod(instruction.trim())}.\n\nChange only what this instruction names. Keep everything else exactly as in the first image: the camera, framing, and composition; each character's face, hair, outfit, and pose; each prop's design; the background, the light, and the rendering style. No text, subtitles, or logos.${binding && `\n\n${binding}References fix identity and design only; the first image sets everything else.`}`;
+}
 function ordinal(index: number): string { return ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'][index - 1] ?? `${index}th`; }
 function requestId(value: unknown): string { const id = (value as { request_id?: string }).request_id; if (!id) throw new Error('fal did not return a request id'); return id; }
 function resultData(value: unknown): QueueResult['data'] { return (value as QueueResult | undefined)?.data ?? value as QueueResult['data']; }
@@ -189,8 +213,8 @@ export class FalImageProvider implements GenerationProvider {
     const prompt = image.kind === 'characterReference' ? referencePrompt(image.input) : keyframeRequestPrompt(image.input);
     const input: Record<string, unknown> = { ...params, prompt };
     if (image.input.seed !== undefined) input.seed = image.input.seed;
-    // an end keyframe edits its start frame: the start is the first image, then the references
-    const images = image.kind === 'keyframe' ? [...(image.input.end ? [image.input.end.start] : []), ...image.input.referenceAssets] : [];
+    // an end keyframe edits its start frame and a fix its keyframe version: that frame is the first image, then the references
+    const images = image.kind === 'keyframe' ? keyframeImages(image.input) : [];
     if (images.length > 0) {
       images.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
       input.image_urls = await Promise.all(images.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
