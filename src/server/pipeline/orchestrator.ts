@@ -65,7 +65,7 @@ export type PipelineDeps = {
 
 type ApprovedDocument<K extends Document['kind']> = Extract<Document, { kind: K }>;
 type CharacterRow = { id: string; slug: string; kind: CharacterKind; description_json: string; approved_asset_id: string | null; stale_at: string | null };
-type ShotRow = { id: string; ordinal: number; duration_seconds: number; content_json: string; approved_keyframe_asset_id: string | null; approved_clip_asset_id: string | null; stale_at: string | null };
+type ShotRow = { id: string; ordinal: number; duration_seconds: number; content_json: string; approved_keyframe_asset_id: string | null; approved_end_keyframe_asset_id: string | null; approved_clip_asset_id: string | null; stale_at: string | null };
 
 function approvedDocument<K extends Document['kind']>(db: Database.Database, projectId: string, kind: K, ...scope: K extends 'bible' ? [] : [episodeId: string]): ApprovedDocument<K> {
   const document = createDocumentRepository(db).list(projectId, scope[0] ?? null, kind).find((item) => item.status === 'approved');
@@ -79,7 +79,7 @@ function characters(db: Database.Database, projectId: string): CharacterRow[] {
 }
 
 function shots(db: Database.Database, projectId: string, episodeId: string): ShotRow[] {
-  return db.prepare(`SELECT id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at FROM shots WHERE project_id = ? AND episode_id = ? AND ${listed()} ORDER BY ordinal`)
+  return db.prepare(`SELECT id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_end_keyframe_asset_id, approved_clip_asset_id, stale_at FROM shots WHERE project_id = ? AND episode_id = ? AND ${listed()} ORDER BY ordinal`)
     .all(projectId, episodeId) as ShotRow[];
 }
 
@@ -105,6 +105,17 @@ function validateClipGate(db: Database.Database, shot: ShotRow): void {
   const current = shot.approved_keyframe_asset_id
     && db.prepare("SELECT 1 FROM assets WHERE id = ? AND kind = 'keyframe' AND stale_at IS NULL").get(shot.approved_keyframe_asset_id);
   if (!current) throw new Error(`shot ${shot.ordinal} needs an approved current keyframe`);
+  // a stale approved end frame would silently fall back to a plain clip the user did not ask for
+  const end = clipEnd(shot);
+  if (end && !isAssetSourceCurrent(db, end.assetId)) {
+    throw new Error(`shot ${shot.ordinal} has a stale end frame; redraw the end frame, or clear the end position`);
+  }
+}
+
+/** The approved end keyframe a clip ends on: only while the shot has an end state. Without one the clip is a plain clip. */
+function clipEnd(shot: ShotRow): { assetId: string; endState: string } | undefined {
+  const { endState } = JSON.parse(shot.content_json) as ShotListShot;
+  return endState && shot.approved_end_keyframe_asset_id ? { assetId: shot.approved_end_keyframe_asset_id, endState } : undefined;
 }
 
 function validateKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow): void {
@@ -372,6 +383,7 @@ async function publishMedia(
         ...(request.input.visualRules ? { styleFingerprint: styleFingerprint(request.input.visualRules) } : {}),
         ...(request.kind === 'characterReference' && 'prop' in request.input ? { propReferenceRule: NEUTRAL_PROP_REFERENCE_RULE_VERSION, neutralAppearance: request.input.prop.neutralAppearance } : {}),
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
+        ...(request.kind === 'clip' && request.input.end ? { endSourceAssetId: request.input.end.assetId } : {}),
         ...(request.kind === 'keyframe' && request.input.end ? { sourceAssetId: request.input.end.start.assetId, endState: request.input.end.endState } : {}),
         ...(request.kind !== 'characterReference' ? { shotFingerprint: shotFingerprint(request.input.shot) } : {}),
       },
@@ -644,6 +656,8 @@ function endKeyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, char
 function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
+  // the clip gate refuses a stale approved end frame, and a queued clip rechecks it before it reserves
+  const end = clipEnd(row);
   return {
     itemKey: `shot:${id}:clip`,
     request: { kind: 'clip', input: {
@@ -652,6 +666,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: Bi
       durationSeconds: row.duration_seconds,
       visualRules: bible.visualRules,
       subjects: mediaSubjects(content, bible),
+      ...(end ? { end: { ...end, localPath: deps.storage.pathForTrustedAsset(end.assetId) } } : {}),
     } },
     identity: { shotId: id },
   };
@@ -690,8 +705,8 @@ function isMediaRequest(request: GenerationRequest): request is MediaRequest {
 
 function mediaContent(request: MediaRequest): string {
   if (request.kind === 'clip') {
-    const { keyframe, mediaProfile, durationSeconds } = request.input;
-    return JSON.stringify([mediaProfile ?? 'photoreal', keyframe.assetId, durationSeconds, motionPrompt(request.input)]);
+    const { keyframe, mediaProfile, durationSeconds, end } = request.input;
+    return JSON.stringify([mediaProfile ?? 'photoreal', keyframe.assetId, durationSeconds, motionPrompt(request.input), ...(end ? [end.assetId] : [])]);
   }
   const { visualRules, mediaProfile, seed } = request.input;
   if (request.kind === 'keyframe') {
@@ -749,8 +764,13 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
     if (current.request.kind !== 'characterReference' && planned.kind !== 'characterReference'
       && shotFingerprint(current.request.input.shot) !== shotFingerprint(planned.input.shot)) return false;
     if (planned.kind === 'clip' && current.request.kind === 'clip') {
+      // the approved end frame (or its absence) must also still be the planned one
+      const plannedEnd = planned.input.end;
+      const currentEnd = current.request.input.end;
       return current.request.input.keyframe.assetId === planned.input.keyframe.assetId
-        && isAssetSourceCurrent(db, planned.input.keyframe.assetId);
+        && isAssetSourceCurrent(db, planned.input.keyframe.assetId)
+        && currentEnd?.assetId === plannedEnd?.assetId && currentEnd?.endState === plannedEnd?.endState
+        && (!plannedEnd || isAssetSourceCurrent(db, plannedEnd.assetId));
     }
     if (planned.kind === 'keyframe' && current.request.kind === 'keyframe') {
       // an end keyframe also needs the same current start frame and end state
