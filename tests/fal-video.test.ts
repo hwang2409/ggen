@@ -115,6 +115,7 @@ describe('Turbo retime', () => {
 
   // A real 31 fps Turbo source had 161 frames whose timestamps stop near 5.13 s while its container reports more:
   // the last packet in decode order (a B-frame) carries a long duration that the last shown frame does not.
+  // Durations are set in the 1/15872 time base (509 is one frame, 2048 is four), since ffmpeg 6 leaves them unset here.
   // Retimed by the reported length, its frames end early; the clone pad fills the gap (without it, 2 s gave 47 frames).
   it.each([2, 3, 4, 5])('delivers a source whose duration outlasts its last frame as exactly %i s', async (shotSeconds) => {
     const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'turbo-clone-pad-'));
@@ -124,9 +125,9 @@ describe('Turbo retime', () => {
       await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=white:s=720x1280:r=31', '-frames:v', '161',
         '-vf', 'fade=in:st=0:d=5.13,settb=1/15872,setpts=N*0.0320625/TB', '-fps_mode', 'passthrough', '-enc_time_base', '1/15872',
         '-c:v', 'libx264', '-preset', 'ultrafast', '-x264-params', 'bframes=3:b-adapt=0', '-pix_fmt', 'yuv420p', encoded]);
-      await ffmpeg(['-y', '-i', encoded, '-c', 'copy', '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=if(eq(N\\,160)\\,DURATION*4\\,DURATION)', source]);
+      await ffmpeg(['-y', '-i', encoded, '-c', 'copy', '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=if(eq(N\\,160)\\,2048\\,509)', source]);
       const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=duration,nb_frames', '-of', 'json', source], { encoding: 'utf8' }));
-      const lastFrame = Math.max(...execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', source], { encoding: 'utf8' }).trim().split('\n').map(Number));
+      const lastFrame = Math.max(...execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', source], { encoding: 'utf8' }).match(/[\d.]+/g)!.map(Number));
       expect(probe.streams[0].nb_frames).toBe('161');
       expect(lastFrame).toBeCloseTo(5.13, 2);
       expect(Number(probe.streams[0].duration)).toBeGreaterThan(5.2);
