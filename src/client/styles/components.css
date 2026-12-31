@@ -11,7 +11,7 @@
   ::selection { background: var(--lime); color: var(--ink); }
   :focus-visible { outline: none; box-shadow: var(--focus); }
   button { font: inherit; color: inherit; cursor: pointer; }
-  button:disabled { cursor: not-allowed; }
+  button:disabled, button[aria-disabled="true"] { cursor: not-allowed; }
 }
 
 /* components sit in a layer so tailwind utilities on the same element win */
@@ -143,7 +143,7 @@ button.mode:focus-visible { outline: 3px solid var(--lime); outline-offset: 2px;
 .btn { height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border-radius: var(--r-2); font: 500 14px/20px var(--font-sans); white-space: nowrap; border: 1px solid transparent; background: transparent; color: var(--fg); font-variant-numeric: tabular-nums; position: relative; user-select: none; touch-action: manipulation;
   transition: background-color var(--dur-1) ease, color var(--dur-1) ease, border-color var(--dur-1) ease, transform var(--dur-1) var(--ease-out); }
 .btn::after { content: ""; position: absolute; inset: -3px 0; } /* 44 px hit target: ::after sits inside the 1 px border, so 38 + 2 × 3 */
-.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:active:not(:disabled, [aria-disabled="true"]) { transform: scale(0.97); }
 .btn.sm { height: 32px; padding: 0 12px; font-size: 13px; gap: 6px; }
 .btn.sm::after { inset: -7px 0; } /* 30 px inside the border + 2 × 7 = 44 */
 .btn.primary { background: var(--paper); color: var(--ink); font-weight: 600; }
@@ -153,14 +153,14 @@ button.mode:focus-visible { outline: 3px solid var(--lime); outline-offset: 2px;
 .btn.text { color: var(--fg-2); padding: 0 8px; }
 .btn.secondary[aria-pressed="true"] { border-color: var(--fg-2); background: var(--ink-3); } /* a toggle action that is on (the board's open review) */
 @media (hover: hover) and (pointer: fine) {
-  .btn.primary:hover:not(:disabled) { background: #fffaf1; }
-  .btn.secondary:hover:not(:disabled) { background: var(--ink-3); }
-  .btn.text:hover:not(:disabled) { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+  .btn.primary:hover:not(:disabled, [aria-disabled="true"]) { background: #fffaf1; }
+  .btn.secondary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--ink-3); }
+  .btn.text:hover:not(:disabled, [aria-disabled="true"]) { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
 }
-.btn:disabled { color: var(--gray); border-color: var(--line); }
-.btn.text:disabled { border-color: transparent; } /* a text action stays borderless while another write runs */
-.btn.primary:disabled { background: var(--ink-3); border-color: transparent; }
-.btn.primary:disabled .est { color: var(--gray); border-color: #3e3e3e; }
+.btn:is(:disabled, [aria-disabled="true"]) { color: var(--gray); border-color: var(--line); } /* aria-disabled: locked, but focusable so its reason is read */
+.btn.text:is(:disabled, [aria-disabled="true"]) { border-color: transparent; } /* a text action stays borderless while another write runs */
+.btn.primary:is(:disabled, [aria-disabled="true"]) { background: var(--ink-3); border-color: transparent; }
+.btn.primary:is(:disabled, [aria-disabled="true"]) .est { color: var(--gray); border-color: #3e3e3e; }
 .spin { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; flex: none; animation: spin 700ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

@@ -662,6 +662,8 @@ export class MockProvider implements GenerationProvider {
   private readonly pending = new Map<string, Pending>();
   private readonly rootPromise = mkdtemp(path.join(os.tmpdir(), 'microdrama-mock-'));
   private readonly invalidOutputFor?: MockProviderOptions['invalidOutputFor'];
+  /** How many times each end frame request was drawn: a redraw sends the same request, so the draw number varies its seed and pixels. */
+  private readonly endDraws = new Map<string, number>();
 
   constructor(options: MockProviderOptions = {}) {
     this.invalidOutputFor = options.invalidOutputFor;
@@ -725,9 +727,14 @@ export class MockProvider implements GenerationProvider {
       if (key === 'visualRules' && request.kind === 'clip') return undefined;
       return value;
     });
-    const fileKey = hash(anime ? `anime:${seedText}` : seedText);
+    // an end frame redraw is the same request again: its draw number varies the seed, so each version shows different pixels
+    const baseKey = hash(anime ? `anime:${seedText}` : seedText);
+    const isEnd = request.kind === 'keyframe' && request.input.end !== undefined;
+    const draw = isEnd ? (this.endDraws.get(baseKey) ?? 0) + 1 : 1;
+    if (isEnd) this.endDraws.set(baseKey, draw);
+    const fileKey = draw > 1 ? hash(`${baseKey}:draw${draw}`) : baseKey;
     const requestedSeed = request.kind === 'clip' ? undefined : request.input.seed;
-    const seed = requestedSeed ?? number(hash(seedText));
+    const seed = requestedSeed ?? number(draw > 1 ? hash(`${seedText}:draw${draw}`) : hash(seedText));
     const accent = ['#d88c72', '#8eb8a5', '#d6b36a', '#9b9bd0'][seed % 4];
     if (request.kind !== 'clip') {
       const svgPath = path.join(root, `${fileKey}.svg`);
@@ -737,7 +744,7 @@ export class MockProvider implements GenerationProvider {
           ? svgCard('free preview · prop reference', request.input.prop.name, accent, 'name', anime)
           : svgCard('free preview · character reference', request.input.character.name, accent, 'name', anime))
         // no shot number: it is burned into the pixels, so a renumber would make it wrong
-        : request.input.end ? svgCard('free preview · end frame', request.input.end.endState, accent, 'action', anime)
+        : request.input.end ? svgCard(`free preview · end frame${draw > 1 ? ` · draw ${draw}` : ''}`, request.input.end.endState, accent, 'action', anime)
         : svgCard('free preview · keyframe', request.input.shot.action, accent, 'action', anime);
       await writeFile(svgPath, svg);
       await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());
