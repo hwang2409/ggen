@@ -64,9 +64,9 @@ describe('keyframe prompts', () => {
   it('frames the palette as accents, not the color of the sea or other named places', () => {
     for (const rules of [anime, visualRules]) {
       const prompt = keyframePrompt(kiteShown, rules, 1, subjects);
-      expect(prompt).toContain('ocean vermilion');
       expect(prompt).not.toMatch(/Palette:? ochre/);
-      expect(prompt).toMatch(/Palette accents[^.]*not the literal colors of the sea/);
+      expect(prompt).toMatch(/Palette accents[^:]*not the literal colors of the sea[^:]*: ochre yellow, sage green, weathered slate gray, vermilion, pale white\./);
+      expect(prompt).not.toMatch(/ocean vermilion|sea-mist/);
     }
   });
 
