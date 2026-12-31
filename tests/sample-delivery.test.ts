@@ -39,7 +39,7 @@ it('passes every delivery check when freshly imported, and its mp4 and srt cut w
   const episode = data.assets.find((a) => a.kind === 'episode')!;
   const checks = deliveryChecks({ episode, subtitleMode: 'required', views, cut: views.filter((v) => v.clip), spend: data.spend, handoff, handoffFailed: false, playback: true, sample: true, hookLine: data.hookLine });
   expect(checks.filter((c) => c.ok === false).map((c) => `${c.label}: ${c.why}`), 'the showcase passes its own checks').toEqual([]);
-  expect(checks.filter((c) => c.ok === null).map((c) => c.label), 'only the silent track and the sample handoff are notes').toEqual(['Audio', 'Handoff']);
+  expect(checks.filter((c) => c.ok === null).map((c) => c.label), 'only the unchecked free clips, the silent track, and the sample handoff are notes').toEqual(['Clips match shots', 'Audio', 'Handoff']);
 
   const starts = views.map((_, index) => views.slice(0, index).reduce((sum, v) => sum + v.shot.durationSeconds, 0));
   const srt = await (await fetchApi(`${origin}/api/assets/${data.assets.find((a) => a.kind === 'subtitle')!.id}`)).text();

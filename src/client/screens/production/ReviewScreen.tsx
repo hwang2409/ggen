@@ -124,7 +124,7 @@ export function rulerTicks(total: number, pxPerSecond: number): number[] {
 }
 
 /** One delivery check: `ok` true passes, false warns, null is a plain fact. `shots` are the shots a warning names. */
-type Check = { label: string; ok: boolean | null; value: string; why?: string; shots: ShotView[] };
+type Check = { label: string; ok: boolean | null; value: string; why?: string; shots: ShotView[]; /** a note's mark; a hollow dot by default */ icon?: ReactNode };
 type CheckInput = { episode: Asset; subtitleMode: SubtitleMode | null; views: ShotView[]; cut: ShotView[]; spend: SpendSummary; handoff: HandoffStatusResponse | null; handoffFailed: boolean; playback: boolean | null; sample: boolean; hookLine: string | null };
 
 type SubtitlePolicy = { state: 'unknown' | 'warning' | 'pass'; value: string; reason?: string; shots: ShotView[] };
@@ -206,6 +206,28 @@ function spendChecks(state: DeliveryState, spend: SpendSummary): Check[] {
   ];
 }
 
+const shotList = (views: ShotView[], n: (v: ShotView) => string) => `${views.length === 1 ? 'shot' : 'shots'} ${views.map(n).join(', ')}`;
+
+/**
+ * The model's checks of the clips in the cut: advice, never a block. Keyframe checks stay on the board, since the cut ships
+ * clips and a clip check already names a defect that starts in its keyframe. Unchecked clips make this a plain note.
+ */
+function clipsMatch(views: ShotView[], n: (v: ShotView) => string): Check {
+  const label = 'Clips match shots';
+  const current = views.filter((v) => v.clip && v.clipCurrent && v.clip.staleAt === null && !v.stale);
+  const checked = current.filter((v) => v.clip!.driftCheck?.state === 'done');
+  const differs = checked.filter((v) => v.clip!.driftCheck!.verdict === 'differs');
+  if (differs.length) return { label, ok: false, value: shotList(differs, n), why: `A model says ${differs.length === 1 ? 'this clip differs' : 'these clips differ'} from the shot list. It can be wrong. Watch the ${differs.length === 1 ? 'shot' : 'shots'}, then keep or redo ${differs.length === 1 ? 'it' : 'them'}.`, shots: differs };
+  if (current.length === 0) return { label, ok: null, value: 'no clips', shots: [] };
+  if (checked.length < current.length) {
+    const free = current.every((v) => v.clip!.driftCheck?.state === 'skipped' || (v.clip!.driftCheck === null && v.clip!.provider === 'mock'));
+    return { label, ok: null, value: free ? 'free preview · not checked' : `${checked.length} of ${current.length} checked`, shots: [] };
+  }
+  const review = checked.filter((v) => v.clip!.driftCheck!.verdict === 'review');
+  if (review.length) return { label, ok: null, value: `${shotList(review, n)} · check the action`, shots: [] };
+  return { label, ok: true, value: `${current.length} of ${current.length} match`, shots: [] };
+}
+
 /**
  * What a microdrama delivery needs, read only from stored facts: a 9:16 MP4 as long as the shot list, a hook shot that
  * opens at 0:00 and lands within 3 s, a last shot that carries a line, subtitles inside the caption limit and slow enough
@@ -225,7 +247,8 @@ export function deliveryChecks(input: CheckInput): Check[] {
     { label: 'Cliffhanger', ok: !fix(lastFails), value: !last ? 'none' : cut.at(-1) !== last ? `shot ${n(last)} · not in the cut` : state.line(last) ? `shot ${n(last)} ends on a line` : `shot ${n(last)} · no line`, why: fix(lastFails), shots: last ? [last] : [] },
     captionCheck(state),
     { label: 'Assets', ok: !assetWhy, value: `${views.length - missing.length - staleShots.length} of ${views.length} clips current`, why: assetWhy, shots: [...missing, ...staleShots] },
-    { label: 'Audio', ok: null, value: 'silent track', shots: [] },
+    clipsMatch(views, n),
+    { label: 'Audio', ok: null, value: 'silent track', shots: [], icon: <SpeakerIcon /> },
     ...spendChecks(state, input.spend),
     handoffCheck(handoff, handoffFailed, sample),
     { label: 'Playback', ok: playback, value: playback === null ? 'checking' : playback ? 'playable' : 'video failed to load', why: playback === false ? 'The episode video reported a load error.' : undefined, shots: [] },
@@ -247,7 +270,7 @@ function DeliveryChecks({ checks, project }: { checks: Check[]; project: Project
         {[...warnings, ...rest].map((c) => (
           <li key={c.label} data-state={c.ok === null ? 'note' : c.ok ? 'pass' : 'warn'} title={c.ok === false ? undefined : c.value}>
             <span className="sr-only">{c.ok === null ? 'Note' : c.ok ? 'Pass' : 'Warning'}: </span>
-            <span className="mark" aria-hidden="true">{c.ok === null ? <SpeakerIcon /> : c.ok ? <CheckIcon /> : <AlertIcon />}</span>
+            <span className="mark" aria-hidden="true">{c.ok === null ? c.icon ?? <span className="dot" /> : c.ok ? <CheckIcon /> : <AlertIcon />}</span>
             <span className="name">{c.label}</span>{' '}
             <span className="value num">{c.value}</span>
             {c.ok === false && (
