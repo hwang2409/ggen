@@ -15,7 +15,10 @@ const amount = `(?:\\d+(?:[.,]\\d+)?|${numberWord}(?:[- ]${numberWord})*)`;
 const longUnit = '(?:(?:milli|centi|kilo)?met(?:er|re)s?|inch(?:es)?|feet|foot|yards?|grams?|kilograms?|pounds?|ounces?)';
 const shortUnit = '(?:mm|cm|km|m|kg|g|ft|oz|lbs?)';
 const measure = `(?:${amount}(?:\\s*(?:x|×|by)\\s*${amount})*[\\s-]?${longUnit}|\\d+(?:[.,]\\d+)?(?:\\s*(?:x|×)\\s*\\d+(?:[.,]\\d+)?)*\\s?${shortUnit})`;
-const MEASUREMENT = new RegExp(`(?:,?\\s*\\b(?:measuring|about|roughly|approximately|around|nearly)\\s+)?\\b${measure}\\b(?:\\s+(?:tall|long|wide|high|deep|across|thick|in (?:diameter|length|width|height)))?(?:\\s+of\\b)?`, 'gi');
+// a size label goes with its number (“height 160 cm”); a number in a marking stays (“plate marked 25cm”)
+const sizeLabel = '(?:(?:a |an |the )?(?:height|length|width|depth|diameter|thickness|size|span|wingspan)(?: of|:)?\\s+)';
+const marking = '(?<!\\b(?:marked|labell?ed|reads?|reading|stamped|engraved|inscribed|printed|numbered|says|saying)\\s+(?:with\\s+)?["“\']?)';
+const MEASUREMENT = new RegExp(`(?:,?\\s*\\b${sizeLabel}?(?:(?:measuring|about|roughly|approximately|around|nearly)\\s+)?)?${marking}\\b${measure}\\b(?:\\s+(?:tall|long|wide|high|deep|across|thick|in (?:diameter|length|width|height)))?(?:\\s+of\\b)?`, 'gi');
 
 /** Bible text without sizes such as "measuring sixty centimeters tall" or "25 mm": image models draw them as labels or take them literally. */
 export function withoutMeasurements(text: string): string {
@@ -50,14 +53,27 @@ export function propDesign(prop: BibleProp | undefined, shot: ShotListShot): str
 
 const OUT_OF_FRAME = /\b(?:off[- ]?(?:screen|frame|camera)|out of (?:the )?(?:frame|shot|view|sight)|not (?:yet )?(?:visible|shown|in (?:the )?(?:frame|shot|view)|on screen)|unseen|hidden from view)\b/i;
 const ONLY_PART = /\bonly (?:the |its |a |an )?([\w -]{1,40}?) (?:is |are )?(?:in (?:the )?frame|in (?:the )?shot|in view|visible|on screen|shown)\b/i;
+// "only a faint glow is visible": a light or effect of the prop, so the prop itself is on screen
+const EFFECT_WORD = /^(?:glow|glows|glowing|light|lights|beam|beams|shine|shimmer|sparkle|writing|text|words|color|colour|flame|flicker)$/i;
+// words a subject can carry besides its noun: "the kite is still", "it stays"
+const SUBJECT_FILLER = /^(?:the|a|an|its|is|are|was|were|be|stays|remains|still|yet|now|kept|completely|fully|entirely|totally|wholly)$/i;
+const words = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
 
-/** Whether a prop state says the prop itself is not on screen: "off screen", or "only the spool is in frame" for a kite. */
+function clauseKeepsPropOut(clause: string, nameWords: Set<string>): boolean {
+  const part = ONLY_PART.exec(clause)?.[1];
+  if (part) return !words(part).some((word) => nameWords.has(word) || EFFECT_WORD.test(word));
+  const match = OUT_OF_FRAME.exec(clause);
+  if (!match) return false;
+  // the subject is what the clause says is out of frame: the words after the last conjunction, before the phrase.
+  // only "it" or the prop's own name counts: "half out of frame" or "its glow not yet visible" leave the prop on screen.
+  const subject = words(clause.slice(0, match.index).split(/\b(?:and|but|while|as|so|then|with)\b/i).pop() ?? '').filter((word) => !SUBJECT_FILLER.test(word));
+  return subject.every((word) => word === 'it' || nameWords.has(word));
+}
+
+/** Whether a prop state says the prop itself is not on screen: "off screen", or "only the spool is in frame" for a kite. Each clause is judged on its own. */
 export function stateKeepsPropOut(state: string, propName: string): boolean {
-  if (OUT_OF_FRAME.test(state)) return true;
-  const part = ONLY_PART.exec(state)?.[1];
-  if (!part) return false;
-  const nameWords = new Set(propName.toLowerCase().split(/\W+/).filter((word) => word.length > 2));
-  return !part.toLowerCase().split(/\W+/).some((word) => nameWords.has(word));
+  const nameWords = new Set(words(propName).filter((word) => word.length > 2));
+  return state.split(/[;:,.]/).some((clause) => clauseKeepsPropOut(clause, nameWords));
 }
 
 /**

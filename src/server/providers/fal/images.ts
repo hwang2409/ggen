@@ -41,8 +41,16 @@ const referenceBackdrop = 'Use a plain, light neutral gray backdrop with no colo
 // a bible palette can name a place (“ocean vermilion”); read literally, it paints that place, so it is framed as accents
 // and place words are dropped: “ocean vermilion” still painted the sea red under the accent framing alone
 const PLACE_WORD = /^(?:ocean|sea|seas|sky|skies|water|waves?|river|lake|beach|shore|sand|grass|forest|mist|fog|clouds?|sunset|sunrise|dawn|dusk|moon|sun|snow|earth|soil|field|hills?|mountains?|meadow|street|city)$/i;
-const accentColor = (entry: string) => entry.split(/\s+/).filter((word) => !word.split('-').some((part) => PLACE_WORD.test(part))).join(' ');
-const paletteLine = (palette: string[]) => `Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ${list(palette.map(accentColor).filter(Boolean))}.`;
+// standard color names that contain a place word name a hue, not a place: an entry that includes one stays whole
+const COMPOUND_COLOR = /\b(?:sea[- ]?(?:green|foam|glass)|sky[- ]blue|forest[- ]green|snow[- ]white|(?:desert[- ])?sand|moss[- ]green|olive|midnight[- ]blue|sunset[- ]orange|earth[- ]brown)\b/i;
+const BASIC_HUE = /^(?:red|green|blue|yellow|orange|purple|violet|pink|brown|white|black|gr[ae]y)$/i;
+function accentColor(entry: string): string {
+  if (COMPOUND_COLOR.test(entry)) return entry;
+  const kept = entry.split(/\s+/).filter((word) => !word.split('-').some((part) => PLACE_WORD.test(part))).join(' ');
+  // dropping the place word must leave a hue of its own: “sky-blue” or “sea green” would lose what the color is
+  return kept === '' || BASIC_HUE.test(kept) ? entry : kept;
+}
+const paletteLine = (palette: string[]) => `Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ${list(palette.map(accentColor))}.`;
 // an identity anchor can name a held object (“always grips the spool”); a reference that draws it puts that object in every shot
 const characterOnly = 'Show the character alone with empty, relaxed hands: no held objects, tools, or props, even if an anchor names one. Worn wardrobe and accessories stay.';
 const propSurface = 'No measurements or dimension labels (such as “25cm”) on the object. Keep markings as described, legible; do not add any undescribed text, labels, numbers, or logos.';

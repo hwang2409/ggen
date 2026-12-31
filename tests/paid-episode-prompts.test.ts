@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { characterPrompt, keyframePrompt } from '../src/server/providers/fal/images';
 import { motionPrompt } from '../src/server/providers/fal/video';
 import { buildPrompt } from '../src/server/providers/fal/prompts';
+import { stateKeepsPropOut, withoutMeasurements } from '../src/server/providers/fal/subject-prompts';
 import { styleFromSeed } from '../src/shared/style';
 import type { BibleInput, ShotListShot } from '../src/shared/schema/index';
 
@@ -105,5 +106,63 @@ describe('writer prompts', () => {
       const { prompt } = buildPrompt('shotList', { bible, script: { title: 'Wind', beats: [] }, targetSeconds: 18, anime });
       expect(prompt).toMatch(/imagePrompt shows only the opening moment[^\n]*write the end only in endState/);
     }
+  });
+});
+
+describe('whether a prop state keeps the prop out of frame', () => {
+  const lantern = 'Jade Ferry Lantern';
+  const note = 'Folded Note';
+  const kiteName = kite.name;
+  it.each([
+    ['unlit; its green glow not yet visible', lantern],
+    ['dark; only a faint glow is visible', lantern],
+    ["the note's writing is not yet visible", note],
+    ['half out of frame', kiteName],
+    ['the kite is partly out of frame at top', kiteName],
+    ['off to the left but visible', kiteName],
+    ['not yet off the ground', kiteName],
+    ['leaning against the screen door', kiteName],
+  ])('keeps the prop on screen for "%s"', (state, name) => {
+    expect(stateKeepsPropOut(state, name)).toBe(false);
+  });
+
+  it.each([
+    ['off screen', kiteName],
+    ['out of frame', kiteName],
+    ['not flying yet: only the spool is in frame, held in both hands, twine slack', kiteName],
+    ['the kite is off screen', kiteName],
+    ['unlit; it is not yet in frame', lantern],
+  ])('keeps the prop out of frame for "%s"', (state, name) => {
+    expect(stateKeepsPropOut(state, name)).toBe(true);
+  });
+
+  it('drops a prop that is off screen for the whole clip from the roster', () => {
+    const away: ShotListShot = { ...base, propStates: [{ slug: 'red_kite', state: 'off screen' }] };
+    const line = inFrameLine(motionPrompt({ shot: away, durationSeconds: 2, mediaProfile: 'anime', subjects }));
+    expect(line).toContain('Sota Morino');
+    expect(line).not.toContain('Red Diamond Kite');
+  });
+});
+
+describe('palette accents', () => {
+  const accents = (palette: string[]) => /Palette accents[^:]*: (.*)\. Lens/.exec(keyframePrompt(kiteShown, { ...visualRules, palette }, 1, subjects))?.[1];
+  it.each([
+    'sand', 'dusk', 'moon', 'sky-blue', 'grass-green', 'sea green', 'sky blue', 'forest green', 'snow white', 'moss green', 'olive', 'pale sky-blue', 'desert sand', 'sea glass',
+  ])('keeps the color name "%s" whole', (color) => {
+    expect(accents([color])).toBe(color);
+  });
+
+  it('drops a place word from a color that keeps a distinct hue', () => {
+    expect(accents(['ocean vermilion', 'sand', 'dusk'])).toBe('vermilion, sand, dusk');
+  });
+});
+
+describe('measurements in bible text', () => {
+  it('drops the label of a measurement with its number', () => {
+    expect(withoutMeasurements('A tall woman, height 160 cm, with a red scarf.')).toBe('A tall woman, with a red scarf.');
+  });
+
+  it('keeps a number that is part of a marking', () => {
+    expect(withoutMeasurements('A ceramic plate marked 25cm on the rim.')).toBe('A ceramic plate marked 25cm on the rim.');
   });
 });
