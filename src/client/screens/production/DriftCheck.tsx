@@ -134,7 +134,7 @@ function RecheckAction({ recheck, provider, spend, busy }: { recheck: NonNullabl
   return (
     <>
       {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
-      <div className="flex"><Button size="sm" estimate={estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider)} disabled={busy || !estimate || Boolean(lock)} onClick={recheck.run}>Check clip</Button></div>
+      <div className="flex"><Button size="sm" estimate={estimateLabel(estimate, provider)} disabled={busy || !estimate || Boolean(lock)} onClick={recheck.run}>Check clip</Button></div>
     </>
   );
 }

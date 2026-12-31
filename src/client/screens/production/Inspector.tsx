@@ -79,10 +79,10 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   const contentRejected = error?.contentRejected || lock?.startsWith(CONTENT_REJECTION_TITLE);
 
   // the check's own fixes are the inspector's keyframe and clip generates, at the same price and under the same locks
-  const redraw: DriftAction = { label: 'Redraw keyframe', estimate: estimateLabel(keyframeEstimate?.maxReservationUsdMicros ?? null, provider), onClick: () => actions.generate('keyframe'),
+  const redraw: DriftAction = { label: 'Redraw keyframe', estimate: estimateLabel(keyframeEstimate, provider), onClick: () => actions.generate('keyframe'),
     disabled: Boolean(active) || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(waits.keyframe) };
   const clipEstimate = animatable ? current?.clip ?? null : null;
-  const reclip: DriftAction | null = animatable ? { label: 'New clip', estimate: estimateLabel(clipEstimate?.maxReservationUsdMicros ?? null, provider), onClick: () => actions.generate('clip'),
+  const reclip: DriftAction | null = animatable ? { label: 'New clip', estimate: estimateLabel(clipEstimate, provider), onClick: () => actions.generate('clip'),
     disabled: Boolean(active) || !clipEstimate || Boolean(lockOf(clipEstimate)) || Boolean(waits.clip) } : null;
   const clipCheck = currentCheck(view, 'clip');
   const keyframeCheck = currentCheck(view, 'keyframe');
@@ -195,7 +195,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           {error || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
           ) : (
-            <Button variant="text" estimate={estimateLabel(keyframeEstimate?.maxReservationUsdMicros ?? null, provider)} onClick={() => actions.generate('keyframe')}
+            <Button variant="text" estimate={estimateLabel(keyframeEstimate, provider)} onClick={() => actions.generate('keyframe')}
               disabled={busy || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(waits.keyframe)}>New keyframe</Button>
           )}
           {contentRejected && ((animatable && failure?.job.type !== 'keyframe') || (!animatable && failure?.job.type !== 'clip'))
@@ -215,7 +215,7 @@ function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view
   }
   if (pendingClip && canUseVersion(pendingClip, view)) return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(pendingClip)}>Approve clip v{pendingClip.version}</Button>;
   // a click before the estimate answers would start an unpriced call, so the action waits for it
-  const price = estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider);
+  const price = estimateLabel(estimate, provider);
   const off = busy || !estimate || Boolean(lock);
   if (!view.keyframeApproved) return <Button variant="primary" estimate={price} disabled={off} onClick={() => actions.generate('keyframe')}>{lock && <LockIcon />}Draw keyframe</Button>;
   const retry = failure?.job.type === 'clip';

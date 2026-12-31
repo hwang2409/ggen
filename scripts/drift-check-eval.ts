@@ -7,11 +7,12 @@
 //   pnpm exec tsx scripts/drift-check-eval.ts --rejudge results.json [--rejudge more.json] [--only b3]
 //
 // --only     run only these fixtures: an id runs both subjects, id:clip or id:keyframe runs one.
-// --cap      the ledger cap in dollars (default 0.15); no call starts whose reserve would pass it.
+// --cap      the ledger cap in dollars; no call starts whose reserve would pass it. The default is the sum of the
+//            selected checks' reserves (about $0.47 for all 16), so a run with a new ledger never stops on it.
 // --ledger   keep the ledger in this file, so the cap holds across reruns; default is a new temporary database.
 // --out      write the raw model outputs and usage as JSON.
 // --rejudge  free: apply the current judge and cases to the model outputs a --out file recorded; no network call.
-// Not run in CI: it needs FAL_AI_KEY (or FAL_KEY) and costs about $0.13 for every fixture.
+// Not run in CI: it needs FAL_AI_KEY (or FAL_KEY). A check settles at about $0.0084, so all 16 cost about $0.13.
 import dotenv from 'dotenv';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,7 +28,8 @@ import { DriftCheckOutput, judgeDriftCheck, type DriftCheckJudgement, type Drift
 import { FalVisionProvider } from '../src/server/providers/fal/vision.js';
 import { getSpendSummary, updateSpendSettings } from '../src/server/spend/index.js';
 
-const DEFAULT_CAP_USD_MICROS = 150_000;
+// the mean settled cost of one check over the recorded paid runs; a check reserves about $0.029 (its token caps)
+const MEASURED_CHECK_USD_MICROS = 8_400;
 const CLIP_MEAN_TARGET_USD_MICROS = 12_000;
 const FIXTURES = path.join(import.meta.dirname, '..', 'tests', 'fixtures', 'drift-check', 'eval');
 const Verdict = z.enum(['matches', 'review', 'differs']);
@@ -74,6 +76,8 @@ function request(item: Case): DriftCheckRequest {
   const base = { shot: item.shot, subjects: item.subjects, keyframe: { assetId: item.id, localPath: image } };
   return item.subject === 'clip' ? { kind: 'clipCheck', input: { ...base, clip: { assetId: item.id, localPath: image } } } : { kind: 'keyframeCheck', input: base };
 }
+
+const reserveOf = (item: Case) => new FalVisionProvider(async () => Buffer.alloc(0), async () => Buffer.alloc(0)).estimate(request(item)).usdMicros;
 
 function printTotals(outcomes: Outcome[], settledUsdMicros: number, capUsdMicros?: number) {
   const drift = outcomes.filter((item) => item.role === 'drift');
@@ -127,20 +131,22 @@ const flags = (args: string[], name: string) => args.flatMap((arg, index) => arg
 async function main() {
   const args = process.argv.slice(2);
   const cases = selected(z.array(Case).parse(JSON.parse(fs.readFileSync(path.join(FIXTURES, 'cases.json'), 'utf8'))), flag(args, '--only'));
+  const defaultCapUsdMicros = cases.reduce((sum, item) => sum + reserveOf(item), 0);
   const recorded = flags(args, '--rejudge');
   if (recorded.length) {
     rejudge(recorded, cases);
     return;
   }
   if (!args.includes('--paid')) {
-    console.error('drift-check-eval makes paid fal calls (about $0.13 for every fixture). Run it again with --paid to continue.');
+    console.error(`drift-check-eval makes paid fal calls: ${cases.length} checks at about ${usd(MEASURED_CHECK_USD_MICROS)} each (about ${usd(cases.length * MEASURED_CHECK_USD_MICROS)}). `
+      + `The default cap is ${usd(defaultCapUsdMicros)}, the sum of their reserves. Run it again with --paid to continue.`);
     process.exitCode = 2;
     return;
   }
   dotenv.config({ quiet: true });
   if (!process.env.FAL_AI_KEY && !process.env.FAL_KEY) throw new Error('set FAL_AI_KEY in .env');
   const cap = flag(args, '--cap');
-  const capUsdMicros = cap === undefined ? DEFAULT_CAP_USD_MICROS : Math.round(Number(cap) * 1_000_000);
+  const capUsdMicros = cap === undefined ? defaultCapUsdMicros : Math.round(Number(cap) * 1_000_000);
   if (!Number.isSafeInteger(capUsdMicros) || capUsdMicros <= 0) throw new Error('--cap takes a dollar amount, for example 0.07');
   const ledger = flag(args, '--ledger') ?? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'drift-check-eval-')), 'ledger.sqlite');
   const db = openDatabase(ledger);

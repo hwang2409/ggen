@@ -585,7 +585,7 @@ function CaptionAction({ variant, provider, spend, busy, api, onStart }: {
   const lock = estimate?.blockedReason ?? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null);
   return (
     <>
-      <Button ref={trigger} variant={open ? 'secondary' : variant} estimate={estimateLabel(estimate?.maxReservationUsdMicros ?? null, provider)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined} popoverTarget={id} aria-expanded={open}>
+      <Button ref={trigger} variant={open ? 'secondary' : variant} estimate={estimateLabel(estimate, provider)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined} popoverTarget={id} aria-expanded={open}>
         {lock && <LockIcon />}Write captions
       </Button>
       <div id={id} popover="auto" className="popover confirm" role="dialog" aria-labelledby={`${id}-h`} onToggle={onToggle}>
@@ -596,7 +596,7 @@ function CaptionAction({ variant, provider, spend, busy, api, onStart }: {
         {estimateError && <p className="lock-reason" role="alert">The estimate did not load: {estimateError}. <Button size="sm" variant="text" onClick={estimateCaptions}>Try again</Button></p>}
         <div className="flex justify-end gap-2">
           <Button ref={cancel} variant="text" popoverTarget={id} popoverTargetAction="hide">Cancel</Button>
-          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" estimate={provider === 'mock' ? estimateLabel(0, provider) : undefined}
+          <Button variant="primary" popoverTarget={id} popoverTargetAction="hide" estimate={provider === 'mock' ? estimateLabel(estimate, provider) : undefined}
             disabled={busy || !estimate || Boolean(lock)} onClick={() => onStart([request])}>
             {provider === 'mock' ? 'Start captions' : `Reserve up to ${usd(estimate?.maxReservationUsdMicros ?? 0)} and start`}
           </Button>
@@ -661,14 +661,14 @@ function BulkAction({ plan, provider, spend, variant, busy, api, onStart, onBloc
   // if the estimate failed, the click is still free and the generate route refuses a block itself
   if (provider === 'mock') {
     return (
-      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(0, provider)} disabled={busy || (estimates === null && estimateError === null) || Boolean(lock)} title={lock ?? undefined} onClick={() => onStart(requests)}>
+      <Button variant={lock ? 'secondary' : variant} estimate={estimateLabel(estimates, provider)} disabled={busy || (estimates === null && estimateError === null) || Boolean(lock)} title={lock ?? undefined} onClick={() => onStart(requests)}>
         {lock && <LockIcon />}{label}
       </Button>
     );
   }
   return (
     <>
-      <Button ref={trigger} variant={lock || open ? 'secondary' : variant} estimate={estimateLabel(maxReservation, provider, n > 1)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined}
+      <Button ref={trigger} variant={lock || open ? 'secondary' : variant} estimate={estimateLabel(estimates, provider, n > 1)} disabled={open || busy || Boolean(lock)} title={lock ?? undefined}
         popoverTarget={id} aria-expanded={open} style={anchor}>
         {lock && <LockIcon />}{label}
       </Button>
