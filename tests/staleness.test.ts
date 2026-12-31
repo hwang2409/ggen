@@ -1377,13 +1377,30 @@ describe('end keyframe staleness and approval', () => {
     const shot = fixture.shots[0];
     const end = await putEnd(fixture, {});
     const preview = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ shotId: shot.id, assetId: end.id }));
-    // no clip or cut uses an end keyframe yet
-    expect(Object.values(preview.stale.assets).every(({ count }) => count === 0)).toBe(true);
+    // the plain clip does not end on the new end frame, so it and the cut go stale
+    const clip = fixture.clips.get(1)!;
+    expect(Object.fromEntries(Object.entries(preview.stale.assets).filter(([, { count }]) => count > 0)))
+      .toEqual({ clip: { count: 1, ids: [clip.id] }, episode: { count: 1, ids: [fixture.episode.id] } });
+    const before = staleIds(fixture);
     const approved = await fixture.json<Shot>(`/shots/${shot.id}/approved-end-keyframe`, {
       method: 'PATCH', body: JSON.stringify({ assetId: end.id, expectedApprovedId: null, expectedImpact: shotAssetImpactFingerprint(preview) }),
     });
     expect(approved).toMatchObject({ approvedKeyframeAssetId: fixture.keyframes.get(1)!.id, approvedEndKeyframeAssetId: end.id });
+    expectImpact(fixture, before, preview);
+    expect(isAssetSourceCurrent(fixture.db, clip.id)).toBe(false);
     return { fixture, shot, end };
+  }
+  /** a clip of shot 1 animated from its approved start keyframe, ending on `endSourceAssetId` when given */
+  const putClip = (fixture: Fixture, endSourceAssetId?: string) => fixture.storage.put(Buffer.from(`clip ${randomUUID()}`), {
+    projectId: fixture.project.id, shotId: fixture.shots[0].id, kind: 'clip', mime: 'video/mp4', provider: 'mock',
+    metadata: { sourceAssetId: fixture.keyframes.get(1)!.id, ...(endSourceAssetId ? { endSourceAssetId } : {}) },
+  });
+  /** shot 1 with an approved end keyframe and an approved clip that ends on it */
+  async function withEndFrameClip() {
+    const setup = await withEndKeyframe();
+    const clip = await putClip(setup.fixture, setup.end.id);
+    expect((await setup.fixture.request(`/shots/${setup.shot.id}/approved-clip`, { method: 'PATCH', body: JSON.stringify({ assetId: clip.id }) })).status).toBe(200);
+    return { ...setup, clip };
   }
   const putEnd = (fixture: Fixture, metadata: Record<string, unknown>, shotId = fixture.shots[0].id) => fixture.storage.put(Buffer.from(`end ${randomUUID()}`), {
     projectId: fixture.project.id, shotId, kind: 'end_keyframe', mime: 'image/png', provider: 'mock',
@@ -1477,20 +1494,66 @@ describe('end keyframe staleness and approval', () => {
     }
   });
 
-  it('an end state edit stales only the end keyframe', async () => {
-    const { fixture, shot, end } = await withEndKeyframe();
+  it('an end state edit stales the end keyframe and the clip that ends on it, and the cut', async () => {
+    const { fixture, shot, end, clip } = await withEndFrameClip();
     try {
+      const cut = await fixture.storage.put(Buffer.from('episode v2'), { projectId: fixture.project.id, episodeId: fixture.project.latestEpisode.id, kind: 'episode', mime: 'video/mp4', provider: 'mock' });
       const document = await fixture.postDocument(fixture.project.id, 'shot_list', { shots: keyed(fixture, endList.shots.map((item, index) => (index === 0 ? { ...item, endState: 'Ava kneels at the roof edge.' } : item))) });
       const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: document.id }));
-      expect(impact.stale.assets.end_keyframe.ids).toEqual([end.id]);
+      expect(Object.fromEntries(Object.entries(impact.stale.assets).filter(([, { count }]) => count > 0))).toEqual({
+        end_keyframe: { count: 1, ids: [end.id] }, clip: { count: 1, ids: [clip.id] }, episode: { count: 1, ids: [cut.id] },
+      });
       expect(impact.stale.shots.ids).toEqual([]);
-      expect(Object.entries(impact.stale.assets).filter(([kind, { count }]) => kind !== 'end_keyframe' && count > 0)).toEqual([]);
       const before = staleIds(fixture);
       await fixture.approveDocument(document.id);
       expectImpact(fixture, before, impact);
       expect(isAssetSourceCurrent(fixture.db, fixture.keyframes.get(1)!.id)).toBe(true);
-      expect(isStale(fixture, fixture.clips.get(1)!.id)).toBe(false);
       expect(fixture.db.prepare('SELECT stale_at FROM shots WHERE id = ?').get(shot.id)).toEqual({ stale_at: null });
+    } finally { await fixture.close(); }
+  });
+
+  it('an end state edit keeps a plain clip and the cut current', async () => {
+    const fixture = await createFixture(bible, endList);
+    try {
+      const clip = fixture.clips.get(1)!;
+      const document = await fixture.postDocument(fixture.project.id, 'shot_list', { shots: keyed(fixture, endList.shots.map((item, index) => (index === 0 ? { ...item, endState: 'Ava kneels at the roof edge.' } : item))) });
+      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: document.id }));
+      expect(Object.values(impact.stale.assets).every(({ count }) => count === 0)).toBe(true);
+      await fixture.approveDocument(document.id);
+      expect(isStale(fixture, clip.id)).toBe(false);
+      expect(isStale(fixture, fixture.episode.id)).toBe(false);
+      expect(isAssetSourceCurrent(fixture.db, clip.id)).toBe(true);
+    } finally { await fixture.close(); }
+  });
+
+  it('keeps a clip current only while it ends on the approved current end frame', async () => {
+    const { fixture, shot, end, clip } = await withEndFrameClip();
+    try {
+      expect(isAssetSourceCurrent(fixture.db, clip.id)).toBe(true);
+      // with an approved end frame, a plain clip or one that ends on another frame is not current
+      const plain = await putClip(fixture);
+      const other = await putEnd(fixture, {});
+      const onOther = await putClip(fixture, other.id);
+      expect(isAssetSourceCurrent(fixture.db, plain.id)).toBe(false);
+      expect(isAssetSourceCurrent(fixture.db, onOther.id)).toBe(false);
+      expect((await fixture.request(`/shots/${shot.id}/approved-clip`, { method: 'PATCH', body: JSON.stringify({ assetId: plain.id }) })).status).toBe(409);
+      // approving another end frame stales the clip that ends on the old one, and the cut
+      const cut = await fixture.storage.put(Buffer.from('episode v2'), { projectId: fixture.project.id, episodeId: fixture.project.latestEpisode.id, kind: 'episode', mime: 'video/mp4', provider: 'mock' });
+      const preview = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ shotId: shot.id, assetId: other.id }));
+      expect(preview.stale.assets.clip.ids).toContain(clip.id);
+      expect(preview.stale.assets.episode.ids).toEqual([cut.id]);
+      expect((await fixture.request(`/shots/${shot.id}/approved-end-keyframe`, { method: 'PATCH', body: JSON.stringify({ assetId: other.id }) })).status).toBe(200);
+      expect(isStale(fixture, clip.id)).toBe(true);
+      expect(isAssetSourceCurrent(fixture.db, end.id)).toBe(true);
+    } finally { await fixture.close(); }
+  });
+
+  it('a clip that ends on an end frame is not current when the shot approves none', async () => {
+    const fixture = await createFixture(bible, endList);
+    try {
+      const end = await putEnd(fixture, {});
+      expect(isAssetSourceCurrent(fixture.db, (await putClip(fixture, end.id)).id)).toBe(false);
+      expect(isAssetSourceCurrent(fixture.db, fixture.clips.get(1)!.id)).toBe(true);
     } finally { await fixture.close(); }
   });
 });

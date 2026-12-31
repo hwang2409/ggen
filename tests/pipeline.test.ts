@@ -464,6 +464,55 @@ describe('microdrama pipeline', () => {
     expect(endKeyframes()).toHaveLength(1);
   }, 30_000);
 
+  it('animates a clip toward the approved end keyframe, drops a queued clip whose end frame changed, and blocks a stale one', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    await approveGeneratedAssets(context, 'keyframes');
+    const shot = context.db.prepare("SELECT id, approved_keyframe_asset_id AS keyframe FROM shots WHERE project_id = ? AND json_extract(content_json, '$.endState') IS NOT NULL").get(context.project.id) as { id: string; keyframe: string };
+    const attempts = (jobId: string) => context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(jobId);
+    const reservations = (jobId: string) => context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(jobId);
+    const clips = () => createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip').filter((asset) => asset.shotId === shot.id);
+    const drawEnd = async () => {
+      await run(context.worker, context.db, enqueuePipelineAction(context, 'end-keyframes', [shot.id]).id);
+      return createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'end_keyframe').at(-1)!;
+    };
+    const plannedEnd = (jobId: string) => (JSON.parse((context.db.prepare('SELECT input_json FROM jobs WHERE id = ?').get(jobId) as { input_json: string }).input_json) as { requests: Array<{ input: { end?: { assetId: string } } }> }).requests[0].input.end?.assetId;
+
+    // a clip planned without an end frame, then one planned with the first, each queued before a new end frame is approved
+    let approvedEnd: string | undefined;
+    for (let round = 0; round < 2; round++) {
+      const end = await drawEnd();
+      const queued = enqueuePipelineAction(context, 'clips', [shot.id]);
+      expect(plannedEnd(queued.id)).toBe(approvedEnd);
+      expect(approveShotAsset(context.db, shot.id, end.id, 'end_keyframe')).toBe('updated');
+      approvedEnd = end.id;
+      await run(context.worker, context.db, queued.id);
+      expect(attempts(queued.id), 'no provider attempt for a changed end frame').toEqual({ count: 0 });
+      expect(reservations(queued.id), 'no reservation for a changed end frame').toEqual({ count: 0 });
+      expect(clips()).toEqual([]);
+    }
+
+    // with nothing changed, the clip ends on the approved end frame
+    const job = enqueuePipelineAction(context, 'clips', [shot.id]);
+    expect(plannedEnd(job.id)).toBe(approvedEnd);
+    await run(context.worker, context.db, job.id);
+    const [clip] = clips();
+    expect(clip.metadata).toMatchObject({ sourceAssetId: shot.keyframe, endSourceAssetId: approvedEnd });
+    expect(clip.durationSeconds).toBeGreaterThan(0);
+    expect(isAssetSourceCurrent(context.db, clip.id)).toBe(true);
+    expect(approveShotAsset(context.db, shot.id, clip.id, 'clip')).toBe('updated');
+
+    // an end state edit stales the approved end frame: no silent plain clip
+    const shotList = createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'shot_list').at(-1)!;
+    if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+    const shots = shotList.content.shots.map((entry) => entry.endState ? { ...entry, endState: 'The lead ends at the far railing.' } : entry);
+    setDocumentStatus(context.db, createDocumentRepository(context.db).create(context.project.id, { kind: 'shot_list', episodeId: context.project.latestEpisode.id, content: { shots } }).id, 'approved');
+    expect(isAssetSourceCurrent(context.db, clip.id)).toBe(false);
+    expect(() => planPipelineAction(context.db, context.pipeline, context.project.id, 'clips', 1, [shot.id]))
+      .toThrow(/has a stale end frame; redraw the end frame, or clear the end position$/);
+  }, 60_000);
+
   it('deduplicates overlapping actions before reservation, submission, and publication', async () => {
     const context = setup();
     const submit = vi.fn(async (request: GenerationRequest, options: { reservationId: string }) => ({

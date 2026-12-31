@@ -114,6 +114,8 @@ export type GenerationRequest =
         durationSeconds: number;
         visualRules?: BibleInput['visualRules'];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
+        // the approved end keyframe the clip must end on, and the end state it shows
+        end?: { assetId: string; localPath: string; endState: string };
       };
     }
   | {
