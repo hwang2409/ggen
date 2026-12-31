@@ -585,7 +585,7 @@ for (const width of [390, 900, 1440]) {
     const server = await mockApi(page, { production: 'episode' });
     for (const asset of server.assets) {
       if (asset.kind === 'clip') Object.assign(asset, { provider: 'fal', model: 'minimax/h3-max-turbo/image-to-video' });
-      if (asset.kind === 'keyframe') Object.assign(asset, { provider: 'fal', model: 'fal-ai/some-vendor/an-unlabeled-image-model/v9.9/image-to-image-edit' });
+      if (asset.kind === 'keyframe') Object.assign(asset, { provider: 'fal', model: 'vendorai/bytedance/seedream/v9.9/imagetoimageedit' });
     }
     await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
     await page.goto(review);
