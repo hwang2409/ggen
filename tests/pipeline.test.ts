@@ -1037,7 +1037,9 @@ describe('microdrama pipeline', () => {
     if (action === 'character-references') {
       db.prepare("UPDATE characters SET description_json = json_set(description_json, '$.description', 'A new description') WHERE id = ?").run(id);
     } else {
-      db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.action', 'Looks out across the water.') WHERE id = ?").run(id);
+      // A start keyframe of a shot with an end position leaves the action out, so its edit is the image direction.
+      const field = action === 'keyframes' ? '$.imagePrompt' : '$.action';
+      db.prepare(`UPDATE shots SET content_json = json_set(content_json, '${field}', 'Looks out across the water.') WHERE id = ?`).run(id);
     }
     if (action === 'clips') {
       // A visual edit also invalidates the old source frame. Draw and approve the edited shot first.
