@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { characterPrompt, keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
 import { motionPrompt } from '../src/server/providers/fal/video';
 import { buildPrompt } from '../src/server/providers/fal/prompts';
-import { stateKeepsPropOut, withoutMeasurements } from '../src/server/providers/fal/subject-prompts';
+import { withoutMeasurements } from '../src/server/providers/fal/subject-prompts';
+import { stateKeepsPropOut } from '../src/shared/prop-frame';
 import { styleFromSeed } from '../src/shared/style';
 import type { BibleInput, ShotListShot } from '../src/shared/schema/index';
 
@@ -39,11 +40,12 @@ const kiteShown: ShotListShot = { ...base, ordinal: 4, castSlugs: [], propStates
 const inFrameLine = (prompt: string) => prompt.split('\n').find((line) => line.startsWith('In frame')) ?? '';
 
 describe('the clip roster of what is in frame', () => {
-  it('leaves out a tagged prop whose state keeps it out of frame', () => {
+  it('lists a prop only partly in frame by the part that shows, not by its whole design', () => {
     // shot 2 listed the whole kite as in frame, and the video model drew it before the payoff
     const line = inFrameLine(motionPrompt({ shot: base, durationSeconds: 2, mediaProfile: 'anime', subjects }));
     expect(line).toContain('Sota Morino');
-    expect(line).not.toContain('Red Diamond Kite');
+    expect(line).toContain('Only the spool of the Red Diamond Kite is in frame; the rest of it is cut off by the frame edge.');
+    expect(line).not.toContain('crimson ripstop');
   });
 
   it('keeps an in-frame prop with every named part of its design, and no measurements', () => {
@@ -78,9 +80,12 @@ describe('keyframe prompts', () => {
     expect(prompt).not.toMatch(/sixty|centimeters|five-meter|eighty meters/);
   });
 
-  it('tells the model not to draw the whole prop when its state keeps it out of frame', () => {
-    expect(keyframePrompt(base, anime, 2, subjects)).toContain('Its shot state keeps the whole Red Diamond Kite out of frame');
-    expect(keyframePrompt(kiteShown, anime, 1, subjects)).not.toContain('out of frame');
+  it('names a prop its state keeps out of frame nowhere, and binds no image to it', () => {
+    const away: ShotListShot = { ...base, propStates: [{ slug: 'red_kite', state: 'off screen behind the hill' }] };
+    const prompt = keyframePrompt(away, anime, undefined, subjects);
+    expect(prompt).toContain('the first image is the canonical identity and wardrobe reference for Sota Morino');
+    expect(prompt).not.toMatch(/second image|Red Diamond Kite|red_kite/);
+    expect(keyframePrompt(kiteShown, anime, 1, subjects)).not.toContain('cut off by the frame edge');
   });
 });
 
@@ -130,6 +135,8 @@ describe('whether a prop state keeps the prop out of frame', () => {
     ['dark; only a faint glow is visible', lantern],
     ["the note's writing is not yet visible", note],
     ['half out of frame', kiteName],
+    ['not flying yet: only the spool is in frame, held in both hands, twine slack', kiteName],
+    ['only partly in frame: the mouthpiece tip at the right edge, bowl cut off', 'Carved Wooden Pipe'],
     ['the kite is partly out of frame at top', kiteName],
     ['off to the left but visible', kiteName],
     ['not yet off the ground', kiteName],
@@ -142,8 +149,8 @@ describe('whether a prop state keeps the prop out of frame', () => {
   it.each([
     ['off screen', kiteName],
     ['out of frame', kiteName],
-    ['not flying yet: only the spool is in frame, held in both hands, twine slack', kiteName],
     ['the kite is off screen', kiteName],
+    ['off screen below the pier ledge', 'Festival Paper Lantern'],
     ['unlit; it is not yet in frame', lantern],
     ['the lantern is no longer visible', lantern],
     ['the lantern hangs off camera to the right', lantern],

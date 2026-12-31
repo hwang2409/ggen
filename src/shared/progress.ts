@@ -1,4 +1,5 @@
-import { CAST_REFERENCES_MAX, laterActions, referenceSlugs, startKeyframeShowsAction } from './schema';
+import { CAST_REFERENCES_MAX, laterActions, startKeyframeShowsAction } from './schema';
+import { frameReferenceSlugs } from './prop-frame';
 import type { Asset, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
 import type { WorkshopData } from '../client/data/workshop';
 import type { BoardShot, Job, JobItem, Production } from '../client/data/production';
@@ -131,8 +132,10 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
   }
   // an end frame is drawn from the approved start keyframe: a different one makes a new request
   if (job.type === 'end_keyframe' && (source.end && 'start' in source.end ? source.end.start.assetId : null) !== shot.approvedKeyframeAssetId) return false;
+  // the same images the server draws this still from: a prop its state keeps out of frame sends none
+  const props = (characters ?? []).filter(({ kind }) => kind === 'prop');
   return !source.referenceAssets || JSON.stringify(source.referenceAssets.map(({ assetId }) => assetId)) === JSON.stringify(
-    referenceSlugs(shot.content).map((slug) => characters.find((character) => character.slug === slug)?.approvedAssetId));
+    frameReferenceSlugs(shot.content, props, job.type === 'end_keyframe' ? 'closing' : 'opening').map((slug) => characters.find((character) => character.slug === slug)?.approvedAssetId));
 }
 
 /** As the server picks them for the wardrobe call: each cast member's approved reference while it is not stale. */
