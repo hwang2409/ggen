@@ -415,7 +415,11 @@ export type ShotAssetChoice = { shotId: string; assetId: string };
  * One plan for approving several shot versions at once: the union of each one's plan, every plan read from the state before any
  * of them is written, so an asset two approvals share (the episode cut) is counted once.
  */
-export function planShotAssetsStaleness(db: Database.Database, projectId: string, choices: ShotAssetChoice[]): StalenessImpact | 'stale_source' | undefined {
+export function planShotAssetsStaleness(db: Database.Database, projectId: string, choices: ShotAssetChoice[]): StalenessImpact | 'stale_source' | 'invalid' | undefined {
+  // a batch is scoped to one episode, the same as a single approval
+  const episodes = new Set(choices.map(({ shotId }) => (db.prepare('SELECT episode_id FROM shots WHERE project_id = ? AND id = ?')
+    .get(projectId, shotId) as { episode_id: string } | undefined)?.episode_id));
+  if (episodes.size > 1) return 'invalid';
   const plans: StalenessImpact[] = [];
   for (const { shotId, assetId } of choices) {
     const plan = planShotAssetStaleness(db, projectId, shotId, assetId);
@@ -613,7 +617,7 @@ export function approveShotAssets(
       if (expectedApprovedId !== undefined && previous !== expectedApprovedId) return { currentApprovedId: previous };
     }
     const impact = planShotAssetsStaleness(db, projectId, choices);
-    if (impact === 'stale_source') return impact;
+    if (impact === 'stale_source' || impact === 'invalid') return impact;
     if (!impact) return 'invalid';
     if (expectedImpact !== undefined && shotAssetImpactFingerprint(impact) !== expectedImpact) return { impact };
 

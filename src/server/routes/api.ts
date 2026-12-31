@@ -129,6 +129,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if ('shotId' in query || 'shots' in query) {
       const impact = planShotAssetsStaleness(db, request.params.id, 'shots' in query ? query.shots : [query]);
       if (impact === 'stale_source') return staleSource(response);
+      if (impact === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
       return impact ? response.json(StalenessImpactResponse.parse(impact)) : notFound(response);
     }
     const character = db.prepare('SELECT project_id FROM characters WHERE id = ?').get(query.characterId) as { project_id: string } | undefined;
