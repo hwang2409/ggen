@@ -85,7 +85,9 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   const lockOf = (e: EstimateResponse | null | undefined) => e?.blockedReason ?? paidLock(spend, provider, e?.maxReservationUsdMicros ?? null);
   const keyframeEstimate = current?.keyframe ?? null;
   const next = animatable ? current?.clip ?? null : keyframeEstimate;
-  const lock = lockOf(next);
+  // a stale approved end frame holds the clip; the server's refusal says the same, so only a spend stop is a lock beside it
+  const endWait = animatable && !active ? endFrameWait(view) : null;
+  const lock = endWait ? paidLock(spend, provider, next?.maxReservationUsdMicros ?? null) : lockOf(next);
   const error = failure?.item.error ?? null;
   // a failed end frame holds only the end frame: the start keyframe and clip steps below stay as they are
   const endFailed = failure?.job.type === 'end_keyframe';
@@ -97,7 +99,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
     disabled: Boolean(active) || !keyframeEstimate || Boolean(lockOf(keyframeEstimate)) || Boolean(waits.keyframe) };
   const clipEstimate = animatable ? current?.clip ?? null : null;
   const reclip: DriftAction | null = animatable ? { label: 'New clip', estimate: estimateLabel(clipEstimate, provider), onClick: () => actions.generate('clip'),
-    disabled: Boolean(active) || !clipEstimate || Boolean(lockOf(clipEstimate)) || Boolean(waits.clip) } : null;
+    disabled: Boolean(active) || !clipEstimate || Boolean(lockOf(clipEstimate)) || Boolean(waits.clip) || Boolean(endWait) } : null;
   const clipCheck = currentCheck(view, 'clip');
   const keyframeCheck = currentCheck(view, 'keyframe');
   const estimateCheck = useCallback(() => estimate('clip_check'), [estimate]);
@@ -127,7 +129,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           <p className="text-13 text-fg-2">{approvalError}</p>
         </div>}
         {error?.contentRejected || rejectedNow ? (
-          <ContentRejectedPanel kind={failure?.job.type === 'clip' || (!failure && animatable) ? 'clip' : 'keyframe'} storyHref={storyHref} />
+          <ContentRejectedPanel kind={endFailed ? 'end_keyframe' : failure?.job.type === 'clip' || (!failure && animatable) ? 'clip' : 'keyframe'} storyHref={storyHref} />
         ) : error && (
           <div className="err-block" role="alert">
             <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{endFailed ? `End frame: ${error.title.charAt(0).toLowerCase()}${error.title.slice(1)}` : error.title}</p>
@@ -216,7 +218,8 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
         {/* a shot inside the running job already says so on its primary ("In queue", "Drawing") */}
         {!active && waits.keyframe && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.keyframe}</p>}
         {!active && animatable && waits.clip && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.clip}</p>}
-        {endState && animatable && !active && <EndFrameNote view={view} />}
+        {endWait && <p className="lock-reason"><LockIcon className="i size-3.5" />{endWait}</p>}
+        {endState && animatable && !active && !endWait && <EndFrameNote view={view} />}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {(error && !endFailed) || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
@@ -226,7 +229,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           )}
           {contentRejected && ((animatable && failure?.job.type !== 'keyframe') || (!animatable && failure?.job.type !== 'clip'))
             ? <Link href={storyHref} className="btn primary no-underline">Edit shot before regenerating</Link>
-            : <PrimaryAction view={view} provider={provider} estimate={next} lock={lock ?? (animatable ? waits.clip : waits.keyframe)} busy={busy} actions={actions} />}
+            : <PrimaryAction view={view} provider={provider} estimate={next} lock={endWait ?? lock ?? (animatable ? waits.clip : waits.keyframe)} busy={busy} actions={actions} />}
         </div>
       </div>
     </aside>
@@ -308,6 +311,19 @@ function EndFrameActions({ view, provider, spend, estimate, wait, busy, actions 
       </div>
     </div>
   );
+}
+
+/**
+ * Why the clip waits while the approved end frame is stale, and the step that frees it. The server refuses such a clip (`validateClipGate`)
+ * rather than silently animating a plain one; clearing the end position also frees it.
+ */
+function endFrameWait(view: ShotView): string | null {
+  const stale = view.endFrameStale;
+  if (!stale) return null;
+  const review = view.endKeyframe && !view.endKeyframeApproved && canUseVersion(view.endKeyframe, view) ? view.endKeyframe : null;
+  // a redraw is the shot's next end frame version
+  const step = review ? `approve end frame v${review.version}` : `redraw the end frame, then approve end frame v${(view.endKeyframes[0]?.version ?? 0) + 1}`;
+  return `The clip waits for a current end frame: end frame v${stale.version} is stale. To animate, ${step}.`;
 }
 
 /** Above the clip action: whether the next clip ends on the end frame. Only an approved, current end frame is sent with the clip. */

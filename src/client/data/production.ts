@@ -33,7 +33,11 @@ export type JobError = {
 };
 
 /** One item of a job; `shotId` is the server's item key (a character id for references, `episode` for assembly). */
-export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null; rejectedSource?: { shot?: ShotContent; keyframe?: { assetId: string }; end?: { assetId: string }; referenceAssets?: { assetId: string }[] } };
+export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null; rejectedSource?: {
+  shot?: ShotContent; keyframe?: { assetId: string }; referenceAssets?: { assetId: string }[];
+  /** A clip request's end frame, or an end keyframe request's start frame and end position. */
+  end?: { assetId: string } | { start: { assetId: string }; endState: string };
+} };
 
 export type JobType = GenerationKind | 'assemble';
 

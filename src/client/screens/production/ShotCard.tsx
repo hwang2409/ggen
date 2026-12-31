@@ -184,6 +184,8 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   const end = view.endKeyframe;
   if (showsEndFrame(view) && end && !view.endKeyframeApproved && end.staleAt === null) return { left: { tone: 'draft', text: `end frame v${end.version}` }, right: { text: 'needs review' } };
   if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };
+  // the server refuses the clip until a current end frame is approved, so the end frame is the next step, not the clip
+  if (view.keyframeApproved && view.endFrameStale) return { left: { tone: 'stale', text: `end frame v${view.endFrameStale.version} stale` }, right: next('redraw end frame') };
   if (clip && !view.clipCurrent) return { left: { tone: 'stale', text: `clip v${clip.version} stale` }, right: next('redo') };
   if (clip) {
     // a clip redone after its keyframe changed is not a retry

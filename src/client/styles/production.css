@@ -83,7 +83,7 @@
 .icon-btn::after { content: ""; position: absolute; inset: -6px; }
 @media (hover: hover) and (pointer: fine) { .icon-btn:hover { color: var(--fg); background: var(--ink-3); } }
 /* the shot's still or clip: a fixed 9:16 column, so switching or loading the video never moves the sheet */
-.inspector-media { flex: none; display: flex; flex-direction: column; gap: 8px; }
+.inspector-media { flex: none; max-width: 100%; display: flex; flex-direction: column; gap: 8px; }
 .inspector-media .seg { align-self: stretch; }
 .inspector-media .seg label { flex: 1; justify-content: center; padding: 0 8px; }
 .inspector-media .frame { width: 100%; }

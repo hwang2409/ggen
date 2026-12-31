@@ -322,8 +322,10 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const assembling = running.find((j) => j.type === 'assemble');
   const withClip = views.filter((v) => v.clipCurrent).length;
   const failed = views.filter((v) => v.failure);
-  const retryable = failed.filter((v) => !v.failure?.item.error?.contentRejected);
-  const partial = failed.length > 0 ? failed[0].failure!.job : null;
+  // end frames are drawn per shot, never in a batch: the batch banner and its retry cover only keyframe and clip failures
+  const batchFailed = failed.filter((v) => v.failure!.job.type !== 'end_keyframe');
+  const retryable = batchFailed.filter((v) => !v.failure?.item.error?.contentRejected);
+  const partial = batchFailed.length > 0 ? batchFailed[0].failure!.job : null;
   const partialBatch = partial && partial.items.length > 1 ? partial : null;
   // the retry asks the estimate route before it starts; until then only the planned stop locks it
   const retryLock = paidLock(data.spend, provider, null);
@@ -513,18 +515,18 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <div className="flex-1 flex flex-col gap-0.5">
                 <span className="what num">
                   {partialBatch.progressCurrent} of {partialBatch.items.length} {retryNoun}s finished.{' '}
-                  {failed.length === 1 ? `Shot ${pad2(failed[0].shot.ordinal)} failed.` : `${failed.length} shots failed.`}
+                  {batchFailed.length === 1 ? `Shot ${pad2(batchFailed[0].shot.ordinal)} failed.` : `${batchFailed.length} shots failed.`}
                 </span>
                 <span className="text-13 text-fg-2">
-                  {failed[0].failure!.item.error?.contentRejected ? 'Rejected by the provider’s content check. Open the shot and edit it before regenerating.' : failed[0].failure!.item.error?.cause}{' '}
-                  {failed[0].failure!.item.error?.contentRejected ? 'The call settled at the reserved amount.' : failed[0].failure!.item.error?.mayHaveBeenCharged
+                  {batchFailed[0].failure!.item.error?.contentRejected ? 'Rejected by the provider’s content check. Open the shot and edit it before regenerating.' : batchFailed[0].failure!.item.error?.cause}{' '}
+                  {batchFailed[0].failure!.item.error?.contentRejected ? 'The call settled at the reserved amount.' : batchFailed[0].failure!.item.error?.mayHaveBeenCharged
                     ? 'It may have been charged: its reservation stays held until the call is reconciled.'
                     : 'It was not charged; its reservation was released.'}{' '}
                   The {partialBatch.progressCurrent} finished {partialBatch.progressCurrent === 1 ? `${retryNoun} is` : `${retryNoun}s are`} kept.
                 </span>
                 {retryLock && !stopped && <span className="lock-reason"><LockIcon className="i size-3.5" />{retryLock}</span>}
               </div>
-              <Button variant="text" onClick={() => onSelect(failed[0].shot.id)}>Details</Button>
+              <Button variant="text" onClick={() => onSelect(batchFailed[0].shot.id)}>Details</Button>
               {retryable.length > 0 && <Button variant={primary === 'retry' ? 'primary' : 'secondary'} estimate={estimateLabel(null, provider)} disabled={busy || Boolean(retryLock)}
                 onClick={() => start((['keyframe', 'clip'] as const).flatMap((kind) => {
                   const shotIds = retryable.filter((v) => v.failure!.job.type === kind).map((v) => v.shot.id);

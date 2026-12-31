@@ -1,6 +1,6 @@
 import { effectiveStyle } from '../../../shared/style.js';
 import { referenceSlugs, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
-import type { GenerationProvider, GenerationRequest, GenerationResult, GenerationStatus, CostEstimate, SubmittedGeneration } from '../types.js';
+import { spendOperation, type GenerationProvider, type GenerationRequest, type GenerationResult, type GenerationStatus, type CostEstimate, type SubmittedGeneration } from '../types.js';
 import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
@@ -149,7 +149,7 @@ export class FalImageProvider implements GenerationProvider {
     const image = imageRequest(request);
     checkReferences(image);
     const { endpoint, usdMicros } = imageRoute(image);
-    return { usdMicros: isTextOnlyKeyframe(image) ? usdMicros : Math.max(MIN_ESTIMATE, usdMicros), model: endpoint, operation: image.kind, repair: false };
+    return { usdMicros: isTextOnlyKeyframe(image) ? usdMicros : Math.max(MIN_ESTIMATE, usdMicros), model: endpoint, operation: spendOperation(image), repair: false };
   }
 
   async submit(request: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {

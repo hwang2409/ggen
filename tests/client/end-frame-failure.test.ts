@@ -37,3 +37,21 @@ describe('a content-rejected clip with an end frame', () => {
     expect(view(null, undefined).failure).not.toBeNull();
   });
 });
+
+/** An end frame the provider's content check rejected, drawn from start keyframe kf-1. */
+const rejectedEnd: Job = {
+  ...rejectedClip(undefined), type: 'end_keyframe',
+  items: [{
+    shotId: 'shot-1', status: 'failed', error: { title: 'Rejected', cause: 'Rejected.', mayHaveBeenCharged: false, contentRejected: true },
+    rejectedSource: { shot: content, referenceAssets: [], end: { start: { assetId: 'kf-1' }, endState: content.endState! } },
+  }],
+};
+const endView = (approvedKeyframe: string) =>
+  shotViews({ shots: [{ ...shot(null), approvedKeyframeAssetId: approvedKeyframe }], assets: [], characters: [], jobs: [rejectedEnd] } as unknown as Production)[0];
+
+describe('a content-rejected end frame', () => {
+  it('stays the current failure while its start keyframe is approved, and not once another one is', () => {
+    expect(endView('kf-1').failure).not.toBeNull();
+    expect(endView('kf-2').failure).toBeNull();
+  });
+});

@@ -14,7 +14,7 @@ import { memoryDigest } from '../../pipeline/series-memory.js';
 import { requiredShotCount } from '../../pipeline/shot-list.js';
 import { DEFAULT_MOTION_PROMPT, HOOK_SECONDS_MAX, SHOT_SECONDS_MIN } from '../../../shared/shot-limits.js';
 import { READING_CHARS_PER_SECOND_MAX } from '../../../shared/captions.js';
-import { GenerationOutputError } from '../types.js';
+import { GenerationOutputError, spendOperation } from '../types.js';
 import type {
   GenerationProvider,
   GenerationRequest,
@@ -667,7 +667,7 @@ export class MockProvider implements GenerationProvider {
     this.invalidOutputFor = options.invalidOutputFor;
   }
 
-  estimate(request: GenerationRequest) { return { usdMicros: 0, model: MODEL, operation: request.kind, repair: 'repair' in request.input && Boolean(request.input.repair) }; }
+  estimate(request: GenerationRequest) { return { usdMicros: 0, model: MODEL, operation: spendOperation(request), repair: 'repair' in request.input && Boolean(request.input.repair) }; }
 
   async submit(request: GenerationRequest, options: { reservationId: string }): Promise<SubmittedGeneration> {
     if (!options.reservationId) throw new Error('mock generation requires an active reservation');

@@ -87,6 +87,11 @@ export type ShotView = {
   /** An end keyframe made since the shot's last approval and not approved yet, else the approved one. */
   endKeyframe: Asset | null;
   endKeyframeApproved: boolean;
+  /**
+   * The approved end frame of a shot with an end position, once it is stale (a new start keyframe or end position): the server refuses
+   * every clip of the shot until a current end frame is approved (`validateClipGate`), so no clip is offered until then.
+   */
+  endFrameStale: Asset | null;
   /** The shot's item in a running job. `position` counts within that job. */
   active: { job: Job; item: JobItem; position: number } | null;
   /** The newest job that touched this shot failed on it, and nothing has run since. */
@@ -113,9 +118,11 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
   if (JSON.stringify(visual(source.shot)) !== JSON.stringify(visual(shot.content))) return false;
   if (job.type === 'clip') {
     // a clip request carries the approved end frame only for a shot with an end position; a newly approved end frame is a new request
-    const end = source.end?.assetId ?? null;
+    const end = source.end && 'assetId' in source.end ? source.end.assetId : null;
     return source.keyframe?.assetId === shot.approvedKeyframeAssetId && end === (shot.content.endState ? shot.approvedEndKeyframeAssetId : null);
   }
+  // an end frame is drawn from the approved start keyframe: a different one makes a new request
+  if (job.type === 'end_keyframe' && (source.end && 'start' in source.end ? source.end.start.assetId : null) !== shot.approvedKeyframeAssetId) return false;
   return !source.referenceAssets || JSON.stringify(source.referenceAssets.map(({ assetId }) => assetId)) === JSON.stringify(
     referenceSlugs(shot.content).map((slug) => characters.find((character) => character.slug === slug)?.approvedAssetId));
 }
@@ -149,6 +156,7 @@ export function shotViews(production: Production): ShotView[] {
       endKeyframes,
       endKeyframe,
       endKeyframeApproved: endKeyframe !== null && endKeyframe === approvedEnd,
+      endFrameStale: approvedEnd && approvedEnd.staleAt !== null && shot.content.endState ? approvedEnd : null,
       active: latest && item && isActive(latest) && !done ? { job: latest, item, position: itemIndex + 1 } : null,
       failure: latest && item && currentFailure(latest, item, shot, production.characters) ? { job: latest, item } : null,
       stale: shot.staleAt !== null,
@@ -165,7 +173,8 @@ export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing' | 
 export function batchPlans(views: ShotView[]): { keyframes: BatchPlan; clips: BatchPlan } {
   // a failed end frame holds only the end frame: its start keyframe and clip still take part in the batch
   const idle = views.filter((v) => !v.active && (!v.failure || v.failure.job.type === 'end_keyframe'));
-  const animatable = idle.filter((v) => !v.stale && v.keyframeApproved && !v.clipCurrent && !v.pendingClip);
+  // a shot whose approved end frame is stale waits for a current one: the server refuses its clip
+  const animatable = idle.filter((v) => !v.stale && v.keyframeApproved && !v.clipCurrent && !v.pendingClip && !v.endFrameStale);
   const combine = (type: BatchPlan['type'], missing: BoardShot[], stale: BoardShot[]): BatchPlan => ({
     type, why: missing.length > 0 && stale.length > 0 ? 'all' : missing.length > 0 ? 'missing' : 'stale', shots: [...missing, ...stale],
   });
