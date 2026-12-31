@@ -123,7 +123,7 @@ describe('Turbo retime', () => {
     try {
       await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=white:s=720x1280:r=31', '-frames:v', '161',
         '-vf', 'fade=in:st=0:d=5.13,settb=1/15872,setpts=N*0.0320625/TB', '-fps_mode', 'passthrough', '-enc_time_base', '1/15872',
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-x264-params', 'bframes=2:b-adapt=0', '-pix_fmt', 'yuv420p', encoded]);
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-x264-params', 'bframes=3:b-adapt=0', '-pix_fmt', 'yuv420p', encoded]);
       await ffmpeg(['-y', '-i', encoded, '-c', 'copy', '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=if(eq(N\\,160)\\,DURATION*4\\,DURATION)', source]);
       const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=duration,nb_frames', '-of', 'json', source], { encoding: 'utf8' }));
       const lastFrame = Math.max(...execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', source], { encoding: 'utf8' }).trim().split('\n').map(Number));
