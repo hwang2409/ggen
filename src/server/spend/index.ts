@@ -341,7 +341,8 @@ function mapLineItem(row: EntryRow): SpendLineItem {
 
 function stageFor(action: unknown, operation: string): ProjectSpendStage {
   if (action === 'character-references' || operation === 'character_ref') return 'references';
-  if (action === 'keyframes' || action === 'end-keyframes' || operation === 'keyframe' || operation === 'end_keyframe' || operation === 'keyframeCheck') return 'keyframes';
+  if (action === 'end-keyframes' || operation === 'end_keyframe') return 'end_frames';
+  if (action === 'keyframes' || operation === 'keyframe' || operation === 'keyframeCheck') return 'keyframes';
   if (action === 'clips' || action === 'clip-checks' || operation === 'clip' || operation === 'clipCheck') return 'clips';
   if (action === 'assembly' || operation === 'assembly') return 'assembly';
   return 'story';

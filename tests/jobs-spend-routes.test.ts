@@ -151,7 +151,7 @@ describe('jobs and spend routes', () => {
     if (blocked) expect(stage.unavailableReason).toMatch(/approved current|approved reference/);
   });
 
-  it('counts an end frame call in the keyframes stage, by its action or by its operation alone', () => {
+  it('counts an end frame call in its own end frames stage, by its action or by its operation alone', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-end-spend-'));
     directories.push(directory);
     const db = openDatabase(path.join(directory, 'test.sqlite'));
@@ -163,7 +163,7 @@ describe('jobs and spend routes', () => {
     job.run('job-legacy', '{}', timestamp, timestamp);
     reserve(db, { jobId: 'job-action', estimateUsdMicros: 40_000, model: 'seedream-edit', operation: 'end_keyframe' });
     reserve(db, { jobId: 'job-legacy', estimateUsdMicros: 5, model: 'seedream-edit', operation: 'end_keyframe' });
-    expect(getProjectSpend(db, 'project-1').buckets).toEqual([{ stage: 'keyframes', model: 'seedream-edit', settledUsdMicros: 0, reservedUsdMicros: 40_005 }]);
+    expect(getProjectSpend(db, 'project-1').buckets).toEqual([{ stage: 'end_frames', model: 'seedream-edit', settledUsdMicros: 0, reservedUsdMicros: 40_005 }]);
     db.close();
   });
 
