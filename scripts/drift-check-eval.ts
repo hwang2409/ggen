@@ -62,7 +62,8 @@ const passes = (outcome: Omit<Outcome, 'pass'>) => outcome.verdict !== undefined
 function selected(cases: Case[], only: string | undefined): Case[] {
   if (!only) return cases;
   const wanted = only.split(',').map((item) => item.trim()).filter(Boolean);
-  const picked = cases.filter((item) => wanted.some((want) => want === item.id || want === `${item.id}:${item.subject}`));
+  // in the order given, so a capped run spends on the first fixtures named
+  const picked = [...new Set(wanted.flatMap((want) => cases.filter((item) => want === item.id || want === `${item.id}:${item.subject}`)))];
   const unknown = wanted.filter((want) => !cases.some((item) => want === item.id || want === `${item.id}:${item.subject}`));
   if (unknown.length) throw new Error(`unknown fixtures: ${unknown.join(', ')}`);
   return picked;
