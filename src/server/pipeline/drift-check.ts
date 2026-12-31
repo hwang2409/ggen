@@ -71,16 +71,19 @@ const NOT_OBJECTS = new Set(('the and with into onto from her his their its she 
   // helper verbs: "the lamp will be lit" is about the lamp, not "will"
   + 'will would shall should could might must was become becomes seem seems '
   // the words of a several-word state ("switches the lamp off", "goes dark")
-  + 'switche switch switched turned flick flicked power powered off dark out goe went blow blown blew flicker flickered').split(' '));
+  + 'switches switch switched turned flick flicked power powered off dark out goes went blow blown blew flicker flickered').split(' '));
 
 type StateChange = { pair: number; side: 0 | 1; objects: Set<string> };
 
 const stateWord = (word: string) => STATE_PAIRS.some((pair) => pair.some((pattern) => new RegExp(`^(?:${pattern.source})$`).test(word)));
 /** The object words of a stretch of a clause: state words, people, adverbs, and words that name no object are dropped. */
 const objectWords = (text: string, people: ReadonlySet<string>) => (text.match(/[a-z][a-z'-]{2,}/g) ?? [])
-  .filter((word) => !stateWord(word) && !/ly$/.test(word))
+  .filter((word) => !stateWord(word) && !/ly$/.test(word) && !NOT_OBJECTS.has(word))
+  // the plural s is cut only after the word list is read: "was" is a helper verb, not the noun "wa"
   .map((word) => word.replace(/'s$/, '').replace(/(?<=..)s$/, ''))
   .filter((word) => !NOT_OBJECTS.has(word) && !people.has(word));
+// "opens the door and the window": a determiner after "and" or "or" starts a second object of the same verb
+const SECOND_OBJECT = /^(?:the|a|an|his|her|their|its|this|that)$/;
 
 // a pronoun names the nearest earlier object of its sentence ("Mio waits by the lamp and it lights": the lamp)
 const PRONOUN = new Set(['it', 'they', 'them']);
@@ -104,17 +107,27 @@ function stateChanges(text: string, people: ReadonlySet<string>, fallback: reado
         if (NEGATION.test(before) || NOT_YET.test(before)) return [];
         const antecedent = () => objectWords(earlier + before, people).at(-1) ?? ANY_OBJECT;
         const after = clause.slice(match.index + match[0].length).split(/\s+/).filter(Boolean);
-        const end = after.findIndex((word) => OBJECT_END.has(word));
+        const objectEnd = (from: number) => {
+          const index = after.findIndex((word, at) => at >= from && OBJECT_END.has(word));
+          return index < 0 ? after.length : index;
+        };
+        const end = objectEnd(0);
         // a several-word state holds its object: "switches the lamp off"
-        const stretch = objectWords(`${match[0]} ${after.slice(0, end < 0 ? undefined : end).join(' ')}`, people);
+        const stretch = objectWords(`${match[0]} ${after.slice(0, end).join(' ')}`, people);
         // a state word right before a noun is its adjective: "the open door creaks" is about the door, not "creaks"
         const adjective = after.length > 0 && objectWords(after[0], people).length > 0;
         const objects = adjective ? stretch.slice(0, 2) : stretch.slice(-1);
+        for (let at = end; (after[at] === 'and' || after[at] === 'or') && SECOND_OBJECT.test(after[at + 1] ?? ''); ) {
+          const next = objectEnd(at + 1);
+          objects.push(...objectWords(after.slice(at + 1, next).join(' '), people).slice(-1));
+          at = next;
+        }
         if (!objects.length && PRONOUN.has(after[0]?.replace(/\W+$/, '') ?? '')) objects.push(antecedent());
         const lead = before.split(/\s+/).filter(Boolean);
         const subjectWords = lead.slice(lead.map((word) => OBJECT_END.has(word)).lastIndexOf(true) + 1);
+        // a state set off by commas with no subject of its own ("The lantern, glowing, hangs") names the noun before it
         const subject = objectWords(subjectWords.join(' '), people).at(-1)
-          ?? (PRONOUN.has(subjectWords.at(-1) ?? '') ? antecedent() : undefined);
+          ?? (PRONOUN.has(subjectWords.at(-1) ?? '') || (!lead.length && earlier.trim()) ? antecedent() : undefined);
         const named = [...objects, ...(subject === undefined ? [] : [subject])];
         return [{ pair: index, side: side as 0 | 1, objects: new Set(named.length ? named : fallback) }];
       })));
