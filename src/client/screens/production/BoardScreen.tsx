@@ -246,8 +246,8 @@ function BoardHeader({ summary, children }: { summary: string; children?: ReactN
         <h1 className="text-20 font-semibold">Production</h1>
         <p className="text-13 text-fg-3 num whitespace-nowrap">{summary}</p>
       </div>
-      {/* several batch steps at once wrap under each other, never squeeze the summary */}
-      {children && <div className="flex items-center justify-end flex-wrap gap-3 ml-auto max-[699px]:justify-start max-[699px]:ml-0">{children}</div>}
+      {/* one row beside the title while it fits; else the whole toolbar wraps under the title (production.css) */}
+      {children && <div className="board-tools">{children}</div>}
     </div>
   );
 }

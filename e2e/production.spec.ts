@@ -48,6 +48,89 @@ test('board with the inspector', async ({ page }) => {
   await expect(page).toHaveScreenshot('board-inspector.png');
 });
 
+/** A free preview with four header steps at once: generate 3 clips, review keyframes, review clips, and assemble. */
+const crowdedBoard = async (page: Page) => {
+  const server = await mockApi(page, { production: 'board' });
+  server.projects[0] = { ...server.projects[0], providerMode: 'mock' };
+  const keyframe = (n: number) => server.assets.find((a) => a.shotId === shotId(n) && a.kind === 'keyframe')!.id;
+  server.assets = server.assets.filter((a) => !(a.kind === 'clip' && [shotId(1), shotId(2), shotId(3)].includes(a.shotId!)));
+  server.shots = server.shots.map((shot, i) => ({ ...shot, approvedKeyframeAssetId: i < 3 ? keyframe(i + 1) : null, approvedClipAssetId: null, staleAt: null }));
+  await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+};
+// the toolbar is the header's second block, after the title
+const toolButtons = (page: Page) => page.locator('.board-h > div:nth-child(2) > .btn');
+const toolbarRows = (page: Page) => toolButtons(page).evaluateAll((buttons) =>
+  [...new Set(buttons.map((b) => Math.round(b.getBoundingClientRect().top)))]);
+
+test('the board header keeps four steps on one line beside the docked inspector, and wraps whole at 900 and 390', async ({ page }) => {
+  await crowdedBoard(page);
+  await page.goto(`${board}?shot=${shotId(2)}`);
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.getByRole('heading', { name: 'Shot 02' })).toBeVisible();
+  await expect(toolButtons(page)).toHaveCount(4);
+  expect(await toolbarRows(page), 'one line at 1440 with the inspector open').toHaveLength(1);
+  const title = (await page.getByRole('heading', { name: 'Production' }).boundingBox())!;
+  const first = (await toolButtons(page).first().boundingBox())!;
+  expect(first.y, 'beside the title, not under it').toBeLessThan(title.y + title.height);
+
+  await page.setViewportSize({ width: 900, height: 1100 });
+  await page.getByRole('button', { name: 'Close inspector (Esc)' }).click();
+  // too wide for the title's row: the whole toolbar moves under the title, flush left, still one line
+  await expect.poll(() => toolbarRows(page)).toHaveLength(1);
+  const summary = (await page.locator('.board-h p').boundingBox())!;
+  const wrapped = (await toolButtons(page).first().boundingBox())!;
+  expect(wrapped.y).toBeGreaterThan(summary.y + summary.height);
+  expect(Math.round(wrapped.x)).toBe(Math.round(summary.x));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  // on the phone each row of buttons fills the width: rows line up on both edges, and nothing leaves the screen
+  await expect.poll(async () => (await toolbarRows(page)).length).toBeGreaterThan(1);
+  const edges = await toolButtons(page).evaluateAll((buttons) => buttons.map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }));
+  expect(Math.min(...edges.map(([left]) => left))).toBe(16);
+  expect(Math.max(...edges.map(([, right]) => right))).toBe(390 - 16);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});
+
+test('Escape closes only the topmost layer: a sheet or a popover before the inspector', async ({ page }) => {
+  await open(page, `${board}?shot=${shotId(7)}`);
+  const inspector = page.getByRole('complementary');
+  await expect(inspector.getByRole('heading', { name: 'Shot 07' })).toBeVisible();
+  const opened = () => page.locator(':popover-open');
+
+  await page.getByRole('button', { name: /Spend .* of \$22 planned/ }).click();
+  await expect(opened()).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(opened(), 'the popover on top closes first').toHaveCount(0);
+  await expect(inspector).toBeVisible();
+
+  await page.getByRole('button', { name: /Change how this project generates/ }).click();
+  const sheet = page.getByRole('dialog', { name: 'Switch to the free local preview' });
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet, 'the sheet on top closes first').toBeHidden();
+  await expect(inspector).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(inspector).toBeHidden();
+});
+
+test('a shot link opens its inspector, and browser back closes a shot opened from the board', async ({ page }) => {
+  await open(page, `${board}?shot=${shotId(7)}`);
+  await expect(page.getByRole('heading', { name: 'Shot 07' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(new RegExp(`${board}$`));
+  await page.getByRole('button', { name: /^Shot 03,/ }).click();
+  await expect(page).toHaveURL(new RegExp(`${board}\\?shot=${shotId(3)}$`));
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('heading', { name: 'Shot 04' })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${board}\\?shot=${shotId(4)}$`));
+  await page.goBack();
+  await expect(page.getByRole('complementary')).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`${board}$`));
+  await page.goForward();
+  await expect(page.getByRole('heading', { name: 'Shot 04' })).toBeVisible();
+});
+
 test('the mock contact sheet reviews by keyboard: a 44 px pick per ready card, no card moves, one confirmation', async ({ page }) => {
   const server = await mockApi(page, { production: 'board' });
   // mock project, keyframes drawn for every shot and none approved but shot 01's, no clips
