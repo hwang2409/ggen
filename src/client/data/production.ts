@@ -33,7 +33,11 @@ export type JobError = {
 };
 
 /** One item of a job; `shotId` is the server's item key (a character id for references, `episode` for assembly). */
-export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null; rejectedSource?: { shot?: ShotContent; keyframe?: { assetId: string }; referenceAssets?: { assetId: string }[] } };
+export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null; rejectedSource?: {
+  shot?: ShotContent; keyframe?: { assetId: string }; referenceAssets?: { assetId: string }[];
+  /** A clip request's end frame, or an end keyframe request's start frame and end position. */
+  end?: { assetId: string } | { start: { assetId: string }; endState: string };
+} };
 
 export type JobType = GenerationKind | 'assemble';
 
@@ -82,7 +86,9 @@ export type Production = {
 };
 
 /** Generation actions available from the production board. */
-export type ShotGenerateRequest = GenerateRequest & { kind: 'keyframe' | 'clip' | 'clip_check' | 'captions' };
+export type ShotGenerateRequest = GenerateRequest & { kind: 'keyframe' | 'end_keyframe' | 'clip' | 'clip_check' | 'captions' };
+/** The shot assets one approval sets, each by its own route. */
+export type ShotAssetKind = 'keyframe' | 'end_keyframe' | 'clip';
 
 export type ProductionApi = {
   load(): Promise<Production>;
@@ -94,11 +100,11 @@ export type ProductionApi = {
   assemble(subtitleMode: SubtitleMode): Promise<Job>;
   shotAssetImpact(shotId: string, assetId: string): Promise<StalenessImpact>;
   /**
-   * `PATCH /api/shots/:id/approved-keyframe | approved-clip {assetId, expectedApprovedId?, expectedImpact?}`: one write; the server marks what goes stale.
+   * `PATCH /api/shots/:id/approved-keyframe | approved-end-keyframe | approved-clip {assetId, expectedApprovedId?, expectedImpact?}`: one write; the server marks what goes stale.
    * With `expectedApprovedId` it writes only while that is still the approved one (null: none), else 409 `approval changed`.
    * With `expectedImpact` it also requires the previewed stale asset sets, else 409 `impact changed`.
    */
-  useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string, expectedApprovedId?: string | null, expectedImpact?: string): Promise<void>;
+  useVersion(shotId: string, kind: ShotAssetKind, assetId: string, expectedApprovedId?: string | null, expectedImpact?: string): Promise<void>;
   /** Fast review: `POST /api/projects/:id/impact {shots}`, the combined plan of approving these versions together. */
   shotAssetsImpact(shots: Array<{ shotId: string; assetId: string }>): Promise<StalenessImpact>;
   /**
@@ -155,7 +161,7 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
 const generationKind = EstimateResponse.shape.kind;
 // lane a's pipeline jobs (`type: 'pipeline'`) name their stage in `input.action`
 const pipelineKinds: Record<string, GenerationKind> = {
-  bible: 'bible', script: 'script', 'shot-list': 'shot_list', captions: 'captions', 'character-references': 'character_ref', keyframes: 'keyframe', clips: 'clip', 'clip-checks': 'clip_check',
+  bible: 'bible', script: 'script', 'shot-list': 'shot_list', captions: 'captions', 'character-references': 'character_ref', keyframes: 'keyframe', 'end-keyframes': 'end_keyframe', clips: 'clip', 'clip-checks': 'clip_check',
 };
 
 /** The board kind of a server job type: `generate:<kind>`, `pipeline`, or `assemble`; null for anything else. */
@@ -282,7 +288,7 @@ export function createProductionApi(projectId: string, episode: number): Product
     },
     shotAssetImpact: (shotId, assetId) => shotAssetImpact(projectId, shotId, assetId),
     async useVersion(shotId, kind, assetId, expectedApprovedId, expectedImpact) {
-      await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId, expectedImpact } });
+      await call(`/shots/${id(shotId)}/approved-${kind.replace('_', '-')}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId, expectedImpact } });
     },
     shotAssetsImpact: (shots) => shotAssetsImpact(projectId, shots),
     async approveShots(request) {

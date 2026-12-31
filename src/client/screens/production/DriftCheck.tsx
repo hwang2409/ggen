@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Asset, DriftCheck, EstimateResponse, ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
+import { Link } from '../../route';
 import { Button } from '../../ui/Button';
 import { AlertIcon, CheckIcon, LockIcon } from '../../ui/icons';
 import { estimateLabel, paidLock, type ShotView } from './model';
@@ -59,7 +60,17 @@ type Props = {
   busy: boolean;
   /** A `clip-checks` job item for this shot is queued or running. */
   checking: boolean;
+  /** The shot editor at this shot, when the shot has no end position yet; null when it has one. */
+  endPositionHref?: string | null;
 };
+
+/**
+ * The clip did not end where the action says: `not_shown` or `staging_wrong` (src/server/pipeline/drift-check.ts `ACTION_TEXT.clip`; the
+ * finding keeps only its words). An end position lets the shot draw an end frame for the clip to end on.
+ */
+const ENDS_WRONG = ['Not visible:', 'Wrong place or direction:', 'The written action is not visible.', 'The action happens in the wrong place or direction.'];
+const endsWrong = (finding: NonNullable<DriftCheck['findings']>[number]) =>
+  finding.kind === 'action' && finding.source === 'clip' && ENDS_WRONG.some((words) => finding.text.startsWith(words));
 
 /** Why a skipped check was skipped, as one line; null when the check was not skipped. */
 export function skippedNote(asset: Asset, check: DriftCheck | null): string | null {
@@ -73,7 +84,7 @@ const footer: Record<DriftSubject, string> = {
 };
 
 /** Under the shot's media in the inspector: the verdict, its findings, what the model saw, and the step that fixes it. */
-export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy, checking }: Props) {
+export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy, checking, endPositionHref }: Props) {
   const label = `${subjectName(subject)} v${asset.version} check`;
   // a skipped check is a note, not a panel: the inspector shows it once per shot (`skippedNote`)
   if (check?.state === 'skipped') return null;
@@ -95,11 +106,18 @@ export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, pro
   // a defect that starts in the keyframe needs a new keyframe first; a new clip from the same keyframe repeats it
   const fromKeyframe = findings.some((finding) => finding.source === 'keyframe');
   const actions = verdict === 'matches' ? [] : subject === 'keyframe' ? [redraw] : fromKeyframe ? [redraw, reclip] : [reclip];
+  const offerEnd = subject === 'clip' && verdict === 'differs' && endPositionHref && findings.some(endsWrong) ? endPositionHref : null;
   const mark = verdict === 'differs' ? <AlertIcon className="i text-amber" /> : verdict === 'review' ? <span className="d" /> : <CheckIcon className="i text-lime" />;
   return (
     <Panel label={label} title={verdictTitle(subject, verdict)} mark={mark} verdict={verdict}>
       {findings.length > 0 && <ul className="drift-findings">{findings.map((finding, index) => <li key={index}>{finding.text}</li>)}</ul>}
       {check.observed && <p className="text-13 text-fg-2">Seen: {check.observed}</p>}
+      {offerEnd && (
+        <div className="flex flex-col items-start gap-1">
+          <p className="text-13 text-fg-2">Write where the action ends. The shot can then draw an end frame for the clip to end on.</p>
+          <Link href={offerEnd} className="btn text sm -ml-2 no-underline">Add end position</Link>
+        </div>
+      )}
       {actions.some(Boolean) && (
         <div className="flex flex-wrap gap-2">
           {actions.map((action) => action && (

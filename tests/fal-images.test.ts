@@ -414,8 +414,8 @@ describe('fal image provider', () => {
     const provider = new FalImageProvider(storage);
     try {
       // one call at the start keyframe route price, and no check call
-      expect(provider.estimate(endRequest)).toEqual(provider.estimate(startRequest));
-      expect(provider.estimate(endRequest)).toMatchObject({ usdMicros: 40_000, model: 'fal-ai/bytedance/seedream/v4.5/edit', operation: 'keyframe' });
+      expect(provider.estimate(endRequest)).toEqual({ ...provider.estimate(startRequest), operation: 'end_keyframe' });
+      expect(provider.estimate(endRequest)).toMatchObject({ usdMicros: 40_000, model: 'fal-ai/bytedance/seedream/v4.5/edit', operation: 'end_keyframe' });
       expect(plannedDriftCheck(endRequest, provider)).toBeUndefined();
       expect(plannedDriftCheck(startRequest, provider)).toBeDefined();
       // a shot with no references still edits its start frame, never the text-to-image route

@@ -700,6 +700,8 @@ test.describe('drift checks', () => {
         const clip = sheet.getByRole('region', { name: 'Clip v2 check' });
         await expect(clip.getByRole('button')).toHaveText([/^Redraw keyframe/, /^New clip/]);
         await expect(clip).toContainText('Seen: Julian stands at the counter');
+        // the action is not visible and the shot has no end position: the panel points at the shot editor, and does nothing on its own
+        await expect(clip.getByRole('link', { name: 'Add end position' })).toBeVisible();
         // the tall sheet shows the keyframe's own check below the clip's
         await (width === 900 ? sheet.getByRole('region', { name: 'Keyframe v1 check' }) : clip).scrollIntoViewIfNeeded();
         await expect(sheet).toHaveScreenshot(`drift-inspector-differs-${width}.png`);
