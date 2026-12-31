@@ -308,16 +308,25 @@ export function judgeDriftCheck(subject: DriftCheckSubject, output: DriftCheckOu
 
 // the garment nouns a finding may name; anything else the model gives (a color, "not visible") reads as "clothing"
 const GARMENTS = new Set([
-  'anorak', 'apron', 'blazer', 'blouse', 'boots', 'cape', 'cardigan', 'cheongsam', 'cloak', 'coat', 'coveralls', 'dress',
-  'gloves', 'gown', 'haori', 'hakama', 'hanbok', 'hat', 'hood', 'hoodie', 'jacket', 'jeans', 'jersey', 'jumper', 'jumpsuit',
-  'kilt', 'kimono', 'leggings', 'overalls', 'overcoat', 'pants', 'parka', 'pinafore', 'poncho', 'qipao', 'raincoat', 'robe',
-  'sari', 'scarf', 'shawl', 'shirt', 'shorts', 'skirt', 'smock', 'suit', 'sweater', 'sweatshirt', 'tracksuit', 'trousers',
-  'tunic', 'uniform', 'vest', 'waistcoat', 'windbreaker', 'yukata',
+  'anorak', 'apron', 'beanie', 'blazer', 'blouse', 'bodysuit', 'boots', 'cap', 'cape', 'cardigan', 'cheongsam', 'cloak', 'coat',
+  'coveralls', 'dress', 'gloves', 'gown', 'haori', 'hakama', 'hanbok', 'hat', 'heels', 'hood', 'hoodie', 'jacket', 'jeans',
+  'jersey', 'joggers', 'jumper', 'jumpsuit', 'kilt', 'kimono', 'leggings', 'leotard', 'loafers', 'mittens', 'overalls',
+  'overcoat', 'pants', 'parka', 'pinafore', 'polo', 'poncho', 'pullover', 'qipao', 'raincoat', 'robe', 'sandals', 'sari',
+  'scarf', 'shawl', 'shirt', 'shoes', 'shorts', 'skirt', 'slippers', 'smock', 'sneakers', 'socks', 'stockings', 'suit',
+  'sweater', 'sweatpants', 'sweatshirt', 'tee', 'tights', 'top', 'tracksuit', 'trainers', 'trousers', 'tunic', 'turtleneck',
+  'uniform', 'vest', 'waistcoat', 'windbreaker', 'yukata',
 ]);
 
-/** The garment noun of the model's garment name ("dark blue coat": "coat"), or "clothing" when it names none. */
+/**
+ * The garment noun of the model's garment name ("dark blue coat": "coat"), or "clothing" when it names none. The first
+ * garment named is the outer one ("jacket over shirt": "jacket"); in a compound the last word is the garment ("dress shirt").
+ */
 function garmentNoun(garment: string): { noun: string; plural: boolean } {
-  const noun = garment.toLowerCase().split(/[^a-z]+/).filter((word) => GARMENTS.has(word)).at(-1);
+  // a hyphen joins a compound ("t-shirt"); other punctuation ends it
+  const words = garment.toLowerCase().match(/[a-z]+|[^a-z\s-]+/g) ?? [];
+  let index = words.findIndex((word) => GARMENTS.has(word));
+  while (index >= 0 && GARMENTS.has(words[index + 1] ?? '')) index += 1;
+  const noun = words[index];
   // a pair word ("jeans", "boots") takes a plural verb; "dress" does not
   return noun ? { noun, plural: /[^s]s$/.test(noun) } : { noun: 'clothing', plural: false };
 }

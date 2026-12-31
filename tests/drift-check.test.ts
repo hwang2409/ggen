@@ -13,10 +13,10 @@ import { clipCheckOutdated, laterFingerprint, type DriftCheck, type ShotListShot
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs';
+import { ensureAttempts, JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation, wardrobeItemKey } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, wardrobeFindings, WardrobeCheckOutput, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
-import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
@@ -56,14 +56,18 @@ function falReplies(data: Record<string, unknown>, wardrobe?: { output: string; 
 }
 
 /** Paid media comes from the mock renderer under the fal name; checks go through the real vision adapter and a stubbed fal client. */
-function paidClips(options: { afterClip?: () => void } = {}): GenerationProvider {
+function paidClips(options: { afterClip?: () => void; beforeClip?: (request: GenerationRequest) => void } = {}): GenerationProvider {
   const mock = new MockProvider();
   const vision = new FalVisionProvider(strip, still, ends);
   const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck' || request.kind === 'keyframeCheck' || request.kind === 'wardrobeCheck';
   return {
     name: 'fal',
     estimate: (request) => isCheck(request) ? vision.estimate(request) : { usdMicros: 100_000, model: 'test-clip', operation: request.kind, repair: false },
-    submit: async (request, reservation) => isCheck(request) ? vision.submit(request, reservation) : { ...await mock.submit(request, reservation), provider: 'fal' },
+    submit: async (request, reservation) => {
+      if (isCheck(request)) return vision.submit(request, reservation);
+      if (request.kind === 'clip') options.beforeClip?.(request);
+      return { ...await mock.submit(request, reservation), provider: 'fal' };
+    },
     poll: (submitted) => isCheck(submitted.request) ? vision.poll(submitted) : mock.poll(submitted),
     async collect(submitted, state) {
       if (isCheck(submitted.request)) return vision.collect(submitted, state);
@@ -138,6 +142,24 @@ async function readyForClips(context: Context, { cast = false } = {}) {
   useConfiguredProvider(context);
   return shot.id;
 }
+
+/** Shots 1 and 2, each with the lead in its cast and an approved keyframe from a free preview; the project then switches to its configured provider. */
+async function readyForTwoClips(context: Context) {
+  const { db, project } = context;
+  await readyForKeyframes(context);
+  const ids = (db.prepare('SELECT id FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 2').all(project.id) as Array<{ id: string }>).map(({ id }) => id);
+  const [lead] = castOf(context, ids[0]);
+  for (const id of ids) db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.castSlugs', json(?), '$.propSlugs', json('[]')) WHERE id = ?").run(JSON.stringify([lead.slug]), id);
+  enqueue(context, 'keyframes', ids);
+  expect(await context.worker.runOnce()).toBe(true);
+  for (const keyframe of createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe')) approveShotAsset(db, keyframe.shotId!, keyframe.id, 'keyframe');
+  useConfiguredProvider(context);
+  return ids;
+}
+
+/** Every attempt of the job for the given item keys, in key order. */
+const attemptsOf = (context: Context, jobId: string, itemKeys: string[]) => context.db.prepare(`SELECT item_key AS itemKey, attempt, state FROM generation_attempts
+  WHERE job_id = ? AND item_key IN (${itemKeys.map(() => '?').join()}) ORDER BY item_key, attempt`).all(jobId, ...itemKeys) as Array<{ itemKey: string; attempt: number; state: string }>;
 
 async function runClip(context: Context, shotId: string) {
   const job = enqueue(context, 'clips', [shotId]);
@@ -348,6 +370,18 @@ describe('wardrobe findings', () => {
     ['glowing cloak, hidden', "Elena's cloak changes color by the end of the clip."],
     ['faded jeans', "Elena's jeans change color by the end of the clip."],
     ['red dress', "Elena's dress changes color by the end of the clip."],
+    ['jacket over shirt', "Elena's jacket changes color by the end of the clip."],
+    ['coat, scarf', "Elena's coat changes color by the end of the clip."],
+    ['white dress shirt', "Elena's shirt changes color by the end of the clip."],
+    ['gray suit jacket over a sweater', "Elena's jacket changes color by the end of the clip."],
+    ['striped t-shirt', "Elena's shirt changes color by the end of the clip."],
+    ['black tank top', "Elena's top changes color by the end of the clip."],
+    ['white sneakers', "Elena's sneakers change color by the end of the clip."],
+    ['leather shoes', "Elena's shoes change color by the end of the clip."],
+    ['brown boots', "Elena's boots change color by the end of the clip."],
+    ['ankle socks', "Elena's socks change color by the end of the clip."],
+    ['gray sweatpants', "Elena's sweatpants change color by the end of the clip."],
+    ['black tights', "Elena's tights change color by the end of the clip."],
   ])('names only the garment noun of %j, never a color or a visibility word', (garment, text) => {
     expect(texts(answer({ garment, color: 'differs' }))).toEqual([text]);
   });
@@ -682,6 +716,114 @@ describe('automatic clip check', () => {
     expect(later()).toContain('Emi waves from the far end of the pier.');
     expect(sentLater(1), 'the on-demand check reads the edited later shots').toEqual(later());
     expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done', laterFingerprint: laterFingerprint(later()) });
+  });
+
+  it('skips a queued clip and sends nothing once a cast member it was planned with has another approved reference', async () => {
+    const clips: GenerationRequest[] = [];
+    const context = setup('fal', paidClips({ beforeClip: (request) => clips.push(request) }));
+    const { db, project } = context;
+    const shotId = await readyForClips(context, { cast: true });
+    const job = enqueue(context, 'clips', [shotId]);
+
+    // A new approved reference for the lead after the clip was queued. The keyframe is pointed at it as well, so the
+    // keyframe stays current and only the rule on the cast references the wardrobe call was priced with sees the swap.
+    const lead = db.prepare('SELECT id, approved_asset_id AS assetId FROM characters WHERE project_id = ? AND slug = ?').get(project.id, castOf(context, shotId)[0].slug) as { id: string; assetId: string };
+    const columns = (db.prepare('PRAGMA table_info(assets)').all() as Array<{ name: string }>).map(({ name }) => name).filter((name) => name !== 'id' && name !== 'version');
+    const fresh = crypto.randomUUID();
+    db.prepare(`INSERT INTO assets (id, version, ${columns.join()}) SELECT ?, version + 100, ${columns.join()} FROM assets WHERE id = ?`).run(fresh, lead.assetId);
+    db.prepare('UPDATE characters SET approved_asset_id = ? WHERE id = ?').run(fresh, lead.id);
+    const keyframe = db.prepare('SELECT approved_keyframe_asset_id AS id FROM shots WHERE id = ?').get(shotId) as { id: string };
+    db.prepare("UPDATE assets SET metadata_json = json_set(metadata_json, '$.referenceAssetIds', json(?)) WHERE id = ?").run(JSON.stringify([fresh]), keyframe.id);
+    expect(isAssetSourceCurrent(db, keyframe.id), 'the keyframe is still current').toBe(true);
+
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(clips, 'no clip is sent').toEqual([]);
+    expect(submit, 'no check is sent').not.toHaveBeenCalled();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM generation_attempts WHERE job_id = ?').get(job.id), 'nothing is reserved').toEqual({ n: 0 });
+    expect(createAssetRepository(db).list(project.id, project.latestEpisode.id, 'clip')).toEqual([]);
+  });
+
+  it('a clip that fails releases its own check and wardrobe call at once, and keeps the reservations of the next shot', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage }, { output: CLEAN_WARDROBE, usage: { cost: 0.0091, completion_tokens: 700 } });
+    let jobId = '';
+    const snapshots: Array<ReturnType<typeof attemptsOf>> = [];
+    let keys: string[] = [];
+    let clipsSent = 0;
+    const context = setup('fal', paidClips({
+      // the second clip records the attempts as it is sent
+      beforeClip: () => { if (++clipsSent > 1) snapshots.push(attemptsOf(context, jobId, keys)); },
+    }));
+    const shots = await readyForTwoClips(context);
+    // the first clip is paid for but cannot be saved
+    vi.spyOn(context.storage, 'put').mockRejectedValueOnce(new Error('disk full'));
+    const plan = planPipelineAction(context.db, context.pipeline, context.project.id, 'clips', 1, shots)!;
+    // primary clips first, then each clip's check and wardrobe call in shot order
+    expect(plan.estimates).toHaveLength(6);
+    jobId = enqueuePipelinePlan(context.db, context.project.id, 'clips', plan, 'explicit').id;
+    const [first, second] = shots.map((id) => ({ clip: `shot:${id}:clip`, check: `shot:${id}:clip:check`, wardrobe: wardrobeItemKey(`shot:${id}:clip:check`) }));
+    keys = [first.check, first.wardrobe, second.clip, second.check, second.wardrobe];
+    // the second shot's calls are already reserved when the first clip fails, as after an earlier pass
+    ensureAttempts(context.db, jobId, 'fal', [
+      { itemKey: second.clip, estimate: plan.estimates[1] }, { itemKey: second.check, estimate: plan.estimates[4] }, { itemKey: second.wardrobe, estimate: plan.estimates[5] },
+    ]);
+
+    expect(await context.worker.runOnce()).toBe(true);
+    // right after the first clip fails, before the second clip is sent
+    expect(snapshots).toEqual([[
+      { itemKey: first.check, attempt: 1, state: 'released' },
+      { itemKey: first.wardrobe, attempt: 1, state: 'released' },
+      { itemKey: second.clip, attempt: 1, state: 'submitting' },
+      { itemKey: second.check, attempt: 1, state: 'reserved' },
+      { itemKey: second.wardrobe, attempt: 1, state: 'reserved' },
+    ].sort((a, b) => a.itemKey.localeCompare(b.itemKey))]);
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip').map(({ shotId }) => shotId)).toEqual([shots[1]]);
+  });
+
+  it('a clip check that fails releases its own wardrobe call and keeps the reservations of the next shot', async () => {
+    const context = setup('fal', paidClips());
+    const shots = await readyForTwoClips(context);
+    const lead = castOf(context, shots[0])[0].slug;
+    const [first, second] = shots.map((id) => ({ check: `shot:${id}:clip:check`, wardrobe: wardrobeItemKey(`shot:${id}:clip:check`) }));
+    const keys = [first.check, first.wardrobe, second.check, second.wardrobe];
+    let jobId = '';
+    let failing = '';
+    const snapshots: Array<ReturnType<typeof attemptsOf>> = [];
+    // every call gets its own request id; the second call of the on-demand job records the attempts as it is sent
+    submit.mockImplementation(async (_endpoint: string, { input }: { input: { system_prompt: string } }) => {
+      const id = `${input.system_prompt === WARDROBE_CHECK_SYSTEM_PROMPT ? 'wardrobe' : 'check'}-${submit.mock.calls.length}`;
+      if (jobId && !failing) failing = id;
+      else if (jobId) snapshots.push(attemptsOf(context, jobId, keys));
+      return { request_id: id };
+    });
+    status.mockResolvedValue({ status: 'COMPLETED' });
+    result.mockImplementation(async (_endpoint: string, { requestId }: { requestId: string }) => ({ requestId, data: requestId === failing
+      ? { output: '{"observed":"x","action":{"verdict":"maybe"}}', usage: { cost: 0.0062, completion_tokens: 400 } }
+      : requestId.startsWith('wardrobe') ? { output: CLEAN_WARDROBE.replace('__lead__', lead), usage: { cost: 0.0091, completion_tokens: 700 } }
+      : { output: recorded[0].output, usage: recorded[0].usage } }));
+    const clipJob = enqueue(context, 'clips', shots);
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, clipJob.id)?.status, JSON.stringify(getJob(context.db, clipJob.id)?.error)).toBe('complete');
+    context.db.prepare("UPDATE assets SET drift_check_json = NULL WHERE kind = 'clip'").run();
+
+    const plan = planPipelineAction(context.db, context.pipeline, context.project.id, 'clip-checks', 1, shots)!;
+    // both checks first, then the wardrobe calls in shot order
+    expect(plan.estimates).toHaveLength(4);
+    jobId = enqueuePipelinePlan(context.db, context.project.id, 'clip-checks', plan, 'explicit').id;
+    // the second shot's calls are already reserved when the first check fails, as after an earlier pass
+    ensureAttempts(context.db, jobId, 'fal', [{ itemKey: second.check, estimate: plan.estimates[1] }, { itemKey: second.wardrobe, estimate: plan.estimates[3] }]);
+
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, jobId)?.status, JSON.stringify(getJob(context.db, jobId)?.error)).toBe('complete');
+    // right after the first check fails (its output cannot be read), as the second check is sent
+    expect(snapshots[0]).toEqual([
+      { itemKey: first.check, attempt: 1, state: 'settled' },
+      { itemKey: first.wardrobe, attempt: 1, state: 'released' },
+      { itemKey: second.check, attempt: 1, state: 'submitting' },
+      { itemKey: second.wardrobe, attempt: 1, state: 'reserved' },
+    ].sort((a, b) => a.itemKey.localeCompare(b.itemKey)));
+    const checked = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip');
+    expect(checked.find(({ shotId }) => shotId === shots[0])?.driftCheck).toMatchObject({ state: 'failed' });
+    expect(checked.find(({ shotId }) => shotId === shots[1])?.driftCheck).toMatchObject({ state: 'done', wardrobe: { state: 'done' } });
   });
 
   it('marks free preview clips skipped without a check call', async () => {
