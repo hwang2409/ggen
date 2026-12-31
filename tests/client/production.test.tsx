@@ -1234,6 +1234,26 @@ describe('episode review', () => {
     expect(screen.queryByText(/Subtitles are burned in/)).not.toBeInTheDocument();
   });
 
+  it('counts every settled call of the episode, drift checks and the shot list included, so its total is the meter\u2019s', async () => {
+    await open(review, 'episode', 'normal', (api) => {
+      // every paid call belongs to this episode's job and nothing is in flight: the meter and the review must say the same amount
+      const job = api.jobs[0].id;
+      const settled = api.spend.lineItems.filter((l) => l.state === 'settled').map((l) => ({ ...l, jobId: job, operation: l.operation === 'character_ref' ? 'characterReference' : l.operation }));
+      const line = (operation: string, usd: number, n: number) => ({ ...settled[0], id: uid(8800 + n), reservationId: uid(8900 + n), model: 'google/gemini-3.8-flash', operation, estimatedUsdMicros: usd, actualUsdMicros: usd });
+      const lineItems = [...settled, line('shotList', 40_124, 1), line('keyframeCheck', 86_147, 2), line('clipCheck', 57_130, 3)];
+      const total = lineItems.reduce((sum, l) => sum + (l.actualUsdMicros ?? 0), 0);
+      Object.assign(api.spend, { lineItems, settledUsdMicros: total, reservedUsdMicros: 0 });
+    });
+    const provenance = await screen.findByRole('region', { name: 'Provenance' });
+    const meter = screen.getByRole('button', { name: /^Spend \$/ });
+    const used = meter.querySelector('.v')!.textContent!;
+    expect(used).toBe('$3.60');
+    expect(within(provenance).getByText(/^this episode/)).toHaveTextContent(`this episode ${used}`);
+    expect(within(provenance).getByRole('row', { name: /Total/ })).toHaveTextContent(used);
+    expect(within(provenance).getByRole('row', { name: /2 drift checks/ })).toHaveTextContent('$0.14');
+    expect(within(provenance).getByRole('row', { name: /series guide, script, shots/ })).toHaveTextContent('$0.08');
+  });
+
   it('opens a finished episode whose keyframe carries a 2,800-character provider prompt', async () => {
     await open(review, 'episode', 'normal', (api) => {
       api.assets.find((asset) => asset.kind === 'keyframe')!.prompt = 'x'.repeat(2_800);

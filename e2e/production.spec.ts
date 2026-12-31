@@ -578,6 +578,31 @@ test('desktop review actions are 44 px targets', async ({ page }) => {
   }
 });
 
+// paid models have long ids, and a new one has no short label yet: every provenance cell, Cost included, stays inside the column
+for (const width of [390, 900, 1440]) {
+  test(`provenance fits long model ids at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const server = await mockApi(page, { production: 'episode' });
+    for (const asset of server.assets) {
+      if (asset.kind === 'clip') Object.assign(asset, { provider: 'fal', model: 'minimax/h3-max-turbo/image-to-video' });
+      if (asset.kind === 'keyframe') Object.assign(asset, { provider: 'fal', model: 'fal-ai/some-vendor/an-unlabeled-image-model/v9.9/image-to-image-edit' });
+    }
+    await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+    await page.goto(review);
+    await page.evaluate(() => document.fonts.ready);
+    const summary = page.locator('summary', { hasText: 'Provenance' });
+    if (width < 1280) await summary.click();
+    const table = page.getByRole('table');
+    await expect(table).toContainText('Total');
+    const right = (await page.locator('.review-right details').boundingBox())!;
+    for (const cell of await table.locator('th, td').all()) {
+      const box = (await cell.boundingBox())!;
+      expect(box.x + box.width, `${await cell.textContent()} ends inside provenance`).toBeLessThanOrEqual(right.x + right.width + 0.5);
+    }
+    expect(await overflow(page)).toBe(0);
+  });
+}
+
 // a 45 s cut labels every 5 s interval at each width without crowding; where the track scrolls, its right edge fades
 // until the end is in reach, and the page never widens
 for (const width of [390, 900, 1440]) {
