@@ -1,11 +1,11 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
-import { CAST_REFERENCES_MAX, checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, wardrobeCheckRequest, WardrobeCheckOutput, wardrobeFindings, withWardrobeFindings, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject, type WardrobeCheckRequest } from './drift-check.js';
+import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, wardrobeCheckRequest, WardrobeCheckOutput, wardrobeFindings, withWardrobeFindings, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject, type WardrobeCheckRequest } from './drift-check.js';
 import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { Bible, laterActions, laterFingerprint, referenceSlugs, startKeyframeShowsAction, type Asset, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type DriftCheck, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
+import { Bible, CAST_REFERENCES_MAX, laterActions, laterFingerprint, referenceSlugs, startKeyframeShowsAction, type Asset, type BibleCharacter, type BibleInput, type BibleProp, type ClipCheckBasis, type CharacterKind, type Document, type DriftCheck, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
 import { NEUTRAL_PROP_REFERENCE_RULE_VERSION } from '../../shared/prop-reference.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import {
@@ -187,11 +187,15 @@ function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId
   const rows = shots(db, projectId, episodeId);
   if (requested?.some((id) => !rows.some((shot) => shot.id === id))) throw new EpisodeScopeError('itemIds must be listed shots in this episode');
   approvedDocument(db, projectId, 'shot_list', episodeId);
-  const content = (shot: ShotRow) => JSON.parse(shot.content_json) as ShotListShot;
+  const characterRows = characters(db, projectId);
+  const basis = (shot: ShotRow) => {
+    const content = JSON.parse(shot.content_json) as ShotListShot;
+    return { shot: content, later: laterShotActions(shot, rows), castReferenceIds: currentCastReferences(db, content, characterRows).map(({ assetId }) => assetId) };
+  };
   const ids = selectIds(rows.map(({ id }) => id), requested, (id) => {
     const shot = rows.find((row) => row.id === id)!;
     const clip = checkableClip(db, shot);
-    return !clip || !needsDriftCheck(clip.driftCheck, { shot: content(shot), later: laterShotActions(shot, rows) });
+    return !clip || !needsDriftCheck(clip.driftCheck, basis(shot));
   });
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
     const clip = checkableClip(db, shot);
@@ -199,7 +203,7 @@ function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId
     if (clip.driftCheck?.state === 'failed' && clip.driftCheck.reason === DRIFT_CHECK_REJECTED) {
       throw new Error(`${CONTENT_REJECTION_TITLE}. Make a new clip to check it.`);
     }
-    if (!needsDriftCheck(clip.driftCheck, { shot: content(shot), later: laterShotActions(shot, rows) })) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
+    if (!needsDriftCheck(clip.driftCheck, basis(shot))) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
   }
   return ids;
 }
@@ -628,13 +632,17 @@ function mediaSubjects(shot: ShotListInput['shots'][number], bible: BibleInput):
 }
 
 /** The approved current reference of each cast member in the shot, in cast order and at most four: what the wardrobe call compares a clip with. */
-function castReferences(db: Database.Database, deps: PipelineDeps, shot: ShotListShot, characterRows: CharacterRow[]): CastReference[] {
+function currentCastReferences(db: Database.Database, shot: ShotListShot, characterRows: CharacterRow[]): Array<{ slug: string; assetId: string }> {
   const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
   return shot.castSlugs.flatMap((slug) => {
     const character = bySlug.get(slug);
     const assetId = character?.kind === 'character' ? character.approved_asset_id : null;
-    return assetId && isAssetSourceCurrent(db, assetId) ? [{ slug, assetId, localPath: deps.storage.pathForTrustedAsset(assetId) }] : [];
+    return assetId && isAssetSourceCurrent(db, assetId) ? [{ slug, assetId }] : [];
   }).slice(0, CAST_REFERENCES_MAX);
+}
+
+function castReferences(db: Database.Database, deps: PipelineDeps, shot: ShotListShot, characterRows: CharacterRow[]): CastReference[] {
+  return currentCastReferences(db, shot, characterRows).map((reference) => ({ ...reference, localPath: deps.storage.pathForTrustedAsset(reference.assetId) }));
 }
 
 function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
@@ -790,7 +798,10 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
       // the approved end frame (or its absence) must also still be the planned one
       const plannedEnd = planned.input.end;
       const currentEnd = current.request.input.end;
-      return current.request.input.keyframe.assetId === planned.input.keyframe.assetId
+      // every cast reference the wardrobe call was planned (and priced) with must still be that person's approved current one
+      const currentReferences = new Set((current.request.input.castReferences ?? []).map(({ slug, assetId }) => `${slug}:${assetId}`));
+      return (planned.input.castReferences ?? []).every(({ slug, assetId }) => currentReferences.has(`${slug}:${assetId}`))
+        && current.request.input.keyframe.assetId === planned.input.keyframe.assetId
         && isAssetSourceCurrent(db, planned.input.keyframe.assetId)
         && currentEnd?.assetId === plannedEnd?.assetId && currentEnd?.endState === plannedEnd?.endState
         && (!plannedEnd || isAssetSourceCurrent(db, plannedEnd.assetId));
@@ -888,7 +899,7 @@ function saveDriftCheck(db: Database.Database, assetId: string, check: DriftChec
 }
 
 /** A check that has not spent yet runs only on a current asset that still needs one. A check already sent is always finished. */
-function checkClaimIsCurrent(db: Database.Database, jobId: string, itemKey: string, assetId: string, clip?: { shot: Pick<ShotListShot, 'endState'>; later: readonly string[] }): boolean {
+function checkClaimIsCurrent(db: Database.Database, jobId: string, itemKey: string, assetId: string, clip?: ClipCheckBasis): boolean {
   const attempt = latestAttempt(db, jobId, itemKey);
   if (attempt && attempt.state !== 'reserved' && attempt.state !== 'released') return true;
   const asset = createAssetRepository(db).get(assetId);
@@ -910,19 +921,21 @@ async function runDriftCheck(
   estimate?: CostEstimate,
   wardrobeEstimate?: CostEstimate,
 ): Promise<void> {
+  const wardrobe = chainedWardrobe(job, context, provider, itemKey, request, estimate, wardrobeEstimate);
+  const check = await checkCall(job, context, provider, itemKey, request, estimate);
+  const joined = await wardrobe.after(check);
+  if (joined) saveDriftCheck(context.db, checkedAsset(request).assetId, joined.check, { context, itemKeys: joined.itemKeys });
+}
+
+/** The check call: its judged result, a failed check the ledger closed, or undefined when it saves nothing. */
+async function checkCall(job: Job, context: JobContext, provider: GenerationProvider, itemKey: string, request: DriftCheckRequest, estimate?: CostEstimate): Promise<DriftCheck | undefined> {
   const subject = driftCheckSubject(request);
   const { endState } = request.input.shot;
   const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), ...(subject === 'clip' && endState ? { endState } : {}), laterFingerprint: laterFingerprint(request.input.later ?? []), checkedAt: new Date().toISOString() });
-  // only a check planned with its wardrobe call (and so priced with it) makes one
-  const wardrobe = wardrobeEstimate && wardrobeCheckRequest(request, provider);
-  const wardrobeKey = wardrobeItemKey(itemKey);
-  // reserve both calls before spending on either; on recovery the same attempts are reused
-  if (wardrobe) ensureAttempts(context.db, job.id, provider.name, [{ itemKey, estimate: estimate ?? provider.estimate(request) }, { itemKey: wardrobeKey, estimate: wardrobeEstimate }]);
-  let check: DriftCheck;
   try {
     const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
     if (result.kind !== request.kind) throw new Error(`the ${subject} check returned the wrong result kind`);
-    check = {
+    return {
       state: 'done',
       // a replayed attempt holds the raw output it was collected with, maybe from an older check schema
       ...judgeDriftCheck(subject, DriftCheckOutput.parse(result.check), request.input.shot, request.input.subjects),
@@ -930,26 +943,53 @@ async function runDriftCheck(
       model: result.model, costUsdMicros: result.actualUsdMicros, ...base(),
     };
   } catch (error) {
-    if (error instanceof GenerationCancelledError) return;
+    if (error instanceof GenerationCancelledError) return undefined;
     const attempt = latestAttempt(context.db, job.id, itemKey);
     if (attempt?.state === 'submitted' || attempt?.state === 'collected') {
       throw new RecoverableHandlerError(`the ${subject} check is still at fal`, { cause: error });
     }
-    if (!attempt || (attempt.state !== 'settled' && attempt.state !== 'failed')) return;
-    check = { state: 'failed', reason: failureReason(error, attempt.error), costUsdMicros: settledUsdMicros(context.db, attempt.reservationId), ...base() };
+    if (!attempt || (attempt.state !== 'settled' && attempt.state !== 'failed')) return undefined;
+    return { state: 'failed', reason: failureReason(error, attempt.error), costUsdMicros: settledUsdMicros(context.db, attempt.reservationId), ...base() };
   }
-  // a failed clip check has nothing for the wardrobe findings to join; its reserved wardrobe call is released with the job
-  const outfit = wardrobe && check.state === 'done' ? await runWardrobeCheck(job, context, provider, wardrobeKey, wardrobe, wardrobeEstimate) : undefined;
-  if (outfit) {
-    const judged = withWardrobeFindings({ verdict: check.verdict!, findings: check.findings ?? [] }, outfit.findings);
-    check = { ...check, ...judged, costUsdMicros: (check.costUsdMicros ?? 0) + outfit.part.costUsdMicros, wardrobe: outfit.part };
-  }
-  saveDriftCheck(context.db, checkedAsset(request).assetId, check, { context, itemKeys: outfit ? [itemKey, wardrobeKey] : [itemKey] });
+}
+
+/**
+ * The wardrobe call chained after a clip check that was planned (and so priced) with one; for any other check both steps
+ * are no-ops. On creation it reserves the check and the call before spending on either; on recovery the same attempts are
+ * reused. `after` makes the call once the check is done and adds its findings; a check that is not done has nothing for
+ * them to join, so its unsent call is released at once.
+ */
+function chainedWardrobe(
+  job: Job,
+  context: JobContext,
+  provider: GenerationProvider,
+  itemKey: string,
+  request: DriftCheckRequest,
+  estimate: CostEstimate | undefined,
+  wardrobeEstimate: CostEstimate | undefined,
+): { after(check: DriftCheck | undefined): Promise<{ check: DriftCheck; itemKeys: string[] } | undefined> } {
+  const wardrobe = wardrobeEstimate && wardrobeCheckRequest(request, provider);
+  if (!wardrobe) return { async after(check) { return check && { check, itemKeys: [itemKey] }; } };
+  const wardrobeKey = wardrobeItemKey(itemKey);
+  ensureAttempts(context.db, job.id, provider.name, [{ itemKey, estimate: estimate ?? provider.estimate(request) }, { itemKey: wardrobeKey, estimate: wardrobeEstimate }]);
+  return {
+    async after(check) {
+      if (check?.state !== 'done') {
+        releaseReservedAttempts(context.db, job.id, 'the clip check did not complete', [wardrobeKey]);
+        return check && { check, itemKeys: [itemKey] };
+      }
+      const outfit = await runWardrobeCheck(job, context, provider, wardrobeKey, wardrobe, wardrobeEstimate);
+      if (!outfit) return { check, itemKeys: [itemKey] };
+      const judged = withWardrobeFindings({ verdict: check.verdict!, findings: check.findings ?? [] }, outfit.findings);
+      return { check: { ...check, ...judged, costUsdMicros: (check.costUsdMicros ?? 0) + outfit.part.costUsdMicros, wardrobe: outfit.part }, itemKeys: [itemKey, wardrobeKey] };
+    },
+  };
 }
 
 /**
  * The wardrobe call after a done clip check: its findings, or a failed part when the ledger closed it without a usable
  * answer (invalid or cut-off output, a refusal). It never fails the check or the clip. A cancelled call adds nothing.
+ * Either part records the references it compared, so a newly approved one makes the check out of date.
  */
 async function runWardrobeCheck(
   job: Job,
@@ -959,11 +999,12 @@ async function runWardrobeCheck(
   request: WardrobeCheckRequest,
   estimate: CostEstimate,
 ): Promise<{ findings: NonNullable<DriftCheck['findings']>; part: NonNullable<DriftCheck['wardrobe']> } | undefined> {
+  const referenceAssetIds = request.input.references.map(({ assetId }) => assetId);
   try {
     const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
     if (result.kind !== 'wardrobeCheck') throw new Error('the wardrobe check returned the wrong result kind');
     const findings = wardrobeFindings(WardrobeCheckOutput.parse(result.wardrobe), request.input.references, request.input.subjects);
-    return { findings, part: { state: 'done', model: result.model, costUsdMicros: result.actualUsdMicros } };
+    return { findings, part: { state: 'done', model: result.model, costUsdMicros: result.actualUsdMicros, referenceAssetIds } };
   } catch (error) {
     if (error instanceof GenerationCancelledError) return undefined;
     const attempt = latestAttempt(context.db, job.id, itemKey);
@@ -972,7 +1013,7 @@ async function runWardrobeCheck(
     }
     if (!attempt || (attempt.state !== 'settled' && attempt.state !== 'failed')) return undefined;
     const reason = failureReason(error, attempt.error).replace(/^The check/, 'The wardrobe check');
-    return { findings: [], part: { state: 'failed', reason, costUsdMicros: settledUsdMicros(context.db, attempt.reservationId) } };
+    return { findings: [], part: { state: 'failed', reason, costUsdMicros: settledUsdMicros(context.db, attempt.reservationId), referenceAssetIds } };
   }
 }
 
@@ -1002,7 +1043,8 @@ async function runClipChecks(job: Job, context: JobContext, provider: Generation
     const itemKey = `shot:${id}:clip:check`;
     if (context.completedItemIds().has(itemKey)) continue;
     // a new clip, a stale clip, or a check written meanwhile makes this claim void
-    if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId, { shot: request.input.shot, later: request.input.later ?? [] })) continue;
+    const basis = { shot: request.input.shot, later: request.input.later ?? [], castReferenceIds: (request.input.castReferences ?? []).map(({ assetId }) => assetId) };
+    if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId, basis)) continue;
     if (provider.name === 'mock') saveDriftCheck(context.db, request.input.clip.assetId, skippedDriftCheck('clip', request.input.shot));
     else await runDriftCheck(job, context, provider, itemKey, request, input.estimates[index], wardrobeEstimate);
   }
@@ -1063,8 +1105,8 @@ function withDriftCheck(
       if (saved?.assetId && createAssetRepository(db).get(saved.assetId)) await check({ id: saved.assetId });
     },
     release() {
-      // Items run one at a time, so this item's attempts are the only ones of the job still reserved here.
-      if (latestAttempt(db, job.id, itemKey)?.state === 'reserved') releaseReservedAttempts(db, job.id, `the ${subject} did not complete`);
+      // only this item's unsent calls: the asset, its check, and the check's wardrobe call
+      releaseReservedAttempts(db, job.id, `the ${subject} did not complete`, [assetKey, itemKey, wardrobeItemKey(itemKey)]);
     },
   };
 }

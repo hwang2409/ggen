@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CONTENT_REJECTION_TITLE } from '../../shared/provider-errors.js';
-import { clipCheckOutdated, type BibleInput, type DriftCheck, type ShotListShot } from '../../shared/schema/index.js';
+import { CAST_REFERENCES_MAX, clipCheckOutdated, type BibleInput, type ClipCheckBasis, type DriftCheck, type ShotListShot } from '../../shared/schema/index.js';
 import { characterAnchors, propDesign, shortAnchor, stripTrailingPeriod } from '../providers/fal/subject-prompts.js';
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
 
@@ -31,8 +31,6 @@ export const DriftCheckOutput = z.object({
 });
 export type DriftCheckOutput = z.infer<typeof DriftCheckOutput>;
 
-/** A wardrobe call compares at most this many cast references with the clip. */
-export const CAST_REFERENCES_MAX = 4;
 const wardrobeSide = z.enum(['same', 'differs', 'hidden']);
 /**
  * What the wardrobe call must return: per cast member, whether the clip's last frame keeps the outer clothing color,
@@ -308,8 +306,22 @@ export function judgeDriftCheck(subject: DriftCheckSubject, output: DriftCheckOu
   return { verdict, findings };
 }
 
-// a garment name the model gives is used only when it reads as a plain short noun phrase
-const GARMENT = /^[a-z][a-z -]{0,40}$/;
+// the garment nouns a finding may name; anything else the model gives (a color, "not visible") reads as "clothing"
+const GARMENTS = new Set([
+  'anorak', 'apron', 'blazer', 'blouse', 'boots', 'cape', 'cardigan', 'cheongsam', 'cloak', 'coat', 'coveralls', 'dress',
+  'gloves', 'gown', 'haori', 'hakama', 'hanbok', 'hat', 'hood', 'hoodie', 'jacket', 'jeans', 'jersey', 'jumper', 'jumpsuit',
+  'kilt', 'kimono', 'leggings', 'overalls', 'overcoat', 'pants', 'parka', 'pinafore', 'poncho', 'qipao', 'raincoat', 'robe',
+  'sari', 'scarf', 'shawl', 'shirt', 'shorts', 'skirt', 'smock', 'suit', 'sweater', 'sweatshirt', 'tracksuit', 'trousers',
+  'tunic', 'uniform', 'vest', 'waistcoat', 'windbreaker', 'yukata',
+]);
+
+/** The garment noun of the model's garment name ("dark blue coat": "coat"), or "clothing" when it names none. */
+function garmentNoun(garment: string): { noun: string; plural: boolean } {
+  const noun = garment.toLowerCase().split(/[^a-z]+/).filter((word) => GARMENTS.has(word)).at(-1);
+  // a pair word ("jeans", "boots") takes a plural verb; "dress" does not
+  return noun ? { noun, plural: /[^s]s$/.test(noun) } : { noun: 'clothing', plural: false };
+}
+
 const possessive = (name: string) => `${name}${/s$/i.test(name) ? "'" : "'s"}`;
 
 /**
@@ -320,11 +332,11 @@ export function wardrobeFindings(output: WardrobeCheckOutput, references: readon
   const cast = new Set(references.map(({ slug }) => slug));
   const name = (slug: string) => subjects?.characters.find((item) => item.slug === slug)?.name ?? slug;
   return output.cast.filter((item) => cast.has(item.slug)).flatMap((item) => {
-    const garment = item.garment.toLowerCase().replace(/\s+/g, ' ');
+    const garment = garmentNoun(item.garment);
     const owner = possessive(name(item.slug));
-    // the model's color words are not quoted: on a coat that turned gray it said "dark blue" to "slate blue"
+    // the model's color words are never quoted: on a coat that turned gray it said "dark blue" to "slate blue"
     const texts = [
-      item.color === 'differs' && `${owner} ${GARMENT.test(garment) ? garment : 'clothing'} changes color by the end of the clip`,
+      item.color === 'differs' && `${owner} ${garment.noun} ${garment.plural ? 'change' : 'changes'} color by the end of the clip`,
       item.silhouette === 'differs' && `${owner} clothing changes shape by the end of the clip`,
       item.hair === 'differs' && `${owner} hair changes by the end of the clip`,
     ].filter((text): text is string => Boolean(text));
@@ -391,8 +403,8 @@ export const checkedAsset = (request: DriftCheckRequest): Published => request.k
 
 /**
  * An asset may be checked on demand when it has no check, a failed one that was not a content rejection, or (a clip, given
- * its shot and the later shot actions) a check judged against an end position or later actions the shot no longer has.
+ * what its check is judged against now) a check judged against an end position, later actions, or cast references the shot no longer has.
  */
-export function needsDriftCheck(check: DriftCheck | null, clip?: { shot: Pick<ShotListShot, 'endState'>; later: readonly string[] }): boolean {
-  return check === null || (check.state === 'failed' && check.reason !== DRIFT_CHECK_REJECTED) || (clip !== undefined && clipCheckOutdated(check, clip.shot, clip.later));
+export function needsDriftCheck(check: DriftCheck | null, clip?: ClipCheckBasis): boolean {
+  return check === null || (check.state === 'failed' && check.reason !== DRIFT_CHECK_REJECTED) || (clip !== undefined && clipCheckOutdated(check, clip));
 }

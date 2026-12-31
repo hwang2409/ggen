@@ -383,6 +383,9 @@ export function shotAssetImpactFingerprint(impact: StalenessImpact): string {
   ]);
 }
 
+/** A wardrobe call compares at most this many cast references with the clip. */
+export const CAST_REFERENCES_MAX = 4;
+
 const DriftFinding = z.object({
   kind: z.enum(['unexpected', 'cast', 'prop', 'action']),
   // where the defect starts: a keyframe finding needs a new keyframe, not a new clip
@@ -409,6 +412,8 @@ export const DriftCheck = z.object({
     model: text(200).optional(),
     costUsdMicros: z.number().int().nonnegative(),
     reason: text(600).optional(),
+    // the cast references the call compared, in cast order; absent on wardrobe calls stored before they were recorded
+    referenceAssetIds: z.array(Id).max(CAST_REFERENCES_MAX).optional(),
   }).strict().optional(),
   checkedAt: timestamp,
   reason: text(600).optional(),
@@ -434,14 +439,21 @@ export function laterFingerprint(later: readonly string[]): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
+/** What a clip check is judged against now: the shot's end position, the later shot actions, and the approved current cast references. */
+export type ClipCheckBasis = { shot: { endState?: string }; later: readonly string[]; castReferenceIds: readonly string[] };
+
 /**
- * A done clip check judged against another end position, or other later shot actions, than the shot has now. The clip
- * stays current (neither is in its fingerprint), but the verdict is out of date: it is offered again, never run again on
- * its own. A check stored before checks read the later actions has no `laterFingerprint` and is judged on its end position only.
+ * A done clip check judged against another end position, other later shot actions, or other cast references than the
+ * shot has now. The clip stays current (none is in its fingerprint), but the verdict is out of date: it is offered again,
+ * never run again on its own. A check stored before checks read the later actions has no `laterFingerprint` and is judged
+ * on its end position only; a wardrobe call stored before its references were recorded is judged without them.
  */
-export function clipCheckOutdated(check: DriftCheck | null, shot: { endState?: string }, later: readonly string[]): boolean {
+export function clipCheckOutdated(check: DriftCheck | null, { shot, later, castReferenceIds }: ClipCheckBasis): boolean {
   if (check?.state !== 'done') return false;
-  return (check.endState ?? '') !== (shot.endState ?? '') || (check.laterFingerprint !== undefined && check.laterFingerprint !== laterFingerprint(later));
+  const references = check.wardrobe?.referenceAssetIds;
+  return (check.endState ?? '') !== (shot.endState ?? '')
+    || (check.laterFingerprint !== undefined && check.laterFingerprint !== laterFingerprint(later))
+    || (references !== undefined && references.join() !== castReferenceIds.join());
 }
 
 export const Asset = z.object({

@@ -51,7 +51,7 @@ const kinds: DocumentKind[] = ['bible', 'script', 'shot_list'];
 function summarizeProject(documents: Document[], characters: Character[], shots: Shot[], assets: Asset[]): Omit<ProjectSummary, 'projectId'> {
   const approved = Object.fromEntries(kinds.map((kind) => [kind, Boolean(approvedOf(documents, kind))])) as Record<DocumentKind, boolean>;
   const cards = castCards({ characters, references: assets } as Parameters<typeof castCards>[0], {});
-  const views = shotViews({ shots, assets, jobs: [] } as unknown as Parameters<typeof shotViews>[0]);
+  const views = shotViews({ shots, assets, characters, jobs: [] } as unknown as Parameters<typeof shotViews>[0]);
   const keyframesApproved = shots.filter((shot) => shot.approvedKeyframeAssetId !== null).length;
   const clipsApproved = shots.filter((shot) => shot.approvedClipAssetId !== null).length;
   const episodeReady = assets.some((asset) => asset.kind === 'episode');
