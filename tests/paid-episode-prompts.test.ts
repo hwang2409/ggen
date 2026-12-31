@@ -122,6 +122,7 @@ describe('whether a prop state keeps the prop out of frame', () => {
     ['off to the left but visible', kiteName],
     ['not yet off the ground', kiteName],
     ['leaning against the screen door', kiteName],
+    ['its glow is no longer visible', lantern],
   ])('keeps the prop on screen for "%s"', (state, name) => {
     expect(stateKeepsPropOut(state, name)).toBe(false);
   });
@@ -132,6 +133,8 @@ describe('whether a prop state keeps the prop out of frame', () => {
     ['not flying yet: only the spool is in frame, held in both hands, twine slack', kiteName],
     ['the kite is off screen', kiteName],
     ['unlit; it is not yet in frame', lantern],
+    ['the lantern is no longer visible', lantern],
+    ['the lantern hangs off camera to the right', lantern],
   ])('keeps the prop out of frame for "%s"', (state, name) => {
     expect(stateKeepsPropOut(state, name)).toBe(true);
   });
@@ -148,6 +151,7 @@ describe('palette accents', () => {
   const accents = (palette: string[]) => /Palette accents[^:]*: (.*)\. Lens/.exec(keyframePrompt(kiteShown, { ...visualRules, palette }, 1, subjects))?.[1];
   it.each([
     'sand', 'dusk', 'moon', 'sky-blue', 'grass-green', 'sea green', 'sky blue', 'forest green', 'snow white', 'moss green', 'olive', 'pale sky-blue', 'desert sand', 'sea glass',
+    'sea blue', 'misty sea',
   ])('keeps the color name "%s" whole', (color) => {
     expect(accents([color])).toBe(color);
   });
