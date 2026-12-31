@@ -111,7 +111,11 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
     ...(job.type === 'clip' ? [content.motionPrompt, content.durationSeconds] : [content.imagePrompt, content.framing, content.locationSlug, content.continuityNotes]),
     ...(job.type === 'end_keyframe' ? [content.endState] : [])];
   if (JSON.stringify(visual(source.shot)) !== JSON.stringify(visual(shot.content))) return false;
-  if (job.type === 'clip') return source.keyframe?.assetId === shot.approvedKeyframeAssetId;
+  if (job.type === 'clip') {
+    // a clip request carries the approved end frame only for a shot with an end position; a newly approved end frame is a new request
+    const end = source.end?.assetId ?? null;
+    return source.keyframe?.assetId === shot.approvedKeyframeAssetId && end === (shot.content.endState ? shot.approvedEndKeyframeAssetId : null);
+  }
   return !source.referenceAssets || JSON.stringify(source.referenceAssets.map(({ assetId }) => assetId)) === JSON.stringify(
     referenceSlugs(shot.content).map((slug) => characters.find((character) => character.slug === slug)?.approvedAssetId));
 }
