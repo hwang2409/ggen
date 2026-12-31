@@ -3,11 +3,14 @@
 // and the stored shot data. The real fal vision adapter and the app judge run on each one; every call goes through
 // the app spend ledger with its caps set by the same code the spend settings API uses.
 //
-//   pnpm exec tsx scripts/drift-check-eval.ts --paid [--only b3,c1:clip] [--ledger var/drift-eval.sqlite] [--out results.json]
+//   pnpm exec tsx scripts/drift-check-eval.ts --paid [--only b3,c1:clip] [--cap 0.07] [--ledger var/drift-eval.sqlite] [--out results.json]
+//   pnpm exec tsx scripts/drift-check-eval.ts --rejudge results.json [--rejudge more.json] [--only b3]
 //
 // --only     run only these fixtures: an id runs both subjects, id:clip or id:keyframe runs one.
+// --cap      the ledger cap in dollars (default 0.15); no call starts whose reserve would pass it.
 // --ledger   keep the ledger in this file, so the cap holds across reruns; default is a new temporary database.
 // --out      write the raw model outputs and usage as JSON.
+// --rejudge  free: apply the current judge and cases to the model outputs a --out file recorded; no network call.
 // Not run in CI: it needs FAL_AI_KEY (or FAL_KEY) and costs about $0.13 for every fixture.
 import dotenv from 'dotenv';
 import fs from 'node:fs';
@@ -20,19 +23,18 @@ import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createProjectRepository } from '../src/server/db/repositories/index.js';
 import { createJob } from '../src/server/jobs/store.js';
 import { runGeneration } from '../src/server/jobs/generation.js';
-import { judgeDriftCheck, type DriftCheckJudgement, type DriftCheckRequest } from '../src/server/pipeline/drift-check.js';
+import { DriftCheckOutput, judgeDriftCheck, type DriftCheckJudgement, type DriftCheckRequest } from '../src/server/pipeline/drift-check.js';
 import { FalVisionProvider } from '../src/server/providers/fal/vision.js';
 import { getSpendSummary, updateSpendSettings } from '../src/server/spend/index.js';
 
-const CAP_USD_MICROS = 150_000;
+const DEFAULT_CAP_USD_MICROS = 150_000;
 const CLIP_MEAN_TARGET_USD_MICROS = 12_000;
 const FIXTURES = path.join(import.meta.dirname, '..', 'tests', 'fixtures', 'drift-check', 'eval');
 const Verdict = z.enum(['matches', 'review', 'differs']);
 const Case = z.object({
   id: z.string().min(1),
   subject: z.enum(['clip', 'keyframe']),
-  // scope: the defect is in the shot text, so the check must not report it
-  role: z.enum(['drift', 'control', 'scope']),
+  role: z.enum(['drift', 'control']),
   expected: z.array(Verdict).min(1),
   // at least one finding must name the keyframe as its source
   keyframeSource: z.boolean().optional(),
@@ -72,14 +74,13 @@ function request(item: Case): DriftCheckRequest {
   return item.subject === 'clip' ? { kind: 'clipCheck', input: { ...base, clip: { assetId: item.id, localPath: image } } } : { kind: 'keyframeCheck', input: base };
 }
 
-function printTotals(outcomes: Outcome[], settledUsdMicros: number) {
+function printTotals(outcomes: Outcome[], settledUsdMicros: number, capUsdMicros?: number) {
   const drift = outcomes.filter((item) => item.role === 'drift');
   const controls = outcomes.filter((item) => item.role === 'control' && item.subject === 'clip');
   const keyframeControls = outcomes.filter((item) => item.role === 'control' && item.subject === 'keyframe');
   // a failed check is billed too, so it counts toward the mean
   const clips = outcomes.filter((item) => item.subject === 'clip');
   const clipMean = clips.length ? clips.reduce((sum, item) => sum + item.settledUsdMicros, 0) / clips.length : 0;
-  const scope = outcomes.filter((item) => item.role === 'scope');
   const line = (ok: boolean, text: string) => console.log(`${ok ? 'PASS' : 'FAIL'}  ${text}`);
   console.log('\ntargets');
   line(drift.every((item) => item.pass), `drift fixtures get their expected verdict (keyframe-sourced findings say keyframe): ${drift.filter((item) => item.pass).length}/${drift.length}`);
@@ -88,13 +89,48 @@ function printTotals(outcomes: Outcome[], settledUsdMicros: number) {
     `clean clip controls: ${clean}/${controls.length} matches (target >= 4 of 5), ${controls.filter((item) => item.verdict === 'differs').length} differs (target 0)`);
   line(!keyframeControls.some((item) => item.verdict === 'differs'),
     `clean keyframes: ${keyframeControls.filter((item) => item.verdict === 'matches').length}/${keyframeControls.length} matches, ${keyframeControls.filter((item) => item.verdict === 'differs').length} differs (target 0)`);
-  if (scope.length) line(scope.every((item) => item.verdict !== 'differs'), `scope controls (defect in the shot text): ${scope.map((item) => `${item.id} ${item.verdict ?? 'failed'}`).join(', ')} (target: not differs)`);
   line(clipMean <= CLIP_MEAN_TARGET_USD_MICROS, `mean settled cost per clip check: ${usd(clipMean)} over ${clips.length} (target <= ${usd(CLIP_MEAN_TARGET_USD_MICROS)})`);
-  console.log(`ledger settled total: ${usd(settledUsdMicros)} (cap ${usd(CAP_USD_MICROS)})`);
+  console.log(`ledger settled total: ${usd(settledUsdMicros)}${capUsdMicros === undefined ? ' (recorded)' : ` (cap ${usd(capUsdMicros)})`}`);
 }
+
+function printOutcome(outcome: Outcome) {
+  console.log(`\n${outcome.pass ? 'pass' : 'FAIL'}  ${outcome.id}:${outcome.subject}  expected ${outcome.expected.join(' or ')}${outcome.keyframeSource ? ' (keyframe source)' : ''}  got ${outcome.verdict ?? outcome.error}  settled ${usd(outcome.settledUsdMicros)}`);
+  for (const finding of outcome.findings ?? []) console.log(`      ${finding.kind}/${finding.source}: ${finding.text}`);
+}
+
+const Recorded = z.object({
+  outcomes: z.array(z.object({ id: z.string(), subject: Case.shape.subject, output: z.unknown().optional(), error: z.string().optional(), settledUsdMicros: z.number(), reservedUsdMicros: z.number() })),
+});
+
+/** Re-applies the current judge to recorded model outputs at their recorded cost. */
+function rejudge(files: string[], cases: Case[]) {
+  const outcomes: Outcome[] = [];
+  for (const file of files) {
+    for (const recorded of Recorded.parse(JSON.parse(fs.readFileSync(file, 'utf8'))).outcomes) {
+      const item = cases.find((candidate) => candidate.id === recorded.id && candidate.subject === recorded.subject);
+      if (!item) continue;
+      const base = { id: item.id, subject: item.subject, role: item.role, expected: item.expected, keyframeSource: Boolean(item.keyframeSource),
+        reservedUsdMicros: recorded.reservedUsdMicros, settledUsdMicros: recorded.settledUsdMicros };
+      const result = recorded.output === undefined ? { ...base, error: recorded.error ?? 'check failed' }
+        : { ...base, ...judgeDriftCheck(item.subject, DriftCheckOutput.parse(recorded.output), item.shot, item.subjects), output: recorded.output };
+      const outcome = { ...result, pass: passes(result) };
+      outcomes.push(outcome);
+      printOutcome(outcome);
+    }
+  }
+  printTotals(outcomes, outcomes.reduce((sum, item) => sum + item.settledUsdMicros, 0));
+}
+
+const flags = (args: string[], name: string) => args.flatMap((arg, index) => args[index - 1] === name ? [arg] : []);
 
 async function main() {
   const args = process.argv.slice(2);
+  const cases = selected(z.array(Case).parse(JSON.parse(fs.readFileSync(path.join(FIXTURES, 'cases.json'), 'utf8'))), flag(args, '--only'));
+  const recorded = flags(args, '--rejudge');
+  if (recorded.length) {
+    rejudge(recorded, cases);
+    return;
+  }
   if (!args.includes('--paid')) {
     console.error('drift-check-eval makes paid fal calls (about $0.13 for every fixture). Run it again with --paid to continue.');
     process.exitCode = 2;
@@ -102,13 +138,15 @@ async function main() {
   }
   dotenv.config({ quiet: true });
   if (!process.env.FAL_AI_KEY && !process.env.FAL_KEY) throw new Error('set FAL_AI_KEY in .env');
-  const cases = selected(z.array(Case).parse(JSON.parse(fs.readFileSync(path.join(FIXTURES, 'cases.json'), 'utf8'))), flag(args, '--only'));
+  const cap = flag(args, '--cap');
+  const capUsdMicros = cap === undefined ? DEFAULT_CAP_USD_MICROS : Math.round(Number(cap) * 1_000_000);
+  if (!Number.isSafeInteger(capUsdMicros) || capUsdMicros <= 0) throw new Error('--cap takes a dollar amount, for example 0.07');
   const ledger = flag(args, '--ledger') ?? path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'drift-check-eval-')), 'ledger.sqlite');
   const db = openDatabase(ledger);
   try {
     migrate(db);
     // the same validation and update the spend settings route runs
-    if (!updateSpendSettings(db, UpdateSpendSettingsRequest.parse({ plannedCapUsdMicros: CAP_USD_MICROS, hardCapUsdMicros: CAP_USD_MICROS }))) {
+    if (!updateSpendSettings(db, UpdateSpendSettingsRequest.parse({ plannedCapUsdMicros: capUsdMicros, hardCapUsdMicros: capUsdMicros }))) {
       throw new Error('the ledger already holds more than the cap');
     }
     const project = createProjectRepository(db).create({ logline: 'Drift check eval.', providerMode: 'fal', targetSeconds: 12 });
@@ -120,8 +158,8 @@ async function main() {
       const provider = new FalVisionProvider(async () => image, async () => image);
       const reservedUsdMicros = provider.estimate(check).usdMicros;
       const before = getSpendSummary(db);
-      if (before.settledUsdMicros + before.reservedUsdMicros + reservedUsdMicros > CAP_USD_MICROS) {
-        console.log(`stop: ${item.id}:${item.subject} reserves ${usd(reservedUsdMicros)}; the ledger holds ${usd(before.settledUsdMicros + before.reservedUsdMicros)} of ${usd(CAP_USD_MICROS)}`);
+      if (before.settledUsdMicros + before.reservedUsdMicros + reservedUsdMicros > capUsdMicros) {
+        console.log(`stop: ${item.id}:${item.subject} reserves ${usd(reservedUsdMicros)}; the ledger holds ${usd(before.settledUsdMicros + before.reservedUsdMicros)} of ${usd(capUsdMicros)}`);
         break;
       }
       const job = createJob(db, { type: 'generate', projectId: project.id, episodeId: null, provider: 'fal', input: check, progressTotal: 1 });
@@ -139,11 +177,10 @@ async function main() {
         .reduce((sum, line) => sum + (line.actualUsdMicros ?? 0), 0);
       const outcome = { ...result, settledUsdMicros, pass: passes({ ...result, settledUsdMicros }) };
       outcomes.push(outcome);
-      console.log(`\n${outcome.pass ? 'pass' : 'FAIL'}  ${item.id}:${item.subject}  expected ${item.expected.join(' or ')}${item.keyframeSource ? ' (keyframe source)' : ''}  got ${outcome.verdict ?? outcome.error}  settled ${usd(settledUsdMicros)}`);
-      for (const finding of outcome.findings ?? []) console.log(`      ${finding.kind}/${finding.source}: ${finding.text}`);
+      printOutcome(outcome);
     }
     const summary = getSpendSummary(db);
-    printTotals(outcomes, summary.settledUsdMicros);
+    printTotals(outcomes, summary.settledUsdMicros, capUsdMicros);
     console.log(`ledger: ${ledger}`);
     const out = flag(args, '--out');
     if (out) fs.writeFileSync(out, `${JSON.stringify({ outcomes, ledger: { settledUsdMicros: summary.settledUsdMicros, reservedUsdMicros: summary.reservedUsdMicros, lineItems: summary.lineItems } }, null, 1)}\n`);

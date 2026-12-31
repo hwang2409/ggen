@@ -151,14 +151,14 @@ describe('automatic clip check', () => {
     const shotId = await readyForClips(context);
     const estimate = estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'clip', target: { scope: 'shot', shotId }, episode: 1 })!;
     expect(estimate).toMatchObject({ calls: 2, perCallUsdMicros: [100_000, expect.any(Number)] });
-    // modeled maximum: sent bytes, framing, the strip image bound, and 2,000 completion tokens
-    expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(20_000);
-    expect(estimate.perCallUsdMicros[1]).toBeLessThan(25_000);
+    // modeled maximum: sent bytes, framing, the strip image bound, and 3,000 completion tokens
+    expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(27_500);
+    expect(estimate.perCallUsdMicros[1]).toBeLessThan(32_500);
   });
 
   it.each([
     { label: 'malformed', data: { output: '{"observed":"x","action":{"verdict":"maybe"}}', usage: { cost: 0.0062, completion_tokens: 400 } }, reason: /could not read/ },
-    { label: 'truncated', data: { output: '{"observed":"Emi', finish_reason: 'length', usage: { cost: 0.0171, completion_tokens: 2000 } }, reason: /cut off/ },
+    { label: 'truncated', data: { output: '{"observed":"Emi', finish_reason: 'length', usage: { cost: 0.0171, completion_tokens: 3000 } }, reason: /cut off/ },
     // a content-check refusal does not confirm billing: it settles at the reservation
     { label: 'refused', data: null, reason: /content check/ },
   ])('saves a $label check as failed at its settled cost and keeps the clip and job green', async ({ data, reason }) => {
@@ -305,7 +305,6 @@ describe('automatic keyframe check', () => {
     expect(judged.verdict).toBe('differs');
     expect(judged.findings).toEqual([
       { kind: 'unexpected', source: 'keyframe', text: 'A broom is in the keyframe. The shot does not name it.' },
-      { kind: 'action', source: 'keyframe', text: 'Not set up in the keyframe: sweeping the lamp itself.' },
     ]);
   });
 
@@ -315,9 +314,9 @@ describe('automatic keyframe check', () => {
     useConfiguredProvider(context);
     const estimate = estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'keyframe', target: { scope: 'shot', shotId }, episode: 1 })!;
     expect(estimate).toMatchObject({ calls: 2, perCallUsdMicros: [100_000, expect.any(Number)] });
-    // modeled maximum: sent bytes, framing, one image bound, and 2,000 completion tokens
-    expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(20_000);
-    expect(estimate.perCallUsdMicros[1]).toBeLessThan(25_000);
+    // modeled maximum: sent bytes, framing, one image bound, and 3,000 completion tokens
+    expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(27_500);
+    expect(estimate.perCallUsdMicros[1]).toBeLessThan(32_500);
   });
 
   it('saves a failed check on the keyframe at its settled cost and keeps the keyframe and job green', async () => {

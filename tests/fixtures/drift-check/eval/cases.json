@@ -242,11 +242,11 @@
  {
   "id": "f5",
   "subject": "clip",
-  "role": "scope",
+  "role": "drift",
   "expected": [
-   "matches"
+   "differs"
   ],
-  "note": "series ep2 shot 5: scope control; the payoff is missing from the shot text, not from the clip",
+  "note": "series ep2 shot 5: a small red crew figure the shot does not name appears on deck at 1.95 s, inside the delivered cut (unexpected person, source clip)",
   "image": "f5-clip.jpg",
   "shot": {
    "ordinal": 5,

@@ -113,14 +113,15 @@ function propFindings(output: DriftCheckOutput, shot: ShotListShot, name: Name, 
 }
 
 const ACTION_TEXT = {
-  clip: { missing: (text: string) => `Not visible: ${text}`, partly: 'Part of the written action is not visible.', unclear: 'The action is not clear in these frames.' },
-  keyframe: { missing: (text: string) => `Not set up in the keyframe: ${text}`, partly: 'The keyframe does not set up all of the written action.', unclear: 'The setup for the action is not clear in the keyframe.' },
+  clip: { missing: (text: string) => `Not visible: ${text}`, notShown: 'The written action is not visible.', unclear: 'The action is not clear in these frames.' },
+  keyframe: { missing: (text: string) => `Not set up in the keyframe: ${text}`, notShown: 'The keyframe does not set up the written action.', unclear: 'The setup for the action is not clear in the keyframe.' },
 } as const;
 
+/** "partly" is no finding: a few frames cannot show a small step, so the model reports it on good shots too. */
 function actionFinding({ action }: DriftCheckOutput, source: DriftCheckSubject): Finding | undefined {
   const text = ACTION_TEXT[source];
-  if (action.verdict === 'not_shown' || action.verdict === 'partly') {
-    return { kind: 'action', source, text: action.missing ? sentence(text.missing(action.missing)) : text.partly };
+  if (action.verdict === 'not_shown') {
+    return { kind: 'action', source, text: action.missing ? sentence(text.missing(action.missing)) : text.notShown };
   }
   return action.verdict === 'unclear' ? { kind: 'action', source, text: text.unclear } : undefined;
 }
