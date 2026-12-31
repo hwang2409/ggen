@@ -108,7 +108,10 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   // one note per shot: free preview media skips both checks with the same words
   const skipped = [...new Set([clipCheck, keyframeCheck].map((c) => c && skippedNote(c.asset, c.check)).filter((note) => note !== null))];
   const primaryLock = endWait ?? lock ?? (animatable ? waits.clip : waits.keyframe);
-  const lockId = `${shot.id}-lock`;
+  // the lock lines in the footer; the primary names its lock line only when that line renders
+  const lockLines = [lock && !contentRejected ? lock : null, active ? null : waits.keyframe, !active && animatable ? waits.clip : null, endWait]
+    .filter((text): text is string => Boolean(text));
+  const lockId = primaryLock && lockLines.includes(primaryLock) ? `${shot.id}-lock` : undefined;
   const recheckable = !active && !checking && clipCheck !== null && clipCheck.asset === checkable && (clipCheck.check === null || clipCheck.check.state === 'failed');
 
   return (
@@ -219,11 +222,8 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
       </div>
 
       <div className="inspector-f">
-        {lock && !contentRejected && <LockReason text={lock} primary={primaryLock} id={lockId} />}
         {/* a shot inside the running job already says so on its primary ("In queue", "Drawing") */}
-        {!active && waits.keyframe && <LockReason text={waits.keyframe} primary={primaryLock} id={lockId} />}
-        {!active && animatable && waits.clip && <LockReason text={waits.clip} primary={primaryLock} id={lockId} />}
-        {endWait && <LockReason text={endWait} primary={primaryLock} id={lockId} />}
+        {lockLines.map((text, index) => <LockReason key={index} text={text} primary={primaryLock} id={lockId} />)}
         {endState && animatable && !active && !endWait && <EndFrameNote view={view} />}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {(error && !endFailed) || lock ? (
@@ -242,15 +242,15 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 }
 
 /** One lock line in the footer; the line that holds the primary action carries the id the action points at. */
-function LockReason({ text, primary, id }: { text: string; primary: string | null; id: string }) {
+function LockReason({ text, primary, id }: { text: string; primary: string | null; id: string | undefined }) {
   return <p className="lock-reason" id={text === primary ? id : undefined}><LockIcon className="i size-3.5" />{text}</p>;
 }
 
-function PrimaryAction({ view, provider, estimate, lock, lockId, busy, actions }: { view: ShotView; provider: ProviderMode; estimate: EstimateResponse | null; lock: string | null; lockId: string; busy: boolean; actions: InspectorActions }) {
+function PrimaryAction({ view, provider, estimate, lock, lockId, busy, actions }: { view: ShotView; provider: ProviderMode; estimate: EstimateResponse | null; lock: string | null; lockId: string | undefined; busy: boolean; actions: InspectorActions }) {
   const { keyframe, clip, pendingClip, failure, active, shot } = view;
   if (active) return <Button variant="primary" busy>{active.item.status === 'queued' ? 'In queue' : active.job.type === 'clip' ? 'Animating' : active.job.type === 'end_keyframe' ? 'Drawing end frame' : 'Drawing'}</Button>;
   if (keyframe && !view.keyframeApproved && canUseVersion(keyframe, view)) {
-    return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(keyframe)}>Approve {shot.content.endState ? 'start frame' : 'keyframe'} v{keyframe.version}</Button>;
+    return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(keyframe)}>Approve {frameNoun(shot)} v{keyframe.version}</Button>;
   }
   if (pendingClip && canUseVersion(pendingClip, view)) return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(pendingClip)}>Approve clip v{pendingClip.version}</Button>;
   // a click before the estimate answers would start an unpriced call, so the action waits for it
@@ -370,7 +370,7 @@ function ShotMedia({ view, total, end }: { view: ShotView; total: number; end: b
   const candidate = view.pendingClip ?? view.clip;
   const playable = candidate && candidate.id !== broken ? candidate : null;
   const showClip = playable !== null && (picked ?? (view.keyframeApproved ? 'clip' : 'keyframe')) === 'clip';
-  const note = playable ? null : candidate ? `Clip v${candidate.version} did not load, so the keyframe shows.` : missingClip(view);
+  const note = playable ? null : candidate ? `Clip v${candidate.version} did not load, so the ${frameNoun(shot)} shows.` : missingClip(view);
   // the clip opens on the keyframe it was animated from, so nothing jumps when the video loads; older clips without one fall back
   const source = (playable?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   const poster = view.keyframes.find((a) => a.id === source) ?? view.keyframes.find((a) => a.id === shot.approvedKeyframeAssetId) ?? keyframe;
@@ -419,9 +419,11 @@ function ClipPlayer({ clip, poster, label, onError }: { clip: Asset; poster: Ass
 }
 
 /** Why a shot has no clip to play, in the order its steps run. */
+/** Beside an end position the keyframe is the start frame, the word the end frame's hints use. */
+const frameNoun = (shot: ShotView['shot']) => shot.content.endState ? 'start frame' : 'keyframe';
+
 function missingClip({ active, failure, keyframe, keyframeApproved, shot }: ShotView): string {
-  // beside an end frame the keyframe is the start frame
-  const noun = shot.content.endState ? 'start frame' : 'keyframe';
+  const noun = frameNoun(shot);
   if (active?.job.type === 'clip') return `Clip ${active.item.status}. The ${noun} shows until it lands.`;
   if (failure?.job.type === 'clip' && failure.item.error?.contentRejected) return 'The clip was rejected by the provider’s content check.';
   if (failure?.job.type === 'clip') return `The clip failed, so the ${noun} shows. Retry it below.`;

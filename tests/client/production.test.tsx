@@ -810,7 +810,7 @@ describe('production board', () => {
   });
 
   it('shows a paid action the server blocks with its reason and no price, never $0.00', async () => {
-    const api = await open(`${board}?shot=${shotId(4)}`, 'episode', 'normal', (server) => { server.blockedReason = 'an approved keyframe is required for every clip'; });
+    await open(`${board}?shot=${shotId(4)}`, 'episode', 'normal', (server) => { server.blockedReason = 'an approved keyframe is required for every clip'; });
     const panel = await screen.findByRole('complementary');
     expect(await within(panel).findAllByText('an approved keyframe is required for every clip')).not.toHaveLength(0);
     for (const name of [/^New clip/, /^Check clip/]) {
@@ -819,16 +819,28 @@ describe('production board', () => {
       if (name.source === '^New clip') {
         expect(action).toHaveAttribute('aria-disabled', 'true');
         expect(action).toHaveAccessibleDescription('an approved keyframe is required for every clip');
-        fireEvent.click(action);
       } else expect(action).toBeDisabled();
       expect(action, 'a blocked estimate priced no call; its zero reserve is not a price').not.toHaveTextContent('$');
     }
-    expect(writes(api, /^POST .*\/generate$/), 'a click on the locked action starts nothing').toHaveLength(0);
     // a batch with one blocked request shows no partial sum either
     const { estimateLabel } = await import('../../src/client/screens/production/model');
     const priced = { maxReservationUsdMicros: 400_000 } as EstimateResponse;
     expect(estimateLabel([priced, priced], 'fal', true)).toBe('up to $0.80');
     expect(estimateLabel([priced, { maxReservationUsdMicros: 0, blockedReason: 'an approved keyframe is required for every clip' } as EstimateResponse], 'fal', true)).toBeUndefined();
+  });
+
+  it('starts nothing on a click of a primary locked only on the client, under an estimate the server would accept', async () => {
+    const pause = 'Paid generation is paused: a provider charged more than its reserved estimate.';
+    const api = await open(`${board}?shot=${shotId(4)}`, 'episode', 'paused');
+    const panel = await screen.findByRole('complementary');
+    const action = await within(panel).findByRole('button', { name: /^New clip/ });
+    await waitFor(() => expect(action).toHaveAttribute('aria-disabled', 'true'));
+    expect(action).toHaveAccessibleDescription(pause);
+    expect(action, 'the estimate answered unblocked, so only the client lock holds the click').toHaveTextContent('$');
+    fireEvent.click(action);
+    // without the client guard the click estimates, then generates: let that chain settle before checking nothing started
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(writes(api, /^POST .*\/generate$/), 'a click on the locked action starts nothing').toHaveLength(0);
   });
 
   it('keeps Watch episode in the header while a done shot is inspected, and a new clip there is not the primary', async () => {
