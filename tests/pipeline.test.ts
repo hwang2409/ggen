@@ -241,6 +241,8 @@ describe('style references', () => {
       .toEqual(['/characters/0/name: remove "Spike Spiegel"']);
     expect(styleReferenceIssues(style, { ...bible, characters: [{ ...character, wardrobe: 'A ONE-PIECE jacket.' }] }))
       .toEqual(['/characters/0/wardrobe: remove "One Piece"']);
+    expect(styleReferenceIssues(style, { shots: [{ ...sampleShotList.shots[0], endState: 'Spike Spiegel ends at the door.' }] }))
+      .toEqual(['/shots/0/endState: remove "Spike Spiegel"']);
   });
   it('stores the built-in brief and notice flag for an unknown title', async () => {
     const content = await draft('unknown anime');
