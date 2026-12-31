@@ -388,7 +388,7 @@ describe('automatic clip check', () => {
       state: 'done', verdict: 'differs', costUsdMicros: Math.ceil(recorded[0].usage.cost * 1_000_000) + 10_200,
       wardrobe: { state: 'done', model: 'google/gemini-3.8-flash', costUsdMicros: 10_200 },
     });
-    expect(clip?.driftCheck?.findings).toContainEqual({ kind: 'cast', source: 'clip', text: `${lead.name}'s coat changes color by the end of the clip: slate blue at the start, gray at the end.` });
+    expect(clip?.driftCheck?.findings).toContainEqual({ kind: 'cast', source: 'clip', text: `${lead.name}'s coat changes color by the end of the clip.` });
     // both calls are reserved and settled at their usage under the clip check
     const settled = ledger.filter(({ state, operation }) => state === 'settled' && operation === 'clipCheck').map(({ actual }) => actual);
     expect(settled).toEqual([Math.ceil(recorded[0].usage.cost * 1_000_000), 10_200]);

@@ -322,9 +322,9 @@ export function wardrobeFindings(output: WardrobeCheckOutput, references: readon
   return output.cast.filter((item) => cast.has(item.slug)).flatMap((item) => {
     const garment = item.garment.toLowerCase().replace(/\s+/g, ' ');
     const owner = possessive(name(item.slug));
-    const colors = item.start && item.end ? `: ${stripTrailingPeriod(item.start)} at the start, ${stripTrailingPeriod(item.end)} at the end` : '';
+    // the model's color words are not quoted: on a coat that turned gray it said "dark blue" to "slate blue"
     const texts = [
-      item.color === 'differs' && `${owner} ${GARMENT.test(garment) ? garment : 'clothing'} changes color by the end of the clip${colors}`,
+      item.color === 'differs' && `${owner} ${GARMENT.test(garment) ? garment : 'clothing'} changes color by the end of the clip`,
       item.silhouette === 'differs' && `${owner} clothing changes shape by the end of the clip`,
       item.hair === 'differs' && `${owner} hair changes by the end of the clip`,
     ].filter((text): text is string => Boolean(text));
