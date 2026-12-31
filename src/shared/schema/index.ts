@@ -212,6 +212,7 @@ export const Script = z.object({
 export type ScriptInput = z.infer<typeof Script>;
 
 export const PROP_STATE_MAX = 100;
+export const SHOT_END_STATE_MAX = 300;
 
 export const ShotListShot = z.object({
   /** Stable identity for this shot. Older documents omit it; the server assigns one on approval. */
@@ -222,7 +223,8 @@ export const ShotListShot = z.object({
   locationSlug: text(100),
   framing: text(500),
   action: text(),
-  endState: optionalText(300),
+  /** Where a vehicle, body, or object visibly ends up at the shot's last moment. Not a prop state change. */
+  endState: optionalText(SHOT_END_STATE_MAX),
   dialogue: optionalText(),
   subtitle: optionalText(),
   continuityNotes: text(),

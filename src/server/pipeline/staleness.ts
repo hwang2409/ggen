@@ -28,6 +28,8 @@ export function shotFingerprint(shot: unknown): string {
   const visual = JSON.parse(normalizeElement(ShotListShot, shot)) as Record<string, unknown>;
   delete visual.dialogue;
   delete visual.subtitle;
+  // the end position feeds no start keyframe or plain clip; adding one must not rebuy them
+  delete visual.endState;
   delete visual.ordinal;
   delete visual.shotKey;
   if (Array.isArray(visual.propStates) && !visual.propStates.length) delete visual.propStates;
