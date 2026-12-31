@@ -9,7 +9,8 @@ const seedreamParams = {
 };
 
 // List prices: Flux Klein 1K $0.009/image; Seedream 4.5 $0.04/image;
-// Wan 2.7 720p $0.10/second; Wan 2.2 A14B Turbo 720p $0.10/video.
+// Wan 2.7 720p $0.10/second; H3 Max Turbo 768P $0.04/requested second (fal bills the
+// requested duration, not the up-to-0.7 s it may run over).
 export const falMediaProfiles = {
   photoreal: {
     characterReference: { endpoint: 'blackforestlabs/flux-3/klein/text-to-image', params: kleinParams, usdMicros: 9_000 },
@@ -27,9 +28,11 @@ export const falMediaProfiles = {
     characterReference: { endpoint: 'fal-ai/bytedance/seedream/v4.5/text-to-image', params: seedreamParams, usdMicros: 40_000 },
     keyframe: { endpoint: 'fal-ai/bytedance/seedream/v4.5/edit', params: seedreamParams, usdMicros: 40_000 },
     clip: {
-      endpoint: 'fal-ai/wan/v2.2-a14b/image-to-video/turbo',
-      params: () => ({ resolution: '720p', aspect_ratio: '9:16', enable_prompt_expansion: false, enable_safety_checker: true }),
-      billing: () => ({ unit: 'video', units: 1, usdMicros: 100_000 }),
+      endpoint: 'minimax/h3-max-turbo/image-to-video',
+      params: (duration: number) => ({
+        duration, resolution: '768P', generate_audio: false, prompt_expansion_mode: 'disabled', enable_safety_checker: true,
+      }),
+      billing: (seconds: number) => ({ unit: 'second', units: seconds, usdMicros: 40_000 * seconds }),
     },
   },
 } as const;

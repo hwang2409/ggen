@@ -92,7 +92,7 @@ async function validateMedia(file: string, expected: MediaExpectation): Promise<
   }
   if (exactFrames !== undefined && (parsed.streams?.length !== 1 || stream.avg_frame_rate !== '24/1'
     || Number(stream.nb_frames) !== exactFrames || duration !== expected.durationSeconds)) {
-    throw new Error('Turbo output does not have the exact silent shot duration');
+    throw new Error('clip output does not have the exact silent shot duration');
   }
   return { path: file, mime: expected.mime, width: expected.width, height: expected.height, durationSeconds: duration };
 }
@@ -207,55 +207,53 @@ export function downloadSeedreamImage(url: string): Promise<MediaFile> {
   }, { kind: 'image', mime: 'image/png', width: WIDTH, height: HEIGHT }, DOWNLOAD_DEADLINE_MS, os.tmpdir());
 }
 
-/**
- * Turbo has no length input and returns about 5 s (161 frames at 31-32 fps). 2.6x fits every source seen so far into
- * the 2 s minimum shot, so the clip keeps both the approved keyframe and the payoff; a longer source loses its start.
- */
-const TURBO_MAX_SPEEDUP = 2.6;
-/** A paid source a little shorter than the shot is slowed down to fit; only a source below 0.9x the shot is unusable. */
-const TURBO_MIN_SPEED = 0.9;
+/** H3 returns up to about 0.7 s more than the requested duration. A much shorter or longer source is unusable. */
+const H3_MAX_OVERRUN_SECONDS = 1;
+const H3_MIN_SPEED = 0.9;
 
 /** The source length in seconds: the video stream's duration, or the container's when the stream reports none. */
-export function turboSourceSeconds(parsed: { streams?: Array<{ duration?: string }>; format?: { duration?: string } }): number {
+export function clipSourceSeconds(parsed: { streams?: Array<{ duration?: string }>; format?: { duration?: string } }): number {
   const seconds = [parsed.streams?.[0]?.duration, parsed.format?.duration].map(Number).find((value) => value > 0);
-  if (seconds === undefined) throw new Error('Turbo source has no duration');
+  if (seconds === undefined) throw new Error('clip source has no duration');
   return seconds;
 }
 
 /**
- * How a Turbo source becomes a shot: the delivered clip always ends on the source's last frame, where the action pays off.
- * The whole source is retimed to the shot length; when that needs more than TURBO_MAX_SPEEDUP, the start is cut instead.
+ * The speed that fits a whole H3 source into the shot, so the delivered clip starts on the approved keyframe and ends
+ * on the source's last frame, where the action pays off.
  */
-export function turboRetime(sourceSeconds: number, shotSeconds: number): { startSeconds: number; speed: number } {
-  if (!(sourceSeconds >= shotSeconds * TURBO_MIN_SPEED) || !(shotSeconds > 0)) throw new Error('Turbo source is too short for the shot');
-  const startSeconds = Math.max(0, sourceSeconds - shotSeconds * TURBO_MAX_SPEEDUP);
-  return { startSeconds, speed: (sourceSeconds - startSeconds) / shotSeconds };
+export function clipRetimeSpeed(sourceSeconds: number, shotSeconds: number): number {
+  if (!(shotSeconds > 0) || !(sourceSeconds >= shotSeconds * H3_MIN_SPEED)) throw new Error('clip source is too short for the shot');
+  if (sourceSeconds > shotSeconds + H3_MAX_OVERRUN_SECONDS) throw new Error('clip source is too long for the shot');
+  return sourceSeconds / shotSeconds;
 }
 
 /**
- * Writes `output`: the retimed Turbo source as exactly `shotSeconds` of silent 24 fps H.264. Some sources report a
+ * Writes `output`: the whole retimed H3 source as exactly `shotSeconds` of silent 24 fps 720x1280 H.264. At 768P H3
+ * covers its 768x1344 canvas with the 9:16 keyframe and crops under 1% off its top and bottom; scaling back to 720x1280
+ * keeps the full width and puts every keyframe feature within about 10 px of where it was. Some sources report a
  * duration longer than their last frame reaches, so the last frame is cloned until the exact frame count is cut.
  */
-async function normalizeTurboVideo(source: string, output: string, shotSeconds: number): Promise<void> {
+async function normalizeH3Video(source: string, output: string, shotSeconds: number): Promise<void> {
   const parsed = await probe(source);
   const stream = parsed.streams?.[0];
-  if (!parsed.format?.format_name?.split(',').includes('mp4')
-    || stream?.codec_name !== 'h264' || stream.width !== WIDTH || stream.height !== HEIGHT) {
-    throw new Error('invalid Turbo source video');
+  if (!parsed.format?.format_name?.split(',').includes('mp4') || stream?.codec_name !== 'h264'
+    || !stream.width || !stream.height || Math.abs(stream.width / stream.height / (WIDTH / HEIGHT) - 1) > 0.02) {
+    throw new Error('invalid H3 source video');
   }
-  const { startSeconds, speed } = turboRetime(turboSourceSeconds(parsed), shotSeconds);
+  const speed = clipRetimeSpeed(clipSourceSeconds(parsed), shotSeconds);
   await transcode(source, output, [
-    '-vf', `trim=start=${startSeconds.toFixed(6)},setpts=(PTS-STARTPTS)/${speed.toFixed(6)},tpad=stop_mode=clone:stop_duration=1,fps=24,trim=end_frame=${shotSeconds * 24},setsar=1`,
+    '-vf', `setpts=PTS/${speed.toFixed(6)},tpad=stop_mode=clone:stop_duration=1,fps=24,trim=end_frame=${shotSeconds * 24},${scale}`,
     '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
   ]);
 }
 
-export function downloadTurboVideo(url: string, durationSeconds: number): Promise<MediaFile> {
+export function downloadH3Video(url: string, durationSeconds: number): Promise<MediaFile> {
   return downloadFalMedia(url, {
     extension: 'mp4', mimes: ['video/mp4'], trustedHosts: FAL_MEDIA_HOSTS,
     normalize: async (source) => {
       const output = path.join(path.dirname(source), 'normalized.mp4');
-      await normalizeTurboVideo(source, output, durationSeconds);
+      await normalizeH3Video(source, output, durationSeconds);
       return output;
     },
   }, { kind: 'video', mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds, exactFrames: durationSeconds * 24 }, DOWNLOAD_DEADLINE_MS, os.tmpdir());
