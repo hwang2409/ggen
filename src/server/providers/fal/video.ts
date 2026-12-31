@@ -9,7 +9,7 @@ import type {
 } from '../types.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
-import { collectMediaOutput, downloadFalVideo, downloadTurboVideo, FalMediaContentError, uploadTrustedAsset } from './media.js';
+import { collectMediaOutput, downloadFalVideo, downloadH3Video, FalMediaContentError, uploadTrustedAsset } from './media.js';
 import { falMediaProfile } from './profiles.js';
 import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
 
@@ -24,7 +24,7 @@ function clipRequest(request: GenerationRequest): ClipRequest {
   return request;
 }
 
-// Wan 2.7 documents 5,000 characters. Turbo publishes no prompt limit; use the same ceiling.
+// Wan 2.7 documents 5,000 characters; H3 takes up to 50,000. Use the lower ceiling for both.
 const MAX_CLIP_PROMPT = 5_000;
 
 export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: Pick<ClipRequest['input'], 'shot' | 'durationSeconds' | 'mediaProfile' | 'subjects'>): string {
@@ -131,7 +131,7 @@ export class FalClipProvider implements GenerationProvider {
       const sourceUrl = data?.video?.url;
       if (!sourceUrl) throw new FalMediaContentError('fal clip result has no video');
       const file = mediaProfile === 'anime'
-        ? await downloadTurboVideo(sourceUrl, durationSeconds)
+        ? await downloadH3Video(sourceUrl, durationSeconds)
         : await downloadFalVideo(sourceUrl, { durationSeconds });
       return { kind: 'clip', file, ...meta, media: { ...media, deliveredDurationSeconds: file.durationSeconds }, sourceUrl };
     });

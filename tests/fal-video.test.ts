@@ -28,11 +28,11 @@ import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server
 import { migrate, openDatabase } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { downloadFalVideo, downloadTurboVideo, removeDownloadedFile, turboRetime, turboSourceSeconds } from '../src/server/providers/fal/media';
+import { clipRetimeSpeed, clipSourceSeconds, downloadFalVideo, downloadH3Video, removeDownloadedFile } from '../src/server/providers/fal/media';
 import { FalClipProvider, motionPrompt } from '../src/server/providers/fal/video';
 
 const WAN_ENDPOINT = 'fal-ai/wan/v2.7/image-to-video';
-const TURBO_ENDPOINT = 'fal-ai/wan/v2.2-a14b/image-to-video/turbo';
+const H3_ENDPOINT = 'minimax/h3-max-turbo/image-to-video';
 const shot = { ordinal: 1, durationSeconds: 2, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'watchful pose', motionPrompt: 'Maya slowly raises one eyebrow', propSlugs: [] };
 let directory = '';
 let mediaRoot = '';
@@ -86,52 +86,54 @@ function frameLumas(file: string): number[] {
   return [...out.matchAll(/YAVG=([\d.]+)/g)].map((match) => Number(match[1]));
 }
 
-describe('Turbo retime', () => {
-  it('fits the whole source into the shot, and cuts the start only above the speed cap', () => {
-    expect(turboRetime(5.03125, 5)).toEqual({ startSeconds: 0, speed: 1.00625 });
-    expect(turboRetime(5.03125, 2)).toEqual({ startSeconds: 0, speed: 2.515625 });
-    expect(turboRetime(5.129032, 2)).toMatchObject({ startSeconds: 0 });
-    expect(turboRetime(8, 2)).toEqual({ startSeconds: expect.closeTo(2.8, 9), speed: expect.closeTo(2.6, 9) });
+describe('H3 delivery', () => {
+  it('fits the whole source into the shot, and rejects one far too short or past the overrun', () => {
+    expect(clipRetimeSpeed(2.333333, 2)).toBeCloseTo(1.1666665, 9);
+    expect(clipRetimeSpeed(5.7, 5)).toBeCloseTo(1.14, 9);
     // A paid source a little short of the shot is slowed down, down to 0.9x; only a shorter one is unusable.
-    expect(turboRetime(1.9, 2)).toEqual({ startSeconds: 0, speed: 0.95 });
-    expect(turboRetime(1.8, 2)).toEqual({ startSeconds: 0, speed: 0.9 });
-    expect(() => turboRetime(1.79, 2)).toThrow('Turbo source is too short for the shot');
-    expect(() => turboRetime(Number.NaN, 2)).toThrow('Turbo source is too short for the shot');
+    expect(clipRetimeSpeed(1.8, 2)).toBe(0.9);
+    expect(() => clipRetimeSpeed(1.79, 2)).toThrow('clip source is too short for the shot');
+    expect(() => clipRetimeSpeed(Number.NaN, 2)).toThrow('clip source is too short for the shot');
+    expect(clipRetimeSpeed(3, 2)).toBe(1.5);
+    expect(() => clipRetimeSpeed(3.01, 2)).toThrow('clip source is too long for the shot');
   });
 
   it('reads the source length from the stream, or from the container when the stream has none', () => {
-    expect(turboSourceSeconds({ streams: [{ duration: '5.129032' }], format: { duration: '5.2' } })).toBe(5.129032);
-    expect(turboSourceSeconds({ streams: [{}], format: { duration: '5.03125' } })).toBe(5.03125);
-    expect(turboSourceSeconds({ streams: [{ duration: '0.000000' }], format: { duration: '5.03125' } })).toBe(5.03125);
-    expect(() => turboSourceSeconds({ streams: [{}], format: {} })).toThrow('Turbo source has no duration');
+    expect(clipSourceSeconds({ streams: [{ duration: '2.333333' }], format: { duration: '2.4' } })).toBe(2.333333);
+    expect(clipSourceSeconds({ streams: [{}], format: { duration: '2.333333' } })).toBe(2.333333);
+    expect(clipSourceSeconds({ streams: [{ duration: '0.000000' }], format: { duration: '2.333333' } })).toBe(2.333333);
+    expect(() => clipSourceSeconds({ streams: [{}], format: {} })).toThrow('clip source has no duration');
   });
 
-  async function deliverTurbo(source: string, shotSeconds: number): Promise<number[]> {
+  async function deliverH3(source: string, shotSeconds: number): Promise<number[]> {
     const bytes = await fsp.readFile(source);
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
-    const { path: output } = await downloadTurboVideo('https://v3.fal.media/ramp.mp4', shotSeconds);
-    try { return frameLumas(output); } finally { await removeDownloadedFile(output); }
+    const { path: output } = await downloadH3Video('https://v3.fal.media/ramp.mp4', shotSeconds);
+    try {
+      const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', output], { encoding: 'utf8' }));
+      expect(probe.streams).toEqual([expect.objectContaining({ codec_type: 'video', width: 720, height: 1280, avg_frame_rate: '24/1' })]);
+      return frameLumas(output);
+    } finally { await removeDownloadedFile(output); }
   }
 
-  // A real 31 fps Turbo source had 161 frames whose timestamps stop near 5.13 s while its container reports more:
-  // the last packet in decode order (a B-frame) carries a long duration that the last shown frame does not.
-  // Durations are set in the 1/15872 time base (509 is one frame, 2048 is four), since ffmpeg 6 leaves them unset here.
-  // Retimed by the reported length, its frames end early; the clone pad fills the gap (without it, 2 s gave 47 frames).
+  // Some sources report a duration longer than their last frame reaches: the last packet in decode order (a B-frame)
+  // carries a long duration that the last shown frame does not. Durations are set in the 1/12288 time base (512 is one
+  // 24 fps frame, 2048 is four), since ffmpeg 6 leaves them unset here. Retimed by the reported length, the frames end
+  // early; the clone pad fills the gap.
   it.each([2, 3, 4, 5])('delivers a source whose duration outlasts its last frame as exactly %i s', async (shotSeconds) => {
-    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'turbo-clone-pad-'));
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'h3-clone-pad-'));
     const encoded = path.join(scratch, 'encoded.mp4');
     const source = path.join(scratch, 'source.mp4');
+    const frames = shotSeconds * 24 + 8;
     try {
-      await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=white:s=720x1280:r=31', '-frames:v', '161',
-        '-vf', 'fade=in:st=0:d=5.13,settb=1/15872,setpts=N*0.0320625/TB', '-fps_mode', 'passthrough', '-enc_time_base', '1/15872',
+      await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=white:s=768x1344:r=24', '-frames:v', String(frames),
+        '-vf', `fade=in:st=0:d=${frames / 24},settb=1/12288,setpts=N*512`, '-fps_mode', 'passthrough', '-enc_time_base', '1/12288',
         '-c:v', 'libx264', '-preset', 'ultrafast', '-x264-params', 'bframes=3:b-adapt=0', '-pix_fmt', 'yuv420p', encoded]);
-      await ffmpeg(['-y', '-i', encoded, '-c', 'copy', '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=if(eq(N\\,160)\\,2048\\,509)', source]);
+      await ffmpeg(['-y', '-i', encoded, '-c', 'copy', '-bsf:v', `setts=pts=PTS:dts=DTS:duration=if(eq(N\\,${frames - 1})\\,2048\\,512)`, source]);
       const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=duration,nb_frames', '-of', 'json', source], { encoding: 'utf8' }));
-      const lastFrame = Math.max(...execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', source], { encoding: 'utf8' }).match(/[\d.]+/g)!.map(Number));
-      expect(probe.streams[0].nb_frames).toBe('161');
-      expect(lastFrame).toBeCloseTo(5.13, 2);
-      expect(Number(probe.streams[0].duration)).toBeGreaterThan(5.2);
-      const lumas = await deliverTurbo(source, shotSeconds);
+      expect(probe.streams[0].nb_frames).toBe(String(frames));
+      expect(Number(probe.streams[0].duration)).toBeGreaterThan(frames / 24);
+      const lumas = await deliverH3(source, shotSeconds);
       expect(lumas).toHaveLength(shotSeconds * 24);
       expect(lumas[0]).toBeLessThan(25);
       expect(lumas.at(-1)).toBeGreaterThan(220);
@@ -140,39 +142,21 @@ describe('Turbo retime', () => {
     }
   }, 15_000);
 
-  it('slows a source slightly shorter than the shot down to exactly the shot, first frame to last', async () => {
-    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'turbo-short-'));
-    const source = path.join(scratch, 'short.mp4');
-    try {
-      await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=white:s=720x1280:r=32:d=1.84375', '-vf', 'fade=in:st=0:d=1.84375',
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', source]);
-      const lumas = await deliverTurbo(source, 2);
-      expect(lumas).toHaveLength(48);
-      expect(lumas[0]).toBeLessThan(25);
-      expect(lumas.at(-1)).toBeGreaterThan(220);
-    } finally {
-      await fsp.rm(scratch, { recursive: true, force: true });
-    }
-  }, 15_000);
-
-  // Turbo returns 161 frames at 31 or 32 fps. The old trim kept only the first shot-length seconds and dropped the payoff.
-  it.each([[32, 2], [32, 5], [31, 2], [31, 3]])('delivers a %i fps source as exactly %i s, from its first frame to its last', async (fps, shotSeconds) => {
-    const sourceSeconds = 161 / fps;
-    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'turbo-retime-'));
+  // H3 runs up to about 0.7 s past the requested duration on its 768x1344 canvas. Cutting the overrun would drop the
+  // payoff at the end; the whole source is retimed instead, first frame to last.
+  it.each([[2, 0.333333], [2, 0.7], [5, 0.7], [3, -0.16]])('delivers a %i s shot from a source %f s over, first frame to last', async (shotSeconds, overrun) => {
+    const sourceSeconds = shotSeconds + overrun;
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'h3-retime-'));
     const source = path.join(scratch, 'ramp.mp4');
-    await ffmpeg(['-y', '-f', 'lavfi', '-i', `color=c=white:s=720x1280:r=${fps}:d=${sourceSeconds}`, '-vf', `fade=in:st=0:d=${sourceSeconds}`,
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', source]);
-    const bytes = await fsp.readFile(source);
-    await fsp.rm(scratch, { recursive: true, force: true });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
-    const { path: output } = await downloadTurboVideo('https://v3.fal.media/ramp.mp4', shotSeconds);
     try {
-      const lumas = frameLumas(output);
+      await ffmpeg(['-y', '-f', 'lavfi', '-i', `color=c=white:s=768x1344:r=24:d=${sourceSeconds}`, '-vf', `fade=in:st=0:d=${sourceSeconds}`,
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', source]);
+      const lumas = await deliverH3(source, shotSeconds);
       expect(lumas).toHaveLength(shotSeconds * 24);
       expect(lumas[0]).toBeLessThan(25);
       expect(lumas.at(-1)).toBeGreaterThan(220);
     } finally {
-      await removeDownloadedFile(output);
+      await fsp.rm(scratch, { recursive: true, force: true });
     }
   }, 15_000);
 });
@@ -208,7 +192,7 @@ describe('fal clip provider', () => {
     { label: 'empty shot', castSlugs: [], propSlugs: [], action: 'An empty alley leads to a wooden crate.', expected: [] },
     { label: 'prop-action shot', castSlugs: [], propSlugs: ['bell'], action: 'Only the clapper hovers inside the stationary bell.', expected: ['Handbell (vermilion lacquer, white braided cord)'] },
     { label: 'cast shot', castSlugs: ['maya'], propSlugs: ['bell'], action: 'Maya grasps the flared bell rim, not the cord.', expected: ['Maya (short black hair; blue coat)', 'Handbell (vermilion lacquer, white braided cord)'] },
-  ])('anchors an approved $label in the Turbo request', async ({ castSlugs, propSlugs, action, expected }) => {
+  ])('anchors an approved $label in the H3 request', async ({ castSlugs, propSlugs, action, expected }) => {
     const { storage, request } = await setup();
     const cameraMove = 'Slow push toward the center of the frame.';
     const submitted = await new FalClipProvider(storage).submit({ ...request, input: {
@@ -224,7 +208,7 @@ describe('fal clip provider', () => {
       },
     } }, { reservationId: 'reservation-1' });
     const { prompt, ...params } = submitted.media!.params;
-    expect(fal.queue.submit).toHaveBeenCalledWith(TURBO_ENDPOINT, { input: { ...params, prompt } });
+    expect(fal.queue.submit).toHaveBeenCalledWith(H3_ENDPOINT, { input: { ...params, prompt } });
     expect(params).not.toHaveProperty('negative_prompt');
     expect(String(prompt).split('\n').slice(0, 2)).toEqual([`Action: ${action}`, `Camera/motion: ${cameraMove}`]);
     expect(prompt).toContain('Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move.');
@@ -296,23 +280,24 @@ describe('fal clip provider', () => {
     expect(fal.queue.submit).toHaveBeenCalledTimes(1);
   });
 
-  it.each([2, 3, 4, 5])('recovers a frozen Turbo shot and delivers exactly %i seconds, silent', async (durationSeconds) => {
+  it.each([2, 3, 4, 5])('recovers a frozen H3 shot and delivers exactly %i seconds, silent, at the requested-second price', async (durationSeconds) => {
     const { db, project, storage, request: photorealRequest } = await setup();
     const request = { ...photorealRequest, input: { ...photorealRequest.input, mediaProfile: 'anime' as const, durationSeconds } };
     const provider = new FalClipProvider(storage);
     const estimate = provider.estimate(request);
-    expect(estimate).toMatchObject({ usdMicros: 100_000, model: TURBO_ENDPOINT });
+    expect(estimate).toMatchObject({ usdMicros: durationSeconds * 40_000, model: H3_ENDPOINT });
     const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
-    const clip = path.join(directory, 'turbo.mp4');
-    await ffmpeg(['-f', 'lavfi', '-i', 'color=c=blue:s=720x1280:r=32', '-f', 'lavfi', '-i', 'anullsrc', '-t', '5', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', clip]);
+    // H3 runs past the requested duration on a 768x1344 canvas; the source carries an audio track to prove it is dropped.
+    const clip = path.join(directory, 'h3.mp4');
+    await ffmpeg(['-f', 'lavfi', '-i', 'color=c=blue:s=768x1344:r=24', '-f', 'lavfi', '-i', 'anullsrc', '-t', String(durationSeconds + 0.6), '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', clip]);
     const bytes = await fsp.readFile(clip);
-    fal.queue.result.mockResolvedValueOnce({ data: { video: { url: 'https://v3.fal.media/turbo.mp4' }, seed: 77 } });
+    fal.queue.result.mockResolvedValueOnce({ data: { video: { url: 'https://v3.fal.media/h3.mp4' }, seed: 77 } });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
     await expect(runGeneration(db, job.id, provider, request, { onDurableTransitionForTest(state) {
       if (state === 'submitted') throw new Error('restart after durable submit');
     } })).rejects.toThrow('restart after durable submit');
-    expect(fal.queue.submit).toHaveBeenCalledWith(TURBO_ENDPOINT, { input: {
-      resolution: '720p', aspect_ratio: '9:16', enable_prompt_expansion: false, enable_safety_checker: true,
+    expect(fal.queue.submit).toHaveBeenCalledWith(H3_ENDPOINT, { input: {
+      duration: durationSeconds, resolution: '768P', generate_audio: false, prompt_expansion_mode: 'disabled', enable_safety_checker: true,
       image_url: 'https://upload.invalid/keyframe.png', prompt: expect.any(String),
     } });
     // The current selection is photoreal, but recovery must use the persisted submission.
@@ -320,26 +305,27 @@ describe('fal clip provider', () => {
     if (result.kind !== 'clip') throw new Error('expected clip');
     try {
       expect(fal.queue.submit).toHaveBeenCalledTimes(1);
-      expect(fal.queue.status).toHaveBeenCalledWith(TURBO_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
-      expect(fal.queue.result).toHaveBeenCalledWith(TURBO_ENDPOINT, { requestId: 'req_clip_01' });
+      expect(fal.queue.status).toHaveBeenCalledWith(H3_ENDPOINT, expect.objectContaining({ requestId: 'req_clip_01' }));
+      expect(fal.queue.result).toHaveBeenCalledWith(H3_ENDPOINT, { requestId: 'req_clip_01' });
       const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', result.file.path], { encoding: 'utf8' }));
       expect(probe.streams).toEqual([expect.objectContaining({
         codec_type: 'video', width: 720, height: 1280, avg_frame_rate: '24/1', nb_frames: String(durationSeconds * 24), duration: `${durationSeconds}.000000`,
       })]);
-      expect(result.media).toMatchObject({ endpoint: TURBO_ENDPOINT, deliveredDurationSeconds: durationSeconds, billing: { unit: 'video', units: 1, usdMicros: 100_000 } });
+      // fal bills H3 for the requested seconds (x-fal-billable-units), not the overrun.
+      expect(result.media).toMatchObject({ endpoint: H3_ENDPOINT, deliveredDurationSeconds: durationSeconds, billing: { unit: 'second', units: durationSeconds, usdMicros: durationSeconds * 40_000 } });
       expect(estimate.usdMicros).toBeGreaterThanOrEqual(result.actualUsdMicros);
-      expect(db.prepare('SELECT state, model, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', model: TURBO_ENDPOINT, actual_usd_micros: 100_000 });
+      expect(db.prepare('SELECT state, model, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', model: H3_ENDPOINT, actual_usd_micros: durationSeconds * 40_000 });
     } finally {
       await removeDownloadedFile(result.file.path);
     }
   }, 15_000);
 
-  it('recovers the same Turbo request after its media download fails', async () => {
+  it('recovers the same H3 request after its media download fails', async () => {
     const { db, project, storage, request: base } = await setup();
     const request = { ...base, input: { ...base.input, mediaProfile: 'anime' as const } };
     const provider = new FalClipProvider(storage);
     const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
-    const data = { video: { url: 'https://v3.fal.media/turbo.mp4' }, seed: 77 };
+    const data = { video: { url: 'https://v3.fal.media/h3.mp4' }, seed: 77 };
     fal.queue.result.mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data });
     const bytes = await videoFixture(2);
     const fetchMock = vi.fn().mockRejectedValueOnce(new Error('connection reset'))
@@ -353,30 +339,34 @@ describe('fal clip provider', () => {
     if (result.kind !== 'clip') throw new Error('expected clip');
     try {
       expect(fal.queue.submit).toHaveBeenCalledTimes(1);
-      expect(fal.queue.result.mock.calls).toEqual(Array.from({ length: 2 }, () => [TURBO_ENDPOINT, { requestId: 'req_clip_01' }]));
-      expect(db.prepare("SELECT actual_usd_micros FROM spend_entries WHERE state = 'settled'").all()).toEqual([{ actual_usd_micros: 100_000 }]);
+      expect(fal.queue.result.mock.calls).toEqual(Array.from({ length: 2 }, () => [H3_ENDPOINT, { requestId: 'req_clip_01' }]));
+      expect(db.prepare("SELECT actual_usd_micros FROM spend_entries WHERE state = 'settled'").all()).toEqual([{ actual_usd_micros: 80_000 }]);
     } finally {
       await removeDownloadedFile(result.file.path);
     }
   });
 
   it.each([
-    { label: 'far too short', codec: 'libx264', error: 'Turbo source is too short for the shot' },
-    { label: 'not h264', codec: 'mpeg4', error: 'invalid Turbo source video' },
-  ])('rejects an unusable Turbo source ($label) but settles its consumed clip price', async ({ codec, error }) => {
+    { label: 'far too short', codec: 'libx264', seconds: 2, error: 'clip source is too short for the shot' },
+    { label: 'far too long', codec: 'libx264', seconds: 6.5, error: 'clip source is too long for the shot' },
+    { label: 'not h264', codec: 'mpeg4', seconds: 5, error: 'invalid H3 source video' },
+  ])('rejects an unusable H3 source ($label) but settles its consumed clip price', async ({ codec, seconds, error }) => {
     const { db, project, storage, request: base } = await setup();
     const request = { ...base, input: { ...base.input, mediaProfile: 'anime' as const, durationSeconds: 5 } };
     const provider = new FalClipProvider(storage);
     const job = createJob(db, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     fal.queue.result.mockResolvedValueOnce({ data: { video: { url: 'https://v3.fal.media/short.mp4' }, seed: 77 } });
-    const bytes = await videoFixture(codec === 'mpeg4' ? 5 : 2, codec);
+    const bytes = await videoFixture(seconds, codec);
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(bytes), { headers: { 'content-type': 'video/mp4' } })));
     await expect(runGeneration(db, job.id, provider, request)).rejects.toThrow(error);
-    expect(db.prepare('SELECT state, estimated_usd_micros, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', estimated_usd_micros: 100_000, actual_usd_micros: 100_000 });
+    expect(db.prepare('SELECT state, estimated_usd_micros, actual_usd_micros FROM spend_entries WHERE state = \'settled\'').get()).toEqual({ state: 'settled', estimated_usd_micros: 200_000, actual_usd_micros: 200_000 });
   });
 
-  it.each(['terminal', 'content_rejected'])('settles a %s video result failure at the reserve through the job and spend api', async (kind) => {
-    const { storage, request } = await setup();
+  it.each([
+    ['terminal', 'photoreal', 200_000], ['content_rejected', 'photoreal', 200_000], ['content_rejected', 'anime', 80_000],
+  ] as const)('settles a %s %s video result failure at the reserve through the job and spend api', async (kind, mediaProfile, reserve) => {
+    const { storage, request: base } = await setup();
+    const request = { ...base, input: { ...base.input, mediaProfile } };
     const project = db!.prepare('SELECT id FROM projects LIMIT 1').get() as { id: string };
     const job = createJob(db!, { episodeId: null, type: 'generate', projectId: project.id, provider: 'fal', input: request, progressTotal: 1 });
     const registry = new JobRegistry();
@@ -391,10 +381,10 @@ describe('fal clip provider', () => {
         status: 'failed', reservedUsdMicros: 0, items: [{ state: 'failed', error: { code: kind === 'content_rejected' ? kind : 'reconciled' } }],
       });
       expect(await nativeFetch(`${url}/api/spend`).then((response) => response.json())).toMatchObject({
-        settledUsdMicros: 200_000,
+        settledUsdMicros: reserve,
         reservedUsdMicros: 0,
         lineItems: expect.arrayContaining([
-          expect.objectContaining({ state: 'settled', actualUsdMicros: 200_000, reason: 'provider charge unknown after terminal error; settled at reserved amount' }),
+          expect.objectContaining({ state: 'settled', actualUsdMicros: reserve, reason: 'provider charge unknown after terminal error; settled at reserved amount' }),
         ]),
       });
       expect(fal.queue.submit).toHaveBeenCalledTimes(1);
