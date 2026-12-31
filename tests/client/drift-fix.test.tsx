@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DriftPanel, type FixAction } from '../../src/client/screens/production/DriftCheck';
 import type { SpendSummary } from '../../src/client/data/fixtures';
-import type { Asset, DriftCheck, EstimateResponse } from '../../src/shared';
+import { keyframeFixInstruction, type Asset, type DriftCheck, type EstimateResponse } from '../../src/shared';
 
 afterEach(cleanup);
 
@@ -47,5 +47,48 @@ describe('Fix with edit', () => {
     expect(screen.queryByText(REJECTED)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^Run edit/ }));
     expect(run).toHaveBeenCalledExactlyOnceWith('Put out the candle flame. Change nothing else.');
+  });
+});
+
+describe('end frame check', () => {
+  const end = { ...asset, id: 'e1', kind: 'end_keyframe' } satisfies Asset;
+  const shot = { castSlugs: ['hina'], endState: 'Hina ends with both arms raised, the kite high above her.', propStates: [{ slug: 'kite', state: 'rolled up in her hands', endState: 'flying high above her' }] };
+  const findings: NonNullable<DriftCheck['findings']> = [
+    { kind: 'action', source: 'end_keyframe', text: 'The end frame is the same as the start frame: it does not show the end position.' },
+    { kind: 'prop', source: 'end_keyframe', text: 'Red Kite: the shot says flying high above her at the end.' },
+  ];
+  const differs = { state: 'done', verdict: 'differs', findings, checkedAt: '2026-12-30T09:00:00.000Z' } as DriftCheck;
+
+  it('prefills the edit of an end frame toward the closing moment: the end position and each prop end state', () => {
+    expect(keyframeFixInstruction(findings, shot, [{ slug: 'hina', name: 'Hina' }], [{ slug: 'kite', name: 'Red Kite' }], 'closing')).toBe(
+      'Show the end position: Hina ends with both arms raised, the kite high above her. Show the Red Kite as the shot writes it at the end: flying high above her. Change nothing else.');
+  });
+
+  it('offers Fix with edit on an end frame its check found different, with its findings and prefill', async () => {
+    const estimate = vi.fn(async () => estimateOf());
+    const fix: FixAction = { prefill: 'Show the end position: Hina ends with both arms raised. Change nothing else.', estimate, run: vi.fn(), disabled: false };
+    render(<DriftPanel subject="end_keyframe" asset={{ ...end, driftCheck: differs }} check={differs} redraw={null} reclip={null} fix={fix} recheck={null} provider="fal" spend={spend} busy={false} checking={false} />);
+
+    expect(screen.queryByRole('region', { name: 'End frame v1 check' })).toHaveTextContent('End frame differs from the shot');
+    expect(screen.getByText(findings[0].text)).toBeInTheDocument();
+    const open = screen.queryByRole('button', { name: /^Fix with edit/ });
+    expect(open, 'a differing end frame offers the edit').toBeInTheDocument();
+    await waitFor(() => expect(estimate).toHaveBeenCalled());
+    fireEvent.click(open!);
+    expect(screen.getByRole('textbox', { name: /Edit instruction/ })).toHaveValue(fix.prefill);
+    expect(screen.getByText(/Edits end frame v1/)).toBeInTheDocument();
+  });
+
+  it('shows an end frame with no check as not checked, and runs Check end frame at its price', async () => {
+    const run = vi.fn();
+    const estimate = vi.fn(async () => ({ ...estimateOf(), kind: 'end_keyframe_check' as const, calls: 1, perCallUsdMicros: [36_000], maxReservationUsdMicros: 36_000 }));
+    render(<DriftPanel subject="end_keyframe" asset={{ ...end, driftCheck: null }} check={null} redraw={null} reclip={null} recheck={{ estimate, run }} provider="fal" spend={spend} busy={false} checking={false} />);
+
+    expect(screen.queryByRole('region', { name: 'End frame v1 check' })).toHaveTextContent('Not checked');
+    const button = screen.queryByRole('button', { name: /^Check end frame/ });
+    expect(button, 'an unchecked end frame offers its check').toBeInTheDocument();
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button!);
+    expect(run).toHaveBeenCalledOnce();
   });
 });

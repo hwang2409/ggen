@@ -552,7 +552,7 @@ describe('generic generation routes',() => {
       const ends = Asset.array().parse(await (await app.request(`${url}/assets?episode=1&kind=end_keyframe`)).json());
       const end = ends.find((asset) => asset.id !== orphan.id)!;
       const refs = await (await app.request(`${url}/characters`)).json() as Array<{ slug: string; approvedAssetId: string }>;
-      expect(end).toMatchObject({ shotId: first.id, kind: 'end_keyframe', driftCheck: null, staleAt: null });
+      expect(end).toMatchObject({ shotId: first.id, kind: 'end_keyframe', driftCheck: { state: 'skipped', reason: 'free preview end frames are not checked' }, staleAt: null });
       expect(end.metadata).toMatchObject({
         sourceAssetId: keyframe.id, endState: 'Ava stands at the roof edge.', referenceAssetIds: [refs.find(({ slug }) => slug === 'ava')!.approvedAssetId],
         styleFingerprint: expect.any(String), shotFingerprint: expect.any(String),

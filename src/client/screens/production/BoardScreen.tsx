@@ -11,7 +11,7 @@ import { ArrowRightIcon, CheckIcon, CrossIcon, LockIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { hasImpact, ImpactSheet } from '../workshop/impact';
-import { Inspector, type InspectorKind } from './Inspector';
+import { Inspector, type FixKind, type InspectorKind } from './Inspector';
 import { JobRow } from './JobRow';
 import { assetNoun, batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
 import { ShotCard, ShotPick } from './ShotCard';
@@ -240,6 +240,9 @@ function ReviewBar({ noun, total, picked, primary, busy, approving, onPick, onCa
 }
 
 const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'clip';
+/** A check job of `type` has an item for this shot that is queued or running. */
+const checkRunning = (running: Job[], type: 'clip_check' | 'end_keyframe_check', shotId: string) => running.some((job) => job.type === type
+  && job.items.some((item) => item.shotId === shotId && item.status !== 'complete' && item.status !== 'failed' && item.status !== 'cancelled'));
 
 function BoardHeader({ summary, children }: { summary: string; children?: ReactNode }) {
   return (
@@ -420,8 +423,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const actions = (view: ShotView) => ({
     generate: (kind: InspectorKind) => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id } }]),
     estimate: (kind: InspectorKind) => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id } }),
-    fix: (assetId: string, instruction: string) => void start([{ kind: 'keyframe', target: { scope: 'shot', shotId: view.shot.id }, fix: { assetId, instruction } }]),
-    estimateFix: (assetId: string, instruction: string) => api.estimate({ kind: 'keyframe', target: { scope: 'shot', shotId: view.shot.id }, fix: { assetId, instruction } }),
+    fix: (kind: FixKind, assetId: string, instruction: string) => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id }, fix: { assetId, instruction } }]),
+    estimateFix: (kind: FixKind, assetId: string, instruction: string) => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id }, fix: { assetId, instruction } }),
     useVersion: async (asset: Asset) => {
       const { shot } = view;
       const choice = {
@@ -586,7 +589,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       {open && (
         <>
           <button type="button" className="scrim" data-backdrop aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
-          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} waits={{ keyframe: jobLock(views, open.shot, 'keyframe', castChips(data.bible!)), end_keyframe: jobLock(views, open.shot, 'end_keyframe', castChips(data.bible!)), clip: jobLock(views, open.shot, 'clip', castChips(data.bible!)) }} busy={busy} checking={running.some((job) => job.type === 'clip_check' && job.items.some((item) => item.shotId === open.shot.id && item.status !== 'complete' && item.status !== 'failed' && item.status !== 'cancelled'))} approvalError={approvalError} previewingApproval={writes.previewingShot === open.shot.id && !impactPreview} storyHref={href('story', open.shot.id)} onClose={onClose} actions={actions(open)} />
+          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} waits={{ keyframe: jobLock(views, open.shot, 'keyframe', castChips(data.bible!)), end_keyframe: jobLock(views, open.shot, 'end_keyframe', castChips(data.bible!)), clip: jobLock(views, open.shot, 'clip', castChips(data.bible!)) }} busy={busy} checking={{ clip: checkRunning(running, 'clip_check', open.shot.id), end_keyframe: checkRunning(running, 'end_keyframe_check', open.shot.id) }} approvalError={approvalError} previewingApproval={writes.previewingShot === open.shot.id && !impactPreview} storyHref={href('story', open.shot.id)} onClose={onClose} actions={actions(open)} />
         </>
       )}
       <ImpactSheet impact={impactPreview?.impact ?? null} subject={impactPreview?.choice.subject ?? ''} writing={busy}

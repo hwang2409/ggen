@@ -388,8 +388,8 @@ export const CAST_REFERENCES_MAX = 4;
 
 const DriftFinding = z.object({
   kind: z.enum(['unexpected', 'cast', 'prop', 'action']),
-  // where the defect starts: a keyframe finding needs a new keyframe, not a new clip
-  source: z.enum(['keyframe', 'clip']),
+  // where the defect starts: a keyframe finding needs a new keyframe, not a new clip; an end frame finding is of the end frame
+  source: z.enum(['keyframe', 'end_keyframe', 'clip']),
   text: text(400),
 }).strict();
 /** A model's check of one asset against its shot. The verdict and wording come from app code, never from the model. */
@@ -401,7 +401,7 @@ export const DriftCheck = z.object({
   model: text(200).optional(),
   costUsdMicros: z.number().int().nonnegative().optional(),
   shotFingerprint: text(200).optional(),
-  // the end position a clip check judged against; absent when the shot had none
+  // the end position a clip or end frame check judged against; absent when the shot had none
   endState: text(SHOT_END_STATE_MAX).optional(),
   // `laterFingerprint` of the later shot actions the check read; absent on checks made before checks read them
   laterFingerprint: text(200).optional(),

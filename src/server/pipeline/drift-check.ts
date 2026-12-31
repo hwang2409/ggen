@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CONTENT_REJECTION_TITLE } from '../../shared/provider-errors.js';
+import { frameReferenceSlugs } from '../../shared/prop-frame.js';
 import { CAST_REFERENCES_MAX, clipCheckOutdated, type BibleInput, type ClipCheckBasis, type DriftCheck, type ShotListShot } from '../../shared/schema/index.js';
 import { characterAnchors, propDesign, shortAnchor, stripTrailingPeriod } from '../providers/fal/subject-prompts.js';
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
@@ -28,6 +29,8 @@ export const DriftCheckOutput = z.object({
   unexpected: z.array(z.object({ what: z.string().trim().min(1).max(200), first: z.enum(['keyframe', 'start', 'middle', 'end']) })).max(30).default([]),
   // a change that a later shot makes (a lamp lights) but these frames already show
   early: z.array(z.object({ what: z.string().trim().min(1).max(200), first: z.enum(['keyframe', 'start', 'middle', 'end']) })).max(30).default([]),
+  // only an end frame check asks: the end frame is nearly a copy of the start frame, so the change to the end position is not drawn
+  sameAsStart: z.boolean().default(false),
 });
 export type DriftCheckOutput = z.infer<typeof DriftCheckOutput>;
 
@@ -51,8 +54,8 @@ export const WardrobeCheckOutput = z.object({
 });
 export type WardrobeCheckOutput = z.infer<typeof WardrobeCheckOutput>;
 
-/** What a check judges: a keyframe still before it is animated, or a published clip. */
-export type DriftCheckSubject = 'keyframe' | 'clip';
+/** What a check judges: a keyframe still before it is animated, an end frame (the shot's closing moment), or a published clip. */
+export type DriftCheckSubject = 'keyframe' | 'end_keyframe' | 'clip';
 export type DriftCheckSubjects = Pick<BibleInput, 'characters' | 'props'>;
 type Finding = NonNullable<DriftCheck['findings']>[number];
 export type DriftCheckJudgement = { verdict: NonNullable<DriftCheck['verdict']>; findings: Finding[] };
@@ -176,15 +179,21 @@ export function earlyCandidates(shot: ShotListShot, later: readonly string[], su
     || changes.slice(0, index).flat().some((undo) => undo.pair === change.pair && undo.side !== change.side && sameThing(undo, change))));
 }
 
-/** The written shot as the model reads it: data, never instructions. Only a clip is judged against the end position. */
+/**
+ * The written shot as the model reads it: data, never instructions. A keyframe is judged at the opening, against each
+ * prop's start state. A clip is judged against the end position too. An end frame is judged at the closing moment: the
+ * end position, and only the props on screen then (`frameReferenceSlugs` at 'closing'), each in its end state.
+ */
 export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject, later: readonly string[] = []) {
   const pending = earlyCandidates(shot, later, subjects);
   const characters = new Map((subjects?.characters ?? []).map((character) => [character.slug, character]));
   const props = new Map((subjects?.props ?? []).map((prop) => [prop.slug, prop]));
   const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
+  const closing = subject === 'end_keyframe';
+  const onScreen = closing ? new Set(frameReferenceSlugs(shot, subjects?.props ?? [], 'closing')) : undefined;
   return {
     action: shot.action,
-    ...(subject === 'clip' && shot.endState ? { endState: shot.endState } : {}),
+    ...(subject !== 'keyframe' && shot.endState ? { endState: shot.endState } : {}),
     framing: shot.framing,
     cast: shot.castSlugs.map((slug) => {
       const character = characters.get(slug);
@@ -192,13 +201,14 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
     }),
     castFree: shot.castSlugs.length === 0 && !shot.extras?.length,
     ...(shot.extras?.length ? { extras: shot.extras } : {}),
-    props: (shot.propSlugs ?? []).map((slug) => {
+    props: (shot.propSlugs ?? []).filter((slug) => !onScreen || onScreen.has(slug)).map((slug) => {
       const prop = props.get(slug);
       const state = states.get(slug);
       return {
         slug,
         look: shortAnchor(propDesign(prop, shot) ?? prop?.name ?? slug, LOOK_MAX),
-        ...(state ? { state: state.state, ...(state.endState ? { endState: state.endState } : {}) } : {}),
+        // the end frame shows each prop as it is at the end; its start state is in the start frame
+        ...(!state ? {} : closing ? { state: state.endState ?? state.state } : { state: state.state, ...(state.endState ? { endState: state.endState } : {}) }),
       };
     }),
     ...(pending.length ? { later: pending.map((action) => shortAnchor(action, LATER_ACTION_MAX)) } : {}),
@@ -215,6 +225,8 @@ const withArticle = (noun: string) => {
 };
 const PERSON = /\b(?:person|people|man|men|woman|women|boy|girl|child|children|kid|passer-?by|pedestrian|figure|stranger|someone)\b/i;
 const WHEN = { start: 'at the start of the clip', middle: 'in the middle of the clip', end: 'at the end of the clip' } as const;
+// the still a still check names in its findings
+const STILL_NAME = { keyframe: 'the keyframe', end_keyframe: 'the end frame' } as const;
 
 type Name = (slug: string) => string;
 const withNote = (text: string) => text ? `: ${text}` : '';
@@ -223,8 +235,9 @@ function unexpectedFindings(output: DriftCheckOutput, shot: ShotListShot, subjec
   const castFree = shot.castSlugs.length === 0 && !shot.extras?.length;
   return output.unexpected.map((item) => {
     const what = withArticle(item.what);
-    // a still has no later frames: whatever the model saw is in the keyframe
-    if (subject === 'keyframe' || item.first === 'keyframe') return { kind: 'unexpected', source: 'keyframe', text: `${sentence(`${what} is in the keyframe`)} The shot does not name it.` };
+    // a still has no later frames: whatever the model saw is in that still
+    if (subject !== 'clip') return { kind: 'unexpected', source: subject, text: `${sentence(`${what} is in ${STILL_NAME[subject]}`)} The shot does not name it.` };
+    if (item.first === 'keyframe') return { kind: 'unexpected', source: 'keyframe', text: `${sentence(`${what} is in the keyframe`)} The shot does not name it.` };
     const tail = castFree && PERSON.test(item.what) ? 'This shot has no people.' : 'The shot does not name it.';
     return { kind: 'unexpected', source: 'clip', text: `${sentence(`${what} appears ${WHEN[item.first]}`)} ${tail}` };
   });
@@ -234,7 +247,8 @@ function unexpectedFindings(output: DriftCheckOutput, shot: ShotListShot, subjec
 function earlyFindings(output: DriftCheckOutput, subject: DriftCheckSubject): Finding[] {
   return output.early.map((item) => {
     const what = withArticle(item.what);
-    if (subject === 'keyframe' || item.first === 'keyframe') return { kind: 'prop', source: 'keyframe', text: `${sentence(`${what} is already in the keyframe`)} A later shot makes this happen.` };
+    if (subject !== 'clip') return { kind: 'prop', source: subject, text: `${sentence(`${what} is already in ${STILL_NAME[subject]}`)} A later shot makes this happen.` };
+    if (item.first === 'keyframe') return { kind: 'prop', source: 'keyframe', text: `${sentence(`${what} is already in the keyframe`)} A later shot makes this happen.` };
     return { kind: 'prop', source: 'clip', text: `${sentence(`${what} shows ${WHEN[item.first]}`)} A later shot makes this happen.` };
   });
 }
@@ -255,15 +269,16 @@ function propFindings(output: DriftCheckOutput, shot: ShotListShot, name: Name, 
   const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
   const wrongState = (slug: string, text: string) => {
     const state = states.get(slug);
-    // a keyframe shows only the start state; the end state comes later in the clip
+    // a keyframe shows only the start state; the end state comes later in the clip, and an end frame shows only that
     const written = !state ? text
       : source === 'keyframe' ? `${stripTrailingPeriod(state.state)} at the start`
+      : source === 'end_keyframe' ? `${stripTrailingPeriod(state.endState ?? state.state)} at the end`
       : `${stripTrailingPeriod(state.state)}${state.endState ? `, then ${stripTrailingPeriod(state.endState)}` : ''}`;
     return `${name(slug)}: ${written ? `the shot says ${written}` : 'the state does not match the shot'}`;
   };
   const propText: Partial<Record<DriftCheckOutput['props'][number]['verdict'], (slug: string, text: string) => string>> = {
     missing: (slug) => `${name(slug)} is not visible`,
-    changed: (slug, text) => source === 'keyframe' ? `${name(slug)} looks different${withNote(text)}` : `${name(slug)} changes during the clip${withNote(text)}`,
+    changed: (slug, text) => source !== 'clip' ? `${name(slug)} looks different${withNote(text)}` : `${name(slug)} changes during the clip${withNote(text)}`,
     wrong_state: wrongState,
   };
   return output.props.flatMap((item) => {
@@ -286,7 +301,16 @@ const ACTION_TEXT: Record<DriftCheckSubject, Partial<Record<ActionOutcome, Actio
     step_missing: { detail: (text) => `Not set up in the keyframe: ${text}`, plain: 'The keyframe does not set up the written action.' },
     unclear: { detail: () => 'The setup for the action is not clear in the keyframe.', plain: 'The setup for the action is not clear in the keyframe.' },
   },
+  // `src/shared/keyframe-fix.ts` reads these words to write the end frame's edit instruction
+  end_keyframe: {
+    not_shown: { detail: (text) => `Not at the end position: ${text}`, plain: 'The end frame does not show the end position.' },
+    staging_wrong: { detail: (text) => `Wrong end position: ${text}`, plain: 'The end frame shows another end position.' },
+    step_missing: { detail: (text) => `Not at the end position: ${text}`, plain: 'The end frame does not show the end position.' },
+    unclear: { detail: () => 'The end position is not clear in the end frame.', plain: 'The end position is not clear in the end frame.' },
+  },
 };
+/** An end frame nearly the same as its start frame: the change to the end position is not drawn. */
+export const SAME_AS_START = 'The end frame is the same as the start frame: it does not show the end position.';
 
 /** `shown` and `minor_variation` are no finding: a few frames cannot show every small step. `unclear` asks for review; the rest differ. */
 function actionFinding({ action }: DriftCheckOutput, source: DriftCheckSubject): Finding | undefined {
@@ -299,7 +323,9 @@ function actionFinding({ action }: DriftCheckOutput, source: DriftCheckSubject):
 export function judgeDriftCheck(subject: DriftCheckSubject, output: DriftCheckOutput, shot: ShotListShot, subjects: DriftCheckSubjects = { characters: [], props: [] }): DriftCheckJudgement {
   const name: Name = (slug) => subjects.characters.find((item) => item.slug === slug)?.name
     ?? subjects.props?.find((item) => item.slug === slug)?.name ?? slug;
-  const differs = [...unexpectedFindings(output, shot, subject), ...earlyFindings(output, subject), ...castFindings(output, name, subject), ...propFindings(output, shot, name, subject)];
+  // a copy of the start frame differs only where the shot writes an end position to reach
+  const same: Finding[] = subject === 'end_keyframe' && output.sameAsStart && shot.endState ? [{ kind: 'action', source: 'end_keyframe', text: SAME_AS_START }] : [];
+  const differs = [...same, ...unexpectedFindings(output, shot, subject), ...earlyFindings(output, subject), ...castFindings(output, name, subject), ...propFindings(output, shot, name, subject)];
   const action = actionFinding(output, subject);
   const verdict = differs.length || (action && output.action.verdict !== 'unclear') ? 'differs' : action ? 'review' : 'matches';
   const findings = [...differs, ...(action ? [action] : [])].slice(0, FINDINGS_MAX)
@@ -366,20 +392,21 @@ export type ClipCheckRequest = Extract<DriftCheckRequest, { kind: 'clipCheck' }>
 export type WardrobeCheckRequest = Extract<GenerationRequest, { kind: 'wardrobeCheck' }>;
 type Published = { assetId: string; localPath: string };
 
-export const driftCheckSubject = (request: DriftCheckRequest): DriftCheckSubject => request.kind === 'clipCheck' ? 'clip' : 'keyframe';
+export const driftCheckSubject = (request: DriftCheckRequest): DriftCheckSubject => request.kind === 'clipCheck' ? 'clip' : request.input.end ? 'end_keyframe' : 'keyframe';
 
 /** A rejected check is not retried for the same asset: its inputs cannot change without a new asset. */
 export const DRIFT_CHECK_REJECTED = `${CONTENT_REJECTION_TITLE}.`;
-export const freePreviewSkipped = (subject: DriftCheckSubject) => `free preview ${subject}s are not checked`;
+const SUBJECT_PLURAL = { keyframe: 'keyframes', end_keyframe: 'end frames', clip: 'clips' } as const;
+export const freePreviewSkipped = (subject: DriftCheckSubject) => `free preview ${SUBJECT_PLURAL[subject]} are not checked`;
+/** How a check names its subject in a message ("the end frame check is still at fal"). */
+export const subjectNoun = (subject: DriftCheckSubject) => subject === 'end_keyframe' ? 'end frame' : subject;
 
 /**
- * The check a media request is planned with, priced before the asset exists: only fal shot keyframes (not end keyframes)
- * and clips are checked. Mock media is a fixture unrelated to the shot; reference images are not checked.
+ * The check a media request is planned with, priced before the asset exists: fal shot keyframes, end keyframes, and
+ * clips are checked. Mock media is a fixture unrelated to the shot; reference images are not checked.
  */
 export function plannedDriftCheck(request: GenerationRequest, provider: Pick<GenerationProvider, 'name'>): DriftCheckRequest | undefined {
   if (provider.name !== 'fal' || (request.kind !== 'keyframe' && request.kind !== 'clip')) return undefined;
-  // an end keyframe is not checked: the keyframe check judges the opening, not the end state
-  if (request.kind === 'keyframe' && request.input.end) return undefined;
   return driftCheckRequest(request);
 }
 
@@ -388,8 +415,9 @@ export function driftCheckRequest(request: CheckedRequest, published?: Published
   const { shot, subjects, later } = request.input;
   const base = { shot, ...(subjects ? { subjects } : {}), ...(later?.length ? { later } : {}) };
   if (request.kind === 'keyframe') {
-    // the planned keyframe does not exist yet; the price does not depend on its path
-    return { kind: 'keyframeCheck', input: { ...base, keyframe: published ?? { assetId: 'planned', localPath: 'planned' } } };
+    // the planned keyframe does not exist yet; the price does not depend on its path. An end frame is judged beside its start frame.
+    const { end } = request.input;
+    return { kind: 'keyframeCheck', input: { ...base, keyframe: published ?? { assetId: 'planned', localPath: 'planned' }, ...(end ? { end } : {}) } };
   }
   const { keyframe, castReferences } = request.input;
   return { kind: 'clipCheck', input: {
