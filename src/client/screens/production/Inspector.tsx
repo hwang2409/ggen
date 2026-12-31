@@ -148,11 +148,13 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
             <div><dt>Keyframe</dt><dd>{keyframe
               ? <StatusMarker tone={view.keyframeApproved ? 'approved' : 'draft'}>{`v${keyframe.version} ${view.keyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
               : <StatusMarker tone="draft">none yet</StatusMarker>}</dd></div>
-            <div><dt>Clip</dt><dd>{active ? <StatusMarker tone={active.item.status === 'queued' ? 'queued' : active.item.status === 'downloading' ? 'downloading' : 'generating'}>{active.item.status}</StatusMarker>
-              : error ? <StatusMarker tone="failed">{`${error.contentRejected ? 'content rejected' : error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
+            <div><dt>Clip</dt><dd>{active && active.job.type !== 'end_keyframe' ? <StatusMarker tone={active.item.status === 'queued' ? 'queued' : active.item.status === 'downloading' ? 'downloading' : 'generating'}>{active.item.status}</StatusMarker>
+              : error && !endFailed ? <StatusMarker tone="failed">{`${error.contentRejected ? 'content rejected' : error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
               : clip ? <StatusMarker tone={view.clipCurrent ? 'complete' : 'stale'}>{`v${clip.version} ${view.clipCurrent ? 'in use' : 'stale'}`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
-            {endState && <div><dt>End frame</dt><dd>{view.endKeyframe
+            {endState && <div><dt>End frame</dt><dd>{active?.job.type === 'end_keyframe' ? <StatusMarker tone={active.item.status === 'queued' ? 'queued' : active.item.status === 'downloading' ? 'downloading' : 'generating'}>{active.item.status}</StatusMarker>
+              : error && endFailed ? <StatusMarker tone="failed">{`${error.contentRejected ? 'content rejected' : error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
+              : view.endKeyframe
               ? view.endKeyframe.staleAt !== null ? <StatusMarker tone="stale">{`v${view.endKeyframe.version} stale`}</StatusMarker>
                 : <StatusMarker tone={view.endKeyframeApproved ? 'approved' : 'draft'}>{`v${view.endKeyframe.version} ${view.endKeyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
               : <StatusMarker tone="draft">none yet</StatusMarker>}</dd></div>}
