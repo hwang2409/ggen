@@ -213,12 +213,6 @@ describe('an unlit prop state', () => {
   const state = 'six-sided crimson paper lantern with central unlit tallow candle on cedar raft';
   const shot: ShotListShot = { ...kiteShown, propSlugs: ['paper-lantern'], propStates: [{ slug: 'paper-lantern', state }] };
 
-  it('has a reference that shows no light from inside: the paper of an unlit reference glowed cream from below, and keyframes lit the candle', () => {
-    for (const rules of [anime, visualRules]) {
-      expect(propPrompt(paperLantern, rules)).toContain('Light it only from outside with even, flat light: translucent parts such as paper, glass, or fabric show the color of their material with no brighter area, as if nothing inside were lit');
-    }
-  });
-
   it('is described as dark, and the keyframe never names a glow', () => {
     for (const rules of [anime, visualRules]) {
       const prompt = keyframePrompt(shot, rules, 1, { characters: [], props: [paperLantern] });

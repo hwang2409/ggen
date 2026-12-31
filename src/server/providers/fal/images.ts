@@ -82,8 +82,7 @@ export function characterPrompt(subject: BibleInput['characters'][number], visua
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
   if (!prop.neutralAppearance?.trim()) throw new Error('A neutral appearance is required for a prop reference.');
   const appearance = stripTrailingPeriod(withoutMeasurements(prop.neutralAppearance));
-  // an unlit paper lantern drawn glowing cream from below read as lit: keyframes then lit its candle in every shot
-  const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit). Light it only from outside with even, flat light: translucent parts such as paper, glass, or fabric show the color of their material with no brighter area, as if nothing inside were lit.';
+  const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
     return `Canonical reference of the original prop ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible. Vertical 9:16 with safe margins. ${referenceBackdrop} ${propSurface} No decorative border, hands, people, collage, or duplicates.\n\n${animeStyleBlock(style, 'reference')}`;
