@@ -261,6 +261,13 @@ export const referenceSlugs = (shot: { castSlugs: readonly string[]; propSlugs?:
   ...(shot.propSlugs ?? []),
 ];
 
+/**
+ * The start keyframe stages only the opening. With an end position or a prop end state, the action describes the
+ * finished transition, so the start keyframe prompt leaves it out and an action edit does not change that request.
+ */
+export const startKeyframeShowsAction = (shot: { endState?: string; propStates?: readonly { endState?: string }[] }): boolean =>
+  !shot.endState && !shot.propStates?.some(({ endState }) => endState);
+
 export const DocumentKind = z.enum(['bible', 'script', 'shot_list']);
 export type DocumentKind = z.infer<typeof DocumentKind>;
 export const DocumentStatus = z.enum(['draft', 'approved', 'stale']);

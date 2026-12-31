@@ -1,4 +1,4 @@
-import { referenceSlugs } from './schema';
+import { referenceSlugs, startKeyframeShowsAction } from './schema';
 import type { Asset, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
 import type { WorkshopData } from '../client/data/workshop';
 import type { BoardShot, Job, JobItem, Production } from '../client/data/production';
@@ -112,7 +112,9 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
   if (item.status !== 'failed') return false;
   const source = item.rejectedSource;
   if (!item.error?.contentRejected || !source?.shot) return true;
-  const visual = (content: BoardShot['content']) => [content.action, content.castSlugs, content.propSlugs ?? [], content.propStates ?? [],
+  // the same rule as the start keyframe prompt: an action it leaves out is no new request
+  const action = (content: BoardShot['content']) => job.type !== 'keyframe' || startKeyframeShowsAction(content) ? content.action : null;
+  const visual = (content: BoardShot['content']) => [action(content), content.castSlugs, content.propSlugs ?? [], content.propStates ?? [],
     ...(job.type === 'clip' ? [content.motionPrompt, content.durationSeconds] : [content.imagePrompt, content.framing, content.locationSlug, content.continuityNotes]),
     ...(job.type === 'end_keyframe' ? [content.endState] : [])];
   if (JSON.stringify(visual(source.shot)) !== JSON.stringify(visual(shot.content))) return false;

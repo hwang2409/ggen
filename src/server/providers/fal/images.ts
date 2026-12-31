@@ -1,5 +1,5 @@
 import { effectiveStyle } from '../../../shared/style.js';
-import { referenceSlugs, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
+import { referenceSlugs, startKeyframeShowsAction, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
 import { spendOperation, type GenerationProvider, type GenerationRequest, type GenerationResult, type GenerationStatus, type CostEstimate, type SubmittedGeneration } from '../types.js';
 import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
@@ -110,10 +110,7 @@ export function keyframePrompt(
   const stateDirection = propStates
     ? `${propStates} For any listed override, copy only the prop’s design from its reference. Do not copy visual effects of its pictured state, such as emitted light or glow, unless the specified opening state calls for them. Show only the opening state in this still; it takes priority over any conflicting shot directions.\n\n`
     : '';
-  // With an end position or a prop end state, the action describes the completed transition. Only the image
-  // direction stages its opening.
-  const changes = shot.endState || shot.propStates?.some(({ endState }) => endState);
-  const action = changes ? '' : ` ${stripTrailingPeriod(shot.action)}.`;
+  const action = startKeyframeShowsAction(shot) ? ` ${stripTrailingPeriod(shot.action)}.` : '';
   const composition = shotComposition(shot);
   if (style.mode === 'anime') {
     return `Create one keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}Target frame: ${stripTrailingPeriod(shot.framing)}.${action} Shot image direction: ${stripTrailingPeriod(shot.imagePrompt)}. Location: ${shot.locationSlug}. Continuity: ${stripTrailingPeriod(shot.continuityNotes)}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${composition}\n\n${animeStyleBlock(style, 'keyframe')}`;
