@@ -2,9 +2,9 @@
 // It validates request bodies with the same shared schemas as src/server/routes/api.ts, so a client write the server
 // would reject fails here too.
 import {
-  AssembleRequest, CreateConceptsRequest, CreateDocument, EpisodeNumber, UpdateEpisode, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
+  ApproveShotAssets, AssembleRequest, CreateConceptsRequest, CreateDocument, EpisodeNumber, UpdateEpisode, ShotListShot, UpdateConceptRequest, type Concept, GenerateRequest, NewProject, UpdateDocumentStatus, UpdateProject, UpdateSpendSettingsRequest,
   type Asset, type BibleInput, type Character, type Document, type DocumentKind, type Episode, type EpisodeSummary, type EstimateResponse, type Job, type JobItem, type Project, type ProjectSummary, type ScriptInput, type Shot,
-  type SpendLineItem, type SpendSummaryResponse,
+  type SpendLineItem, type SpendSummaryResponse, type StalenessImpact, shotAssetImpactFingerprint,
 } from '../../src/shared';
 import { loglineTitle, scriptTitleOf, stageFromCounts, thumbnailOf } from '../../src/shared/progress';
 import { foldSeriesMemory, memoryDigest } from '../../src/server/pipeline/series-memory';
@@ -320,6 +320,32 @@ export function createFakeServer({ seed = true, concepts = false, production, se
     return { projectId, ...fixture, scriptTitle: scriptTitleOf(own(api.documents)), thumbnailAssetId: thumbnailOf(own(api.shots), own(api.assets)) };
   };
 
+  /** src/server/pipeline/staleness.ts planShotAssetStaleness: adds what approving one version stales to `into`, or says why it is refused. */
+  const shotApprovalPlan = (projectId: string, shotId: string, assetId: string, into: Set<string>): { status: number; error: string } | null => {
+    const shot = api.shots.find((row) => row.id === shotId && row.projectId === projectId);
+    const asset = api.assets.find((row) => row.id === assetId && row.shotId === shot?.id && row.projectId === projectId);
+    if (!shot || !asset || (asset.kind !== 'keyframe' && asset.kind !== 'clip')) return { status: 404, error: 'not found' };
+    const source = (asset.metadata as { sourceAssetId?: string } | null)?.sourceAssetId;
+    if (asset.staleAt !== null || (asset.kind === 'clip' && source && source !== shot.approvedKeyframeAssetId)) return { status: 409, error: 'asset source is no longer current' };
+    if ((asset.kind === 'keyframe' ? shot.approvedKeyframeAssetId : shot.approvedClipAssetId) === asset.id) return null;
+    for (const output of api.assets) {
+      if (output.projectId !== projectId || output.staleAt !== null) continue;
+      if ((asset.kind === 'keyframe' && output.kind === 'clip' && output.shotId === shot.id)
+        || (output.episodeId === shot.episodeId && (output.kind === 'episode' || output.kind === 'subtitle'))) into.add(output.id);
+    }
+    return null;
+  };
+  /** The plan of a shot approval that stales exactly `assetIds`. */
+  const impactOf = (projectId: string, assetIds: Set<string>): StalenessImpact => {
+    const bucket = (ids: string[]) => ({ count: ids.length, ids });
+    const byKind = (kind: Asset['kind']) => bucket(api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null && asset.kind === kind && assetIds.has(asset.id)).map((asset) => asset.id));
+    return { stale: {
+      documents: bucket([]), characters: bucket([]), shots: bucket([]),
+      assets: { character_ref: byKind('character_ref'), keyframe: byKind('keyframe'), clip: byKind('clip'), episode: byKind('episode'), subtitle: byKind('subtitle') },
+    }, retired: { characters: bucket([]), shots: bucket([]) }, added: { shots: [] }, lines: { shots: [] }, history: { documents: [], assets: [] }, subjects: {},
+    continuity: { episodes: [], changes: [] }, episodeCount: api.episodes.filter((ep) => ep.projectId === projectId).length,
+    episodeHasPath: api.assets.some((asset) => asset.projectId === projectId && asset.kind === 'episode') };
+  };
   const handle = (method: string, url: string, body: unknown): Response => {
     const [pathname, query] = url.split('?');
     const params = new URLSearchParams(query);
@@ -568,6 +594,33 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       if (!running) Object.assign(job, { status: 'cancelled', phase: 'failed' });
       return json(202, { jobId: job.id, status: job.status });
     }
+    if ((m = /^\/api\/projects\/([^/]+)\/approved-shot-assets$/.exec(path)) && method === 'PATCH') {
+      // src/server/pipeline/staleness.ts approveShotAssets: every choice and the combined plan are checked before anything is written
+      const projectId = m[1];
+      const input = ApproveShotAssets.safeParse(body);
+      if (!input.success) return json(400, { error: 'validation failed', issues: input.error.issues });
+      const { kind, shots: choices, expectedImpact } = input.data;
+      const planned = new Set<string>();
+      for (const { shotId, assetId, expectedApprovedId } of choices) {
+        const shot = api.shots.find((x) => x.id === shotId && x.projectId === projectId);
+        const asset = api.assets.find((a) => a.id === assetId);
+        if (!shot || !asset) return json(404, { error: 'not found' });
+        if (asset.shotId !== shot.id || asset.kind !== kind) return json(400, { error: 'asset does not belong to shot' });
+        const previous = kind === 'keyframe' ? shot.approvedKeyframeAssetId : shot.approvedClipAssetId;
+        if (previous !== expectedApprovedId) return json(409, { error: 'approval changed', currentApprovedId: previous });
+        const refused = shotApprovalPlan(projectId, shotId, assetId, planned);
+        if (refused) return json(refused.status, { error: refused.error });
+      }
+      const impact = impactOf(projectId, planned);
+      if (shotAssetImpactFingerprint(impact) !== expectedImpact) return json(409, { error: 'impact changed', impact });
+      const at = now();
+      for (const { shotId, assetId } of choices) {
+        Object.assign(api.shots.find((x) => x.id === shotId)!, kind === 'keyframe' ? { approvedKeyframeAssetId: assetId } : { approvedClipAssetId: assetId }, { staleAt: null, updatedAt: at });
+        api.assets.find((a) => a.id === assetId)!.staleAt = null;
+      }
+      for (const asset of api.assets) if (planned.has(asset.id)) asset.staleAt ??= at;
+      return json(200, { approved: choices.length });
+    }
     if ((m = /^\/api\/shots\/([^/]+)\/approved-(keyframe|clip)$/.exec(path)) && method === 'PATCH') {
       // src/server/pipeline/staleness.ts approveShotAsset: a new keyframe stales the shot's clips; any change stales the episode
       const shot = api.shots.find((x) => x.id === m![1]);
@@ -593,7 +646,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       const kind = params.get('kind') ?? undefined;
       if (!api.projects.some((p) => p.id === projectId)) return json(404, { error: 'not found' });
       if (what === 'impact' && method === 'POST') {
-        const preview = body as { documentId?: string; content?: Document['content']; characterId?: string; shotId?: string; assetId?: string };
+        const preview = body as { documentId?: string; content?: Document['content']; characterId?: string; shotId?: string; assetId?: string; shots?: Array<{ shotId: string; assetId: string }> };
         // the planner's rules (src/server/pipeline/staleness.ts), coarse: shots and descriptions compare as JSON
         const projectAssets = api.assets.filter((asset) => asset.projectId === projectId && asset.staleAt === null);
         const shots = api.shots.filter((shot) => shot.projectId === projectId);
@@ -641,20 +694,11 @@ export function createFakeServer({ seed = true, concepts = false, production, se
             for (const shot of shots) if ([...((shot.content as { castSlugs?: string[] }).castSlugs ?? []), ...((shot.content as { propSlugs?: string[] }).propSlugs ?? [])].includes(character.slug)) outputsOf(shot.id);
             episodes();
           }
-        } else if (preview.shotId) {
-          const shot = shots.find((row) => row.id === preview.shotId);
-          const asset = api.assets.find((row) => row.id === preview.assetId && row.shotId === shot?.id && row.projectId === projectId);
-          if (!shot || !asset || (asset.kind !== 'keyframe' && asset.kind !== 'clip')) return json(404, { error: 'not found' });
-          const source = (asset.metadata as { sourceAssetId?: string } | null)?.sourceAssetId;
-          if (asset.staleAt !== null || (asset.kind === 'clip' && source && source !== shot.approvedKeyframeAssetId)) {
-            return json(409, { error: 'asset source is no longer current' });
-          }
-          const approved = asset.kind === 'keyframe' ? shot.approvedKeyframeAssetId : shot.approvedClipAssetId;
-          if (approved !== asset.id) {
-            for (const output of projectAssets) {
-              if ((asset.kind === 'keyframe' && output.kind === 'clip' && output.shotId === shot.id)
-                || (output.episodeId === shot.episodeId && (output.kind === 'episode' || output.kind === 'subtitle'))) assetIds.add(output.id);
-            }
+        } else if (preview.shotId || preview.shots) {
+          // one shot, or fast review's batch: the union of each one's plan (a set, so a shared cut counts once)
+          for (const choice of preview.shots ?? [{ shotId: preview.shotId!, assetId: preview.assetId! }]) {
+            const refused = shotApprovalPlan(projectId, choice.shotId, choice.assetId, assetIds);
+            if (refused) return json(refused.status, { error: refused.error });
           }
         } else return json(400, { error: 'validation failed' });
         const bucket = (ids: string[]) => ({ count: ids.length, ids });

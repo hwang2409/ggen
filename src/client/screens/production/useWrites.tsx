@@ -100,7 +100,7 @@ export function useWrites(reload: () => Promise<unknown>) {
 }
 
 /**
- * One item of a mock batch approval. `label` names it when it fails ("Shot 04"); `assetId` is the version it approves; `approve` is its
+ * One item of a mock batch approval on cast (the board approves its batch in one write). `label` names it when it fails ("Julian Vance"); `assetId` is the version it approves; `approve` is its
  * existing PATCH route with `expectedApprovedId: null`, so the server refuses it (409 `approval changed`) once anything is approved there.
  */
 export type Approval = { id: string; label: string; assetId: string; approve: () => Promise<unknown> };
@@ -111,7 +111,7 @@ export const plural = (n: number, noun: string) => `${n} ${n === 1 ? noun : `${n
 export const approveLabel = (n: number, noun: string) => `Approve ${plural(n, noun)}`;
 
 /**
- * Mock fast review: one approval route call at a time. Before each call it reads what is approvable now (`latest`) and skips
+ * Cast fast review: one approval route call at a time. Before each call it reads what is approvable now (`latest`) and skips
  * an item no longer offered with the same version; the server refuses one approved between that read and the write. So a choice made
  * any other way since the batch began is never overwritten. The first refusal stops the rest, so nothing runs behind an error;
  * so does `signal` (the screen closed). Never throws.
@@ -137,7 +137,7 @@ export async function approveEach(noun: string, items: Approval[], latest: () =>
 type BatchOutcome = { status: 'busy' | 'failed' } | { status: 'written'; result: ApprovalReport };
 
 /**
- * Mock fast review for one screen: keeps the last batch's report and offers a retry for only the items of the stopped
+ * Cast fast review: keeps the last batch's report and offers a retry for only the items of the stopped
  * batch that are still ready. The screen's write owner runs the batch under `BATCH`, refuses a second one and every
  * other write while it runs; `busy` is that owner's state, which also locks the screen's write controls.
  */
@@ -159,20 +159,22 @@ export function useFastReview<N extends string>(write: (noun: N, items: Approval
   return { busy, approve, banner };
 }
 
+/** A batch that committed whole: its count. */
+export function ApprovedBanner({ noun, count, skipped = 0 }: { noun: string; count: number; skipped?: number }) {
+  return (
+    <div className="banner" role="status">
+      <CheckIcon className="i size-[18px] text-fg-3" />
+      <p className="flex-1 text-13 text-fg-2">
+        <span className="what num">Approved {skipped > 0 ? `${count} of ${plural(count + skipped, noun)}` : plural(count, noun)}.</span>
+        {skipped > 0 && ` Skipped ${skipped} approved or changed meanwhile.`} Every earlier version is kept.
+      </p>
+    </div>
+  );
+}
+
 /** The batch's count, and on a stop: what was approved, why it stopped, and a retry for only the items still waiting. */
 function ApprovalBanner({ report, retry, busy, disabled, onRetry }: { report: ApprovalReport; retry: number; busy: boolean; disabled: boolean; onRetry: () => void }) {
-  const left = report.total - report.approved;
-  if (!report.failed) {
-    return (
-      <div className="banner" role="status">
-        <CheckIcon className="i size-[18px] text-fg-3" />
-        <p className="flex-1 text-13 text-fg-2">
-          <span className="what num">Approved {left > 0 ? `${report.approved} of ${plural(report.total, report.noun)}` : plural(report.approved, report.noun)}.</span>
-          {left > 0 && ` Skipped ${left} approved or changed meanwhile.`} Every earlier version is kept.
-        </p>
-      </div>
-    );
-  }
+  if (!report.failed) return <ApprovedBanner noun={report.noun} count={report.approved} skipped={report.total - report.approved} />;
   return (
     <div className="banner err" role="alert">
       <CrossIcon className="i size-[18px] text-red-text" />

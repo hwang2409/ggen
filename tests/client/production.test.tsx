@@ -477,6 +477,9 @@ describe('production board', () => {
     expect(reviewKeyframes).toHaveClass('primary');
     fireEvent.click(reviewKeyframes);
     fireEvent.click(screen.getByRole('button', { name: /^Approve 10 keyframes\s*\$0$/ }));
+    // the old clips and cut go stale: one combined preview for the batch, confirmed once
+    const sheet = (await screen.findByText('Approving 10 keyframes will make 11 clips, 1 episode cut and 1 subtitle file stale; the current episode stays playable.')).closest('dialog')!;
+    fireEvent.click(within(sheet).getByText('Confirm approval'));
     expect(await screen.findByRole('status')).toHaveTextContent('Approved 10 keyframes.');
 
     // approving a new keyframe stales the clip made from the old one: the cards and the header say so, and one step redoes them
