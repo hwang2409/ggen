@@ -22,7 +22,8 @@ export const DriftCheckOutput = z.object({
     verdict: actionOutcome,
     missing: note,
   }),
-  cast: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['present', 'missing', 'changed']), note })).max(30).default([]),
+  // a clip check names the outer clothing colors in its first and last frame, so a late wardrobe change is looked for
+  cast: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['present', 'missing', 'changed']), start: note, end: note, note })).max(30).default([]),
   props: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['matches', 'wrong_state', 'changed', 'missing']), note })).max(30).default([]),
   unexpected: z.array(z.object({ what: z.string().trim().min(1).max(200), first: z.enum(['keyframe', 'start', 'middle', 'end']) })).max(30).default([]),
   // a change that a later shot makes (a lamp lights) but these frames already show
