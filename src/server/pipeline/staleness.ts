@@ -666,3 +666,25 @@ export function approveShotAssets(
     return 'updated';
   })();
 }
+
+/**
+ * The user's choice not to use an end frame: `assetId` stops waiting for review and nothing is deleted; a newer version waits again.
+ * The clip then runs with no end frame, so an approved end frame that went stale is let go too. That changes no staleness: a clip
+ * ends only on a current approved end frame (`expectedClipEnd`), and a stale one already counts as none. A current approved end frame
+ * is in use and is refused here (`in_use`): replacing it is an approval, with its own impact preview.
+ */
+export function dismissEndKeyframe(db: Database.Database, shotId: string, assetId: string): 'not_found' | 'invalid' | 'in_use' | 'updated' {
+  return db.transaction(() => {
+    const shot = db.prepare(`SELECT id, project_id, approved_end_keyframe_asset_id FROM shots WHERE id = ? AND ${listed()}`)
+      .get(shotId) as { id: string; project_id: string; approved_end_keyframe_asset_id: string | null } | undefined;
+    const asset = db.prepare('SELECT project_id, shot_id, kind FROM assets WHERE id = ?')
+      .get(assetId) as { project_id: string; shot_id: string | null; kind: string } | undefined;
+    if (!shot || !asset) return 'not_found';
+    if (asset.project_id !== shot.project_id || asset.shot_id !== shot.id || asset.kind !== 'end_keyframe') return 'invalid';
+    const approved = shot.approved_end_keyframe_asset_id;
+    const inUse = approved !== null && isAssetSourceCurrent(db, approved) ? approved : null;
+    if (inUse === assetId) return 'in_use';
+    db.prepare('UPDATE shots SET dismissed_end_keyframe_asset_id = ?, approved_end_keyframe_asset_id = ? WHERE id = ?').run(assetId, inUse, shotId);
+    return 'updated';
+  })();
+}
