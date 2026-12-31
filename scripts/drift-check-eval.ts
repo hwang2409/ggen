@@ -89,11 +89,10 @@ function printTotals(outcomes: Outcome[], settledUsdMicros: number, capUsdMicros
   const line = (ok: boolean, text: string) => console.log(`${ok ? 'PASS' : 'FAIL'}  ${text}`);
   console.log('\ntargets');
   line(drift.every((item) => item.pass), `drift fixtures get their expected verdict (keyframe-sourced findings say keyframe): ${drift.filter((item) => item.pass).length}/${drift.length}`);
-  const clean = controls.filter((item) => item.verdict === 'matches').length;
-  line(controls.length === 0 || (clean >= Math.min(4, controls.length) && !controls.some((item) => item.verdict === 'differs')),
-    `clean clip controls: ${clean}/${controls.length} matches (target >= 4 of 5), ${controls.filter((item) => item.verdict === 'differs').length} differs (target 0)`);
-  line(!keyframeControls.some((item) => item.verdict === 'differs'),
-    `clean keyframes: ${keyframeControls.filter((item) => item.verdict === 'matches').length}/${keyframeControls.length} matches, ${keyframeControls.filter((item) => item.verdict === 'differs').length} differs (target 0)`);
+  // a control is flagged by any finding: review asks the user to look, as differs does
+  const flagged = (items: Outcome[]) => items.filter((item) => item.verdict !== 'matches').length;
+  line(flagged(controls) === 0, `clean clip controls flagged or failed: ${flagged(controls)}/${controls.length} (target 0)`);
+  line(flagged(keyframeControls) === 0, `clean keyframes flagged or failed: ${flagged(keyframeControls)}/${keyframeControls.length} (target 0)`);
   line(clipMean <= CLIP_MEAN_TARGET_USD_MICROS, `mean settled cost per clip check: ${usd(clipMean)} over ${clips.length} (target <= ${usd(CLIP_MEAN_TARGET_USD_MICROS)})`);
   console.log(`ledger settled total: ${usd(settledUsdMicros)}${capUsdMicros === undefined ? ' (recorded)' : ` (cap ${usd(capUsdMicros)})`}`);
 }

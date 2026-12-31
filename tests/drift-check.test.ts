@@ -15,7 +15,7 @@ import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
-import { judgeDriftCheck, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
+import { DriftCheckOutput, judgeDriftCheck, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
@@ -164,11 +164,28 @@ describe('checks stored before partly stopped being a finding', () => {
     migrate(db);
 
     const shot = recorded[0].shot;
-    const current = judgeDriftCheck('clip', { observed: '', action: { verdict: 'partly', missing: 'the toggle thrown' }, cast: [], props: [], unexpected: [] }, { ...shot, castSlugs: [], propSlugs: [] });
+    const current = judgeDriftCheck('clip', DriftCheckOutput.parse({ action: { verdict: 'partly', missing: 'the toggle thrown' } }), { ...shot, castSlugs: [], propSlugs: [] });
     expect(current).toEqual({ verdict: 'matches', findings: [] });
     for (const id of [partlyClip, partlyKeyframe]) expect(assets.get(id)!.driftCheck, 'a partly action is no finding under the current judge').toMatchObject(current);
     expect(assets.get(unclear)!.driftCheck).toMatchObject(action('clip', 'The action is not clear in these frames.'));
     expect(assets.get(differs)!.driftCheck).toMatchObject({ verdict: 'differs' });
+  });
+});
+
+describe('action outcomes', () => {
+  const shot = { ...recorded[0].shot, castSlugs: [], propSlugs: [] };
+  const judge = (subject: 'clip' | 'keyframe', verdict: string, missing = '') => judgeDriftCheck(subject, DriftCheckOutput.parse({ action: { verdict, missing } }), shot);
+
+  it('flags wrong staging and a missing step, and lets a minor variation pass', () => {
+    expect(judge('clip', 'staging_wrong', 'the whole bell floats, not the clapper')).toEqual({ verdict: 'differs', findings: [{ kind: 'action', source: 'clip', text: 'Wrong place or direction: the whole bell floats, not the clapper.' }] });
+    expect(judge('clip', 'step_missing', 'the toggle thrown')).toEqual({ verdict: 'differs', findings: [{ kind: 'action', source: 'clip', text: 'The result shows, but not the step: the toggle thrown.' }] });
+    expect(judge('keyframe', 'staging_wrong')).toEqual({ verdict: 'differs', findings: [{ kind: 'action', source: 'keyframe', text: 'The keyframe stages the action in the wrong place.' }] });
+    expect(judge('clip', 'minor_variation', 'a smaller thrust')).toEqual({ verdict: 'matches', findings: [] });
+    expect(judge('clip', 'unclear', 'anything')).toEqual({ verdict: 'review', findings: [{ kind: 'action', source: 'clip', text: 'The action is not clear in these frames.' }] });
+  });
+
+  it('reads a raw output from the old schema, where partly was no finding', () => {
+    expect(judge('clip', 'partly', 'the toggle thrown')).toEqual({ verdict: 'matches', findings: [] });
   });
 });
 

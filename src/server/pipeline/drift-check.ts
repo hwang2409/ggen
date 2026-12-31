@@ -5,11 +5,21 @@ import { characterAnchors, propDesign, shortAnchor, stripTrailingPeriod } from '
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
 
 const note = z.string().trim().max(2_000).default('');
+/**
+ * How the frames carry the written action. `minor_variation` is a harmless difference (smaller, slower, caught
+ * midway); `staging_wrong` (it happens in the wrong place or direction) and `step_missing` (the result is shown
+ * but the step that causes it is not) are failures, like `not_shown`.
+ */
+export const ACTION_OUTCOMES = ['shown', 'minor_variation', 'staging_wrong', 'step_missing', 'not_shown', 'unclear'] as const;
+type ActionOutcome = typeof ACTION_OUTCOMES[number];
+// Checks judged before the named outcomes answered `partly`, which was then no finding. A collected result is
+// stored raw with its attempt, so it is parsed again before it is judged.
+const actionOutcome = z.preprocess((value) => value === 'partly' ? 'minor_variation' : value, z.enum(ACTION_OUTCOMES));
 /** What the vision model must return. Anything else is an invalid check, never a failure of the checked asset. */
 export const DriftCheckOutput = z.object({
   observed: z.string().trim().max(2_000).default(''),
   action: z.object({
-    verdict: z.enum(['shown', 'partly', 'not_shown', 'unclear']),
+    verdict: actionOutcome,
     missing: note,
   }),
   cast: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['present', 'missing', 'changed']), note })).max(30).default([]),
@@ -112,18 +122,27 @@ function propFindings(output: DriftCheckOutput, shot: ShotListShot, name: Name, 
   });
 }
 
-const ACTION_TEXT = {
-  clip: { missing: (text: string) => `Not visible: ${text}`, notShown: 'The written action is not visible.', unclear: 'The action is not clear in these frames.' },
-  keyframe: { missing: (text: string) => `Not set up in the keyframe: ${text}`, notShown: 'The keyframe does not set up the written action.', unclear: 'The setup for the action is not clear in the keyframe.' },
-} as const;
+type ActionText = { detail: (text: string) => string; plain: string };
+const ACTION_TEXT: Record<DriftCheckSubject, Partial<Record<ActionOutcome, ActionText>>> = {
+  clip: {
+    not_shown: { detail: (text) => `Not visible: ${text}`, plain: 'The written action is not visible.' },
+    staging_wrong: { detail: (text) => `Wrong place or direction: ${text}`, plain: 'The action happens in the wrong place or direction.' },
+    step_missing: { detail: (text) => `The result shows, but not the step: ${text}`, plain: 'The result shows, but not the step that causes it.' },
+    unclear: { detail: () => 'The action is not clear in these frames.', plain: 'The action is not clear in these frames.' },
+  },
+  keyframe: {
+    not_shown: { detail: (text) => `Not set up in the keyframe: ${text}`, plain: 'The keyframe does not set up the written action.' },
+    staging_wrong: { detail: (text) => `Wrong staging in the keyframe: ${text}`, plain: 'The keyframe stages the action in the wrong place.' },
+    step_missing: { detail: (text) => `Not set up in the keyframe: ${text}`, plain: 'The keyframe does not set up the written action.' },
+    unclear: { detail: () => 'The setup for the action is not clear in the keyframe.', plain: 'The setup for the action is not clear in the keyframe.' },
+  },
+};
 
-/** "partly" is no finding: a few frames cannot show a small step, so the model reports it on good shots too. */
+/** `shown` and `minor_variation` are no finding: a few frames cannot show every small step. `unclear` asks for review; the rest differ. */
 function actionFinding({ action }: DriftCheckOutput, source: DriftCheckSubject): Finding | undefined {
-  const text = ACTION_TEXT[source];
-  if (action.verdict === 'not_shown') {
-    return { kind: 'action', source, text: action.missing ? sentence(text.missing(action.missing)) : text.notShown };
-  }
-  return action.verdict === 'unclear' ? { kind: 'action', source, text: text.unclear } : undefined;
+  const text = ACTION_TEXT[source][action.verdict];
+  if (!text) return undefined;
+  return { kind: 'action', source, text: action.missing ? sentence(text.detail(action.missing)) : text.plain };
 }
 
 /** Verdict and finding text from validated output. App code decides; the model only reports what it sees. */
@@ -132,7 +151,7 @@ export function judgeDriftCheck(subject: DriftCheckSubject, output: DriftCheckOu
     ?? subjects.props?.find((item) => item.slug === slug)?.name ?? slug;
   const differs = [...unexpectedFindings(output, shot, subject), ...castFindings(output, name, subject), ...propFindings(output, shot, name, subject)];
   const action = actionFinding(output, subject);
-  const verdict = differs.length || output.action.verdict === 'not_shown' ? 'differs' : action ? 'review' : 'matches';
+  const verdict = differs.length || (action && output.action.verdict !== 'unclear') ? 'differs' : action ? 'review' : 'matches';
   const findings = [...differs, ...(action ? [action] : [])].slice(0, FINDINGS_MAX)
     .map((finding) => ({ ...finding, text: shortAnchor(finding.text, FINDING_MAX) }));
   return { verdict, findings };

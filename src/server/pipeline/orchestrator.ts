@@ -1,5 +1,5 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
-import { checkedAsset, DRIFT_CHECK_REJECTED, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject } from './drift-check.js';
+import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject } from './drift-check.js';
 import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
@@ -834,7 +834,8 @@ async function runDriftCheck(
     if (result.kind !== request.kind) throw new Error(`the ${subject} check returned the wrong result kind`);
     check = {
       state: 'done',
-      ...judgeDriftCheck(subject, result.check, request.input.shot, request.input.subjects),
+      // a replayed attempt holds the raw output it was collected with, maybe from an older check schema
+      ...judgeDriftCheck(subject, DriftCheckOutput.parse(result.check), request.input.shot, request.input.subjects),
       ...(result.check.observed ? { observed: shortAnchor(result.check.observed, 600) } : {}),
       model: result.model, costUsdMicros: result.actualUsdMicros, ...base(),
     };
