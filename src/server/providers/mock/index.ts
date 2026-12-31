@@ -737,6 +737,7 @@ export class MockProvider implements GenerationProvider {
           ? svgCard('free preview · prop reference', request.input.prop.name, accent, 'name', anime)
           : svgCard('free preview · character reference', request.input.character.name, accent, 'name', anime))
         // no shot number: it is burned into the pixels, so a renumber would make it wrong
+        : request.input.end ? svgCard('free preview · end frame', request.input.end.endState, accent, 'action', anime)
         : svgCard('free preview · keyframe', request.input.shot.action, accent, 'action', anime);
       await writeFile(svgPath, svg);
       await writeFile(pngPath, new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH } }).render().asPng());

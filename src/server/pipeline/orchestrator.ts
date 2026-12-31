@@ -16,7 +16,7 @@ import {
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, RecoverableHandlerError, releaseReservedAttempts, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
 import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
-import { characterPrompt, keyframePrompt, propPrompt } from '../providers/fal/images.js';
+import { characterPrompt, keyframeRequestPrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
 import { REFERENCES_MAX, requiredShotCount, withNamedCast } from './shot-list.js';
@@ -27,7 +27,7 @@ import { seriesMemory } from './series-memory.js';
 import { listed } from '../db/repositories/listed.js';
 
 export const PipelineActionSchema = z.enum([
-  'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'clips', 'clip-checks', 'assembly',
+  'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'end-keyframes', 'clips', 'clip-checks', 'assembly',
 ]);
 export type PipelineAction = z.infer<typeof PipelineActionSchema>;
 
@@ -128,15 +128,36 @@ function validateKeyframeGate(db: Database.Database, projectId: string, shot: Sh
   }
 }
 
-function resolveShotIds(db: Database.Database, projectId: string, episodeId: string, action: 'keyframes' | 'clips', requested: string[] | undefined): string[] {
+/** An end keyframe edits the approved current start keyframe toward the shot's end state, with the same references after it. */
+function validateEndKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow): void {
+  const content = JSON.parse(shot.content_json) as ShotListShot;
+  if (!content.endState) throw new Error(`shot ${shot.ordinal} has no end state; write one in the shot list first`);
+  const references = referenceSlugs(content).length;
+  if (references > END_KEYFRAME_REFERENCES_MAX) {
+    throw new Error(`shot ${shot.ordinal} has ${references} references; an end frame supports at most ${END_KEYFRAME_REFERENCES_MAX} beside its start frame`);
+  }
+  validateKeyframeGate(db, projectId, shot);
+  if (!shot.approved_keyframe_asset_id || !isAssetSourceCurrent(db, shot.approved_keyframe_asset_id)) {
+    throw new Error(`shot ${shot.ordinal} needs an approved current keyframe before its end frame`);
+  }
+}
+// the edit routes take at most 10 input images: the start frame and the references
+const END_KEYFRAME_REFERENCES_MAX = REFERENCES_MAX - 1;
+
+const shotAssetKind = { keyframes: 'keyframe', 'end-keyframes': 'end_keyframe', clips: 'clip' } as const;
+
+function resolveShotIds(db: Database.Database, projectId: string, episodeId: string, action: 'keyframes' | 'end-keyframes' | 'clips', requested: string[] | undefined): string[] {
   const rows = shots(db, projectId, episodeId);
   if (requested?.some((id) => !rows.some((shot) => shot.id === id))) {
     throw new EpisodeScopeError('itemIds must be listed shots in this episode');
   }
   approvedDocument(db, projectId, 'shot_list', episodeId);
-  const ids = selectIds(rows.map(({ id }) => id), requested, (id) => currentAssetExists(db, 'shot_id', id, action === 'keyframes' ? 'keyframe' : 'clip'));
+  // only a shot with an end state has an end frame to draw
+  const candidates = action === 'end-keyframes' ? rows.filter((shot) => (JSON.parse(shot.content_json) as ShotListShot).endState) : rows;
+  const ids = selectIds(requested ? rows.map(({ id }) => id) : candidates.map(({ id }) => id), requested, (id) => currentAssetExists(db, 'shot_id', id, shotAssetKind[action]));
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
     if (action === 'clips') validateClipGate(db, shot);
+    else if (action === 'end-keyframes') validateEndKeyframeGate(db, projectId, shot);
     else validateKeyframeGate(db, projectId, shot);
   }
   return ids;
@@ -296,7 +317,7 @@ function mediaPrompt(request: GenerationRequest): string {
       ? propPrompt(request.input.prop, request.input.visualRules)
       : characterPrompt(request.input.character, request.input.visualRules);
   }
-  if (request.kind === 'keyframe') return keyframePrompt(request.input.shot, request.input.visualRules, request.input.referenceAssets.length, request.input.subjects);
+  if (request.kind === 'keyframe') return keyframeRequestPrompt(request.input);
   if (request.kind === 'clip') return motionPrompt(request.input);
   throw new Error('document requests do not have media prompts');
 }
@@ -331,7 +352,7 @@ async function publishMedia(
     const asset = await deps.storage.put(await readFile(result.file.path), {
       projectId: job.projectId,
       ...identity,
-      kind: result.kind === 'characterReference' ? 'character_ref' : result.kind,
+      kind: result.kind === 'characterReference' ? 'character_ref' : request.kind === 'keyframe' && request.input.end ? 'end_keyframe' : result.kind,
       provider: provider.name,
       model: result.model,
       sourceUrl: result.sourceUrl,
@@ -351,6 +372,7 @@ async function publishMedia(
         ...(request.input.visualRules ? { styleFingerprint: styleFingerprint(request.input.visualRules) } : {}),
         ...(request.kind === 'characterReference' && 'prop' in request.input ? { propReferenceRule: NEUTRAL_PROP_REFERENCE_RULE_VERSION, neutralAppearance: request.input.prop.neutralAppearance } : {}),
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
+        ...(request.kind === 'keyframe' && request.input.end ? { sourceAssetId: request.input.end.start.assetId, endState: request.input.end.endState } : {}),
         ...(request.kind !== 'characterReference' ? { shotFingerprint: shotFingerprint(request.input.shot) } : {}),
       },
     }, {
@@ -608,6 +630,17 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
   };
 }
 
+/** The start keyframe's request with the approved start frame and the end state: same route, price, and references. */
+function endKeyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
+  const { row, content } = shotForWork(id, shotRows);
+  if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
+  if (!content.endState) throw new Error('missing end state');
+  const work = keyframeWork(id, deps, bible, characterRows, shotRows);
+  if (work.request.kind !== 'keyframe') throw new Error('keyframe work returned another request');
+  const start = { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) };
+  return { ...mediaItem('end-keyframes', id), request: { ...work.request, input: { ...work.request.input, end: { start, endState: content.endState } } } };
+}
+
 function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
@@ -636,6 +669,7 @@ function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDe
   if (issues.length) throw new MediaStyleConflict(issues.join('; '));
   const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
     : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows)
+    : action === 'end-keyframes' ? endKeyframeWork(id, deps, bible, characterRows, shotRows)
     : action === 'clips' ? clipWork(id, deps, shotRows, bible) : undefined;
   if (!work) throw new Error(`action ${action} does not generate media`);
   work.request.input.mediaProfile = effectiveStyle(bible.visualRules).mode;
@@ -645,6 +679,7 @@ function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDe
 function mediaItem(action: PipelineInput['action'], id: string) {
   if (action === 'character-references') return { itemKey: `character:${id}:reference`, identity: { characterId: id } };
   if (action === 'keyframes') return { itemKey: `shot:${id}:keyframe`, identity: { shotId: id } };
+  if (action === 'end-keyframes') return { itemKey: `shot:${id}:end-keyframe`, identity: { shotId: id } };
   if (action === 'clips') return { itemKey: `shot:${id}:clip`, identity: { shotId: id } };
   throw new Error(`action ${action} does not generate media`);
 }
@@ -660,8 +695,9 @@ function mediaContent(request: MediaRequest): string {
   }
   const { visualRules, mediaProfile, seed } = request.input;
   if (request.kind === 'keyframe') {
-    const { shot, referenceAssets, subjects } = request.input;
-    return JSON.stringify([mediaProfile ?? 'photoreal', seed, referenceAssets.map(({ assetId }) => assetId), keyframePrompt(shot, visualRules, referenceAssets.length, subjects)]);
+    const { referenceAssets, end } = request.input;
+    const images = [...(end ? [end.start] : []), ...referenceAssets].map(({ assetId }) => assetId);
+    return JSON.stringify([mediaProfile ?? 'photoreal', seed, images, keyframeRequestPrompt(request.input)]);
   }
   if ('prop' in request.input && !request.input.prop.neutralAppearance) {
     // A derived reference is keyed on its writer input, not a fresh (possibly different) writer response.
@@ -686,13 +722,14 @@ function assertMediaNotRejected(db: Database.Database, projectId: string, itemKe
     && mediaContent(JSON.parse(row.request) as MediaRequest) === mediaContent(request))) return;
   const edit = request.kind === 'characterReference' ? 'Edit the character or prop in the series guide'
     : request.kind === 'clip' ? 'Edit the shot action or motion prompt, or use a different keyframe'
+    : request.input.end ? 'Edit the shot end state, or use a different keyframe'
     : 'Edit the shot action or image prompt';
   throw new Error(`${CONTENT_REJECTION_TITLE}. ${edit} before regenerating.`);
 }
 
 function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps, input: PipelineInput, index: number): boolean {
   const id = input.itemIds[index];
-  const kind = input.action === 'character-references' ? 'character_ref' : input.action === 'keyframes' ? 'keyframe' : 'clip';
+  const kind = input.action === 'character-references' ? 'character_ref' : shotAssetKind[input.action as keyof typeof shotAssetKind];
   const column = input.action === 'character-references' ? 'character_id' : 'shot_id';
   if (input.intent === 'default' && currentAssetExists(db, column, id, kind)) return false;
   try {
@@ -716,8 +753,11 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
         && isAssetSourceCurrent(db, planned.input.keyframe.assetId);
     }
     if (planned.kind === 'keyframe' && current.request.kind === 'keyframe') {
-      const plannedIds = planned.input.referenceAssets.map(({ assetId }) => assetId);
-      return current.request.input.referenceAssets.map(({ assetId }) => assetId).join() === plannedIds.join()
+      // an end keyframe also needs the same current start frame and end state
+      const images = (input: typeof planned.input) => [...(input.end ? [input.end.start] : []), ...input.referenceAssets].map(({ assetId }) => assetId);
+      const plannedIds = images(planned.input);
+      return images(current.request.input).join() === plannedIds.join()
+        && current.request.input.end?.endState === planned.input.end?.endState
         && plannedIds.every((assetId) => isAssetSourceCurrent(db, assetId));
     }
     if (planned.kind === 'characterReference' && current.request.kind === 'characterReference') {
@@ -903,7 +943,10 @@ function withDriftCheck(
   assetKey: string,
   estimate: CostEstimate | undefined,
 ): DriftCheckChain {
-  if (request.kind !== 'clip' && request.kind !== 'keyframe') return { reserve() {}, async run() {}, async resume() {}, release() {} };
+  // an end keyframe has no check: the keyframe check judges the opening and would flag every good end frame
+  if ((request.kind !== 'clip' && request.kind !== 'keyframe') || (request.kind === 'keyframe' && request.input.end)) {
+    return { reserve() {}, async run() {}, async resume() {}, release() {} };
+  }
   const { db } = context;
   const itemKey = `${assetKey}:check`;
   const subject: DriftCheckSubject = request.kind;

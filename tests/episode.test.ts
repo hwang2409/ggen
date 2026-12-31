@@ -26,7 +26,7 @@ const run = (command: string, args: string[], capture = false): Promise<Buffer> 
 
 const shot = (ordinal:number, approvedClipAssetId:string|null) => ({
   id: crypto.randomUUID(), projectId: 'project', episodeId: 'episode', ordinal, durationSeconds: 2,
-  content: { subtitle: `shot ${ordinal}` }, approvedKeyframeAssetId: null, approvedClipAssetId,
+  content: { subtitle: `shot ${ordinal}` }, approvedKeyframeAssetId: null, approvedEndKeyframeAssetId: null, approvedClipAssetId,
   staleAt: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
 });
 const deps = (shots:ReturnType<typeof shot>[]) => ({

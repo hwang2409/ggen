@@ -304,7 +304,7 @@ describe('cast & look', () => {
     api.handle = ((method: string, path: string, body: unknown) => path.endsWith('/impact') && (body as { characterId?: string }).characterId
       ? Promise.resolve(Response.json({ stale: {
         documents: { count: 0, ids: [] }, characters: { count: 0, ids: [] }, shots: { count: 0, ids: [] },
-        assets: { character_ref: { count: 0, ids: [] }, keyframe: { count: 0, ids: [] }, clip: { count: 0, ids: [] }, episode: { count: 0, ids: [] }, subtitle: { count: 0, ids: [] } },
+        assets: { character_ref: { count: 0, ids: [] }, keyframe: { count: 0, ids: [] }, end_keyframe: { count: 0, ids: [] }, clip: { count: 0, ids: [] }, episode: { count: 0, ids: [] }, subtitle: { count: 0, ids: [] } },
       }, retired: { characters: { count: 0, ids: [] }, shots: { count: 0, ids: [] } }, added: { shots: [] }, lines: { shots: [] }, history: { documents: [], assets: [] }, subjects: {}, continuity: { episodes: [], changes: [] }, episodeCount: 1, episodeHasPath: true }))
       : original(method, path, body)) as typeof api.handle;
     await renderAt('/projects/ninety-days/cast', api);

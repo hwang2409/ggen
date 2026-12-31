@@ -18,12 +18,13 @@ function imageRequest(request: GenerationRequest): ImageRequest {
 function checkReferences(request: ImageRequest): void {
   if (request.kind !== 'keyframe') return;
   const count = request.input.referenceAssets.length;
-  if (count > 10) throw new Error('keyframe supports at most 10 reference assets');
+  if (count + (request.input.end ? 1 : 0) > 10) throw new Error('keyframe supports at most 10 reference assets, counting the start frame of an end keyframe');
+  // the start frame of an end keyframe is not a reference: it never stands in for a missing one
   if (count < referenceSlugs(request.input.shot).length) throw new Error('keyframe requires at least one reference per cast member and prop');
 }
 
 function isTextOnlyKeyframe(request: ImageRequest): boolean {
-  return request.kind === 'keyframe' && request.input.referenceAssets.length === 0;
+  return request.kind === 'keyframe' && request.input.referenceAssets.length === 0 && !request.input.end;
 }
 
 function imageRoute(request: ImageRequest) {
@@ -63,33 +64,48 @@ export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules
   return `Canonical product reference of ${prop.name}. ${appearance}. ${state} One object only, isolated, centered, full object visible, even soft light, vertical 9:16 composition with safe margins, lens and lighting guidance ${list(visualRules.lensLighting)}. ${referenceBackdrop} ${propSurface} No hands, no person, no collage, no duplicate object.`;
 }
 
-export function keyframePrompt(
-  shot: ShotListInput['shots'][number],
-  visualRules: BibleInput['visualRules'],
-  referenceCount = referenceSlugs(shot).length,
-  subjects?: Pick<BibleInput, 'characters' | 'props'>,
-): string {
+type KeyframeInput = Extract<GenerationRequest, { kind: 'keyframe' }>['input'];
+
+/** The prompt of a keyframe request: the opening still, or with `end`, the same shot at its last moment. */
+export function keyframeRequestPrompt(input: Pick<KeyframeInput, 'shot' | 'visualRules' | 'referenceAssets' | 'subjects' | 'end'>): string {
+  return input.end
+    ? endKeyframePrompt(input.shot, input.visualRules, input.end.endState, input.referenceAssets.length, input.subjects)
+    : keyframePrompt(input.shot, input.visualRules, input.referenceAssets.length, input.subjects);
+}
+
+/** One line per reference image; `offset` input images (the start frame of an end keyframe) come before them. */
+function referenceBinding(shot: ShotListInput['shots'][number], referenceCount: number, subjects: Pick<BibleInput, 'characters' | 'props'> | undefined, offset: number): string {
   const propSlugs = shot.propSlugs ?? [];
   const castBySlug = new Map(subjects?.characters.map((character) => [character.slug, character]));
   const propsBySlug = new Map(subjects?.props.map((prop) => [prop.slug, prop]));
   const refs = Array.from({ length: referenceCount }, (_, index) => {
+    const position = ordinal(index + 1 + offset);
     const castSlug = shot.castSlugs[index];
     if (castSlug) {
       const character = castBySlug.get(castSlug);
       const label = character ? `${character.name} (${characterAnchors(character, 420)})` : castSlug;
-      return `- the ${ordinal(index + 1)} image is the canonical identity and wardrobe reference for ${label}; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.`;
+      return `- the ${position} image is the canonical identity and wardrobe reference for ${label}; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.`;
     }
     const propSlug = propSlugs[index - shot.castSlugs.length];
     if (propSlug) {
       const prop = propsBySlug.get(propSlug);
       const design = propDesign(prop, shot);
       const label = prop ? `${prop.name}${design ? ` (${design})` : ''}` : propSlug;
-      return `- the ${ordinal(index + 1)} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.`;
+      return `- the ${position} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.`;
     }
-    return `- the ${ordinal(index + 1)} image is an additional approved visual reference; use it only for continuity and composition.`;
+    return `- the ${position} image is an additional approved visual reference; use it only for continuity and composition.`;
   }).join('\n');
+  return refs ? `Reference binding:\n${refs}\n${shot.castSlugs.length >= 2 ? `${distinctCastRule}\n` : ''}` : '';
+}
+
+export function keyframePrompt(
+  shot: ShotListInput['shots'][number],
+  visualRules: BibleInput['visualRules'],
+  referenceCount = referenceSlugs(shot).length,
+  subjects?: Pick<BibleInput, 'characters' | 'props'>,
+): string {
   const style = effectiveStyle(visualRules);
-  const binding = refs ? `Reference binding:\n${refs}\n${shot.castSlugs.length >= 2 ? `${distinctCastRule}\n` : ''}` : '';
+  const binding = referenceBinding(shot, referenceCount, subjects, 0);
   const propStates = propStateBlock(shot, 'opening', subjects?.props);
   const stateDirection = propStates
     ? `${propStates} For any listed override, copy only the prop’s design from its reference. Do not copy visual effects of its pictured state, such as emitted light or glow, unless the specified opening state calls for them. Show only the opening state in this still; it takes priority over any conflicting shot directions.\n\n`
@@ -101,6 +117,24 @@ export function keyframePrompt(
     return `Create one keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}Target frame: ${shot.framing}.${action} Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${composition}\n\n${animeStyleBlock(style, 'keyframe')}`;
   }
   return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}\n`}${stateDirection}Target frame: ${shot.framing}.${action} Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. ${composition}`;
+}
+
+/** The end keyframe: an edit of the approved start frame (the first image) to the shot's last moment, with the same references after it. */
+export function endKeyframePrompt(
+  shot: ShotListInput['shots'][number],
+  visualRules: BibleInput['visualRules'],
+  endState: string,
+  referenceCount = referenceSlugs(shot).length,
+  subjects?: Pick<BibleInput, 'characters' | 'props'>,
+): string {
+  const style = effectiveStyle(visualRules);
+  const binding = referenceBinding(shot, referenceCount, subjects, 1);
+  const propStates = propStateBlock(shot, 'closing', subjects?.props);
+  const stateDirection = propStates ? `${propStates} Show only these closing states in this still.\n\n` : '';
+  const start = `The first image is the start frame of this shot. Draw the same shot at its last moment: ${stripTrailingPeriod(endState)}. Keep the camera, framing, place, character identities, wardrobe, prop designs, and rendering style of the start frame. Change only what the end state names.`;
+  const tail = `Shot action: ${stripTrailingPeriod(shot.action)}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${shotComposition(shot)}`;
+  const header = `Create the last frame of a vertical 9:16 microdrama shot.\n\n${start}\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}${tail}`;
+  return style.mode === 'anime' ? `${header}\n\n${animeStyleBlock(style, 'keyframe')}` : header;
 }
 function ordinal(index: number): string { return ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'][index - 1] ?? `${index}th`; }
 function requestId(value: unknown): string { const id = (value as { request_id?: string }).request_id; if (!id) throw new Error('fal did not return a request id'); return id; }
@@ -125,12 +159,14 @@ export class FalImageProvider implements GenerationProvider {
     const { endpoint, params, usdMicros } = imageRoute(image);
     const prompt = image.kind === 'characterReference'
       ? ('prop' in image.input ? propPrompt(image.input.prop, image.input.visualRules) : characterPrompt(image.input.character, image.input.visualRules))
-      : keyframePrompt(image.input.shot, image.input.visualRules, image.input.referenceAssets.length, image.input.subjects);
+      : keyframeRequestPrompt(image.input);
     const input: Record<string, unknown> = { ...params, prompt };
     if (image.input.seed !== undefined) input.seed = image.input.seed;
-    if (image.kind === 'keyframe' && image.input.referenceAssets.length > 0) {
-      image.input.referenceAssets.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
-      input.image_urls = await Promise.all(image.input.referenceAssets.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
+    // an end keyframe edits its start frame: the start is the first image, then the references
+    const images = image.kind === 'keyframe' ? [...(image.input.end ? [image.input.end.start] : []), ...image.input.referenceAssets] : [];
+    if (images.length > 0) {
+      images.forEach((asset) => trustedAssetPath(this.storage, asset.assetId, asset.localPath));
+      input.image_urls = await Promise.all(images.map((asset) => uploadTrustedAsset(this.storage, asset.assetId, asset.localPath)));
     }
     const submitted = await falCall('submit', () => getFalClient().queue.submit(endpoint, { input: input as never }));
     return {

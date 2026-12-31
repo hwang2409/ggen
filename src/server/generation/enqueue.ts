@@ -17,12 +17,13 @@ export class GenerationBlockedError extends Error {
 type AdapterInput = { action: Exclude<PipelineAction, 'assembly'>; itemIds?: string[] };
 type GenerationPlan = { pipeline: PipelinePlan | null; adapter: AdapterInput; estimate: EstimateResponseType };
 
+const actions: Record<GenerateRequestType['kind'], AdapterInput['action']> = {
+  bible: 'bible', script: 'script', shot_list: 'shot-list', captions: 'captions', character_ref: 'character-references',
+  keyframe: 'keyframes', end_keyframe: 'end-keyframes', clip: 'clips', clip_check: 'clip-checks',
+};
+
 function adapterInput(input: GenerateRequestType): AdapterInput {
-  const action = input.kind === 'shot_list' ? 'shot-list'
-    : input.kind === 'character_ref' ? 'character-references'
-    : input.kind === 'keyframe' ? 'keyframes'
-    : input.kind === 'clip' ? 'clips'
-    : input.kind === 'clip_check' ? 'clip-checks' : input.kind;
+  const action = actions[input.kind];
   if (input.target.scope === 'character') return { action, itemIds: [input.target.characterId] };
   if (input.target.scope === 'shot') return { action, itemIds: [input.target.shotId] };
   if (input.target.scope === 'shots') return { action, itemIds: input.target.shotIds };
@@ -47,6 +48,8 @@ function generationBlockedReason(message: string): string {
   if (propReference) return `an approved prop reference is required for ${propReference[1]}`;
   const reference = /approved current reference for (.+)$/.exec(message);
   if (reference) return `an approved character reference is required for ${reference[1]}`;
+  if (message.includes('has no end state')) return 'an end state in the shot list is required for an end frame';
+  if (message.includes('approved current keyframe before its end frame')) return 'an approved current keyframe is required before an end frame';
   if (message.includes('approved current keyframe')) return 'an approved keyframe is required for every clip';
   return message;
 }

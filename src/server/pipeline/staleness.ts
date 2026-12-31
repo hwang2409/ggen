@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
-import { Bible, BibleCharacter, BibleProp, ShotListShot, referenceSlugs, shotAssetImpactFingerprint, type AssetKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
+import { AssetKind, Bible, BibleCharacter, BibleProp, SHOT_FRAME_KINDS, ShotListShot, referenceSlugs, shotAssetImpactFingerprint, type ShotFrameKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
 import { styleFingerprint } from '../../shared/style.js';
 import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
 import { listed } from '../db/repositories/listed.js';
@@ -98,6 +98,7 @@ const captions = (shot: unknown) => {
   const { dialogue, subtitle } = JSON.parse(normalizeElement(ShotListShot, shot)) as { dialogue?: string; subtitle?: string };
   return JSON.stringify([dialogue ?? null, subtitle ?? null]);
 };
+const endStateOf = (shot: unknown) => (JSON.parse(normalizeElement(ShotListShot, shot)) as { endState?: string }).endState ?? null;
 const sameCaptions = (row: StoredShot, shot: ListedShot) => captions(JSON.parse(row.content_json)) === captions(shot);
 
 /** The row a keyed shot writes to: the one with its key, listed or back from history. Its position never decides it. */
@@ -187,7 +188,7 @@ const bucket = (ids: string[]): ImpactBucket => ({ count: ids.length, ids });
 const emptyImpact = (): StalenessImpact => ({
   stale: {
     documents: bucket([]), characters: bucket([]), shots: bucket([]),
-    assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as AssetKind[]).map((kind) => [kind, bucket([])])) as Record<AssetKind, ImpactBucket>,
+    assets: Object.fromEntries(AssetKind.options.map((kind) => [kind, bucket([])])) as Record<AssetKind, ImpactBucket>,
   },
   retired: { characters: bucket([]), shots: bucket([]) },
   added: { shots: [] },
@@ -211,9 +212,15 @@ function addRetired(db: Database.Database, impact: StalenessImpact, table: 'char
  * A current asset is one a user sees: a listed shot's or character's approved version or a newer one waiting for review, or the
  * newest cut. Older versions go stale with it, as history, so they cannot be approved again, but are not counted.
  */
+/** SQL list of the asset kinds drawn or animated from one shot's content: a change to that content stales them all. */
+const shotFrameKinds = `(${SHOT_FRAME_KINDS.map((kind) => `'${kind}'`).join(', ')})`;
+/** SQL: the shot column that approves an asset of kind `a.kind`. */
+const approvedShotAsset = "CASE a.kind WHEN 'clip' THEN s.approved_clip_asset_id WHEN 'end_keyframe' THEN s.approved_end_keyframe_asset_id ELSE s.approved_keyframe_asset_id END";
+const approvedColumn: Record<ShotFrameKind, string> = { keyframe: 'approved_keyframe_asset_id', end_keyframe: 'approved_end_keyframe_asset_id', clip: 'approved_clip_asset_id' };
+
 const currentAsset = `CASE
   WHEN a.shot_id IS NOT NULL THEN (SELECT s.retired_at IS NULL AND a.version >= coalesce((SELECT v.version FROM assets v
-    WHERE v.id = CASE a.kind WHEN 'clip' THEN s.approved_clip_asset_id ELSE s.approved_keyframe_asset_id END), 0) FROM shots s WHERE s.id = a.shot_id)
+    WHERE v.id = ${approvedShotAsset}), 0) FROM shots s WHERE s.id = a.shot_id)
   WHEN a.character_id IS NOT NULL THEN (SELECT c.retired_at IS NULL AND a.version >= coalesce((SELECT v.version FROM assets v WHERE v.id = c.approved_asset_id), 0)
     FROM characters c WHERE c.id = a.character_id)
   ELSE a.version = (SELECT max(v.version) FROM assets v WHERE v.project_id = a.project_id AND v.kind = a.kind AND v.episode_id IS a.episode_id AND v.shot_id IS NULL AND v.character_id IS NULL)
@@ -295,11 +302,15 @@ function planShotListStaleness(db: Database.Database, document: Extract<Document
       if (!back) impact.lines.shots.push(shot.ordinal);
     }
     // a retired row keeps its frames as history; one that comes back unchanged brings them back, current unless they went stale meanwhile
-    if (sameShot(row, shot) && !(back && row.frame_stale)) continue;
+    if (sameShot(row, shot) && !(back && row.frame_stale)) {
+      // the end state is drawn only into the end keyframe
+      if (endStateOf(JSON.parse(row.content_json)) !== endStateOf(shot)) addAssets(db, impact, "shot_id = ? AND kind = 'end_keyframe'", [row.id]);
+      continue;
+    }
     changed = true;
     renamed[row.id] = shot.ordinal;
     if (row.stale_at === null) impact.stale.shots.ids.push(row.id);
-    addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
+    addAssets(db, impact, `shot_id = ? AND kind IN ${shotFrameKinds}`, [row.id]);
   }
   if (changed) addAssets(db, impact, "project_id = ? AND episode_id = ? AND kind = 'episode'", [document.projectId, document.episodeId]);
   if (captionsChanged) addAssets(db, impact, "project_id = ? AND episode_id = ? AND kind = 'subtitle'", [document.projectId, document.episodeId]);
@@ -355,8 +366,8 @@ function planBibleStaleness(db: Database.Database, document: Extract<Document, {
   if (storyChanged) addDocumentKinds(db, impact, document.projectId, ['script', 'shot_list']);
   else for (const episodeId of episodes) addDocumentKinds(db, impact, document.projectId, ['script', 'shot_list'], episodeId);
   impact.stale.shots = bucket(shots.filter((row) => row.stale_at === null && row.retired_at === null).map((row) => row.id));
-  if (styleChanged || storyChanged) addAssets(db, impact, "project_id = ? AND kind IN ('keyframe', 'clip')", [document.projectId]);
-  else for (const row of shots) addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [row.id]);
+  if (styleChanged || storyChanged) addAssets(db, impact, `project_id = ? AND kind IN ${shotFrameKinds}`, [document.projectId]);
+  else for (const row of shots) addAssets(db, impact, `shot_id = ? AND kind IN ${shotFrameKinds}`, [row.id]);
   if (styleChanged) addAssets(db, impact, "project_id = ? AND kind = 'character_ref'", [document.projectId]);
   const cuts = styleChanged || storyChanged ? 'all' : episodes;
   addCuts(db, impact, document.projectId, cuts);
@@ -373,7 +384,7 @@ export function planDocumentStaleness(db: Database.Database, document: Document)
   impact.continuity = continuityImpact(db, document);
   addDocumentKinds(db, impact, document.projectId, ['shot_list'], document.episodeId);
   addAssets(db, impact, `project_id = ? AND ((episode_id = ? AND kind = 'episode')
-    OR (shot_id IN (SELECT id FROM shots WHERE episode_id = ?) AND kind IN ('keyframe', 'clip')))`,
+    OR (shot_id IN (SELECT id FROM shots WHERE episode_id = ?) AND kind IN ${shotFrameKinds}))`,
   [document.projectId, document.episodeId, document.episodeId]);
   const rows = db.prepare(`SELECT id FROM shots WHERE project_id = ? AND episode_id = ? AND stale_at IS NULL AND ${listed()} ORDER BY ordinal`)
     .all(document.projectId, document.episodeId) as Array<{ id: string }>;
@@ -390,7 +401,7 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
   const shots = guideShots(db, character.project_id)
     .filter((shot) => storedReferenceSlugs(shot.content_json).includes(character.slug));
   // Character approval keeps shot rows current; only their derived outputs transition.
-  for (const shot of shots) addAssets(db, impact, "shot_id = ? AND kind IN ('keyframe', 'clip')", [shot.id]);
+  for (const shot of shots) addAssets(db, impact, `shot_id = ? AND kind IN ${shotFrameKinds}`, [shot.id]);
   const episodes = affectedEpisodes(shots);
   addCuts(db, impact, character.project_id, episodes);
   return finishImpact(db, character.project_id, impact, episodes);
@@ -398,16 +409,18 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
 
 /** Plan before changing the approval pointer so current and historical assets are classified from the same state as the preview. */
 export function planShotAssetStaleness(db: Database.Database, projectId: string, shotId: string, assetId: string): StalenessImpact | 'stale_source' | undefined {
-  const target = db.prepare(`SELECT s.episode_id, a.kind,
-      CASE a.kind WHEN 'keyframe' THEN s.approved_keyframe_asset_id ELSE s.approved_clip_asset_id END AS approved_id
+  const target = db.prepare(`SELECT s.episode_id, a.kind, ${approvedShotAsset} AS approved_id
     FROM shots s JOIN assets a ON a.shot_id = s.id AND a.project_id = s.project_id
-    WHERE s.project_id = ? AND s.id = ? AND a.id = ? AND a.kind IN ('keyframe', 'clip')`)
-    .get(projectId, shotId, assetId) as { episode_id: string; kind: 'keyframe' | 'clip'; approved_id: string | null } | undefined;
+    WHERE s.project_id = ? AND s.id = ? AND a.id = ? AND a.kind IN ${shotFrameKinds}`)
+    .get(projectId, shotId, assetId) as { episode_id: string; kind: ShotFrameKind; approved_id: string | null } | undefined;
   if (!target) return undefined;
   if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
   const impact = emptyImpact();
   if (target.approved_id === assetId) return finishImpact(db, projectId, impact, []);
-  if (target.kind === 'keyframe') addAssets(db, impact, "shot_id = ? AND kind = 'clip'", [shotId]);
+  // a new start frame stales the clip and the end frame drawn from the old one
+  if (target.kind === 'keyframe') addAssets(db, impact, "shot_id = ? AND kind IN ('clip', 'end_keyframe')", [shotId]);
+  // no clip or cut uses an end keyframe yet
+  if (target.kind === 'end_keyframe') return finishImpact(db, projectId, impact, []);
   addAssets(db, impact, "project_id = ? AND episode_id = ? AND kind IN ('episode', 'subtitle')", [projectId, target.episode_id]);
   return finishImpact(db, projectId, impact, [target.episode_id]);
 }
@@ -498,13 +511,13 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
       stale_at: string | null;
     } | undefined;
   if (!asset || asset.stale_at !== null) return false;
-  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown; styleFingerprint?: string; shotFingerprint?: string };
+  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown; styleFingerprint?: string; shotFingerprint?: string; endState?: unknown };
   if (metadata.styleFingerprint !== undefined) {
     const bible = approvedBible(db, asset.project_id);
     if (!bible || styleFingerprint(bible.visualRules) !== metadata.styleFingerprint) return false;
   }
   if (asset.kind === 'character_ref') return Boolean(db.prepare(`SELECT 1 FROM characters WHERE id = ? AND ${listed()}`).get(asset.character_id));
-  if (asset.kind !== 'keyframe' && asset.kind !== 'clip') return true;
+  if (!(SHOT_FRAME_KINDS as readonly string[]).includes(asset.kind)) return true;
   if (!asset.shot_id) return false;
 
   const shot = db.prepare(`SELECT project_id, content_json, approved_keyframe_asset_id, retired_at
@@ -523,6 +536,12 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
       && metadata.sourceAssetId === shot.approved_keyframe_asset_id
       && isAssetSourceCurrent(db, metadata.sourceAssetId);
   }
+
+  // an end keyframe is drawn from the approved start frame toward the shot's end state, with the same references
+  if (asset.kind === 'end_keyframe' && (typeof metadata.sourceAssetId !== 'string'
+    || metadata.sourceAssetId !== shot.approved_keyframe_asset_id
+    || metadata.endState !== endStateOf(JSON.parse(shot.content_json))
+    || !isAssetSourceCurrent(db, metadata.sourceAssetId))) return false;
 
   const slugs = storedReferenceSlugs(shot.content_json);
   const referenceAssetIds = metadata.referenceAssetIds;
@@ -583,7 +602,7 @@ export function approveShotAsset(
   db: Database.Database,
   shotId: string,
   assetId: string,
-  kind: 'keyframe' | 'clip',
+  kind: ShotFrameKind,
   expectedApprovedId?: string | null,
   expectedImpact?: string,
 ): ApprovalResult | 'impact_changed' {
@@ -601,21 +620,21 @@ export function approveShotAsset(
 export function approveShotAssets(
   db: Database.Database,
   projectId: string,
-  kind: 'keyframe' | 'clip',
+  kind: ShotFrameKind,
   choices: Array<ShotAssetChoice & { expectedApprovedId?: string | null }>,
   expectedImpact?: string,
 ): ApprovalResult | { impact: StalenessImpact } {
   return db.transaction(() => {
     if (new Set(choices.map((choice) => choice.shotId)).size !== choices.length) return 'invalid';
     for (const { shotId, assetId, expectedApprovedId } of choices) {
-      const shot = db.prepare('SELECT id, project_id, approved_keyframe_asset_id, approved_clip_asset_id FROM shots WHERE id = ?')
-        .get(shotId) as { id: string; project_id: string; approved_keyframe_asset_id: string | null; approved_clip_asset_id: string | null } | undefined;
+      const shot = db.prepare(`SELECT id, project_id, ${approvedColumn[kind]} AS approved_id FROM shots WHERE id = ?`)
+        .get(shotId) as { id: string; project_id: string; approved_id: string | null } | undefined;
       const asset = db.prepare('SELECT id, project_id, shot_id, kind FROM assets WHERE id = ?')
         .get(assetId) as { id: string; project_id: string; shot_id: string | null; kind: string } | undefined;
       if (!shot || !asset || shot.project_id !== projectId) return 'not_found';
       if (asset.project_id !== shot.project_id || asset.shot_id !== shot.id || asset.kind !== kind) return 'invalid';
       if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
-      const previous = kind === 'keyframe' ? shot.approved_keyframe_asset_id : shot.approved_clip_asset_id;
+      const previous = shot.approved_id;
       if (expectedApprovedId !== undefined && previous !== expectedApprovedId) return { currentApprovedId: previous };
     }
     const impact = planShotAssetsStaleness(db, projectId, choices);
@@ -624,7 +643,7 @@ export function approveShotAssets(
     if (expectedImpact !== undefined && shotAssetImpactFingerprint(impact) !== expectedImpact) return { impact };
 
     const timestamp = now();
-    const column = kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';
+    const column = approvedColumn[kind];
     for (const { shotId, assetId } of choices) {
       db.prepare(`UPDATE shots SET ${column} = ?, stale_at = NULL, updated_at = ? WHERE id = ?`).run(assetId, timestamp, shotId);
       db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(assetId);

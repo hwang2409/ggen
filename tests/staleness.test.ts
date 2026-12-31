@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
-import { referenceSlugs, shotAssetImpactFingerprint, type Asset, type BibleInput, type Character, type Document, type ListedShot, type Shot, type ShotListShot, type StalenessImpact } from '../src/shared/schema';
+import { AssetKind, referenceSlugs, shotAssetImpactFingerprint, type Asset, type BibleInput, type Character, type Document, type ListedShot, type Shot, type ShotListShot, type StalenessImpact } from '../src/shared/schema';
 import { styleFromSeed } from '../src/shared/style';
 import { shotViews } from '../src/shared/progress';
 import type { Production } from '../src/client/data/production';
@@ -420,7 +420,7 @@ function staleIds(fixture: Fixture) {
     documents: ids("SELECT id FROM documents WHERE project_id = ? AND status = 'stale' ORDER BY id"),
     characters: ids('SELECT id FROM characters WHERE project_id = ? AND stale_at IS NOT NULL ORDER BY id'),
     shots: ids('SELECT id FROM shots WHERE project_id = ? AND stale_at IS NOT NULL ORDER BY id'),
-    assets: Object.fromEntries((['character_ref', 'keyframe', 'clip', 'episode', 'subtitle'] as const).map((kind) => [
+    assets: Object.fromEntries(AssetKind.options.map((kind) => [
       kind, ids('SELECT id FROM assets WHERE project_id = ? AND kind = ? AND stale_at IS NOT NULL ORDER BY id', kind),
     ])),
     retired: {
@@ -603,6 +603,7 @@ describe('staleness impact planning', () => {
         assets: {
           character_ref: [fixture.characterRefs.get('watch')!.id],
           keyframe: [fixture.keyframes.get(1)!.id],
+          end_keyframe: [],
           clip: [fixture.clips.get(1)!.id],
           episode: [fixture.episode.id],
           subtitle: [],
@@ -1363,5 +1364,133 @@ describe('staleness impact planning', () => {
     } finally {
       await fixture.close();
     }
+  });
+});
+
+describe('end keyframe staleness and approval', () => {
+  const endState = 'Ava stands at the roof edge.';
+  const endList = { shots: shotList.shots.map((shot, index) => (index === 0 ? { ...shot, endState } : shot)) };
+
+  /** shot 1's approved end keyframe, drawn from its approved start keyframe and Ava's approved reference */
+  async function withEndKeyframe() {
+    const fixture = await createFixture(bible, endList);
+    const shot = fixture.shots[0];
+    const end = await putEnd(fixture, {});
+    const preview = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ shotId: shot.id, assetId: end.id }));
+    // no clip or cut uses an end keyframe yet
+    expect(Object.values(preview.stale.assets).every(({ count }) => count === 0)).toBe(true);
+    const approved = await fixture.json<Shot>(`/shots/${shot.id}/approved-end-keyframe`, {
+      method: 'PATCH', body: JSON.stringify({ assetId: end.id, expectedApprovedId: null, expectedImpact: shotAssetImpactFingerprint(preview) }),
+    });
+    expect(approved).toMatchObject({ approvedKeyframeAssetId: fixture.keyframes.get(1)!.id, approvedEndKeyframeAssetId: end.id });
+    return { fixture, shot, end };
+  }
+  const putEnd = (fixture: Fixture, metadata: Record<string, unknown>, shotId = fixture.shots[0].id) => fixture.storage.put(Buffer.from(`end ${randomUUID()}`), {
+    projectId: fixture.project.id, shotId, kind: 'end_keyframe', mime: 'image/png', provider: 'mock',
+    metadata: {
+      sourceAssetId: fixture.keyframes.get(1)!.id, referenceAssetIds: [fixture.characterRefs.get('ava')!.id], endState,
+      shotFingerprint: shotFingerprint(fixture.shots[0].content), ...metadata,
+    },
+  });
+  const isStale = (fixture: Fixture, id: string) => (fixture.db.prepare('SELECT stale_at FROM assets WHERE id = ?').get(id) as { stale_at: string | null }).stale_at !== null;
+
+  /** previews the change, applies it, and checks the write matches the preview and stales the end keyframe */
+  async function expectStales(fixture: Fixture, end: Asset, preview: () => Promise<StalenessImpact>, apply: () => Promise<unknown>) {
+    const before = staleIds(fixture);
+    const impact = await preview();
+    expect(impact.stale.assets.end_keyframe.ids).toContain(end.id);
+    expect(isStale(fixture, end.id)).toBe(false);
+    await apply();
+    expectImpact(fixture, before, impact);
+    expect(isStale(fixture, end.id)).toBe(true);
+    expect(isAssetSourceCurrent(fixture.db, end.id)).toBe(false);
+  }
+
+  it('approves through the impact-confirmed route and refuses a foreign, stale, or mismatched end keyframe', async () => {
+    const { fixture, shot, end } = await withEndKeyframe();
+    try {
+      expect(isAssetSourceCurrent(fixture.db, end.id)).toBe(true);
+      const approve = (shotId: string, assetId: string, body: object = {}) => fixture.request(`/shots/${shotId}/approved-end-keyframe`, { method: 'PATCH', body: JSON.stringify({ assetId, ...body }) });
+      // another shot's end keyframe, and a start keyframe, are not this shot's end frame
+      const foreign = await putEnd(fixture, {}, fixture.shots[1].id);
+      expect((await approve(shot.id, foreign.id)).status).toBe(400);
+      expect((await approve(shot.id, fixture.keyframes.get(1)!.id)).status).toBe(400);
+      // drawn from another start frame, toward another end state, or from other references
+      for (const metadata of [{ sourceAssetId: fixture.keyframes.get(2)!.id }, { endState: 'Ava sits down.' }, { referenceAssetIds: [fixture.characterRefs.get('ben')!.id] }]) {
+        const other = await putEnd(fixture, metadata);
+        expect(isAssetSourceCurrent(fixture.db, other.id)).toBe(false);
+        expect((await approve(shot.id, other.id)).status).toBe(409);
+      }
+      const next = await putEnd(fixture, {});
+      expect((await approve(shot.id, next.id, { expectedApprovedId: null })).status).toBe(409);
+      expect((await approve(shot.id, next.id, { expectedApprovedId: end.id, expectedImpact: 'outdated' })).status).toBe(409);
+      expect((await approve(shot.id, next.id, { expectedApprovedId: end.id })).status).toBe(200);
+      // the older end keyframe is history, never counted
+      expect(isStale(fixture, end.id)).toBe(false);
+      expect(fixture.db.prepare('SELECT approved_end_keyframe_asset_id AS id FROM shots WHERE id = ?').get(shot.id)).toEqual({ id: next.id });
+      // the batch review approval names the kind
+      const batch = await fixture.request(`/projects/${fixture.project.id}/approved-shot-assets`, {
+        method: 'PATCH', body: JSON.stringify({ kind: 'end_keyframe', shots: [{ shotId: shot.id, assetId: end.id, expectedApprovedId: next.id }], expectedImpact: shotAssetImpactFingerprint(await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ shotId: shot.id, assetId: end.id }))) }),
+      });
+      expect(batch.status).toBe(200);
+    } finally { await fixture.close(); }
+  });
+
+  it('goes stale when a new start keyframe is approved', async () => {
+    const { fixture, shot, end } = await withEndKeyframe();
+    try {
+      const keyframe = await fixture.storage.put(Buffer.from('keyframe 1 v2'), {
+        projectId: fixture.project.id, shotId: shot.id, kind: 'keyframe', mime: 'image/png', provider: 'mock',
+        metadata: { referenceAssetIds: [fixture.characterRefs.get('ava')!.id] },
+      });
+      await expectStales(fixture, end,
+        () => fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ shotId: shot.id, assetId: keyframe.id })),
+        () => fixture.json(`/shots/${shot.id}/approved-keyframe`, { method: 'PATCH', body: JSON.stringify({ assetId: keyframe.id }) }));
+    } finally { await fixture.close(); }
+  });
+
+  it('goes stale when a reference it used is replaced', async () => {
+    const { fixture, end } = await withEndKeyframe();
+    try {
+      const ava = fixture.characters.find(({ slug }) => slug === 'ava')!;
+      const reference = await fixture.storage.put(Buffer.from('ava v2'), { projectId: fixture.project.id, characterId: ava.id, kind: 'character_ref', mime: 'image/png', provider: 'mock' });
+      await expectStales(fixture, end,
+        () => fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ characterId: ava.id, assetId: reference.id })),
+        () => fixture.json(`/characters/${ava.id}/approved-asset`, { method: 'PATCH', body: JSON.stringify({ assetId: reference.id }) }));
+    } finally { await fixture.close(); }
+  });
+
+  it('goes stale on a style change, a script change, and a shot edit', async () => {
+    const changes: Array<(fixture: Fixture) => Promise<Document>> = [
+      (fixture) => fixture.postDocument(fixture.project.id, 'bible', { ...bible, visualRules: { ...bible.visualRules, palette: ['teal', 'gold'] } }),
+      (fixture) => fixture.postDocument(fixture.project.id, 'script', { ...sampleScript, title: 'Changed script' }),
+      (fixture) => fixture.postDocument(fixture.project.id, 'shot_list', { shots: keyed(fixture, endList.shots.map((shot, index) => (index === 0 ? { ...shot, action: 'Ava climbs the fire escape.' } : shot))) }),
+    ];
+    for (const change of changes) {
+      const { fixture, end } = await withEndKeyframe();
+      try {
+        const document = await change(fixture);
+        await expectStales(fixture, end,
+          () => fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: document.id })),
+          () => fixture.approveDocument(document.id));
+      } finally { await fixture.close(); }
+    }
+  });
+
+  it('an end state edit stales only the end keyframe', async () => {
+    const { fixture, shot, end } = await withEndKeyframe();
+    try {
+      const document = await fixture.postDocument(fixture.project.id, 'shot_list', { shots: keyed(fixture, endList.shots.map((item, index) => (index === 0 ? { ...item, endState: 'Ava kneels at the roof edge.' } : item))) });
+      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: document.id }));
+      expect(impact.stale.assets.end_keyframe.ids).toEqual([end.id]);
+      expect(impact.stale.shots.ids).toEqual([]);
+      expect(Object.entries(impact.stale.assets).filter(([kind, { count }]) => kind !== 'end_keyframe' && count > 0)).toEqual([]);
+      const before = staleIds(fixture);
+      await fixture.approveDocument(document.id);
+      expectImpact(fixture, before, impact);
+      expect(isAssetSourceCurrent(fixture.db, fixture.keyframes.get(1)!.id)).toBe(true);
+      expect(isStale(fixture, fixture.clips.get(1)!.id)).toBe(false);
+      expect(fixture.db.prepare('SELECT stale_at FROM shots WHERE id = ?').get(shot.id)).toEqual({ stale_at: null });
+    } finally { await fixture.close(); }
   });
 });

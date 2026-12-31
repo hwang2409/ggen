@@ -321,6 +321,7 @@ export const Shot = z.object({
   durationSeconds: z.number().positive(),
   content: z.unknown(),
   approvedKeyframeAssetId: Id.nullable(),
+  approvedEndKeyframeAssetId: Id.nullable(),
   approvedClipAssetId: Id.nullable(),
   staleAt: timestamp.nullable(),
   createdAt: timestamp,
@@ -331,7 +332,10 @@ export type Shot = z.infer<typeof Shot>;
 export const ListedShot = Shot.extend({ clipCurrent: z.boolean() }).strict();
 export type ListedShot = z.infer<typeof ListedShot>;
 
-export const AssetKind = z.enum(['character_ref', 'keyframe', 'clip', 'episode', 'subtitle']);
+export const AssetKind = z.enum(['character_ref', 'keyframe', 'end_keyframe', 'clip', 'episode', 'subtitle']);
+/** the asset kinds drawn or animated from one shot's content */
+export const SHOT_FRAME_KINDS = ['keyframe', 'end_keyframe', 'clip'] as const satisfies readonly AssetKind[];
+export type ShotFrameKind = typeof SHOT_FRAME_KINDS[number];
 export type AssetKind = z.infer<typeof AssetKind>;
 const StalenessIds = z.object({ count: z.number().int().min(0), ids: z.array(Id) }).strict();
 export const StalenessImpact = z.object({
@@ -441,7 +445,7 @@ export const StalenessImpactResponse = StalenessImpact;
  * Each choice expects the shot's approved version it was offered against; `expectedImpact` is the previewed plan's fingerprint.
  */
 export const ApproveShotAssets = z.object({
-  kind: z.enum(['keyframe', 'clip']),
+  kind: z.enum(SHOT_FRAME_KINDS),
   shots: z.array(z.object({ shotId: Id, assetId: Id, expectedApprovedId: Id.nullable() }).strict()).min(1)
     .refine((shots) => new Set(shots.map(({ shotId }) => shotId)).size === shots.length, 'each shot at most once'),
   expectedImpact: z.string(),

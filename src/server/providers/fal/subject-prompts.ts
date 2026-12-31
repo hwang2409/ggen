@@ -34,12 +34,13 @@ export function propDesign(prop: BibleProp | undefined, shot: ShotListShot): str
   return prop.neutralAppearance ?? (shot.propStates?.some(({ slug }) => slug === prop.slug) ? undefined : prop.description);
 }
 
-export function propStateBlock(shot: ShotListShot, moment: 'opening' | 'clip', props: BibleInput['props'] = []): string {
+export function propStateBlock(shot: ShotListShot, moment: 'opening' | 'clip' | 'closing', props: BibleInput['props'] = []): string {
   if (!shot.propStates?.length) return '';
   const names = new Map(props.map(({ slug, name }) => [slug, name]));
   const states = shot.propStates.map(({ slug, state, endState }) => {
     const opening = stripTrailingPeriod(state);
-    const visibleState = moment === 'clip' && endState ? `start with ${opening}, then change on screen to ${stripTrailingPeriod(endState)}` : opening;
+    const visibleState = moment === 'clip' && endState ? `start with ${opening}, then change on screen to ${stripTrailingPeriod(endState)}`
+      : moment === 'closing' && endState ? stripTrailingPeriod(endState) : opening;
     return `${shortAnchor(names.get(slug) ?? slug, 40)}: ${visibleState}`;
   });
   return `Prop states for this shot (for each prop, this state overrides the reference image): ${states.join('; ')}.`;

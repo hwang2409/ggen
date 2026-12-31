@@ -24,6 +24,8 @@ export function styleReferenceIssues(style: BibleStyle | undefined, content: Bib
   if ('shots' in content) {
     content.shots.forEach((shot, i) => {
       for (const field of ['imagePrompt', 'motionPrompt', 'framing', 'action', 'continuityNotes'] as const) check(`/shots/${i}/${field}`, shot[field]);
+      // the end state is drawn into the end keyframe
+      if (shot.endState) check(`/shots/${i}/endState`, shot.endState);
     });
   } else {
     for (const [field, value] of Object.entries(style.brief ?? {})) check(`/visualRules/style/brief/${field}`, value);
