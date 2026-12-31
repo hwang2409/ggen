@@ -46,6 +46,8 @@ const Case = z.object({
   subjects: z.object({ characters: z.array(BibleCharacter), props: z.array(BibleProp) }),
   // the actions of the episode's later shots, as the app sends them
   later: z.array(z.string()).optional(),
+  // a clip check's cast reference pictures, each the still the app's builder cut from the approved reference
+  references: z.array(z.object({ slug: z.string(), image: z.string().regex(/^[\w-]+\.jpg$/) })).optional(),
 });
 type Case = z.infer<typeof Case>;
 type Outcome = {
@@ -76,7 +78,8 @@ function selected(cases: Case[], only: string | undefined): Case[] {
 function request(item: Case): DriftCheckRequest {
   const image = path.join(FIXTURES, item.image);
   const base = { shot: item.shot, subjects: item.subjects, ...(item.later?.length ? { later: item.later } : {}), keyframe: { assetId: item.id, localPath: image } };
-  return item.subject === 'clip' ? { kind: 'clipCheck', input: { ...base, clip: { assetId: item.id, localPath: image } } } : { kind: 'keyframeCheck', input: base };
+  const castReferences = (item.references ?? []).map(({ slug, image: file }) => ({ slug, assetId: `${item.id}:${slug}`, localPath: path.join(FIXTURES, file) }));
+  return item.subject === 'clip' ? { kind: 'clipCheck', input: { ...base, ...(castReferences.length ? { castReferences } : {}), clip: { assetId: item.id, localPath: image } } } : { kind: 'keyframeCheck', input: base };
 }
 
 const reserveOf = (item: Case) => new FalVisionProvider(async () => Buffer.alloc(0), async () => Buffer.alloc(0)).estimate(request(item)).usdMicros;
@@ -161,9 +164,9 @@ async function main() {
     const outcomes: Outcome[] = [];
     for (const item of cases) {
       const check = request(item);
-      // the fixture is the builder's output: the adapter sends it unchanged
+      // each fixture is the builder's output: the adapter sends it unchanged (the strip, the still, or a reference still)
       const image = fs.readFileSync(path.join(FIXTURES, item.image));
-      const provider = new FalVisionProvider(async () => image, async () => image);
+      const provider = new FalVisionProvider(async () => image, async (file) => fs.readFileSync(file));
       const reservedUsdMicros = provider.estimate(check).usdMicros;
       const before = getSpendSummary(db);
       if (before.settledUsdMicros + before.reservedUsdMicros + reservedUsdMicros > capUsdMicros) {

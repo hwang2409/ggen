@@ -63,6 +63,9 @@ export type CharacterReferenceInput = { mediaProfile?: MediaProfile } & (
   | { character: BibleCharacter; visualRules: BibleInput['visualRules']; seed?: number }
   | { prop: BibleProp; visualRules: BibleInput['visualRules']; seed?: number });
 
+/** A cast member's approved reference picture. */
+export type CastReference = { slug: string; assetId: string; localPath: string };
+
 export type SeriesContext = {
   episodeNumber: number;
   memory: SeriesMemory;
@@ -117,6 +120,8 @@ export type GenerationRequest =
         visualRules?: BibleInput['visualRules'];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
         later?: string[];
+        // the approved reference pictures of the shot's cast: only the clip check reads them
+        castReferences?: CastReference[];
         // the approved end keyframe the clip must end on, and the end state it shows
         end?: { assetId: string; localPath: string; endState: string };
       };
@@ -139,6 +144,8 @@ export type GenerationRequest =
         shot: ShotListInput['shots'][number];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
         later?: string[];
+        // each cast member's approved reference picture, sent beside the strip so a wardrobe or hair change shows
+        castReferences?: CastReference[];
         keyframe: { assetId: string; localPath: string };
         // the published clip asset, already fitted to the shot length
         clip: { assetId: string; localPath: string };

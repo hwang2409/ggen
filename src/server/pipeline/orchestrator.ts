@@ -1,5 +1,5 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
-import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject } from './drift-check.js';
+import { CHECK_REFERENCES_MAX, checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject } from './drift-check.js';
 import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
@@ -15,7 +15,7 @@ import {
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, RecoverableHandlerError, releaseReservedAttempts, runGeneration, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
-import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
+import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CostEstimate, type GenerationProvider, type GenerationRequest, type CastReference, type GenerationResult, type SeriesContext } from '../providers/types.js';
 import { characterPrompt, keyframeRequestPrompt, propPrompt } from '../providers/fal/images.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
@@ -661,7 +661,16 @@ function endKeyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, char
   return { ...mediaItem('end-keyframes', id), request: { ...work.request, input: { ...work.request.input, end: { start, endState: content.endState } } } };
 }
 
-function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput): MediaWork {
+/** The approved reference pictures of a shot's cast that the clip check sends; a person with none is judged by text. */
+function castReferences(shot: ShotListInput['shots'][number], deps: PipelineDeps, characterRows: CharacterRow[]): CastReference[] {
+  const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
+  return shot.castSlugs.flatMap((slug) => {
+    const assetId = bySlug.get(slug)?.approved_asset_id;
+    return assetId ? [{ slug, assetId, localPath: deps.storage.pathForTrustedAsset(assetId) }] : [];
+  }).slice(0, CHECK_REFERENCES_MAX);
+}
+
+function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput, characterRows: CharacterRow[]): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
   // the clip gate refuses a stale approved end frame, and a queued clip rechecks it before it reserves
@@ -675,6 +684,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: Bi
       visualRules: bible.visualRules,
       subjects: mediaSubjects(content, bible),
       later: laterShotActions(row, shotRows),
+      castReferences: castReferences(content, deps, characterRows),
       ...(end ? { end: { ...end, localPath: deps.storage.pathForTrustedAsset(end.assetId) } } : {}),
     } },
     identity: { shotId: id },
@@ -694,7 +704,7 @@ function mediaWork(action: PipelineInput['action'], id: string, deps: PipelineDe
   const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
     : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows)
     : action === 'end-keyframes' ? endKeyframeWork(id, deps, bible, characterRows, shotRows)
-    : action === 'clips' ? clipWork(id, deps, shotRows, bible) : undefined;
+    : action === 'clips' ? clipWork(id, deps, shotRows, bible, characterRows) : undefined;
   if (!work) throw new Error(`action ${action} does not generate media`);
   work.request.input.mediaProfile = effectiveStyle(bible.visualRules).mode;
   return work;
@@ -923,13 +933,14 @@ async function runDriftCheck(
 }
 
 /** The check of a shot's current clip, against the keyframe that clip was animated from. */
-function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], id: string): ClipCheckRequest {
+function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], characterRows: CharacterRow[], id: string): ClipCheckRequest {
   const { row, content } = shotForWork(id, shotRows);
   const clip = checkableClip(db, row);
   const keyframeId = (clip?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   if (!clip || typeof keyframeId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
   return { kind: 'clipCheck', input: {
     shot: content, subjects: mediaSubjects(content, bible), later: laterShotActions(row, shotRows),
+    castReferences: castReferences(content, deps, characterRows),
     keyframe: { assetId: keyframeId, localPath: deps.storage.pathForTrustedAsset(keyframeId) },
     clip: { assetId: clip.id, localPath: deps.storage.pathForTrustedAsset(clip.id) },
   } };
@@ -1093,7 +1104,8 @@ export function planPipelineAction(
     : action === 'clip-checks' ? (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const shotRows = shots(db, projectId, requireEpisodeId(episodeId));
-        return resolvedItemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, id));
+        const characterRows = characters(db, projectId);
+        return resolvedItemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, characterRows, id));
       })()
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;

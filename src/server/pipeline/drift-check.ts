@@ -5,6 +5,8 @@ import { characterAnchors, propDesign, shortAnchor, stripTrailingPeriod } from '
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
 
 const note = z.string().trim().max(2_000).default('');
+/** One clip frame against a person's reference picture: `hidden` when the frame does not show the person or the clothes. */
+const frameMatch = z.enum(['same', 'differs', 'hidden']);
 /**
  * How the frames carry the written action. `minor_variation` is a harmless difference (smaller, slower, caught
  * midway); `staging_wrong` (it happens in the wrong place or direction) and `step_missing` (the result is shown
@@ -22,8 +24,13 @@ export const DriftCheckOutput = z.object({
     verdict: actionOutcome,
     missing: note,
   }),
-  // a clip check names the outer clothing colors in its first and last frame, so a late wardrobe change is looked for
-  cast: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['present', 'missing', 'changed']), start: note, end: note, note })).max(30).default([]),
+  // a clip check names the outer clothing colors in its first and last frame, so a late wardrobe change is looked for,
+  // and compares each clip frame with the person's reference picture when the check sends one
+  cast: z.array(z.object({
+    slug: z.string().trim().min(1).max(200), verdict: z.enum(['present', 'missing', 'changed']), start: note, end: note,
+    frames: z.object({ start: frameMatch, middle: frameMatch, end: frameMatch }).partial().optional(),
+    note,
+  })).max(30).default([]),
   props: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['matches', 'wrong_state', 'changed', 'missing']), note })).max(30).default([]),
   unexpected: z.array(z.object({ what: z.string().trim().min(1).max(200), first: z.enum(['keyframe', 'start', 'middle', 'end']) })).max(30).default([]),
   // a change that a later shot makes (a lamp lights) but these frames already show
@@ -38,6 +45,11 @@ type Finding = NonNullable<DriftCheck['findings']>[number];
 export type DriftCheckJudgement = { verdict: NonNullable<DriftCheck['verdict']>; findings: Finding[] };
 
 const LOOK_MAX = 160;
+/**
+ * The most cast reference pictures one clip check sends. The router bills each picture near-fixed (about 1,070 prompt
+ * tokens, $0.0016), so four keep a check under twice the cost of the strip alone; a person past the fourth is judged by text.
+ */
+export const CHECK_REFERENCES_MAX = 4;
 /** Each later action is cut to this many characters in the check prompt. */
 export const LATER_ACTION_MAX = 200;
 const FINDING_MAX = 400;
@@ -143,7 +155,7 @@ export function earlyCandidates(shot: ShotListShot, later: readonly string[], su
 }
 
 /** The written shot as the model reads it: data, never instructions. Only a clip is judged against the end position. */
-export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject, later: readonly string[] = []) {
+export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject, later: readonly string[] = [], references: readonly string[] = []) {
   const pending = earlyCandidates(shot, later, subjects);
   const characters = new Map((subjects?.characters ?? []).map((character) => [character.slug, character]));
   const props = new Map((subjects?.props ?? []).map((prop) => [prop.slug, prop]));
@@ -154,6 +166,10 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
     framing: shot.framing,
     cast: shot.castSlugs.map((slug) => {
       const character = characters.get(slug);
+      const reference = references.indexOf(slug);
+      // image 1 is the strip; the reference pictures follow in this order. A person with a picture gets no written look:
+      // the words ("slate-blue coat") led the model to name the written color for a frame that showed another one.
+      if (reference >= 0) return { slug, name: character?.name ?? slug, reference: reference + 2 };
       return { slug, look: character ? characterAnchors(character, LOOK_MAX) : slug };
     }),
     castFree: shot.castSlugs.length === 0 && !shot.extras?.length,
@@ -212,7 +228,9 @@ const CAST_TEXT: Partial<Record<DriftCheckOutput['cast'][number]['verdict'], (na
 
 function castFindings(output: DriftCheckOutput, name: Name, source: DriftCheckSubject): Finding[] {
   return output.cast.flatMap((item) => {
-    const text = CAST_TEXT[item.verdict];
+    // a clip frame unlike the person's reference picture is a change, whatever verdict the model wrote
+    const first = (['start', 'middle', 'end'] as const).find((frame) => item.frames?.[frame] === 'differs');
+    const text = item.verdict === 'present' && first ? (who: string, detail: string) => `${who} looks unlike the reference ${WHEN[first]}${withNote(detail)}` : CAST_TEXT[item.verdict];
     return text ? [{ kind: 'cast' as const, source, text: sentence(text(name(item.slug), item.note)) }] : [];
   });
 }
@@ -303,8 +321,8 @@ export function driftCheckRequest(request: CheckedRequest, published?: Published
     // the planned keyframe does not exist yet; the price does not depend on its path
     return { kind: 'keyframeCheck', input: { ...base, keyframe: published ?? { assetId: 'planned', localPath: 'planned' } } };
   }
-  const { keyframe } = request.input;
-  return { kind: 'clipCheck', input: { ...base, keyframe, clip: published ?? { assetId: keyframe.assetId, localPath: keyframe.localPath } } };
+  const { keyframe, castReferences } = request.input;
+  return { kind: 'clipCheck', input: { ...base, ...(castReferences?.length ? { castReferences } : {}), keyframe, clip: published ?? { assetId: keyframe.assetId, localPath: keyframe.localPath } } };
 }
 
 /** The asset a check lands on. */

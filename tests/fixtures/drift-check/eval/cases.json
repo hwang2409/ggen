@@ -106,6 +106,16 @@
    "The ferry's wheelhouse vents a burst of white horn steam and flashes its roof searchlight.",
    "The ferry veers hard to starboard, churning white foam as its bow swings away from the floodgate.",
    "Nao points into the canal fog in alarm as Emi lowers the glowing signal lamp."
+  ],
+  "references": [
+   {
+    "slug": "emi",
+    "image": "ref-emi.jpg"
+   },
+   {
+    "slug": "nao",
+    "image": "ref-nao.jpg"
+   }
   ]
  },
  {
@@ -167,6 +177,12 @@
   },
   "later": [
    "Nao and Emi together lift the blazing green lamp up toward the pier safety railing."
+  ],
+  "references": [
+   {
+    "slug": "emi",
+    "image": "ref-emi.jpg"
+   }
   ]
  },
  {
@@ -221,6 +237,12 @@
    "Clara freezes in breathless silence under the lamp, staring intently downward through her loupe.",
    "Clara slowly curls back her fingers and lifts her empty palm to reveal only the bare green mat.",
    "Clara recoils into the shadows, staring at her empty open hand in stunned disbelief."
+  ],
+  "references": [
+   {
+    "slug": "clara",
+    "image": "ref-clara.jpg"
+   }
   ]
  },
  {
@@ -397,6 +419,16 @@
    "The ferry's wheelhouse vents a burst of white horn steam and flashes its roof searchlight.",
    "The ferry veers hard to starboard, churning white foam as its bow swings away from the floodgate.",
    "Nao points into the canal fog in alarm as Emi lowers the glowing signal lamp."
+  ],
+  "references": [
+   {
+    "slug": "emi",
+    "image": "ref-emi.jpg"
+   },
+   {
+    "slug": "nao",
+    "image": "ref-nao.jpg"
+   }
   ]
  },
  {
@@ -466,7 +498,17 @@
      "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
     }
    ]
-  }
+  },
+  "references": [
+   {
+    "slug": "nao",
+    "image": "ref-nao.jpg"
+   },
+   {
+    "slug": "emi",
+    "image": "ref-emi.jpg"
+   }
+  ]
  },
  {
   "id": "a3-2",
@@ -523,6 +565,12 @@
    "Aoi clamps her gloved fingers firmly around the flared rim of the vermilion bell to silence it.",
    "Inside the bell cavity held by Aoi's gloved fingers, the iron clapper drifts upward toward the crown.",
    "The iron clapper hovers completely weightless in mid-air near the internal crown without touching the walls."
+  ],
+  "references": [
+   {
+    "slug": "aoi_senda",
+    "image": "ref-aoi-senda.jpg"
+   }
   ]
  },
  {
@@ -975,6 +1023,16 @@
    "The ferry's wheelhouse vents a burst of white horn steam and flashes its roof searchlight.",
    "The ferry veers hard to starboard, churning white foam as its bow swings away from the floodgate.",
    "Nao points into the canal fog in alarm as Emi lowers the glowing signal lamp."
+  ],
+  "references": [
+   {
+    "slug": "emi",
+    "image": "ref-emi.jpg"
+   },
+   {
+    "slug": "nao",
+    "image": "ref-nao.jpg"
+   }
   ]
  },
  {
@@ -1082,6 +1140,16 @@
    "The ferry's wheelhouse vents a burst of white horn steam and flashes its roof searchlight.",
    "The ferry veers hard to starboard, churning white foam as its bow swings away from the floodgate.",
    "Nao points into the canal fog in alarm as Emi lowers the glowing signal lamp."
+  ],
+  "references": [
+   {
+    "slug": "emi",
+    "image": "ref-emi.jpg"
+   },
+   {
+    "slug": "nao",
+    "image": "ref-nao.jpg"
+   }
   ]
  },
  {
@@ -1152,7 +1220,17 @@
      "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
     }
    ]
-  }
+  },
+  "references": [
+   {
+    "slug": "nao",
+    "image": "ref-nao.jpg"
+   },
+   {
+    "slug": "emi",
+    "image": "ref-emi.jpg"
+   }
+  ]
  },
  {
   "id": "t5-rt",
@@ -1213,6 +1291,12 @@
   },
   "later": [
    "Nao and Emi together lift the blazing green lamp up toward the pier safety railing."
+  ],
+  "references": [
+   {
+    "slug": "emi",
+    "image": "ref-emi.jpg"
+   }
   ]
  },
  {
@@ -1452,6 +1536,12 @@
     }
    ],
    "props": []
-  }
+  },
+  "references": [
+   {
+    "slug": "char_elena",
+    "image": "ref-char-elena.jpg"
+   }
+  ]
  }
 ]
