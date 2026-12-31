@@ -16,11 +16,12 @@ import {
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, RecoverableHandlerError, releaseReservedAttempts, runGeneration, wardrobeItemKey, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
 import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CastReference, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
-import { characterPrompt, keyframeRequestPrompt, propPrompt } from '../providers/fal/images.js';
+import { keyframeRequestPrompt, referencePrompt } from '../providers/fal/images.js';
+import { frameReferenceSlugs } from '../../shared/prop-frame.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
 import { REFERENCES_MAX, requiredShotCount, withNamedCast } from './shot-list.js';
-import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
+import { approvedBible, bibleProps, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
 import { effectiveStyle, styleFingerprint, styleFromSeed } from '../../shared/style.js';
 import { EpisodeScopeError, createEpisodeRepository, episodeScope } from '../db/repositories/episodes.js';
 import { seriesMemory } from './series-memory.js';
@@ -118,11 +119,13 @@ function clipEnd(shot: ShotRow): { assetId: string; endState: string } | undefin
   return endState && shot.approved_end_keyframe_asset_id ? { assetId: shot.approved_end_keyframe_asset_id, endState } : undefined;
 }
 
-function validateKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow): void {
+function validateKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow, moment: 'opening' | 'closing' = 'opening'): void {
   const content = JSON.parse(shot.content_json) as ShotListInput['shots'][number];
-  const slugs = referenceSlugs(content);
-  if (slugs.length > REFERENCES_MAX) throw new Error(`shot ${shot.ordinal} has ${slugs.length} references; at most ${REFERENCES_MAX} are supported`);
-  const bySlug = new Map(characters(db, projectId).map((character) => [character.slug, character]));
+  if (referenceSlugs(content).length > REFERENCES_MAX) throw new Error(`shot ${shot.ordinal} has ${referenceSlugs(content).length} references; at most ${REFERENCES_MAX} are supported`);
+  const rows = characters(db, projectId);
+  // a prop its state keeps out of frame sends no image, so it needs no approved reference
+  const slugs = frameReferenceSlugs(content, bibleProps(db, projectId), moment);
+  const bySlug = new Map(rows.map((character) => [character.slug, character]));
   const propSet = new Set(content.propSlugs ?? []);
   for (const slug of slugs) {
     const character = bySlug.get(slug);
@@ -143,11 +146,11 @@ function validateKeyframeGate(db: Database.Database, projectId: string, shot: Sh
 function validateEndKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow): void {
   const content = JSON.parse(shot.content_json) as ShotListShot;
   if (!content.endState) throw new Error(`shot ${shot.ordinal} has no end state; write one in the shot list first`);
-  const references = referenceSlugs(content).length;
+  const references = frameReferenceSlugs(content, bibleProps(db, projectId), 'closing').length;
   if (references > END_KEYFRAME_REFERENCES_MAX) {
     throw new Error(`shot ${shot.ordinal} has ${references} references; an end frame supports at most ${END_KEYFRAME_REFERENCES_MAX} beside its start frame`);
   }
-  validateKeyframeGate(db, projectId, shot);
+  validateKeyframeGate(db, projectId, shot, 'closing');
   if (!shot.approved_keyframe_asset_id || !isAssetSourceCurrent(db, shot.approved_keyframe_asset_id)) {
     throw new Error(`shot ${shot.ordinal} needs an approved current keyframe before its end frame`);
   }
@@ -331,9 +334,7 @@ export function enqueueAssemblyAction(db: Database.Database, projectId: string, 
 
 function mediaPrompt(request: GenerationRequest): string {
   if (request.kind === 'characterReference') {
-    return 'prop' in request.input
-      ? propPrompt(request.input.prop, request.input.visualRules)
-      : characterPrompt(request.input.character, request.input.visualRules);
+    return referencePrompt(request.input);
   }
   if (request.kind === 'keyframe') return keyframeRequestPrompt(request.input);
   if (request.kind === 'clip') return motionPrompt(request.input);
@@ -604,7 +605,7 @@ function characterReferenceWork(id: string, bible: BibleInput, characterRows: Ch
   if (!character) throw new Error('character not found');
   const input = character.kind === 'prop'
     ? { prop: JSON.parse(character.description_json) as BibleProp, visualRules: bible.visualRules }
-    : { character: JSON.parse(character.description_json) as BibleCharacter, visualRules: bible.visualRules };
+    : { character: JSON.parse(character.description_json) as BibleCharacter, props: (bible.props ?? []).map(({ slug, name }) => ({ slug, name })), visualRules: bible.visualRules };
   return {
     itemKey: `character:${id}:reference`,
     request: { kind: 'characterReference', input },
@@ -645,10 +646,11 @@ function castReferences(db: Database.Database, deps: PipelineDeps, shot: ShotLis
   return currentCastReferences(db, shot, characterRows).map((reference) => ({ ...reference, localPath: deps.storage.pathForTrustedAsset(reference.assetId) }));
 }
 
-function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
+/** A still of the shot, drawn from the references of the subjects on screen at its moment (`frameReferenceSlugs`). */
+function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], moment: 'opening' | 'closing' = 'opening'): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
-  const referenceAssets = referenceSlugs(content).map((slug) => {
+  const referenceAssets = frameReferenceSlugs(content, bible.props ?? [], moment).map((slug) => {
     const assetId = bySlug.get(slug)?.approved_asset_id;
     if (!assetId) throw new Error(`missing approved reference for ${slug}`);
     return { assetId, localPath: deps.storage.pathForTrustedAsset(assetId) };
@@ -674,7 +676,7 @@ function endKeyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, char
   const { row, content } = shotForWork(id, shotRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
   if (!content.endState) throw new Error('missing end state');
-  const work = keyframeWork(id, deps, bible, characterRows, shotRows);
+  const work = keyframeWork(id, deps, bible, characterRows, shotRows, 'closing');
   if (work.request.kind !== 'keyframe') throw new Error('keyframe work returned another request');
   const start = { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) };
   return { ...mediaItem('end-keyframes', id), request: { ...work.request, input: { ...work.request.input, end: { start, endState: content.endState } } } };
@@ -748,8 +750,7 @@ function mediaContent(request: MediaRequest): string {
     // A derived reference is keyed on its writer input, not a fresh (possibly different) writer response.
     return JSON.stringify([mediaProfile ?? 'photoreal', seed, styleFingerprint(visualRules), neutralAppearanceRequest(request)]);
   }
-  return JSON.stringify([mediaProfile ?? 'photoreal', seed, 'prop' in request.input
-    ? propPrompt(request.input.prop, visualRules) : characterPrompt(request.input.character, visualRules)]);
+  return JSON.stringify([mediaProfile ?? 'photoreal', seed, referencePrompt(request.input)]);
 }
 
 function assertMediaNotRejected(db: Database.Database, projectId: string, itemKey: string, request: MediaRequest): void {
@@ -815,7 +816,7 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
         && plannedIds.every((assetId) => isAssetSourceCurrent(db, assetId));
     }
     if (planned.kind === 'characterReference' && current.request.kind === 'characterReference') {
-      const subject = (input: typeof planned.input) => 'prop' in input ? { prop: input.prop } : { character: input.character };
+      const subject = (input: typeof planned.input) => 'prop' in input ? { prop: input.prop } : { character: input.character, props: input.props };
       return JSON.stringify(subject(current.request.input)) === JSON.stringify(subject(planned.input));
     }
     return false;

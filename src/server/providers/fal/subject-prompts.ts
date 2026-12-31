@@ -1,4 +1,5 @@
 import type { BibleCharacter, BibleInput, BibleProp, ShotListShot } from '../../../shared/schema/index.js';
+import { propFramingAt, propOnScreen, type ShotMoment } from '../../../shared/prop-frame.js';
 
 export const distinctCastRule = 'Keep each named person distinct: do not swap hair, wardrobe or features between people.';
 
@@ -25,9 +26,35 @@ export function withoutMeasurements(text: string): string {
   return text.replace(MEASUREMENT, '').replace(/\s+([,.;])/g, '$1').replace(/,(?=[,.;])/g, '').replace(/\s{2,}/g, ' ').trim();
 }
 
-export function characterAnchors(character: BibleCharacter, limit: number): string {
-  const identity = withoutMeasurements(character.identityRules.join('; '));
-  const wardrobe = withoutMeasurements(character.wardrobe);
+// "always holds", "grips", "carries": an identity clause that puts an object in the character's hands
+const HOLDING = /\b(?:hold|holds|holding|held|grip|grips|gripping|gripped|grasp|grasps|grasping|clutch|clutches|clutching|clasp|clasps|clasping|carry|carries|carrying|carried|wield|wields|wielding|cradle|cradles|cradling|in (?:his|her|their|one|both) (?:(?:right|left) )?hands?)\b/i;
+// the head noun of a prop: the last word of its name ("Carved Pipe": pipe) or of its slug. "Red Diamond Kite" must not match "a red umbrella"
+const headNouns = (prop: Pick<BibleProp, 'slug' | 'name'>) => [prop.name, prop.slug].map((text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).pop() ?? '');
+
+function holdsProp(clause: string, props: readonly Pick<BibleProp, 'slug' | 'name'>[]): boolean {
+  if (!HOLDING.test(clause)) return false;
+  // a plural "s" only: "glasses" is not a "glass"
+  const clauseWords = new Set(clause.toLowerCase().split(/[^\p{L}\p{N}]+/u).flatMap((word) => [word, word.replace(/s$/, '')]));
+  return props.some((prop) => headNouns(prop).some((noun) => noun.length > 2 && clauseWords.has(noun)));
+}
+
+/**
+ * A bible character as a reference or anchor prompt sends it: no sizes (a reference draws "five inches" as a label).
+ * With `heldProps`, identity-rule clauses that hold one of those props are left out too: a canonical reference that draws
+ * the pipe puts the pipe in every shot. Worn items stay; a keyframe that tags the prop keeps the full rule.
+ */
+export function referenceSubject(character: BibleCharacter, heldProps: readonly Pick<BibleProp, 'slug' | 'name'>[] = []): BibleCharacter {
+  const identityRules = character.identityRules
+    .map((rule) => heldProps.length ? rule.split(/(?<=[;,])\s*/).filter((clause) => !holdsProp(clause, heldProps)).join(' ').replace(/[;,]\s*$/, '') : rule)
+    .map(withoutMeasurements)
+    .filter(Boolean);
+  return { ...character, description: withoutMeasurements(character.description), wardrobe: withoutMeasurements(character.wardrobe), identityRules };
+}
+
+export function characterAnchors(subject: BibleCharacter, limit: number): string {
+  const character = referenceSubject(subject);
+  const identity = character.identityRules.join('; ');
+  const wardrobe = character.wardrobe;
   if (Array.from(`${identity}; ${wardrobe}`).length <= limit) return `${identity}; ${wardrobe}`;
   // Give both identity and wardrobe space; long identity lists must not push the wardrobe out.
   const identityBudget = Math.floor((limit - 2) * 0.6);
@@ -51,50 +78,31 @@ export function propDesign(prop: BibleProp | undefined, shot: ShotListShot): str
   return design === undefined ? undefined : withoutMeasurements(design);
 }
 
-const OUT_OF_FRAME = /\b(?:off[- ]?(?:screen|frame|camera)|out of (?:the )?(?:frame|shot|view|sight)|(?:not (?:yet )?|no longer )(?:visible|shown|in (?:the )?(?:frame|shot|view)|on screen)|unseen|hidden from view)\b/i;
-const ONLY_PART = /\bonly (?:the |its |a |an )?([\w -]{1,40}?) (?:is |are )?(?:in (?:the )?frame|in (?:the )?shot|in view|visible|on screen|shown)\b/i;
-// "only a faint glow is visible": a light or effect of the prop, so the prop itself is on screen
-const EFFECT_WORD = /^(?:glow|glows|glowing|light|lights|beam|beams|shine|shimmer|sparkle|writing|text|words|color|colour|flame|flicker)$/i;
-// words a subject can carry besides its noun: "the kite is still", "it stays", "the lantern hangs" (a resting place, not an effect)
-const SUBJECT_FILLER = /^(?:the|a|an|its|is|are|was|were|be|stays|remains|still|yet|now|kept|completely|fully|entirely|totally|wholly|hangs?|hanging|sits?|sitting|rests?|resting|lies|lying|stands?|standing|waits?|waiting|dangles?|dangling)$/i;
-const words = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
-
-function clauseKeepsPropOut(clause: string, nameWords: Set<string>): boolean {
-  const part = ONLY_PART.exec(clause)?.[1];
-  if (part) return !words(part).some((word) => nameWords.has(word) || EFFECT_WORD.test(word));
-  const match = OUT_OF_FRAME.exec(clause);
-  if (!match) return false;
-  // the subject is what the clause says is out of frame: the words after the last conjunction, before the phrase.
-  // only "it" or the prop's own name counts: "half out of frame" or "its glow not yet visible" leave the prop on screen.
-  const subject = words(clause.slice(0, match.index).split(/\b(?:and|but|while|as|so|then|with)\b/i).pop() ?? '').filter((word) => !SUBJECT_FILLER.test(word));
-  return subject.every((word) => word === 'it' || nameWords.has(word));
-}
-
-/** Whether a prop state says the prop itself is not on screen: "off screen", or "only the spool is in frame" for a kite. Each clause is judged on its own. */
-export function stateKeepsPropOut(state: string, propName: string): boolean {
-  const nameWords = new Set(words(propName).filter((word) => word.length > 2));
-  return state.split(/[;:,.]/).some((clause) => clauseKeepsPropOut(clause, nameWords));
-}
-
 /**
- * Whether a tagged prop is on screen at a moment of the shot. A clip shows the prop if either its opening or its end state does.
- * A prop with no state, or a state that does not say it is out of frame, is on screen.
+ * The written state of each tagged prop at a moment of the shot. A prop whose state does not put it on screen at that
+ * moment (kept out, or only another thing such as its spool in frame) is left out: naming it draws it.
  */
-export function propOnScreen(shot: ShotListShot, prop: Pick<BibleProp, 'slug' | 'name'>, moment: 'opening' | 'clip' | 'closing'): boolean {
-  const entry = shot.propStates?.find(({ slug }) => slug === prop.slug);
-  if (!entry) return true;
-  const states = moment === 'opening' ? [entry.state] : moment === 'closing' ? [entry.endState ?? entry.state] : [entry.state, ...(entry.endState ? [entry.endState] : [])];
-  return states.some((state) => !stateKeepsPropOut(state, prop.name));
-}
-
-export function propStateBlock(shot: ShotListShot, moment: 'opening' | 'clip' | 'closing', props: BibleInput['props'] = []): string {
-  if (!shot.propStates?.length) return '';
+export function propStateBlock(shot: ShotListShot, moment: ShotMoment, props: BibleInput['props'] = []): string {
   const names = new Map(props.map(({ slug, name }) => [slug, name]));
-  const states = shot.propStates.map(({ slug, state, endState }) => {
+  const states = (shot.propStates ?? []).filter(({ slug }) => propOnScreen(shot, { slug, name: names.get(slug) ?? slug }, moment)).map(({ slug, state, endState }) => {
     const opening = stripTrailingPeriod(state);
     const visibleState = moment === 'clip' && endState ? `start with ${opening}, then change on screen to ${stripTrailingPeriod(endState)}`
       : moment === 'closing' && endState ? stripTrailingPeriod(endState) : opening;
     return `${shortAnchor(names.get(slug) ?? slug, 40)}: ${visibleState}`;
   });
+  if (!states.length) return '';
   return `Prop states for this shot (for each prop, this state overrides the reference image): ${states.join('; ')}.`;
+}
+
+/**
+ * What a still says of a prop not wholly in frame at its moment, beside its reference image: a prop partly in frame is
+ * cut off by the frame edge; a prop whose state shows only another thing (its spool) is drawn only as far as the state says.
+ */
+export function framingLine(shot: ShotListShot, prop: Pick<BibleProp, 'slug' | 'name'>, moment: 'opening' | 'closing'): string {
+  const { kind } = propFramingAt(shot, prop, moment);
+  const entry = shot.propStates?.find(({ slug }) => slug === prop.slug);
+  const state = stripTrailingPeriod((moment === 'closing' ? entry?.endState : undefined) ?? entry?.state ?? '');
+  if (kind === 'part') return `Only part of the ${prop.name} is in frame (${state}); the rest of it is cut off by the frame edge.`;
+  if (kind === 'other') return `Its shot state keeps the whole ${prop.name} out of frame: draw only the parts that state names, or none (${state}).`;
+  return '';
 }

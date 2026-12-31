@@ -1,11 +1,12 @@
 import { effectiveStyle } from '../../../shared/style.js';
-import { referenceSlugs, startKeyframeShowsAction, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
-import { spendOperation, type GenerationProvider, type GenerationRequest, type GenerationResult, type GenerationStatus, type CostEstimate, type SubmittedGeneration } from '../types.js';
+import { startKeyframeShowsAction, type BibleInput, type BibleProp, type ShotListInput } from '../../../shared/schema/index.js';
+import { frameReferenceSlugs } from '../../../shared/prop-frame.js';
+import { spendOperation, type CharacterReferenceInput, type GenerationProvider, type GenerationRequest, type GenerationResult, type GenerationStatus, type CostEstimate, type SubmittedGeneration } from '../types.js';
 import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propDesign, propOnScreen, propStateBlock, shotComposition, stripTrailingPeriod, withoutMeasurements } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, framingLine, propDesign, propStateBlock, referenceSubject, shotComposition, stripTrailingPeriod, withoutMeasurements } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -20,7 +21,7 @@ function checkReferences(request: ImageRequest): void {
   const count = request.input.referenceAssets.length;
   if (count + (request.input.end ? 1 : 0) > 10) throw new Error('keyframe supports at most 10 reference assets, counting the start frame of an end keyframe');
   // the start frame of an end keyframe is not a reference: it never stands in for a missing one
-  if (count < referenceSlugs(request.input.shot).length) throw new Error('keyframe requires at least one reference per cast member and prop');
+  if (count < frameReferenceSlugs(request.input.shot, request.input.subjects?.props ?? [], request.input.end ? 'closing' : 'opening').length) throw new Error('keyframe requires at least one reference per cast member and prop');
 }
 
 function isTextOnlyKeyframe(request: ImageRequest): boolean {
@@ -64,9 +65,13 @@ function animeStyleBlock(style: ReturnType<typeof effectiveStyle>, scope: 'refer
   const palette = scope === 'keyframe' ? `${paletteLine(style.palette)} ` : '';
   return `Anime rendering style:\nLinework: ${brief.linework}\nShading: ${brief.shading}\nCharacter design (apply without changing specified faces, hair, proportions, or wardrobe): ${brief.characterDesign}\nFraming: ${brief.framing}\n${palette}Never recolor established wardrobe or props.`;
 }
-export function characterPrompt(subject: BibleInput['characters'][number], visualRules: BibleInput['visualRules']): string {
-  // a reference draws a bible size (“five inches”) as a printed dimension label
-  const character = { ...subject, description: withoutMeasurements(subject.description), wardrobe: withoutMeasurements(subject.wardrobe), identityRules: subject.identityRules.map(withoutMeasurements) };
+/** The prompt of a canonical reference: a prop's, or a character's drawn without the bible props it holds. */
+export function referencePrompt(input: CharacterReferenceInput): string {
+  return 'prop' in input ? propPrompt(input.prop, input.visualRules) : characterPrompt(input.character, input.visualRules, input.props);
+}
+
+export function characterPrompt(subject: BibleInput['characters'][number], visualRules: BibleInput['visualRules'], props: Pick<BibleProp, 'slug' | 'name'>[] = []): string {
+  const character = referenceSubject(subject, props);
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
     return `Canonical reference for the original character ${character.name}, ${character.role}. One person only. ${character.description}. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter pose with calm expression. Show the full head, hands, and wardrobe details. ${characterOnly} Vertical 9:16 with safe margins. ${referenceBackdrop} No decorative border, text, labels, numbers, measurements, logo, or collage.\n\n${animeStyleBlock(style, 'reference')}`;
@@ -96,25 +101,26 @@ export function keyframeRequestPrompt(input: Pick<KeyframeInput, 'shot' | 'visua
 
 /** One line per reference image; `offset` input images (the start frame of an end keyframe) come before them. */
 function referenceBinding(shot: ShotListInput['shots'][number], referenceCount: number, subjects: Pick<BibleInput, 'characters' | 'props'> | undefined, offset: number, moment: 'opening' | 'closing'): string {
-  const propSlugs = shot.propSlugs ?? [];
+  // the images of this still, in order: the cast, then each prop at least partly in frame (a prop kept out sends none)
+  const slugs = frameReferenceSlugs(shot, subjects?.props ?? [], moment);
   const castBySlug = new Map(subjects?.characters.map((character) => [character.slug, character]));
   const propsBySlug = new Map(subjects?.props.map((prop) => [prop.slug, prop]));
   const refs = Array.from({ length: referenceCount }, (_, index) => {
     const position = ordinal(index + 1 + offset);
-    const castSlug = shot.castSlugs[index];
+    const castSlug = index < shot.castSlugs.length ? slugs[index] : undefined;
     if (castSlug) {
       const character = castBySlug.get(castSlug);
       const label = character ? `${character.name} (${characterAnchors(character, 420)})` : castSlug;
       return `- the ${position} image is the canonical identity and wardrobe reference for ${label}; preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.`;
     }
-    const propSlug = propSlugs[index - shot.castSlugs.length];
+    const propSlug = castSlug ? undefined : slugs[index];
     if (propSlug) {
       const prop = propsBySlug.get(propSlug);
       const design = propDesign(prop, shot);
       const label = prop ? `${prop.name}${design ? ` (${design})` : ''}` : propSlug;
-      // the prop is tagged for a part (its spool) or for later: the whole object must not be drawn
-      const outOfFrame = propOnScreen(shot, prop ?? { slug: propSlug, name: propSlug }, moment) ? '' : ` Its shot state keeps the whole ${prop?.name ?? propSlug} out of frame: draw only the parts that state names, or none.`;
-      return `- the ${position} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.${outOfFrame}`;
+      // the reference shows all of the prop; a frame that shows part of it, or only another thing, says so
+      const framing = framingLine(shot, prop ?? { slug: propSlug, name: propSlug }, moment);
+      return `- the ${position} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.${framing && ` ${framing}`}`;
     }
     return `- the ${position} image is an additional approved visual reference; use it only for continuity and composition.`;
   }).join('\n');
@@ -124,14 +130,15 @@ function referenceBinding(shot: ShotListInput['shots'][number], referenceCount: 
 export function keyframePrompt(
   shot: ShotListInput['shots'][number],
   visualRules: BibleInput['visualRules'],
-  referenceCount = referenceSlugs(shot).length,
+  referenceCount?: number,
   subjects?: Pick<BibleInput, 'characters' | 'props'>,
 ): string {
   const style = effectiveStyle(visualRules);
-  const binding = referenceBinding(shot, referenceCount, subjects, 0, 'opening');
+  const binding = referenceBinding(shot, referenceCount ?? frameReferenceSlugs(shot, subjects?.props ?? [], 'opening').length, subjects, 0, 'opening');
   const propStates = propStateBlock(shot, 'opening', subjects?.props);
   const stateDirection = propStates
-    ? `${propStates} For any listed override, copy only the prop’s design from its reference. Do not copy visual effects of its pictured state, such as emitted light or glow, unless the specified opening state calls for them. Show only the opening state in this still; it takes priority over any conflicting shot directions.\n\n`
+    // naming a light to leave out (“do not copy its glow”) drew the light: the state alone sets the condition
+    ? `${propStates} For any listed override, take only the prop’s design (shape, materials, colors, markings) from its reference and its condition only from this state. Show only the opening state in this still; it takes priority over any conflicting shot directions.\n\n`
     : '';
   const action = startKeyframeShowsAction(shot) ? ` ${stripTrailingPeriod(shot.action)}.` : '';
   const composition = shotComposition(shot);
@@ -146,11 +153,11 @@ export function endKeyframePrompt(
   shot: ShotListInput['shots'][number],
   visualRules: BibleInput['visualRules'],
   endState: string,
-  referenceCount = referenceSlugs(shot).length,
+  referenceCount?: number,
   subjects?: Pick<BibleInput, 'characters' | 'props'>,
 ): string {
   const style = effectiveStyle(visualRules);
-  const binding = referenceBinding(shot, referenceCount, subjects, 1, 'closing');
+  const binding = referenceBinding(shot, referenceCount ?? frameReferenceSlugs(shot, subjects?.props ?? [], 'closing').length, subjects, 1, 'closing');
   const propStates = propStateBlock(shot, 'closing', subjects?.props);
   const stateDirection = propStates ? `${propStates} Show only these closing states in this still.\n\n` : '';
   const start = `The first image is the start frame of this shot. Draw the same shot at its last moment: ${stripTrailingPeriod(endState)}. Keep the camera, framing, place, character identities, wardrobe, prop designs, and rendering style of the start frame. Change only what the end state names.`;
@@ -179,9 +186,7 @@ export class FalImageProvider implements GenerationProvider {
     const image = imageRequest(request);
     checkReferences(image);
     const { endpoint, params, usdMicros } = imageRoute(image);
-    const prompt = image.kind === 'characterReference'
-      ? ('prop' in image.input ? propPrompt(image.input.prop, image.input.visualRules) : characterPrompt(image.input.character, image.input.visualRules))
-      : keyframeRequestPrompt(image.input);
+    const prompt = image.kind === 'characterReference' ? referencePrompt(image.input) : keyframeRequestPrompt(image.input);
     const input: Record<string, unknown> = { ...params, prompt };
     if (image.input.seed !== undefined) input.seed = image.input.seed;
     // an end keyframe edits its start frame: the start is the first image, then the references

@@ -10,7 +10,8 @@ import type { createAssetStorage } from '../../assets/storage.js';
 import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalVideo, downloadH3Video, FalMediaContentError, uploadTrustedAsset } from './media.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propDesign, propOnScreen, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, framingLine, propDesign, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
+import { propFramingAt, propOnScreen } from '../../../shared/prop-frame.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type ClipRequest = Extract<GenerationRequest, { kind: 'clip' }>;
@@ -61,7 +62,10 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects, en
     const character = characters.get(slug);
     const prop = props.get(slug);
     const name = shortAnchor(character?.name ?? prop?.name ?? slug, Math.min(40, perSubject));
-    const detail = character ? characterAnchors(character, perSubject - Array.from(name).length - 3) : propDesign(prop, shot);
+    // a prop partly in frame is listed as cut off by the frame edge, not by its whole design
+    const partMoment = prop && propFramingAt(shot, prop, 'clip').kind === 'part' ? (['opening', 'closing'] as const).find((moment) => propFramingAt(shot, prop, moment).kind === 'part') : undefined;
+    const part = prop && partMoment ? framingLine(shot, prop, partMoment) : '';
+    const detail = character ? characterAnchors(character, perSubject - Array.from(name).length - 3) : part || propDesign(prop, shot);
     return detail ? `${name} (${shortAnchor(detail, perSubject - Array.from(name).length - 3)})` : name;
   });
   return `${opening}\n${inFrame}${anchors.join(separator)}\n${constraints}`;

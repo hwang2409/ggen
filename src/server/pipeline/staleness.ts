@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import { AssetKind, Bible, BibleCharacter, BibleProp, SHOT_FRAME_KINDS, ShotListShot, referenceSlugs, shotAssetImpactFingerprint, type ShotFrameKind, type CharacterKind, type Document, type DocumentKind, type StalenessImpact } from '../../shared/schema';
 import { styleFingerprint } from '../../shared/style.js';
+import { frameReferenceSlugs, shotReferenceSlugs } from '../../shared/prop-frame.js';
 import { mapDocument, type DocumentRow } from '../db/repositories/documents.js';
 import { listed } from '../db/repositories/listed.js';
 import { continuityImpact, memoryDigest, seriesMemory } from './series-memory.js';
@@ -37,13 +38,26 @@ export function shotFingerprint(shot: unknown): string {
   return createHash('sha256').update(JSON.stringify(visual)).digest('hex');
 }
 
-/** reference subjects of a stored shot row; legacy rows may lack propSlugs. */
-function storedReferenceSlugs(contentJson: string): string[] {
-  const content = JSON.parse(contentJson) as { castSlugs?: unknown; propSlugs?: unknown };
-  return referenceSlugs({
+/** reference subjects of a stored shot row; legacy rows may lack propSlugs or propStates. */
+function storedShot(contentJson: string): Parameters<typeof referenceSlugs>[0] & Pick<ShotListShot, 'propStates'> {
+  const content = JSON.parse(contentJson) as { castSlugs?: unknown; propSlugs?: unknown; propStates?: unknown };
+  return {
     castSlugs: Array.isArray(content.castSlugs) ? content.castSlugs as string[] : [],
     propSlugs: Array.isArray(content.propSlugs) ? content.propSlugs as string[] : [],
-  });
+    ...(Array.isArray(content.propStates) ? { propStates: content.propStates as ShotListShot['propStates'] } : {}),
+  };
+}
+
+function storedReferenceSlugs(contentJson: string): string[] {
+  return referenceSlugs(storedShot(contentJson));
+}
+
+/**
+ * The approved bible's props: the one source of prop names for the framing rules (keyframe gate, keyframe work,
+ * reference currency and staleness), so they can never disagree about whether a prop is in frame.
+ */
+export function bibleProps(db: Database.Database, projectId: string): BibleProp[] {
+  return approvedBible(db, projectId)?.props ?? [];
 }
 
 function staleAssets(
@@ -405,8 +419,10 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
   if (!character || !asset) return undefined;
   const impact = emptyImpact();
   if (character.approved_asset_id === assetId) return finishImpact(db, character.project_id, impact, []);
+  // a shot whose stills keep this prop out of frame draws no image of it, as if it were not tagged
+  const props = bibleProps(db, character.project_id);
   const shots = guideShots(db, character.project_id)
-    .filter((shot) => storedReferenceSlugs(shot.content_json).includes(character.slug));
+    .filter((shot) => shotReferenceSlugs(storedShot(shot.content_json), props).includes(character.slug));
   // Character approval keeps shot rows current; only their derived outputs transition.
   for (const shot of shots) addAssets(db, impact, `shot_id = ? AND kind IN ${shotFrameKinds}`, [shot.id]);
   const episodes = affectedEpisodes(shots);
@@ -552,7 +568,9 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
     || metadata.endState !== endStateOf(JSON.parse(shot.content_json))
     || !isAssetSourceCurrent(db, metadata.sourceAssetId))) return false;
 
-  const slugs = storedReferenceSlugs(shot.content_json);
+  const stored = storedShot(shot.content_json);
+  // only a prop state can keep a prop out of frame: a shot without one needs no bible read
+  const slugs = frameReferenceSlugs(stored, stored.propStates?.length ? bibleProps(db, asset.project_id) : [], asset.kind === 'end_keyframe' ? 'closing' : 'opening');
   const referenceAssetIds = metadata.referenceAssetIds;
   if (!Array.isArray(referenceAssetIds)) return false;
   const approvedBySlug = new Map((db.prepare(`SELECT slug, approved_asset_id FROM characters WHERE project_id = ?`)

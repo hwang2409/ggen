@@ -1,4 +1,4 @@
-import { referenceSlugs, type Asset, type BibleInput, type Character, type EstimateResponse, type ProviderMode } from '../../../shared';
+import { frameReferenceSlugs, referenceSlugs, type Asset, type BibleInput, type Character, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { paidStop, usd } from '../../ui/SpendMeter';
 
@@ -93,12 +93,13 @@ export const modelLabel = (model: string | null) => model === null ? '—' : ({
 export type CastReference = { slug: string; name: string; reference: Asset | null; issue: string | null };
 
 /**
- * The shot's cast, then props, each with its approved reference. A missing or stale reference, or a keyframe drawn from
+ * The shot's cast, then the props in frame, each with its approved reference. A missing or stale reference, or a keyframe drawn from
  * another reference version (its `metadata.referenceAssetIds`, recorded in that order), is named rather than hidden.
  */
-export function castReferences(shot: Parameters<typeof referenceSlugs>[0], keyframe: Asset | null, characters: Character[], assets: Asset[], bible: BibleInput): CastReference[] {
+export function castReferences(shot: Parameters<typeof frameReferenceSlugs>[0], keyframe: Asset | null, characters: Character[], assets: Asset[], bible: BibleInput): CastReference[] {
   const used = (keyframe?.metadata as { referenceAssetIds?: unknown } | null)?.referenceAssetIds;
-  return referenceSlugs(shot).map((slug, index) => {
+  // the references the keyframe is drawn from: a prop its state keeps out of frame has none
+  return frameReferenceSlugs(shot, bible.props ?? [], 'opening').map((slug, index) => {
     const character = characters.find((c) => c.slug === slug);
     const name = character?.name ?? bible.characters.find((c) => c.slug === slug)?.name ?? bible.props?.find((p) => p.slug === slug)?.name ?? slug;
     const reference = assets.find((a) => a.id === character?.approvedAssetId) ?? null;

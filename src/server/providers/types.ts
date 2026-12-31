@@ -60,7 +60,8 @@ export type MediaSubmission = {
 export type MediaDelivery = MediaSubmission & { deliveredDurationSeconds?: number };
 
 export type CharacterReferenceInput = { mediaProfile?: MediaProfile } & (
-  | { character: BibleCharacter; visualRules: BibleInput['visualRules']; seed?: number }
+  // `props`: the bible props, whose held mentions the reference leaves out of the character's identity rules
+  | { character: BibleCharacter; props?: Array<Pick<BibleProp, 'slug' | 'name'>>; visualRules: BibleInput['visualRules']; seed?: number }
   | { prop: BibleProp; visualRules: BibleInput['visualRules']; seed?: number });
 
 /** The approved current reference picture of one cast member in a shot: what the wardrobe check compares a clip with. */
