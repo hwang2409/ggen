@@ -418,10 +418,10 @@ function ClipPlayer({ clip, poster, label, onError }: { clip: Asset; poster: Ass
   );
 }
 
-/** Why a shot has no clip to play, in the order its steps run. */
 /** Beside an end position the keyframe is the start frame, the word the end frame's hints use. */
 const frameNoun = (shot: ShotView['shot']) => shot.content.endState ? 'start frame' : 'keyframe';
 
+/** Why a shot has no clip to play, in the order its steps run. */
 function missingClip({ active, failure, keyframe, keyframeApproved, shot }: ShotView): string {
   const noun = frameNoun(shot);
   if (active?.job.type === 'clip') return `Clip ${active.item.status}. The ${noun} shows until it lands.`;
