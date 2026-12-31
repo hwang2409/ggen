@@ -20,7 +20,7 @@ import { registerPipelineHandler } from './pipeline/orchestrator';
 import { EpisodeScopeError } from './db/repositories/episodes.js';
 import { createProjectRepository } from './db/repositories/projects';
 import { createDocumentRepository } from './db/repositories/documents';
-import { downloadFilename } from './export/handoff';
+import { downloadDisposition } from './export/handoff';
 import { projectTitle, scriptTitleOf } from '../shared/progress';
 import { getMediaTools, resolveMediaTools, type MediaTools } from './media/tools.js';
 import { importSample } from './sample.js';
@@ -104,7 +104,7 @@ export function createApp(options: { db?: ReturnType<typeof openDatabase>; asset
       if (request.query.download === '1') {
         const project = projects.get(asset.projectId);
         const title = project && projectTitle(project, scriptTitleOf(documents.list(project.id, asset.episodeId, 'script')));
-        response.set('Content-Disposition', `attachment; filename="${downloadFilename(title, asset.version, asset.mime === 'video/mp4' ? '.mp4' : '.srt')}"`);
+        response.set('Content-Disposition', downloadDisposition(title, asset.version, asset.mime === 'video/mp4' ? '.mp4' : '.srt'));
       }
       response.set('Content-Type', asset.mime).set('Accept-Ranges','bytes');
       if (range) {

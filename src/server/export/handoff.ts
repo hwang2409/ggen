@@ -72,16 +72,45 @@ export function handoffStatus(db: Database.Database, storage: Storage, projectId
 
 export type ZipRunner = (args: string[]) => Promise<void>;
 
-/** An ASCII file-name slug: accents folded, everything else outside a-z0-9 a single dash, at most 64 characters. */
-export function titleSlug(title: unknown): string {
-  if (typeof title !== 'string') return '';
-  return title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 64).replace(/-$/, '');
+const SLUG_BYTES = 64;
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/** Joins `kept` runs of `title` with single dashes and caps the result at 64 UTF-8 bytes on a whole grapheme, so no character or emoji sequence is split. */
+function slug(title: string, kept: RegExp): string {
+  let out = ''; let bytes = 0;
+  for (const { segment } of graphemes.segment(title.toLowerCase().replace(kept, '-').replace(/^-/, ''))) {
+    bytes += Buffer.byteLength(segment);
+    if (bytes > SLUG_BYTES) break;
+    out += segment;
+  }
+  return out.replace(/-$/, '');
 }
 
-/** Every download of one cut shares a name: `<title-slug>-v1.mp4`, `.srt`, and `-handoff.zip`. */
-export function downloadFilename(title: string | undefined, version: number, suffix: '.mp4' | '.srt' | '-handoff.zip'): string {
-  return `${titleSlug(title) || 'project'}-v${version}${suffix}`;
+/** An ASCII file-name slug: accents folded, everything else outside a-z0-9 a single dash, at most 64 bytes. */
+export function titleSlug(title: unknown): string {
+  if (typeof title !== 'string') return '';
+  return slug(title.normalize('NFKD').replace(/\p{M}/gu, ''), /[^a-z0-9]+/g);
+}
+
+/**
+ * The same slug in any script: letters, numbers, marks, and emoji are kept; ASCII outside a-z0-9, whitespace,
+ * punctuation, controls, and path or reserved characters become a single dash.
+ */
+function unicodeSlug(title: string | undefined): string {
+  if (typeof title !== 'string') return '';
+  return slug(title.normalize('NFC'), /(?:[\0-\x2f\x3a-\x60\x7b-\x7f]|[^\p{L}\p{N}\p{M}\p{Extended_Pictographic}\p{Emoji_Component}])+/gu);
+}
+
+/**
+ * The Content-Disposition value every download of one cut shares: `<title-slug>-v1.mp4`, `.srt`, and `-handoff.zip`.
+ * An ASCII `filename=` always; a non-ASCII title also gets `filename*=UTF-8''` (RFC 6266) so it keeps its own script.
+ */
+export function downloadDisposition(title: string | undefined, version: number, suffix: '.mp4' | '.srt' | '-handoff.zip'): string {
+  const ascii = `${titleSlug(title) || 'project'}-v${version}${suffix}`;
+  const unicode = unicodeSlug(title);
+  const name = `${unicode}-v${version}${suffix}`;
+  if (!unicode || name === ascii) return `attachment; filename="${ascii}"`;
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*!]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
 export async function createHandoffPackage(db: Database.Database, storage: Storage, projectId: string, episodeId: string, zipRunner: ZipRunner = runZip) {
@@ -95,7 +124,7 @@ export async function createHandoffPackage(db: Database.Database, storage: Stora
     await copyFile(storage.pathForTrustedAsset(cut.episode.id), join(directory, 'episode.mp4')); await copyFile(storage.pathForTrustedAsset(cut.subtitle.id), join(directory, 'subtitles.srt')); await copyFile(storage.pathForTrustedAsset(cut.poster.id), join(directory, `poster.${ext}`)); await writeFile(join(directory, 'metadata.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
     const zipPath = join(directory, 'handoff.zip'); await zipRunner(['-q', '-j', zipPath, join(directory, 'episode.mp4'), join(directory, 'subtitles.srt'), join(directory, `poster.${ext}`), join(directory, 'metadata.json')]);
     validateCutCurrency(storage, cut);
-    const filename = downloadFilename(projectTitle(project, cut.script.title), cut.episode.version, '-handoff.zip');
-    return { path: zipPath, filename, size: (await stat(zipPath)).size, cleanup };
+    const disposition = downloadDisposition(projectTitle(project, cut.script.title), cut.episode.version, '-handoff.zip');
+    return { path: zipPath, disposition, size: (await stat(zipPath)).size, cleanup };
   } catch (error) { await cleanup(); throw error; }
 }

@@ -66,21 +66,35 @@ describe('handoff export route', () => {
     } finally { await server.close(); f.db.close(); }
   });
   it.each([
-    ['sanitizes path and header characters and folds accents', '../Café \\ "Night"\r\n* | ?', undefined, 'cafe-night'],
     ['bounds the slug and removes a cut-off separator', `${'A'.repeat(63)} midnight`, undefined, 'a'.repeat(63)],
     ['names it after a renamed project, like the episode mp4 and srt', 'Last Delivery', 'Night Shift', 'night-shift'],
-    ['uses a stable default when the shown title cannot form a slug', '午前零時', undefined, 'project'],
+    ['keeps an ASCII title header unchanged, with no UTF-8 name', 'The Last Delivery: Part 2', undefined, 'the-last-delivery-part-2'],
   ])('%s', async (_label, scriptTitle, projectTitle: string | undefined, expectedSlug) => {
+    expect(await handoffDisposition(scriptTitle, projectTitle)).toBe(`attachment; filename="${expectedSlug}-v1-handoff.zip"`);
+  });
+  it.each([
+    ['sanitizes path and header characters, folds accents only in the ASCII name', '../Café \\ "Night"\r\n* | ?', 'cafe-night', 'café-night'],
+    ['keeps a CJK script title in the UTF-8 name', '「鐘の路地」', 'project', '鐘の路地'],
+    ['keeps emoji, including a joined sequence, in the UTF-8 name', '🔔 Bell / Alley 👩\u200d👧!', 'bell-alley', '🔔-bell-alley-👩\u200d👧'],
+    ['drops control, reserved, and path characters from the UTF-8 name', '../鐘\\の"路地"\r\n* | ?<>:', 'project', '鐘-の-路地'],
+    ['caps the UTF-8 name at 64 bytes without splitting a character', `${'あ'.repeat(30)}`, 'project', 'あ'.repeat(21)],
+    ['caps by bytes without splitting an emoji sequence', `${'a'.repeat(57)}👩\u200d👧`, 'a'.repeat(57), 'a'.repeat(57)],
+  ])('%s', async (_label, scriptTitle, asciiSlug, utf8Slug) => {
+    const header = await handoffDisposition(scriptTitle);
+    const name = `${utf8Slug}-v1-handoff.zip`;
+    const expected = name === `${asciiSlug}-v1-handoff.zip` ? `attachment; filename="${name}"` : `attachment; filename="${asciiSlug}-v1-handoff.zip"; filename*=UTF-8''${encodeURIComponent(name)}`;
+    expect(header).toBe(expected);
+  });
+  async function handoffDisposition(scriptTitle: string, projectTitle?: string) {
     const f = await fixture(scriptTitle, projectTitle);
     const server = await serve(appFor(f.db, f.storage));
-    const base = server.url;
     try {
-      const response = await fetch(`${base}/api/projects/${f.project.id}/export/handoff?episode=1`);
+      const response = await fetch(`${server.url}/api/projects/${f.project.id}/export/handoff?episode=1`);
       expect(response.status).toBe(200);
-      expect(response.headers.get('content-disposition')).toBe(`attachment; filename="${expectedSlug}-v1-handoff.zip"`);
       await response.arrayBuffer();
+      return response.headers.get('content-disposition');
     } finally { await server.close(); f.db.close(); }
-  });
+  }
 
   it('mounts export through createApp with the configured asset storage', async () => {
     const f = await fixture();
