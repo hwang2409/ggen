@@ -1123,6 +1123,12 @@ describe('end frame check', () => {
     expect(opening.props.map(({ slug, state }) => [slug, state])).toEqual([['kite', 'off screen below the pier ledge'], ['spool', 'in her right hand']]);
   });
 
+  it('passes an end frame that shows the end position and is not a copy of the start frame', () => {
+    const shot: ShotListShot = { ...recorded[0].shot, castSlugs: [], propSlugs: [], endState: 'Mio ends at the door.' };
+    const output = DriftCheckOutput.parse({ action: { verdict: 'shown' }, sameAsStart: false });
+    expect(judgeDriftCheck('end_keyframe', output, shot)).toEqual({ verdict: 'matches', findings: [] });
+  });
+
   it('checks a fal end frame beside its approved start frame, at the closing moment, and stores the verdict on it', async () => {
     falReplies({ output: JSON.stringify(NOT_REACHED), usage });
     const context = setup('fal', paidClips());

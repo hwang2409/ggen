@@ -1083,8 +1083,8 @@ async function runChecks(job: Job, context: JobContext, provider: GenerationProv
   for (const [index, id] of input.itemIds.entries()) {
     if (context.isCancellationRequested()) break;
     const check = input.requests[index];
-    const planned = check.kind === 'clipCheck' ? clips : check.kind === 'keyframeCheck' && Boolean(check.input.end) && !clips;
-    if (!planned || (check.kind !== 'clipCheck' && check.kind !== 'keyframeCheck')) {
+    const expected = clips ? 'clipCheck' : 'keyframeCheck';
+    if (check.kind !== expected || (check.kind === 'keyframeCheck' && !check.input.end)) {
       throw new Error(`${input.action} plan contains a request that is not ${clips ? 'a clip' : 'an end frame'} check`);
     }
     const wardrobeEstimate = wardrobeCheckRequest(check, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
