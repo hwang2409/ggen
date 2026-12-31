@@ -7,7 +7,7 @@ import { clock, modelLabel, pad2, type ShotView } from './model';
 
 const nouns: Record<Job['type'], [string, string]> = {
   bible: ['bible', 'bibles'], script: ['script', 'scripts'], shot_list: ['shot list', 'shot lists'], captions: ['caption set', 'caption sets'], character_ref: ['reference', 'references'],
-  keyframe: ['keyframe', 'keyframes'], clip: ['clip', 'clips'], clip_check: ['clip', 'clips'], assemble: ['episode', 'episodes'],
+  keyframe: ['keyframe', 'keyframes'], end_keyframe: ['end frame', 'end frames'], clip: ['clip', 'clips'], clip_check: ['clip', 'clips'], assemble: ['episode', 'episodes'],
 };
 const title = (job: Job) => {
   const n = job.progressTotal;

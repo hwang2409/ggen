@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  ApproveShotAssets, ApproveShotAssetsResponse, AssetKind, CreateDocument, CreateEpisodeResponse, DocumentKind, EpisodeNumber, GenerateRequest, GetEpisodeMemoryResponse, Id,
+  ApproveShotAssets, ApproveShotAssetsResponse, AssetKind, type ShotFrameKind, CreateDocument, CreateEpisodeResponse, DocumentKind, EpisodeNumber, GenerateRequest, GetEpisodeMemoryResponse, Id,
   ListEpisodesResponse, NewProject, StalenessImpactResponse, UpdateDocumentStatus, UpdateEpisode, UpdateEpisodeResponse, UpdateProject,
 } from '../../shared/schema';
 import {
@@ -199,8 +199,9 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     return response.json(ApproveShotAssetsResponse.parse({approved:choices.length}));
   });
   router.patch('/shots/:id/approved-keyframe',(request,response) => updateShotAsset('keyframe',request,response));
+  router.patch('/shots/:id/approved-end-keyframe',(request,response) => updateShotAsset('end_keyframe',request,response));
   router.patch('/shots/:id/approved-clip',(request,response) => updateShotAsset('clip',request,response));
-  function updateShotAsset(kind:'keyframe'|'clip',request:Request<{id:string}>,response:Response) {
+  function updateShotAsset(kind:ShotFrameKind,request:Request<{id:string}>,response:Response) {
     const shotProject = db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;
     if (!shotProject) return notFound(response);
     if (rejectProjectWrite(shotProject.project_id, response)) return;
@@ -247,8 +248,8 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
       }
       // one job per action per project: a different set of the same kind waits for the running one; the board shows it as waiting
       if (error instanceof PipelineJobRunningError) {
-        const noun = { keyframes: 'keyframe', clips: 'clip', 'character-references': 'reference', 'shot-list': 'shot list', bible: 'series guide' }[error.action as string] ?? error.action;
-        return response.status(409).json({ error: 'job_running', activeJobId: error.activeJobId, blockedReason: `a ${noun} job is already running; this one can start when it finishes` });
+        const noun = { keyframes: 'keyframe', 'end-keyframes': 'end frame', clips: 'clip', 'character-references': 'reference', 'shot-list': 'shot list', bible: 'series guide' }[error.action as string] ?? error.action;
+        return response.status(409).json({ error: 'job_running', activeJobId: error.activeJobId, blockedReason: `${/^[aeiou]/.test(noun) ? 'an' : 'a'} ${noun} job is already running; this one can start when it finishes` });
       }
       if (error instanceof CapExceededError) {
         return response.status(409).json({ error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });

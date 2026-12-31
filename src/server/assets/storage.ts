@@ -23,7 +23,7 @@ function validateIdentity(db: Database.Database, meta:PutAssetMetadata) {
   if (meta.shotId) Id.parse(meta.shotId);
   if (meta.episodeId) Id.parse(meta.episodeId);
   if (meta.kind === 'character_ref' && (!meta.characterId || meta.shotId || meta.episodeId)) throw new Error('character_ref requires only characterId');
-  if ((meta.kind === 'keyframe' || meta.kind === 'clip') && (!meta.shotId || meta.characterId || meta.episodeId)) throw new Error(`${meta.kind} requires only shotId`);
+  if ((meta.kind === 'keyframe' || meta.kind === 'end_keyframe' || meta.kind === 'clip') && (!meta.shotId || meta.characterId || meta.episodeId)) throw new Error(`${meta.kind} requires only shotId`);
   if ((meta.kind === 'episode' || meta.kind === 'subtitle') && (!meta.episodeId || meta.characterId || meta.shotId)) throw new Error(`${meta.kind} requires only episodeId`);
   if (meta.episodeId && !db.prepare('SELECT 1 FROM episodes WHERE project_id = ? AND id = ?').get(meta.projectId, meta.episodeId)) {
     throw new Error('episodeId does not belong to this project');

@@ -3,7 +3,7 @@ import type { AssetKind, StalenessImpact } from '../../../shared';
 import { Button } from '../../ui/Button';
 import { SideSheet } from '../../ui/SideSheet';
 
-const nouns: Record<AssetKind, string> = { character_ref: 'cast reference', keyframe: 'keyframe', clip: 'clip', episode: 'episode cut', subtitle: 'subtitle file' };
+const nouns: Record<AssetKind, string> = { character_ref: 'cast reference', keyframe: 'keyframe', end_keyframe: 'end frame', clip: 'clip', episode: 'episode cut', subtitle: 'subtitle file' };
 
 type Subject = StalenessImpact['subjects'][string];
 type Noun = 'character' | 'prop' | 'shot';

@@ -6,7 +6,7 @@ const ids = (...list: string[]) => ({ count: list.length, ids: list });
 const impact = (over: { shots?: string[]; characters?: string[]; keyframes?: string[]; retiredShots?: string[]; retiredCharacters?: string[]; addedShots?: number[]; lineShots?: number[]; subtitles?: string[]; documents?: string[]; episodes?: string[]; continuity?: number[]; episodeCount?: number; subjects?: StalenessImpact['subjects'] } = {}): StalenessImpact => ({
   stale: {
     documents: ids(...(over.documents ?? [])), characters: ids(...(over.characters ?? [])), shots: ids(...(over.shots ?? [])),
-    assets: { character_ref: ids(), keyframe: ids(...(over.keyframes ?? [])), clip: ids(), episode: ids(...(over.episodes ?? [])), subtitle: ids(...(over.subtitles ?? [])) },
+    assets: { character_ref: ids(), keyframe: ids(...(over.keyframes ?? [])), end_keyframe: ids(), clip: ids(), episode: ids(...(over.episodes ?? [])), subtitle: ids(...(over.subtitles ?? [])) },
   },
   retired: { characters: ids(...(over.retiredCharacters ?? [])), shots: ids(...(over.retiredShots ?? [])) },
   added: { shots: over.addedShots ?? [] },

@@ -101,6 +101,8 @@ export type GenerationRequest =
         visualRules: BibleInput['visualRules'];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
         seed?: number;
+        // An end keyframe: the same shot at its last moment, edited from the approved start keyframe (the first input image).
+        end?: { start: { assetId: string; localPath: string }; endState: string };
       };
     }
   | {

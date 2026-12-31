@@ -169,11 +169,13 @@ export const DRIFT_CHECK_REJECTED = `${CONTENT_REJECTION_TITLE}.`;
 export const freePreviewSkipped = (subject: DriftCheckSubject) => `free preview ${subject}s are not checked`;
 
 /**
- * The check a media request is planned with, priced before the asset exists: only fal shot keyframes and clips
- * are checked. Mock media is a fixture unrelated to the shot; reference images are not checked.
+ * The check a media request is planned with, priced before the asset exists: only fal shot keyframes (not end keyframes)
+ * and clips are checked. Mock media is a fixture unrelated to the shot; reference images are not checked.
  */
 export function plannedDriftCheck(request: GenerationRequest, provider: Pick<GenerationProvider, 'name'>): DriftCheckRequest | undefined {
   if (provider.name !== 'fal' || (request.kind !== 'keyframe' && request.kind !== 'clip')) return undefined;
+  // an end keyframe is not checked: the keyframe check judges the opening, not the end state
+  if (request.kind === 'keyframe' && request.input.end) return undefined;
   return driftCheckRequest(request);
 }
 
