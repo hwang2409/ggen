@@ -155,6 +155,8 @@ describe('how a prop state frames the prop', () => {
     ['not yet off the ground', kiteName],
     ['leaning against the screen door', kiteName],
     ['its glow is no longer visible', lantern],
+    ["only the lantern's faint glow is visible", lantern],
+    ["the lantern's glow is not visible", lantern],
   ])('keeps the whole prop on screen for "%s"', (state, name) => {
     expect(propFraming(state, name).kind).toBe('whole');
   });
@@ -164,6 +166,10 @@ describe('how a prop state frames the prop', () => {
     ['only partly in frame: the mouthpiece tip at the right edge, bowl cut off', 'Carved Wooden Pipe'],
     ['the kite is partly out of frame at top', kiteName],
     ['cut off by the frame edge', kiteName],
+    // the part words name the prop and another piece of it: a part, not the whole prop
+    ['only the brass bowl of the pipe is in frame', 'Carved Wooden Pipe'],
+    ["only the pipe's bowl is in frame", 'Carved Wooden Pipe'],
+    ['only the pipe\u2019s bowl is in frame', 'Carved Wooden Pipe'],
   ])('puts part of the prop in frame for "%s"', (state, name) => {
     expect(propFraming(state, name).kind).toBe('part');
   });
@@ -184,6 +190,9 @@ describe('how a prop state frames the prop', () => {
     ['the lantern is no longer visible', lantern],
     ['the lantern hangs off camera to the right', lantern],
     ['only the spool is in frame; the kite is off screen', kiteName],
+    // a possessive before the prop names its owner, not another subject
+    ["Kenji's pipe is off screen", 'Carved Wooden Pipe'],
+    ['Kenji\u2019s pipe is off screen', 'Carved Wooden Pipe'],
   ])('keeps the prop out of frame for "%s"', (state, name) => {
     expect(propFraming(state, name).kind).toBe('out');
   });

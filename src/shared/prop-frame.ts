@@ -14,7 +14,7 @@ export type PropFraming = { kind: 'whole' } | { kind: 'part' } | { kind: 'other'
 export type ShotMoment = 'opening' | 'clip' | 'closing';
 
 const OUT_OF_FRAME = /\b(?:off[- ]?(?:screen|frame|camera)|out of (?:the )?(?:frame|shot|view|sight)|(?:not (?:yet )?|no longer )(?:visible|shown|in (?:the )?(?:frame|shot|view)|on screen)|unseen|hidden from view)\b/i;
-const ONLY_PART = /\bonly (?:the |its |a |an )?([\w -]{1,40}?) (?:is |are )?(?:in (?:the )?frame|in (?:the )?shot|in view|visible|on screen|shown)\b/i;
+const ONLY_PART = /\bonly (?:the |its |a |an )?([\w' -]{1,40}?) (?:is |are )?(?:in (?:the )?frame|in (?:the )?shot|in view|visible|on screen|shown)\b/i;
 // "half out of frame", "partly in frame", "cut off by the frame edge": some of the prop shows ("power cut off" says nothing of the frame)
 const PARTLY = /\b(?:(?:partly|partially|half(?:way)?)[- ](?:in|out|inside|outside|visible|hidden|off|on|cropped)\b|(?:cut off|cropped)(?: by| at)? (?:the )?(?:frame|edge|border)\b)/i;
 // "only partly in frame": how much of the prop shows, not another thing
@@ -23,13 +23,23 @@ const MANNER_WORD = /^(?:partly|partially|half|halfway|just|barely|slightly)$/i;
 const EFFECT_WORD = /^(?:glow|glows|glowing|light|lights|beam|beams|shine|shimmer|sparkle|writing|text|words|color|colour|flame|flicker)$/i;
 // words a subject can carry besides its noun: "the kite is still", "it stays", "the lantern hangs" (a resting place, not an effect)
 const SUBJECT_FILLER = /^(?:the|a|an|its|is|are|was|were|be|stays|remains|still|yet|now|kept|completely|fully|entirely|totally|wholly|hangs?|hanging|sits?|sitting|rests?|resting|lies|lying|stands?|standing|waits?|waiting|dangles?|dangling)$/i;
+// words that join the words of a part (“the bowl of the pipe”) and name nothing
+const LINK_WORD = /^(?:the|a|an|its|of|and)$/i;
+// a word that names its owner (“Kenji's pipe”, “the pipe's bowl”)
+const POSSESSIVE = /'s$/;
 const words = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
 
 function clauseFraming(clause: string, nameWords: Set<string>): PropFraming | undefined {
   const part = ONLY_PART.exec(clause)?.[1];
   if (part) {
-    const partWords = words(part);
-    if (partWords.some((word) => nameWords.has(word) || EFFECT_WORD.test(word))) return { kind: 'whole' };
+    // “the pipe's bowl” names the pipe
+    const partWords = words(part).map((word) => word.replace(POSSESSIVE, ''));
+    if (partWords.some((word) => EFFECT_WORD.test(word))) return { kind: 'whole' };
+    if (partWords.some((word) => nameWords.has(word))) {
+      // “only the brass bowl of the pipe”: the prop and a piece of it, so only that piece is in frame
+      const piece = partWords.filter((word) => !nameWords.has(word) && !MANNER_WORD.test(word) && !LINK_WORD.test(word));
+      return { kind: piece.length ? 'part' : 'whole' };
+    }
     // "only the spool is in frame": a word is no proof that the thing is a piece of the prop, so the prop is not on screen
     return partWords.every((word) => MANNER_WORD.test(word)) ? { kind: 'part' } : { kind: 'other' };
   }
@@ -38,14 +48,16 @@ function clauseFraming(clause: string, nameWords: Set<string>): PropFraming | un
   if (!match) return undefined;
   // the subject is what the clause says is out of frame: the words after the last conjunction, before the phrase.
   // only "it" or the prop's own name counts: "its glow not yet visible" leaves the prop on screen.
-  const subject = words(clause.slice(0, match.index).split(/\b(?:and|but|while|as|so|then|with)\b/i).pop() ?? '').filter((word) => !SUBJECT_FILLER.test(word));
+  // an owner (“Kenji's pipe”) is not the subject
+  const subject = words(clause.slice(0, match.index).split(/\b(?:and|but|while|as|so|then|with)\b/i).pop() ?? '')
+    .filter((word) => !SUBJECT_FILLER.test(word) && !POSSESSIVE.test(word));
   return subject.every((word) => word === 'it' || nameWords.has(word)) ? { kind: 'out' } : undefined;
 }
 
 /** How one prop state frames the prop. Each clause is judged on its own: part wins over out, out over other, and other over a plain state. */
 export function propFraming(state: string, propName: string): PropFraming {
   const nameWords = new Set(words(propName).filter((word) => word.length > 2));
-  const clauses = state.split(/[;:,.]/).map((clause) => clauseFraming(clause, nameWords));
+  const clauses = state.replace(/\u2019/g, "'").split(/[;:,.]/).map((clause) => clauseFraming(clause, nameWords));
   return (['part', 'out', 'other'] as const).map((kind) => clauses.find((framing) => framing?.kind === kind)).find(Boolean) ?? { kind: 'whole' };
 }
 
