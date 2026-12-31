@@ -439,7 +439,8 @@ export const StalenessImpactResponse = StalenessImpact;
  */
 export const ApproveShotAssets = z.object({
   kind: z.enum(['keyframe', 'clip']),
-  shots: z.array(z.object({ shotId: Id, assetId: Id, expectedApprovedId: Id.nullable() }).strict()).min(1),
+  shots: z.array(z.object({ shotId: Id, assetId: Id, expectedApprovedId: Id.nullable() }).strict()).min(1)
+    .refine((shots) => new Set(shots.map(({ shotId }) => shotId)).size === shots.length, 'each shot at most once'),
   expectedImpact: z.string(),
 }).strict();
 export type ApproveShotAssets = z.infer<typeof ApproveShotAssets>;

@@ -1079,7 +1079,7 @@ describe('staleness impact planning', () => {
           // the last item is a clip in a keyframe batch
           ['wrong kind', choices.map((c, i) => (i === 2 ? { ...c, assetId: otherClip } : c)), 400, 'asset does not belong to shot'],
           // the same shot twice
-          ['duplicate shot', [...choices, choices[0]], 400, 'asset does not belong to shot'],
+          ['duplicate shot', [...choices, choices[0]], 400, 'validation failed'],
         ] as const) {
           const response = await approve(impact, [...shots]);
           expect(response.status, refusal).toBe(status);
