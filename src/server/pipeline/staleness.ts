@@ -410,6 +410,28 @@ export function planShotAssetStaleness(db: Database.Database, projectId: string,
   return finishImpact(db, projectId, impact, [target.episode_id]);
 }
 
+export type ShotAssetChoice = { shotId: string; assetId: string };
+/**
+ * One plan for approving several shot versions at once: the union of each one's plan, every plan read from the state before any
+ * of them is written, so an asset two approvals share (the episode cut) is counted once.
+ */
+export function planShotAssetsStaleness(db: Database.Database, projectId: string, choices: ShotAssetChoice[]): StalenessImpact | 'stale_source' | undefined {
+  const plans: StalenessImpact[] = [];
+  for (const { shotId, assetId } of choices) {
+    const plan = planShotAssetStaleness(db, projectId, shotId, assetId);
+    if (plan === undefined || plan === 'stale_source') return plan;
+    plans.push(plan);
+  }
+  if (plans.length === 1) return plans[0];
+  const union = (ids: string[]) => [...new Set(ids)].sort();
+  const impact = emptyImpact();
+  for (const kind of Object.keys(impact.stale.assets) as AssetKind[]) impact.stale.assets[kind] = bucket(union(plans.flatMap((plan) => plan.stale.assets[kind].ids)));
+  impact.history.assets = union(plans.flatMap((plan) => plan.history.assets));
+  impact.episodeCount = plans[0].episodeCount;
+  impact.episodeHasPath = plans.some((plan) => plan.episodeHasPath);
+  return impact;
+}
+
 export function setDocumentStatus(
   db: Database.Database,
   id: string,
@@ -559,36 +581,48 @@ export function approveShotAsset(
   expectedApprovedId?: string | null,
   expectedImpact?: string,
 ): ApprovalResult | 'impact_changed' {
+  const shot = db.prepare('SELECT project_id FROM shots WHERE id = ?').get(shotId) as { project_id: string } | undefined;
+  if (!shot) return 'not_found';
+  const result = approveShotAssets(db, shot.project_id, kind, [{ shotId, assetId, expectedApprovedId }], expectedImpact);
+  return typeof result === 'object' && 'impact' in result ? 'impact_changed' : result;
+}
+
+/**
+ * Approves several versions of one kind in one transaction, or none. Every choice is checked (it belongs to its shot, its source is
+ * current, the shot still approves `expectedApprovedId`), then the combined plan must still be `expectedImpact`; any refusal writes
+ * nothing. A changed plan comes back whole, so the caller confirms the new one.
+ */
+export function approveShotAssets(
+  db: Database.Database,
+  projectId: string,
+  kind: 'keyframe' | 'clip',
+  choices: Array<ShotAssetChoice & { expectedApprovedId?: string | null }>,
+  expectedImpact?: string,
+): ApprovalResult | { impact: StalenessImpact } {
   return db.transaction(() => {
-    const shot = db.prepare(`SELECT id, project_id, approved_keyframe_asset_id, approved_clip_asset_id
-      FROM shots WHERE id = ?`)
-      .get(shotId) as {
-        id: string;
-        project_id: string;
-        approved_keyframe_asset_id: string | null;
-        approved_clip_asset_id: string | null;
-      } | undefined;
-    const asset = db.prepare('SELECT id, project_id, shot_id, kind FROM assets WHERE id = ?')
-      .get(assetId) as { id: string; project_id: string; shot_id: string | null; kind: string } | undefined;
-    if (!shot || !asset) return 'not_found';
-    if (asset.project_id !== shot.project_id || asset.shot_id !== shot.id || asset.kind !== kind) {
-      return 'invalid';
+    if (new Set(choices.map((choice) => choice.shotId)).size !== choices.length) return 'invalid';
+    for (const { shotId, assetId, expectedApprovedId } of choices) {
+      const shot = db.prepare('SELECT id, project_id, approved_keyframe_asset_id, approved_clip_asset_id FROM shots WHERE id = ?')
+        .get(shotId) as { id: string; project_id: string; approved_keyframe_asset_id: string | null; approved_clip_asset_id: string | null } | undefined;
+      const asset = db.prepare('SELECT id, project_id, shot_id, kind FROM assets WHERE id = ?')
+        .get(assetId) as { id: string; project_id: string; shot_id: string | null; kind: string } | undefined;
+      if (!shot || !asset || shot.project_id !== projectId) return 'not_found';
+      if (asset.project_id !== shot.project_id || asset.shot_id !== shot.id || asset.kind !== kind) return 'invalid';
+      if (!isAssetSourceCurrent(db, assetId)) return 'stale_source';
+      const previous = kind === 'keyframe' ? shot.approved_keyframe_asset_id : shot.approved_clip_asset_id;
+      if (expectedApprovedId !== undefined && previous !== expectedApprovedId) return { currentApprovedId: previous };
     }
-    const previous = kind === 'keyframe' ? shot.approved_keyframe_asset_id : shot.approved_clip_asset_id;
-    const impact = planShotAssetStaleness(db, shot.project_id, shotId, assetId);
+    const impact = planShotAssetsStaleness(db, projectId, choices);
     if (impact === 'stale_source') return impact;
     if (!impact) return 'invalid';
-    if (expectedApprovedId !== undefined && previous !== expectedApprovedId) {
-      return { conflict: true, currentApprovedId: previous };
-    }
-
-    if (expectedImpact !== undefined && shotAssetImpactFingerprint(impact) !== expectedImpact) return 'impact_changed';
+    if (expectedImpact !== undefined && shotAssetImpactFingerprint(impact) !== expectedImpact) return { impact };
 
     const timestamp = now();
     const column = kind === 'keyframe' ? 'approved_keyframe_asset_id' : 'approved_clip_asset_id';
-    db.prepare(`UPDATE shots SET ${column} = ?, stale_at = NULL, updated_at = ? WHERE id = ?`)
-      .run(assetId, timestamp, shot.id);
-    db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(assetId);
+    for (const { shotId, assetId } of choices) {
+      db.prepare(`UPDATE shots SET ${column} = ?, stale_at = NULL, updated_at = ? WHERE id = ?`).run(assetId, timestamp, shotId);
+      db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(assetId);
+    }
     staleImpactAssets(db, timestamp, impact);
     return 'updated';
   })();

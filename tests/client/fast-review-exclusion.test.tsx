@@ -7,8 +7,9 @@ import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId } from '../support/ninetyDays';
 import { shotId } from '../support/ninetyDaysProduction';
 
-// A running batch approval owns every write on its screen: nothing else is sent until it ends, and before each
-// item it reads the server again, so a choice made any other way since the batch began is never overwritten.
+// A running batch approval owns every write on its screen: nothing else is sent until it ends. Cast approves item by item and
+// reads the server again before each; the board approves its whole batch in one write, or none of it. Either way a choice made
+// any other way since the batch began is never overwritten.
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/'); });
 
 const slow = { timeout: 4000 };
@@ -21,8 +22,6 @@ type Row = {
   screen: string;
   server: () => FakeApi;
   path: string;
-  /** The action that opens the batch's review first (the board's contact sheet), if any. */
-  enter?: string;
   batch: string;
   /** The approval route of each batch item, in batch order. */
   routes: (api: FakeApi) => string[];
@@ -60,38 +59,6 @@ const rows: Row[] = [
     retry: 'Approve 1 remaining',
     rest: 'Approve 1 reference',
   },
-  {
-    screen: 'board',
-    server: () => {
-      const api = installFakeApi({ production: 'board' });
-      api.projects[0].providerMode = 'mock';
-      // keyframes drawn for every shot, none approved, no clips; shot 01 keeps its approved v1 (chosen after every version was drawn); shot 03 has v1 and a newer v2
-      api.assets = api.assets.filter((a) => a.kind !== 'clip');
-      for (const shot of api.shots) Object.assign(shot, { approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null });
-      Object.assign(api.shots[0], { approvedKeyframeAssetId: keyframeOf(api, shotId(1), 1).id, updatedAt: '2026-12-28T08:50:00.000Z' });
-      api.assets.push({ ...keyframeOf(api, shotId(3), 1), id: '00000000-0000-4000-8000-000000009996', version: 2, createdAt: '2026-12-28T08:45:00.000Z' });
-      return api;
-    },
-    // the inspector is open on shot 03 (item 2), so its history rows sit beside the running batch
-    path: `/projects/${ninetyDaysId}/board?shot=${shotId(3)}`,
-    enter: 'Review 9 keyframes',
-    batch: 'Approve 9 keyframes$0',
-    routes: () => [2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `/api/shots/${shotId(n)}/approved-keyframe`),
-    competing: () => [
-      screen.getByRole('button', { name: 'Use keyframe v1' }),
-      screen.getByRole('button', { name: /^New keyframe/ }),
-      screen.getByRole('button', { name: /^Approve keyframe v2/ }),
-      // the sheet's own controls: a pick changed mid-batch would not match what is being approved
-      ...screen.getAllByRole('checkbox'),
-      ...['Select none', 'Cancel'].map((name) => within(screen.getByRole('region', { name: 'Review keyframes' })).getByRole('button', { name })),
-    ],
-    // as the approval route does: the approval is the shot's newest write, so v2 is no longer newer than it
-    approveElsewhere: (api) => { Object.assign(shot3(api), { approvedKeyframeAssetId: keyframeOf(api, shotId(3), 1).id, updatedAt: '2026-12-28T08:50:00.000Z' }); },
-    secondApproved: (api) => shot3(api).approvedKeyframeAssetId,
-    failAt: 4,
-    retry: 'Approve 6 remaining',
-    rest: 'Review 8 keyframes',
-  },
 ];
 
 /** Records every PATCH the client sends, and holds the first one to `route` until `release` is called. */
@@ -109,12 +76,12 @@ const holdFirst = (route: string) => {
   return { sent, release: () => release() };
 };
 
-const open = async (row: Row) => {
+const open = async (row: Pick<Row, 'path' | 'batch'>, enter?: string) => {
   window.history.replaceState(null, '', row.path);
   vi.resetModules();
   const { default: App } = await import('../../src/client/App');
   render(<StrictMode><App /></StrictMode>);
-  if (row.enter) fireEvent.click(await screen.findByRole('button', { name: row.enter }, slow));
+  if (enter) fireEvent.click(await screen.findByRole('button', { name: enter }, slow));
   return screen.findByRole('button', { name: row.batch }, slow);
 };
 
@@ -210,5 +177,87 @@ describe.each(rows)('mock fast review on $screen', (row) => {
     expect(rest, 'a fresh owner is not locked by the old batch').toBeEnabled();
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(sent).toEqual([first]);
+  });
+});
+
+describe('mock fast review on the board', () => {
+  // keyframes drawn for every shot, none approved, no clips; shot 01 keeps its approved v1 (chosen after every version was drawn); shot 03 has v1 and a newer v2
+  const server = () => {
+    const api = installFakeApi({ production: 'board' });
+    api.projects[0].providerMode = 'mock';
+    api.assets = api.assets.filter((a) => a.kind !== 'clip');
+    for (const shot of api.shots) Object.assign(shot, { approvedKeyframeAssetId: null, approvedClipAssetId: null, staleAt: null });
+    Object.assign(api.shots[0], { approvedKeyframeAssetId: keyframeOf(api, shotId(1), 1).id, updatedAt: '2026-12-28T08:50:00.000Z' });
+    api.assets.push({ ...keyframeOf(api, shotId(3), 1), id: '00000000-0000-4000-8000-000000009996', version: 2, createdAt: '2026-12-28T08:45:00.000Z' });
+    return api;
+  };
+  // the inspector is open on shot 03, so its history rows sit beside the running batch
+  const board = { path: `/projects/${ninetyDaysId}/board?shot=${shotId(3)}`, batch: 'Approve 9 keyframes$0' };
+  const route = `/api/projects/${ninetyDaysId}/approved-shot-assets`;
+  const unapproved = (api: FakeApi) => api.shots.slice(1).filter((s) => s.approvedKeyframeAssetId === null).length;
+
+  it('refuses every competing write and a second batch while its one write runs', async () => {
+    const api = server();
+    const { sent, release } = holdFirst(route);
+    const batch = await open(board, 'Review 9 keyframes');
+    const controls = [
+      screen.getByRole('button', { name: 'Use keyframe v1' }),
+      screen.getByRole('button', { name: /^New keyframe/ }),
+      screen.getByRole('button', { name: /^Approve keyframe v2/ }),
+      // the sheet's own controls: a pick changed mid-batch would not match what is being approved
+      ...screen.getAllByRole('checkbox'),
+      ...['Select none', 'Cancel'].map((name) => within(screen.getByRole('region', { name: 'Review keyframes' })).getByRole('button', { name })),
+    ];
+    fireEvent.click(batch);
+    await waitFor(() => expect(sent).toEqual([route]), slow);
+    fireEvent.click(batch);
+    for (const control of controls) {
+      expect(control, `${control.getAttribute('aria-label') ?? control.textContent} waits for the batch`).toBeDisabled();
+      fireEvent.click(control);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent, 'nothing else is sent while the batch runs').toEqual([route]);
+    release();
+    await screen.findByText(/^Approved 9 keyframes/, {}, slow);
+    expect(sent).toEqual([route]);
+    expect(unapproved(api)).toBe(0);
+  });
+
+  it('approves nothing when one shot was approved elsewhere before the write lands, and keeps that choice', async () => {
+    const api = server();
+    const serve = globalThis.fetch;
+    const elsewhere = keyframeOf(api, shotId(3), 1).id;
+    // another tab approves shot 03 v1 after the preview and just before the batch write lands
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH' && input === route) Object.assign(shot3(api), { approvedKeyframeAssetId: elsewhere, updatedAt: '2026-12-28T08:50:00.000Z' });
+      return serve(input, init);
+    });
+    fireEvent.click(await open(board, 'Review 9 keyframes'));
+    const alert = await screen.findByRole('alert', {}, slow);
+    expect(alert).toHaveTextContent('Nothing in that batch was approved.');
+    expect(alert).toHaveTextContent('a shot in it was changed elsewhere meanwhile');
+    expect(shot3(api).approvedKeyframeAssetId, 'the choice made elsewhere is kept').toBe(elsewhere);
+    expect(unapproved(api), 'every other shot of the batch stays unapproved').toBe(8);
+    expect(api.writes()).toEqual([`PATCH ${route}`]);
+    // the refresh offers the rest again, as one batch
+    expect(await screen.findByRole('button', { name: 'Review 8 keyframes' }, slow)).toBeEnabled();
+  });
+
+  it('a return after leaving mid-write finds the screen unlocked', async () => {
+    const api = server();
+    const { sent, release } = holdFirst(route);
+    fireEvent.click(await open(board, 'Review 9 keyframes'));
+    await waitFor(() => expect(sent).toEqual([route]), slow);
+    window.history.pushState(null, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await screen.findByRole('link', { name: /Ninety Days a Wife/ }, slow);
+    release();
+    await waitFor(() => expect(unapproved(api)).toBe(0), slow);
+    window.history.pushState(null, '', `/projects/${ninetyDaysId}/board`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    const next = await screen.findByRole('button', { name: /^Generate 10 missing clips/ }, slow);
+    await waitFor(() => expect(next).toBeEnabled(), slow);
+    expect(next, 'a fresh owner is not locked by the old batch').toBeEnabled();
+    expect(sent).toEqual([route]);
   });
 });

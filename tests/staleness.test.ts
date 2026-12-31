@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp, createDefaultWorker, createGenerationRuntime } from '../src/server';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { openDatabase } from '../src/server/db';
-import { referenceSlugs, type Asset, type BibleInput, type Character, type Document, type ListedShot, type Shot, type ShotListShot, type StalenessImpact } from '../src/shared/schema';
+import { referenceSlugs, shotAssetImpactFingerprint, type Asset, type BibleInput, type Character, type Document, type ListedShot, type Shot, type ShotListShot, type StalenessImpact } from '../src/shared/schema';
 import { styleFromSeed } from '../src/shared/style';
 import { shotViews } from '../src/shared/progress';
 import type { Production } from '../src/client/data/production';
@@ -991,6 +991,106 @@ describe('staleness impact planning', () => {
     } finally {
       await fixture.close();
     }
+  });
+
+  describe('fast review batch approval', () => {
+    /** A new keyframe for each of the first `n` shots, a newest cut and its subtitle file, and the batch's preview and approve routes. */
+    const batchFixture = async (n = 2) => {
+      const fixture = await createFixture();
+      const { project, shots, storage, keyframes, json, request } = fixture;
+      const picked = shots.slice(0, n);
+      const candidates: Asset[] = [];
+      for (const shot of picked) {
+        const previous = keyframes.get(shot.ordinal)!;
+        candidates.push(await storage.put(Buffer.from(`replacement ${shot.ordinal}`), {
+          kind: 'keyframe', projectId: project.id, shotId: shot.id, provider: 'mock', mime: previous.mime, metadata: previous.metadata,
+        }));
+      }
+      const cut = await storage.put(Buffer.from('newest cut'), { kind: 'episode', projectId: project.id, episodeId: project.latestEpisode.id, provider: 'local', mime: 'video/mp4' });
+      const subtitle = await storage.put(Buffer.from('subtitle'), { kind: 'subtitle', projectId: project.id, episodeId: project.latestEpisode.id, provider: 'local', mime: 'application/x-subrip' });
+      const choices: Array<{ shotId: string; assetId: string; expectedApprovedId: string | null }> = picked.map((shot, i) => ({ shotId: shot.id, assetId: candidates[i].id, expectedApprovedId: keyframes.get(shot.ordinal)!.id }));
+      const preview = () => json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ shots: choices.map(({ shotId, assetId }) => ({ shotId, assetId })) }));
+      const approve = (impact: StalenessImpact, shots = choices) => request(`/projects/${project.id}/approved-shot-assets`, {
+        method: 'PATCH', body: JSON.stringify({ kind: 'keyframe', shots, expectedImpact: shotAssetImpactFingerprint(impact) }),
+      });
+      const approved = () => picked.map((shot) => (fixture.db.prepare('SELECT approved_keyframe_asset_id AS id FROM shots WHERE id = ?').get(shot.id) as { id: string }).id);
+      return { fixture, picked, candidates, cut, subtitle, choices, preview, approve, approved };
+    };
+
+    it('previews the union of every approval, counts the shared cut once, and writes exactly that plan on confirm', async () => {
+      const { fixture, picked, candidates, cut, subtitle, preview, approve, approved } = await batchFixture();
+      try {
+        const before = staleIds(fixture);
+        const approvedBefore = approved();
+        const impact = await preview();
+        expect(staleIds(fixture), 'the preview writes nothing').toEqual(before);
+        expect(approved(), 'the preview approves nothing').toEqual(approvedBefore);
+        expect(impact.stale.assets.clip.ids, 'each shot stales its own clip').toEqual(picked.map((shot) => fixture.clips.get(shot.ordinal)!.id).sort());
+        expect(impact.stale.assets.episode, 'the cut both approvals stale is counted once').toEqual({ count: 1, ids: [cut.id] });
+        expect(impact.stale.assets.subtitle).toEqual({ count: 1, ids: [subtitle.id] });
+        expect(impact.history.assets, 'the older cut is history once').toEqual([fixture.episode.id]);
+        expect(impact.episodeHasPath).toBe(true);
+
+        const response = await approve(impact);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ approved: 2 });
+        expect(approved()).toEqual(candidates.map(({ id }) => id));
+        expectImpact(fixture, before, impact);
+      } finally {
+        await fixture.close();
+      }
+    });
+
+    it('writes nothing when the combined plan changed after the preview, and returns the new plan', async () => {
+      const { fixture, approve, preview, approved } = await batchFixture();
+      try {
+        const original = await preview();
+        const later = await fixture.storage.put(Buffer.from('cut assembled after the preview'), {
+          kind: 'episode', projectId: fixture.project.id, episodeId: fixture.project.latestEpisode.id, provider: 'local', mime: 'video/mp4',
+        });
+        const before = staleIds(fixture);
+        const approvedBefore = approved();
+        const conflict = await approve(original);
+        expect(conflict.status, 'a changed plan refuses the whole batch').toBe(409);
+        const body = await conflict.json() as { error: string; impact: StalenessImpact };
+        expect(body.error).toBe('impact changed');
+        expect(body.impact, 'the refusal carries the new combined plan').toEqual(await preview());
+        expect(body.impact.stale.assets.episode.ids).toContain(later.id);
+        expect(staleIds(fixture), 'nothing went stale').toEqual(before);
+        expect(approved(), 'no shot of the batch was approved').toEqual(approvedBefore);
+
+        expect((await approve(body.impact)).status).toBe(200);
+        expectImpact(fixture, before, body.impact);
+      } finally {
+        await fixture.close();
+      }
+    });
+
+    it('is atomic: one refused item writes nothing for any item', async () => {
+      const { fixture, picked, choices, preview, approve, approved } = await batchFixture(3);
+      try {
+        const impact = await preview();
+        const before = staleIds(fixture);
+        const approvedBefore = approved();
+        const otherClip = fixture.clips.get(picked[2].ordinal)!.id;
+        for (const [refusal, shots, status, error] of [
+          // the last shot no longer approves the version the board read
+          ['approval changed', choices.map((c, i) => (i === 2 ? { ...c, expectedApprovedId: null } : c)), 409, 'approval changed'],
+          // the last item is a clip in a keyframe batch
+          ['wrong kind', choices.map((c, i) => (i === 2 ? { ...c, assetId: otherClip } : c)), 400, 'asset does not belong to shot'],
+          // the same shot twice
+          ['duplicate shot', [...choices, choices[0]], 400, 'validation failed'],
+        ] as const) {
+          const response = await approve(impact, [...shots]);
+          expect(response.status, refusal).toBe(status);
+          expect(((await response.json()) as { error: string }).error, refusal).toBe(error);
+          expect(staleIds(fixture), `${refusal}: nothing went stale`).toEqual(before);
+          expect(approved(), `${refusal}: no shot was approved, not even the ones before it`).toEqual(approvedBefore);
+        }
+      } finally {
+        await fixture.close();
+      }
+    });
   });
 
   it('refuses to preview approval of a clip from an older keyframe', async () => {

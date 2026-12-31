@@ -433,6 +433,18 @@ export const CreateDocumentResponse = Document;
 export const UpdateDocumentStatusRequest = UpdateDocumentStatus;
 export const UpdateDocumentStatusResponse = Document;
 export const StalenessImpactResponse = StalenessImpact;
+/**
+ * PATCH /api/projects/:id/approved-shot-assets: fast review approves these versions of one kind together, or none of them.
+ * Each choice expects the shot's approved version it was offered against; `expectedImpact` is the previewed plan's fingerprint.
+ */
+export const ApproveShotAssets = z.object({
+  kind: z.enum(['keyframe', 'clip']),
+  shots: z.array(z.object({ shotId: Id, assetId: Id, expectedApprovedId: Id.nullable() }).strict()).min(1)
+    .refine((shots) => new Set(shots.map(({ shotId }) => shotId)).size === shots.length, 'each shot at most once'),
+  expectedImpact: z.string(),
+}).strict();
+export type ApproveShotAssets = z.infer<typeof ApproveShotAssets>;
+export const ApproveShotAssetsResponse = z.object({ approved: z.number().int() }).strict();
 export const ListCharactersResponse = z.array(Character);
 export const ListShotsResponse = z.array(ListedShot);
 export const ListAssetsResponse = z.array(Asset);

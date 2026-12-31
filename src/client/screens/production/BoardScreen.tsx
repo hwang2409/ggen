@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type ToggleEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { hasReadableCaption, shotAssetImpactFingerprint, type Asset, type EstimateResponse, type Project, type ProviderMode, type StalenessImpact, type SubtitleMode } from '../../../shared';
+import { hasReadableCaption, shotAssetImpactFingerprint, StalenessImpact, type Asset, type EstimateResponse, type Project, type ProviderMode, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { ApiError, isActive, type Job, type Production, type ProductionApi, type ShotGenerateRequest } from '../../data/production';
 import { Link, stagePath, useSearchParam, useStagePath } from '../../route';
@@ -16,7 +16,7 @@ import { JobRow } from './JobRow';
 import { batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
 import { ShotCard, ShotPick } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
-import { approveEach, approveLabel, BATCH, plural, useFastReview, useWrites, type Approval } from './useWrites';
+import { approveLabel, ApprovedBanner, BATCH, plural, useWrites, type Approval } from './useWrites';
 
 type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null; onSpend: (spend: SpendSummary) => void };
 
@@ -104,48 +104,71 @@ function useBoardWrites(api: ProductionApi, reload: () => Promise<Production>) {
     },
     useVersion: ({ shotId, asset, expectedApprovedId }: VersionChoice, previewed?: StalenessImpact) => {
       const kind = asset.kind === 'clip' ? 'clip' : 'keyframe';
-      return run(versionKey(shotId, kind), async (signal) => {
-        const checkImpact = async () => {
-          setPreviewingShot(shotId);
-          try { return await api.shotAssetImpact(shotId, asset.id); }
-          finally { setPreviewingShot(null); }
-        };
-        try {
-          const impact = previewed ?? await checkImpact();
-          if (signal.aborted) return;
-          if (!previewed && hasImpact(impact)) return { impact, changed: false };
-          try {
-            await api.useVersion(shotId, kind, asset.id, expectedApprovedId, shotAssetImpactFingerprint(impact));
-          } catch (error) {
-            if (!(error instanceof ApiError && error.status === 409 && error.code === 'impact changed') || signal.aborted) throw error;
-            // Never write the new plan automatically, even if it now has no impact.
-            return { impact: await checkImpact(), changed: true };
-          }
-          return null;
-        } catch (error) {
-          if (error instanceof ApiError && error.status === 409 && !signal.aborted) await reload().catch(() => undefined);
-          throw error;
-        }
-      }, (result) => result === null ? `Now using ${kind} v${asset.version}` : null);
+      const checkImpact = async () => {
+        setPreviewingShot(shotId);
+        try { return await api.shotAssetImpact(shotId, asset.id); }
+        finally { setPreviewingShot(null); }
+      };
+      return run(versionKey(shotId, kind), (signal) => confirmPlan(signal, checkImpact, previewed,
+        (expectedImpact) => api.useVersion(shotId, kind, asset.id, expectedApprovedId, expectedImpact), checkImpact,
+      ), (result) => result === null ? `Now using ${kind} v${asset.version}` : null);
     },
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
-    // each item is checked against a fresh read first (`ready` of the reloaded production), so the batch never approves over a newer choice
-    approveAll: (noun: string, items: Approval[], ready: (data: Production) => Approval[]) =>
-      run(BATCH, (signal) => approveEach(noun, items, async () => ready(await reload()), signal), (r) => `Approved ${r.approved} of ${r.total} ${noun}s`),
+    // fast review: one combined plan for every picked version, one write for all of them or none; the server checks each
+    // shot still approves what the board read, so a choice made elsewhere meanwhile refuses the whole batch
+    approveShots: ({ noun, items }: BatchChoice, previewed?: StalenessImpact) => {
+      const shots = items.map(({ id, assetId, expectedApprovedId }) => ({ shotId: id, assetId, expectedApprovedId }));
+      return run(BATCH, (signal) => confirmPlan(signal, () => api.shotAssetsImpact(shots.map(({ shotId, assetId }) => ({ shotId, assetId }))), previewed,
+        (expectedImpact) => api.approveShots({ kind: noun, shots, expectedImpact }).catch((error: unknown) => {
+          if (error instanceof ApiError && error.code === 'approval changed') throw new ApiError(409, 'a shot in it was changed elsewhere meanwhile', error.code);
+          throw error;
+        }),
+        // the refusal carries the new combined plan
+        async (error) => StalenessImpact.parse((error.body as { impact?: unknown } | undefined)?.impact),
+      ), (result) => result === null ? `Approved ${plural(items.length, noun)}` : null);
+    },
   };
+
+  /**
+   * The one approval flow of the board: plan, ask only when something goes stale, then write exactly the plan shown. A plan that moved
+   * meanwhile comes back for a fresh confirm and is never written on its own, even when it now has no impact. `undefined`: the screen closed.
+   */
+  async function confirmPlan(signal: AbortSignal, plan: () => Promise<StalenessImpact>, previewed: StalenessImpact | undefined,
+    write: (expectedImpact: string) => Promise<void>, replan: (refusal: ApiError) => Promise<StalenessImpact>): Promise<PlanPreview | null | undefined> {
+    try {
+      const impact = previewed ?? await plan();
+      if (signal.aborted) return;
+      if (!previewed && hasImpact(impact)) return { impact, changed: false };
+      try {
+        await write(shotAssetImpactFingerprint(impact));
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 409 && error.code === 'impact changed') || signal.aborted) throw error;
+        return { impact: await replan(error), changed: true };
+      }
+      return null;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && !signal.aborted) await reload().catch(() => undefined);
+      throw error;
+    }
+  }
 }
+type PlanPreview = { impact: StalenessImpact; changed: boolean };
 type VersionChoice = { shotId: string; asset: Asset; expectedApprovedId: string | null; subject: string };
+/** A fast-review batch: the picked versions of one kind, approved together or not at all. */
+type BatchChoice = { noun: Noun; items: ShotApproval[]; subject: string };
+/** One ready version on the contact sheet, with the approved version it was offered against (`expectedApprovedId`). */
+type ShotApproval = Omit<Approval, 'approve'> & { expectedApprovedId: string | null };
 const versionKey = (shotId: string, kind: string) => `version:${shotId}:${kind}`;
 type BoardWrites = ReturnType<typeof useBoardWrites>;
 /**
  * Mock fast review: per kind, the shots whose newest version is newer than the approved one (none approved, or a redo after a story change).
  * Each approval expects the approved version read here, so one the user changed since is never overwritten (the server answers 409).
  */
-function readyApprovals(views: ShotView[], provider: ProviderMode, api: ProductionApi): Record<'keyframe' | 'clip', Approval[]> {
-  const of = (kind: 'keyframe' | 'clip'): Approval[] => provider !== 'mock' ? [] : views.flatMap((v) => {
+function readyApprovals(views: ShotView[], provider: ProviderMode): Record<Noun, ShotApproval[]> {
+  const of = (kind: Noun): ShotApproval[] => provider !== 'mock' ? [] : views.flatMap((v) => {
     const asset = kind === 'keyframe' ? (v.keyframeApproved ? null : v.keyframe) : v.pendingClip;
-    const expected = kind === 'keyframe' ? v.shot.approvedKeyframeAssetId : v.shot.approvedClipAssetId;
-    return asset && !v.active ? [{ id: v.shot.id, label: `Shot ${pad2(v.shot.ordinal)}`, assetId: asset.id, approve: () => api.useVersion(v.shot.id, kind, asset.id, expected) }] : [];
+    const expectedApprovedId = kind === 'keyframe' ? v.shot.approvedKeyframeAssetId : v.shot.approvedClipAssetId;
+    return asset && !v.active ? [{ id: v.shot.id, label: `Shot ${pad2(v.shot.ordinal)}`, assetId: asset.id, expectedApprovedId }] : [];
   });
   return { keyframe: of('keyframe'), clip: of('clip') };
 }
@@ -156,7 +179,7 @@ type Noun = 'keyframe' | 'clip';
  * Each stays in place while its review is open (pressed; a second press leaves review), so the header never reflows the sheet.
  */
 function ReviewActions({ ready, offered, primary, reviewing, disabled, onToggle }: {
-  ready: Record<Noun, Approval[]>; offered: Noun[]; primary: boolean; reviewing: Noun | null; disabled: boolean; onToggle: (noun: Noun) => void;
+  ready: Record<Noun, ShotApproval[]>; offered: Noun[]; primary: boolean; reviewing: Noun | null; disabled: boolean; onToggle: (noun: Noun) => void;
 }) {
   return offered.map((noun, i) => (
     <Button key={noun} data-review={noun} variant={primary && i === 0 ? 'primary' : 'secondary'} aria-pressed={reviewing === noun} disabled={disabled} onClick={() => onToggle(noun)}>
@@ -182,7 +205,7 @@ function focusOnceEnabled(button: HTMLElement) {
 }
 
 /** A version's identity on the contact sheet: a pick holds only while the shot still offers that exact version. */
-const pickKey = (item: Approval) => `${item.id}:${item.assetId}`;
+const pickKey = (item: ShotApproval) => `${item.id}:${item.assetId}`;
 
 /**
  * The contact sheet's review mode: how many ready versions are picked, one select all/none toggle (the same button, so focus stays), and the one confirmation, which names the
@@ -246,9 +269,10 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   // the contact sheet's review mode: the kind under review and the versions picked (`pickKey`); only what is still ready counts
   const [sheet, setSheet] = useState<{ noun: Noun; picked: ReadonlySet<string> } | null>(null);
   const { busy, failure } = writes;
-  const [impactPreview, setImpactPreview] = useState<{ choice: VersionChoice; impact: StalenessImpact; changed: boolean } | null>(null);
+  const [impactPreview, setImpactPreview] = useState<{ choice: VersionChoice | BatchChoice } & PlanPreview | null>(null);
+  // the last batch that committed; it stays on screen until the next write begins
+  const [approvedBatch, setApprovedBatch] = useState<{ noun: Noun; count: number } | null>(null);
   const provider = project.providerMode;
-  const fast = useFastReview((noun: Noun, items) => writes.approveAll(noun, items, (d) => readyApprovals(shotViews(d), provider, api)[noun]), writes.batching);
   const start = writes.generate;
   const views = shotViews(data);
   const running = data.jobs.filter(isActive);
@@ -256,7 +280,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const index = views.findIndex((v) => v.shot.id === selected);
   const open = index >= 0 ? views[index] : null;
 
-  const approvalFailed = failure?.key?.startsWith('version:');
+  const approvalFailed = failure?.key?.startsWith('version:') || failure?.key === BATCH;
   const approvalError = open && [versionKey(open.shot.id, 'keyframe'), versionKey(open.shot.id, 'clip')].some((key) => key === failure?.key)
     ? failure?.message : undefined;
 
@@ -315,7 +339,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const missing = noClip.length;
   const captionReady = hasReadableCaption(views.map((view) => view.shot.content));
   const captioning = running.find((job) => job.type === 'captions');
-  const ready = readyApprovals(views, provider, api);
+  const ready = readyApprovals(views, provider);
   const episode = newest(data.assets, 'episode');
   const note = sharedNote(views.map((v) => v.shot));
 
@@ -334,8 +358,6 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const assembleVerb = episode ? 'Rebuild' : 'Assemble';
   const assembleTitle = missing > 0 ? `Assembly needs an approved clip for every shot: ${assembleWait}.`
     : assembleWait && episode ? `Nothing changed since edit v${episode.version} was cut. Approving a new keyframe or clip, or editing a shot, opens the rebuild again.` : undefined;
-  // a batch still generating is not offered for approval, not even the part already done
-  const offeredReady = { keyframe: review.includes('keyframe') ? ready.keyframe : [], clip: review.includes('clip') ? ready.clip : [] };
   // review mode ends once its kind is no longer offered (a batch started, or nothing is left to review)
   if (sheet && !review.includes(sheet.noun)) setSheet(null);
   const reviewing = sheet && review.includes(sheet.noun) ? sheet : null;
@@ -351,22 +373,26 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
     flushSync(() => setSheet(null));
     document.querySelector<HTMLElement>(`[data-review="${noun}"]`)?.focus();
   };
-  const togglePick = (item: Approval) => setSheet((s) => {
+  const togglePick = (item: ShotApproval) => setSheet((s) => {
     if (!s) return s;
     const next = new Set(s.picked);
     if (!next.delete(pickKey(item))) next.add(pickKey(item));
     return { ...s, picked: next };
   });
-  // the server's compare-and-set stays the judge: an item changed elsewhere meanwhile stops the batch, and the banner says what committed
-  const approvePicked = async () => {
-    if (!reviewing) return;
-    const noun = reviewing.noun;
-    await fast.approve(noun, picked);
+  // one write for the whole batch, after one combined preview when anything goes stale; the server's compare-and-set stays the judge,
+  // so an item changed elsewhere meanwhile refuses the whole batch and nothing is approved
+  const approveBatch = async (choice: BatchChoice, previewed?: StalenessImpact) => {
+    const outcome = await writes.approveShots(choice, previewed);
+    if (outcome.status === 'busy') return;
+    if (outcome.status === 'written' && outcome.result) return setImpactPreview({ choice, ...outcome.result });
+    setImpactPreview(null);
+    if (outcome.status === 'written' && outcome.result === null) setApprovedBatch({ noun: choice.noun, count: choice.items.length });
     // the focused Approve leaves with the bar: focus goes to what is left to review, else to the next step
     flushSync(() => setSheet(null));
-    const target = document.querySelector<HTMLElement>(`[data-review="${noun}"]`) ?? document.querySelector<HTMLElement>('.board-h .btn.primary');
+    const target = document.querySelector<HTMLElement>(`[data-review="${choice.noun}"]`) ?? document.querySelector<HTMLElement>('.board-h .btn.primary');
     if (target) focusOnceEnabled(target);
   };
+  const approvePicked = () => reviewing && approveBatch({ noun: reviewing.noun, items: picked, subject: `Approving ${plural(picked.length, reviewing.noun)}` });
 
   // $0 and allowed at the stop; the route still refuses (409) if a clip went missing since this read, and the board names which
   const assemble = (subtitleMode: SubtitleMode) => void writes.assemble(subtitleMode);
@@ -439,7 +465,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
               <Link href={href('cast')} className={`btn ${primary === 'cast' ? 'primary' : 'secondary'} no-underline`}>Open cast & look<ArrowRightIcon /></Link>
             </div>
           )}
-          {writes.latest === BATCH && fast.banner(offeredReady, busy)}
+          {writes.latest === BATCH && approvedBatch && <ApprovedBanner noun={approvedBatch.noun} count={approvedBatch.count} />}
           {failure?.key === 'assemble' && failure.status === 409 && noClip.length > 0 ? (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
@@ -466,7 +492,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
           ) : failure && !approvalError && (
             <div className="banner err" role="alert">
               <CrossIcon className="i size-[18px] text-red-text" />
-              <div className="flex-1 flex flex-col gap-0.5"><span className="what">{approvalFailed ? 'That approval was not applied.' : 'That did not start.'}</span><span className="text-13 text-fg-2">{failure.message}</span></div>
+              <div className="flex-1 flex flex-col gap-0.5"><span className="what">{failure.key === BATCH ? 'Nothing in that batch was approved.' : approvalFailed ? 'That approval was not applied.' : 'That did not start.'}</span><span className="text-13 text-fg-2">{failure.message}</span></div>
               {!approvalFailed && <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>}
             </div>
           )}
@@ -552,6 +578,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
         onCancel={() => setImpactPreview(null)} onConfirm={async () => {
           if (!impactPreview) return;
           const { choice, impact } = impactPreview;
+          if ('items' in choice) return approveBatch(choice, impact);
           const result = await writes.useVersion(choice, impact);
           if (result.status === 'written' && result.result) setImpactPreview({ choice, ...result.result });
           else if (result.status !== 'busy') setImpactPreview(null);

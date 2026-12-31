@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import type { ZodType } from 'zod';
 import {
-  AssetKind, CreateDocument, CreateEpisodeResponse, DocumentKind, EpisodeNumber, GenerateRequest, GetEpisodeMemoryResponse, Id,
+  ApproveShotAssets, ApproveShotAssetsResponse, AssetKind, CreateDocument, CreateEpisodeResponse, DocumentKind, EpisodeNumber, GenerateRequest, GetEpisodeMemoryResponse, Id,
   ListEpisodesResponse, NewProject, StalenessImpactResponse, UpdateDocumentStatus, UpdateEpisode, UpdateEpisodeResponse, UpdateProject,
 } from '../../shared/schema';
 import {
@@ -17,7 +17,7 @@ import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '.
 import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
 import { missingApprovedClips } from '../jobs/assemble.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, planShotAssetStaleness, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, approveShotAssets, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, planShotAssetsStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
@@ -26,6 +26,8 @@ const ImpactQuery = z.union([
   z.object({ documentId: Id, content: z.unknown().optional() }).strict(),
   z.object({ characterId: Id, assetId: Id }).strict(),
   z.object({ shotId: Id, assetId: Id }).strict(),
+  // fast review: the combined plan of approving every listed version together
+  z.object({ shots: z.array(z.object({ shotId: Id, assetId: Id }).strict()).min(1) }).strict(),
 ]);
 
 type HttpError = Error & { status?:number; issues?:unknown };
@@ -124,8 +126,8 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
       const candidate = parse({ kind: document.kind, content: query.content, ...(document.kind === 'bible' ? {} : { episodeId: document.episodeId }) }, CreateDocument);
       return response.json(StalenessImpactResponse.parse(planDocumentStaleness(db, { ...document, content: candidate.content } as typeof document)));
     }
-    if ('shotId' in query) {
-      const impact = planShotAssetStaleness(db, request.params.id, query.shotId, query.assetId);
+    if ('shotId' in query || 'shots' in query) {
+      const impact = planShotAssetsStaleness(db, request.params.id, 'shots' in query ? query.shots : [query]);
       if (impact === 'stale_source') return staleSource(response);
       return impact ? response.json(StalenessImpactResponse.parse(impact)) : notFound(response);
     }
@@ -182,6 +184,18 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
     if (typeof result === 'object') return response.status(409).json({error:'approval changed', currentApprovedId:result.currentApprovedId});
     const character=db.prepare('SELECT project_id FROM characters WHERE id = ?').get(request.params.id) as {project_id:string};
     return response.json(characters.list(character.project_id).find((entry) => entry.id === request.params.id));
+  });
+  router.patch('/projects/:id/approved-shot-assets',(request,response) => {
+    if (!projects.exists(request.params.id)) return notFound(response);
+    if (rejectProjectWrite(request.params.id, response)) return;
+    const {kind, shots: choices, expectedImpact}=parse(request.body,ApproveShotAssets);
+    const result=approveShotAssets(db,request.params.id,kind,choices,expectedImpact);
+    if (result === 'not_found') return notFound(response);
+    if (result === 'invalid') return response.status(400).json({error:'asset does not belong to shot'});
+    if (result === 'stale_source') return staleSource(response);
+    if (typeof result === 'object' && 'impact' in result) return response.status(409).json({error:'impact changed', impact:StalenessImpactResponse.parse(result.impact)});
+    if (typeof result === 'object') return response.status(409).json({error:'approval changed', currentApprovedId:result.currentApprovedId});
+    return response.json(ApproveShotAssetsResponse.parse({approved:choices.length}));
   });
   router.patch('/shots/:id/approved-keyframe',(request,response) => updateShotAsset('keyframe',request,response));
   router.patch('/shots/:id/approved-clip',(request,response) => updateShotAsset('clip',request,response));

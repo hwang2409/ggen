@@ -1,13 +1,13 @@
 // Production data for the board and review: every read and write goes to /api and is parsed with the shared schemas.
 // This module keeps only the board's view of a job; the transport shapes live in src/shared.
 import {
-  AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
-  type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem, type ListedShot,
+  ApproveShotAssetsResponse, AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
+  type ApproveShotAssets, type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem, type ListedShot,
   type ShotListInput, type StalenessImpact, type SubtitleMode, type UpdateSpendSettingsRequest, scriptHookLine,
 } from '../../shared';
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors';
 import type { SpendSummary } from './fixtures';
-import { assetUrl as fileUrl, call, episodeQuery, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs, listShots, shotAssetImpact } from './api';
+import { assetUrl as fileUrl, call, episodeQuery, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs, listShots, shotAssetImpact, shotAssetsImpact } from './api';
 
 export { isActive } from '../../shared/progress';
 
@@ -99,6 +99,13 @@ export type ProductionApi = {
    * With `expectedImpact` it also requires the previewed stale asset sets, else 409 `impact changed`.
    */
   useVersion(shotId: string, kind: 'keyframe' | 'clip', assetId: string, expectedApprovedId?: string | null, expectedImpact?: string): Promise<void>;
+  /** Fast review: `POST /api/projects/:id/impact {shots}`, the combined plan of approving these versions together. */
+  shotAssetsImpact(shots: Array<{ shotId: string; assetId: string }>): Promise<StalenessImpact>;
+  /**
+   * Fast review: `PATCH /api/projects/:id/approved-shot-assets`: one transaction approves every version, or none. 409 `approval changed`
+   * when a shot no longer approves its `expectedApprovedId`; 409 `impact changed` with the new combined `impact` when the plan moved.
+   */
+  approveShots(request: ApproveShotAssets): Promise<void>;
   /** `POST /api/jobs/:id/cancel`. */
   cancelQueued(jobId: string): Promise<void>;
   /** `GET /api/projects/:id/export/handoff/status`: whether the handoff download would be served now, and the server's reason if not. */
@@ -276,6 +283,10 @@ export function createProductionApi(projectId: string, episode: number): Product
     shotAssetImpact: (shotId, assetId) => shotAssetImpact(projectId, shotId, assetId),
     async useVersion(shotId, kind, assetId, expectedApprovedId, expectedImpact) {
       await call(`/shots/${id(shotId)}/approved-${kind}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId, expectedImpact } });
+    },
+    shotAssetsImpact: (shots) => shotAssetsImpact(projectId, shots),
+    async approveShots(request) {
+      await call(`/projects/${id(projectId)}/approved-shot-assets`, ApproveShotAssetsResponse, { method: 'PATCH', body: request });
     },
     async cancelQueued(jobId) {
       await call(`/jobs/${id(jobId)}/cancel`, CancelJobResponse, { method: 'POST', body: {} });

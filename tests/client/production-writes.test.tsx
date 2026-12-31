@@ -27,6 +27,8 @@ const fixture = (variant: ProductionVariant, before?: (server: FakeApi) => void)
     assemble: vi.fn(api.assemble),
     shotAssetImpact: vi.fn(api.shotAssetImpact),
     useVersion: vi.fn(api.useVersion),
+    shotAssetsImpact: vi.fn(api.shotAssetsImpact),
+    approveShots: vi.fn(api.approveShots),
   };
   return spied;
 };
@@ -35,6 +37,8 @@ const board = (api: ProductionApi, path = `/projects/${ninetyDaysId}/board`, pro
   return render(<BoardScreen project={{ ...project, providerMode }} api={api} spend={null} onSpend={() => undefined} />);
 };
 const board_ = `/projects/${ninetyDaysId}/board`;
+/** The shots of each batch approval sent, in order: one write per batch. */
+const batches = (api: ProductionApi) => vi.mocked(api.approveShots).mock.calls.map(([request]) => request.shots.map((s) => s.shotId));
 /** Enters the contact sheet's review mode (every ready version picked) and returns its one confirmation, which names the count and $0. */
 const enterReview = async (n: number, noun: string) => {
   fireEvent.click(await screen.findByRole('button', { name: `Review ${n} ${noun}` }));
@@ -222,7 +226,7 @@ describe('production writes', () => {
   });
 
   describe('mock fast review', () => {
-    it('approves each ready keyframe through its own route, never one the user approved, then hands the board on', async () => {
+    it('approves every ready keyframe in one write, never one the user approved, then hands the board on', async () => {
       const api = fixture('board', keyframesReady);
       board(api, board_, 'mock');
       expect(await screen.findByRole('button', { name: 'Review 9 keyframes' })).toHaveClass('primary');
@@ -232,7 +236,9 @@ describe('production writes', () => {
       fireEvent.click(batch);
       fireEvent.click(batch);
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 9 keyframes. Every earlier version is kept.');
-      expect(vi.mocked(api.useVersion).mock.calls.map(([shot, kind]) => [shot, kind])).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => [shotId(n), 'keyframe']));
+      expect(batches(api), 'nothing goes stale, so the one click approves the batch').toEqual([[2, 3, 4, 5, 6, 7, 8, 9, 10].map(shotId)]);
+      expect(vi.mocked(api.approveShots).mock.calls[0][0].kind).toBe('keyframe');
+      expect(api.useVersion).not.toHaveBeenCalled();
       expect(screen.queryByRole('button', { name: /^(Approve|Review) [0-9]+ keyframe/ })).not.toBeInTheDocument();
       expect(screen.queryByRole('checkbox'), 'review mode ends with the batch').not.toBeInTheDocument();
       // the next step is the one primary now
@@ -246,22 +252,73 @@ describe('production writes', () => {
       await waitFor(() => expect(screen.queryByText(/^Approved 9 keyframes/)).not.toBeInTheDocument());
     });
 
-    it('stops at the first refusal, reports approved N of M with the cause, and retries only the rest', async () => {
+    it('approves nothing when the batch write is refused, and offers the whole batch again', async () => {
+      let fake!: FakeApi;
       const api = fixture('board', (server) => {
+        fake = server;
         keyframesReady(server);
-        server.failNext(new RegExp(`PATCH .*${shotId(5)}/approved-keyframe`));
+        server.failNext(/PATCH .*\/approved-shot-assets/);
       });
       board(api, board_, 'mock');
       fireEvent.click(await enterReview(9, 'keyframes'));
       const alert = await screen.findByRole('alert');
-      expect(alert).toHaveTextContent('Approved 3 of 9 keyframes.');
-      expect(alert).toHaveTextContent('Shot 05 was not approved:');
-      expect(api.useVersion).toHaveBeenCalledTimes(4);
-      expect(screen.getByRole('button', { name: 'Review 6 keyframes' })).toBeInTheDocument();
-      vi.mocked(api.useVersion).mockClear();
-      fireEvent.click(within(alert).getByRole('button', { name: 'Approve 6 remaining' }));
-      expect(await screen.findByRole('status')).toHaveTextContent('Approved 6 keyframes.');
-      expect(vi.mocked(api.useVersion).mock.calls.map(([shot]) => shot)).toEqual([5, 6, 7, 8, 9, 10].map(shotId));
+      expect(alert).toHaveTextContent('Nothing in that batch was approved.');
+      expect(fake.shots.slice(1).map((s) => s.approvedKeyframeAssetId), 'no shot of the batch was approved').toEqual(Array(9).fill(null));
+      expect(within(alert).queryByRole('button', { name: /remaining/ })).not.toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: 'Review 9 keyframes' })).toBeInTheDocument();
+    });
+
+    it('previews the combined impact once, counts a shared cut once, and writes nothing until confirmed', async () => {
+      let fake!: FakeApi;
+      // a cut exists; the clips of shots 02 and 03 wait for review, so approving either stales the same cut and subtitle file
+      const api = fixture('episode', (server) => {
+        fake = server;
+        for (const n of [2, 3]) server.shots.find((s) => s.id === shotId(n))!.approvedClipAssetId = null;
+      });
+      board(api, board_, 'mock');
+      const batch = await enterReview(2, 'clips');
+      const before = fake.requests.length;
+      fireEvent.click(batch);
+      const union = 'Approving 2 clips will make 1 episode cut and 1 subtitle file stale; the current episode stays playable.';
+      const sheet = (await screen.findByText(union)).closest('dialog')!;
+      expect(api.shotAssetsImpact).toHaveBeenCalledTimes(1);
+      expect(fake.writes(before), 'the preview writes nothing').toEqual([]);
+      // Cancel writes nothing and keeps the picks
+      fireEvent.click(within(sheet).getByText('Cancel'));
+      await waitFor(() => expect(screen.queryByText(union)).not.toBeInTheDocument());
+      expect(fake.writes(before)).toEqual([]);
+      expect(screen.getByRole('region', { name: 'Review clips' })).toHaveTextContent('2 of 2 clips selected');
+
+      fireEvent.click(batch);
+      fireEvent.click((await screen.findByText(union)).closest('dialog')!.querySelector('button.primary')!);
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 2 clips.');
+      expect(fake.writes(before), 'one write for the batch').toEqual([`PATCH /api/projects/${ninetyDaysId}/approved-shot-assets`]);
+      expect(batches(api)).toEqual([[2, 3].map(shotId)]);
+      expect(fake.assets.filter((a) => a.kind === 'episode' || a.kind === 'subtitle').every((a) => a.staleAt !== null)).toBe(true);
+      expect(api.useVersion).not.toHaveBeenCalled();
+    });
+
+    it('shows the new combined plan when it changed after the preview, and writes only after a second confirm', async () => {
+      let fake!: FakeApi;
+      const api = fixture('episode', (server) => {
+        fake = server;
+        for (const n of [2, 3]) server.shots.find((s) => s.id === shotId(n))!.approvedClipAssetId = null;
+      });
+      board(api, board_, 'mock');
+      fireEvent.click(await enterReview(2, 'clips'));
+      const sheet = (await screen.findByText(/^Approving 2 clips will make 1 episode cut and 1 subtitle file stale/)).closest('dialog')!;
+      // another tab cuts a second subtitle file after the preview
+      const subtitle = fake.assets.find((a) => a.kind === 'subtitle')!;
+      fake.assets.push({ ...subtitle, id: '00000000-0000-4000-8000-000000009994', version: 2 });
+      fireEvent.click(within(sheet).getByText('Confirm approval'));
+      expect(await within(sheet).findByText('Approval impact changed. Review the updated plan before confirming.')).toBeInTheDocument();
+      expect(sheet).toHaveTextContent('Approving 2 clips will make 1 episode cut and 2 subtitle files stale');
+      expect(fake.shots.filter((s) => s.approvedClipAssetId === null), 'the refused confirm approved nothing').toHaveLength(2);
+      fireEvent.click(within(sheet).getByText('Confirm approval'));
+      expect(await screen.findByRole('status')).toHaveTextContent('Approved 2 clips.');
+      expect(api.approveShots).toHaveBeenCalledTimes(2);
+      expect(api.shotAssetsImpact, 'the refusal carried the new plan').toHaveBeenCalledTimes(1);
+      expect(fake.shots.filter((s) => s.approvedClipAssetId === null)).toHaveLength(0);
     });
 
     it('approves ready clips once every keyframe is approved, and assembly becomes the primary', async () => {
@@ -273,7 +330,7 @@ describe('production writes', () => {
       expect(screen.getByRole('button', { name: /^Assemble/ })).not.toHaveClass('primary');
       fireEvent.click(batch);
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 10 clips.');
-      expect(api.useVersion).toHaveBeenCalledTimes(10);
+      expect(batches(api)).toEqual([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(shotId)]);
       expect(screen.getByRole('button', { name: /^Assemble/ })).toHaveClass('primary');
     });
 
@@ -348,7 +405,7 @@ describe('production writes', () => {
 
       fireEvent.click(batch);
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 7 keyframes.');
-      expect(vi.mocked(api.useVersion).mock.calls.map(([shot]) => shot)).toEqual([2, 3, 5, 6, 8, 9, 10].map(shotId));
+      expect(batches(api)).toEqual([[2, 3, 5, 6, 8, 9, 10].map(shotId)]);
       expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
       for (const n of ['04', '07']) expect(screen.getByRole('button', { name: new RegExp(`^Shot ${n},`) })).toHaveAccessibleName(/keyframe v\d, needs review$/);
       // the two left wait for their own review; animating the approved seven is the next step
@@ -364,6 +421,7 @@ describe('production writes', () => {
       expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Review 9 keyframes' }));
       expect(api.useVersion).not.toHaveBeenCalled();
+      expect(api.approveShots).not.toHaveBeenCalled();
     });
 
     it('drops a pick whose shot got a newer version meanwhile: the new version is unchecked and the batch never approves it', async () => {
@@ -380,10 +438,9 @@ describe('production writes', () => {
       const v2 = await screen.findByRole('checkbox', { name: 'Select shot 05, keyframe v2' });
       expect(v2, 'the user never saw v2, so it is not picked').not.toBeChecked();
       const batch = screen.getByRole('button', { name: /^Approve 7 keyframes\s*\$0$/ });
-      vi.mocked(api.useVersion).mockClear();
       fireEvent.click(batch);
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 7 keyframes.');
-      expect(vi.mocked(api.useVersion).mock.calls.map(([shot]) => shot)).toEqual([2, 4, 6, 7, 8, 9, 10].map(shotId));
+      expect(batches(api)).toEqual([[2, 4, 6, 7, 8, 9, 10].map(shotId)]);
     });
 
     it('returns focus after Approve to what is left to review', async () => {
@@ -395,7 +452,7 @@ describe('production writes', () => {
       expect(await screen.findByRole('status')).toHaveTextContent('Approved 8 keyframes.');
       const rest = screen.getByRole('button', { name: 'Review 1 keyframe' });
       await waitFor(() => expect(document.activeElement, 'focus stays on the review action, not body').toBe(rest));
-      expect(api.useVersion).toHaveBeenCalledTimes(8);
+      expect(batches(api)).toHaveLength(1);
     });
 
     it('returns focus after approving every pick to the next step, once its estimate lets it take focus', async () => {
@@ -406,7 +463,7 @@ describe('production writes', () => {
       const next = await screen.findByRole('button', { name: /^Generate 9 missing clips/ });
       expect(next).toHaveClass('primary');
       await waitFor(() => expect(document.activeElement, 'focus moves on to the next step, not body').toBe(next));
-      expect(api.useVersion).toHaveBeenCalledTimes(9);
+      expect(batches(api)).toHaveLength(1);
     });
 
     it('reconciles picks with each refresh: a shot approved meanwhile leaves the sheet, and a new generation ends review', async () => {
