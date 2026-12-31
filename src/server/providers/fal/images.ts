@@ -5,7 +5,7 @@ import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propDesign, propOnScreen, propStateBlock, shotComposition, stripTrailingPeriod } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propOnScreen, propStateBlock, shotComposition, stripTrailingPeriod, withoutMeasurements } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -40,7 +40,7 @@ const list = (items: string[]) => items.join(', ');
 const referenceBackdrop = 'Use a plain, light neutral gray backdrop with no color swatches, stripes, or panels.';
 // a bible palette can name a place (“ocean vermilion”); read literally, it paints that place, so it is framed as accents
 // and place words are dropped: “ocean vermilion” still painted the sea red under the accent framing alone
-const PLACE_WORD = /^(?:ocean|sea|seas|sky|skies|water|waves?|river|lake|beach|shore|sand|grass|forest|mist|fog|clouds?|sunset|sunrise|dawn|dusk|moon|sun|snow|earth|soil|field|hills?|mountains?|meadow|street|city)$/i;
+const PLACE_WORD = /^(?:ocean|sea|seas|sky|skies|water|waves?|river|lake|beach|shore|coast|harbou?rs?|piers?|docks?|wharfs?|quays?|sand|grass|forest|mist|fog|clouds?|sunset|sunrise|dawn|dusk|moon|sun|snow|earth|soil|field|hills?|mountains?|meadow|street|city)$/i;
 // standard color names that contain a place word name a hue, not a place: an entry that includes one stays whole
 const COMPOUND_COLOR = /\b(?:sea[- ]?(?:green|foam|glass)|sky[- ]blue|forest[- ]green|snow[- ]white|(?:desert[- ])?sand|moss[- ]green|olive|midnight[- ]blue|sunset[- ]orange|earth[- ]brown)\b/i;
 const BASIC_HUE = /^(?:red|green|blue|yellow|orange|purple|violet|pink|brown|white|black|gr[ae]y)$/i;
@@ -64,7 +64,9 @@ function animeStyleBlock(style: ReturnType<typeof effectiveStyle>, scope: 'refer
   const palette = scope === 'keyframe' ? `${paletteLine(style.palette)} ` : '';
   return `Anime rendering style:\nLinework: ${brief.linework}\nShading: ${brief.shading}\nCharacter design (apply without changing specified faces, hair, proportions, or wardrobe): ${brief.characterDesign}\nFraming: ${brief.framing}\n${palette}Never recolor established wardrobe or props.`;
 }
-export function characterPrompt(character: BibleInput['characters'][number], visualRules: BibleInput['visualRules']): string {
+export function characterPrompt(subject: BibleInput['characters'][number], visualRules: BibleInput['visualRules']): string {
+  // a reference draws a bible size (“five inches”) as a printed dimension label
+  const character = { ...subject, description: withoutMeasurements(subject.description), wardrobe: withoutMeasurements(subject.wardrobe), identityRules: subject.identityRules.map(withoutMeasurements) };
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
     return `Canonical reference for the original character ${character.name}, ${character.role}. One person only. ${character.description}. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter pose with calm expression. Show the full head, hands, and wardrobe details. ${characterOnly} Vertical 9:16 with safe margins. ${referenceBackdrop} No decorative border, text, labels, numbers, measurements, logo, or collage.\n\n${animeStyleBlock(style, 'reference')}`;
@@ -74,7 +76,7 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
   if (!prop.neutralAppearance?.trim()) throw new Error('A neutral appearance is required for a prop reference.');
-  const appearance = stripTrailingPeriod(prop.neutralAppearance);
+  const appearance = stripTrailingPeriod(withoutMeasurements(prop.neutralAppearance));
   const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {

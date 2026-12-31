@@ -530,7 +530,8 @@ describe('fal image provider', () => {
       input: expect.objectContaining({ prompt, image_size: { width: 720, height: 1280 } }),
     });
     expect(prompt).toContain('Watch');
-    expect(prompt).toContain(watch.neutralAppearance);
+    expect(prompt).toContain('brushed steel case, cream dial with black arabic numerals, brown leather strap');
+    expect(prompt).not.toContain('38 mm');
     expect(prompt).toMatch(/product reference/i);
     expect(prompt).toMatch(/isolated/i);
     expect(prompt).toMatch(/centered/i);

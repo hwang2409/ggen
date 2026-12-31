@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { characterPrompt, keyframePrompt } from '../src/server/providers/fal/images';
+import { characterPrompt, keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
 import { motionPrompt } from '../src/server/providers/fal/video';
 import { buildPrompt } from '../src/server/providers/fal/prompts';
 import { stateKeepsPropOut, withoutMeasurements } from '../src/server/providers/fal/subject-prompts';
@@ -93,6 +93,18 @@ describe('character references', () => {
   });
 });
 
+describe('reference prompts', () => {
+  it('send no bible measurements: a paid pipe reference printed its "five inches" as a dimension label', () => {
+    for (const rules of [anime, visualRules]) {
+      const prop = propPrompt(kite, rules);
+      expect(prop).not.toMatch(/sixty centimeters|five-meter|eighty meters/);
+      expect(prop).toContain('crimson ripstop nylon');
+      const tall = { ...sota, description: 'An earnest boy, height 120 cm, with unruly black bangs.', wardrobe: 'A hoodie with a sleeve measuring forty centimeters long.' };
+      expect(characterPrompt(tall, rules)).not.toMatch(/120 cm|forty centimeters/);
+    }
+  });
+});
+
 describe('writer prompts', () => {
   it('ask the bible for plain palette colors and identity rules without held objects', () => {
     const { prompt } = buildPrompt('bible', { logline: 'Two siblings fly a kite above the sea.', targetSeconds: 18, style: { mode: 'anime' } });
@@ -158,6 +170,10 @@ describe('palette accents', () => {
 
   it('drops a place word from a color that keeps a distinct hue', () => {
     expect(accents(['ocean vermilion', 'sand', 'dusk'])).toBe('vermilion, sand, dusk');
+  });
+
+  it('drops a harbor or pier word too: a paid harbor episode sent "harbor crimson" whole', () => {
+    expect(accents(['harbor crimson', 'harbour teal', 'pier slate', 'dock gray'])).toBe('crimson, teal, slate, dock gray');
   });
 });
 
