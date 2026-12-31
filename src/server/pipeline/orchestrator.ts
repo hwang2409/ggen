@@ -1,5 +1,5 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
-import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject } from './drift-check.js';
+import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, laterActions, needsDriftCheck, plannedDriftCheck, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject } from './drift-check.js';
 import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
@@ -613,6 +613,11 @@ function shotForWork(id: string, shotRows: ShotRow[]): { row: ShotRow; content: 
   return { row, content: JSON.parse(row.content_json) as ShotListInput['shots'][number] };
 }
 
+/** What the episode's later shots make happen: the drift check flags any of it that already shows. */
+function laterShotActions(row: ShotRow, shotRows: ShotRow[]): string[] {
+  return laterActions(row.ordinal, shotRows.map((shot) => ({ ordinal: shot.ordinal, action: (JSON.parse(shot.content_json) as ShotListInput['shots'][number]).action })));
+}
+
 function mediaSubjects(shot: ShotListInput['shots'][number], bible: BibleInput): Pick<BibleInput, 'characters' | 'props'> {
   const slugs = new Set(referenceSlugs(shot));
   return {
@@ -622,7 +627,7 @@ function mediaSubjects(shot: ShotListInput['shots'][number], bible: BibleInput):
 }
 
 function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
-  const { content } = shotForWork(id, shotRows);
+  const { row, content } = shotForWork(id, shotRows);
   const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
   const referenceAssets = referenceSlugs(content).map((slug) => {
     const assetId = bySlug.get(slug)?.approved_asset_id;
@@ -638,6 +643,7 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
         referenceAssets,
         visualRules: bible.visualRules,
         subjects: mediaSubjects(content, bible),
+        later: laterShotActions(row, shotRows),
       },
     },
     identity: { shotId: id },
@@ -668,6 +674,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: Bi
       durationSeconds: row.duration_seconds,
       visualRules: bible.visualRules,
       subjects: mediaSubjects(content, bible),
+      later: laterShotActions(row, shotRows),
       ...(end ? { end: { ...end, localPath: deps.storage.pathForTrustedAsset(end.assetId) } } : {}),
     } },
     identity: { shotId: id },
@@ -922,7 +929,7 @@ function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: 
   const keyframeId = (clip?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   if (!clip || typeof keyframeId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
   return { kind: 'clipCheck', input: {
-    shot: content, subjects: mediaSubjects(content, bible),
+    shot: content, subjects: mediaSubjects(content, bible), later: laterShotActions(row, shotRows),
     keyframe: { assetId: keyframeId, localPath: deps.storage.pathForTrustedAsset(keyframeId) },
     clip: { assetId: clip.id, localPath: deps.storage.pathForTrustedAsset(clip.id) },
   } };

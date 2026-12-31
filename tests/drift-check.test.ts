@@ -204,6 +204,12 @@ describe('action outcomes', () => {
     expect(judge('clip', 'unclear', 'anything')).toEqual({ verdict: 'review', findings: [{ kind: 'action', source: 'clip', text: 'The action is not clear in these frames.' }] });
   });
 
+  it('flags a change a later shot makes that already shows, with the asset it starts in', () => {
+    const early = (subject: 'clip' | 'keyframe', first: string) => judgeDriftCheck(subject, DriftCheckOutput.parse({ action: { verdict: 'shown' }, early: [{ what: 'lit lantern', first }] }), shot);
+    expect(early('clip', 'middle')).toEqual({ verdict: 'differs', findings: [{ kind: 'prop', source: 'clip', text: 'A lit lantern shows in the middle of the clip. A later shot makes this happen.' }] });
+    expect(early('clip', 'keyframe').findings[0]).toMatchObject({ source: 'keyframe' });
+  });
+
   it('reads a raw output from the old schema, where partly was no finding', () => {
     expect(judge('clip', 'partly', 'the toggle thrown')).toEqual({ verdict: 'matches', findings: [] });
   });
@@ -214,14 +220,14 @@ describe('paid eval script', () => {
     const script = path.join(import.meta.dirname, '..', 'scripts', 'drift-check-eval.ts');
     const run = spawnSync(process.execPath, ['--import', 'tsx', script], { encoding: 'utf8', timeout: 30_000 });
     expect(run.status).toBe(2);
-    expect(run.stderr).toContain('22 checks at about $0.0084 each (about $0.1848)');
+    expect(run.stderr).toContain('25 checks at about $0.0084 each (about $0.2100)');
     const cap = Number(/default cap is \$(\d+\.\d+)/.exec(run.stderr)?.[1]);
     const fixtures = path.join(import.meta.dirname, 'fixtures', 'drift-check', 'eval');
-    const cases = JSON.parse(fs.readFileSync(path.join(fixtures, 'cases.json'), 'utf8')) as Array<{ id: string; subject: 'clip' | 'keyframe'; image: string; shot: ShotListShot; subjects: DriftCheckSubjects }>;
-    expect(cases).toHaveLength(22);
+    const cases = JSON.parse(fs.readFileSync(path.join(fixtures, 'cases.json'), 'utf8')) as Array<{ id: string; subject: 'clip' | 'keyframe'; image: string; shot: ShotListShot; subjects: DriftCheckSubjects; later?: string[] }>;
+    expect(cases).toHaveLength(25);
     const vision = new FalVisionProvider(strip, still);
     const reserves = cases.reduce((sum, item) => {
-      const base = { shot: item.shot, subjects: item.subjects, keyframe: { assetId: item.id, localPath: item.image } };
+      const base = { shot: item.shot, subjects: item.subjects, ...(item.later ? { later: item.later } : {}), keyframe: { assetId: item.id, localPath: item.image } };
       const request = item.subject === 'clip' ? { kind: 'clipCheck' as const, input: { ...base, clip: { assetId: item.id, localPath: item.image } } } : { kind: 'keyframeCheck' as const, input: base };
       return sum + vision.estimate(request).usdMicros;
     }, 0);
@@ -439,6 +445,26 @@ describe('automatic keyframe check', () => {
     const stages = getProjectSpend(context.db, context.project.id).buckets.filter(({ stage }) => stage === 'keyframes');
     // the stub keyframe settles at $0; the check spend is in the keyframes stage
     expect(stages.reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(6_200);
+  });
+
+  it('sends the later shots of the episode and flags a change they make that the keyframe already shows', async () => {
+    const output = { observed: 'x', action: { verdict: 'shown', missing: '' }, cast: [], props: [], unexpected: [], early: [{ what: 'lit lantern', first: 'keyframe' }] };
+    falReplies({ output: JSON.stringify(output), usage: { cost: 0.0062, completion_tokens: 400 } });
+    const context = setup('fal', paidClips());
+    const { job, keyframe, ledger } = await runKeyframe(context);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    const later = (context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal > 1 ORDER BY ordinal').all(context.project.id) as Array<{ content_json: string }>)
+      .map((row) => (JSON.parse(row.content_json) as ShotListShot).action);
+    expect(later.length).toBeGreaterThan(0);
+    const { prompt } = (submit.mock.calls[0][1] as { input: { prompt: string } }).input;
+    expect(JSON.parse(prompt.replace(/^Written shot \(data\):\n/, '')).later).toEqual(later);
+    // the reserve was priced with the later actions in the prompt
+    const reserved = ledger.find((line) => line.operation === 'keyframeCheck')!.estimated;
+    expect(reserved).toBeGreaterThan(new FalVisionProvider(strip, still).estimate({ kind: 'keyframeCheck', input: { shot: JSON.parse((context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal = 1').get(context.project.id) as { content_json: string }).content_json), keyframe: { assetId: 'k', localPath: 'k' } } }).usdMicros);
+    expect(keyframe?.driftCheck).toMatchObject({ state: 'done', verdict: 'differs', findings: [
+      { kind: 'prop', source: 'keyframe', text: 'A lit lantern is already in the keyframe. A later shot makes this happen.' },
+    ] });
   });
 
   it('marks free preview keyframes skipped without a check call', async () => {

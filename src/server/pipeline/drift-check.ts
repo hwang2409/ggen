@@ -25,6 +25,8 @@ export const DriftCheckOutput = z.object({
   cast: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['present', 'missing', 'changed']), note })).max(30).default([]),
   props: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['matches', 'wrong_state', 'changed', 'missing']), note })).max(30).default([]),
   unexpected: z.array(z.object({ what: z.string().trim().min(1).max(200), first: z.enum(['keyframe', 'start', 'middle', 'end']) })).max(30).default([]),
+  // a change that a later shot makes (a lamp lights) but these frames already show
+  early: z.array(z.object({ what: z.string().trim().min(1).max(200), first: z.enum(['keyframe', 'start', 'middle', 'end']) })).max(30).default([]),
 });
 export type DriftCheckOutput = z.infer<typeof DriftCheckOutput>;
 
@@ -35,11 +37,17 @@ type Finding = NonNullable<DriftCheck['findings']>[number];
 export type DriftCheckJudgement = { verdict: NonNullable<DriftCheck['verdict']>; findings: Finding[] };
 
 const LOOK_MAX = 160;
+/** Each later action is cut to this many characters in the check prompt. */
+export const LATER_ACTION_MAX = 200;
 const FINDING_MAX = 400;
 const FINDINGS_MAX = 24;
 
+/** The actions of the shots after `ordinal`, in order: what must not show yet. */
+export const laterActions = (ordinal: number, shots: readonly Pick<ShotListShot, 'ordinal' | 'action'>[]): string[] =>
+  shots.filter((shot) => shot.ordinal > ordinal).sort((a, b) => a.ordinal - b.ordinal).map((shot) => shot.action);
+
 /** The written shot as the model reads it: data, never instructions. Only a clip is judged against the end position. */
-export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject) {
+export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject, later: readonly string[] = []) {
   const characters = new Map((subjects?.characters ?? []).map((character) => [character.slug, character]));
   const props = new Map((subjects?.props ?? []).map((prop) => [prop.slug, prop]));
   const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
@@ -62,6 +70,7 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
         ...(state ? { state: state.state, ...(state.endState ? { endState: state.endState } : {}) } : {}),
       };
     }),
+    ...(later.length ? { later: later.map((action) => shortAnchor(action, LATER_ACTION_MAX)) } : {}),
   };
 }
 
@@ -87,6 +96,15 @@ function unexpectedFindings(output: DriftCheckOutput, shot: ShotListShot, subjec
     if (subject === 'keyframe' || item.first === 'keyframe') return { kind: 'unexpected', source: 'keyframe', text: `${sentence(`${what} is in the keyframe`)} The shot does not name it.` };
     const tail = castFree && PERSON.test(item.what) ? 'This shot has no people.' : 'The shot does not name it.';
     return { kind: 'unexpected', source: 'clip', text: `${sentence(`${what} appears ${WHEN[item.first]}`)} ${tail}` };
+  });
+}
+
+/** Something a later shot makes happen is already visible: the frame gives the payoff away. */
+function earlyFindings(output: DriftCheckOutput, subject: DriftCheckSubject): Finding[] {
+  return output.early.map((item) => {
+    const what = withArticle(item.what);
+    if (subject === 'keyframe' || item.first === 'keyframe') return { kind: 'prop', source: 'keyframe', text: `${sentence(`${what} is already in the keyframe`)} A later shot makes this happen.` };
+    return { kind: 'prop', source: 'clip', text: `${sentence(`${what} shows ${WHEN[item.first]}`)} A later shot makes this happen.` };
   });
 }
 
@@ -150,7 +168,7 @@ function actionFinding({ action }: DriftCheckOutput, source: DriftCheckSubject):
 export function judgeDriftCheck(subject: DriftCheckSubject, output: DriftCheckOutput, shot: ShotListShot, subjects: DriftCheckSubjects = { characters: [], props: [] }): DriftCheckJudgement {
   const name: Name = (slug) => subjects.characters.find((item) => item.slug === slug)?.name
     ?? subjects.props?.find((item) => item.slug === slug)?.name ?? slug;
-  const differs = [...unexpectedFindings(output, shot, subject), ...castFindings(output, name, subject), ...propFindings(output, shot, name, subject)];
+  const differs = [...unexpectedFindings(output, shot, subject), ...earlyFindings(output, subject), ...castFindings(output, name, subject), ...propFindings(output, shot, name, subject)];
   const action = actionFinding(output, subject);
   const verdict = differs.length || (action && output.action.verdict !== 'unclear') ? 'differs' : action ? 'review' : 'matches';
   const findings = [...differs, ...(action ? [action] : [])].slice(0, FINDINGS_MAX)
@@ -182,8 +200,8 @@ export function plannedDriftCheck(request: GenerationRequest, provider: Pick<Gen
 
 /** The check of a keyframe or clip request: planned (for its price) before the asset exists, or of the published asset. */
 export function driftCheckRequest(request: CheckedRequest, published?: Published): DriftCheckRequest {
-  const { shot, subjects } = request.input;
-  const base = { shot, ...(subjects ? { subjects } : {}) };
+  const { shot, subjects, later } = request.input;
+  const base = { shot, ...(subjects ? { subjects } : {}), ...(later?.length ? { later } : {}) };
   if (request.kind === 'keyframe') {
     // the planned keyframe does not exist yet; the price does not depend on its path
     return { kind: 'keyframeCheck', input: { ...base, keyframe: published ?? { assetId: 'planned', localPath: 'planned' } } };

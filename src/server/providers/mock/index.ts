@@ -725,6 +725,8 @@ export class MockProvider implements GenerationProvider {
     const seedText = JSON.stringify(request, (key, value: unknown) => {
       if (key === 'style') return undefined;
       if (key === 'visualRules' && request.kind === 'clip') return undefined;
+      // read only by the drift check: another shot's edit must not change this shot's mock media
+      if (key === 'later') return undefined;
       return value;
     });
     // an end frame redraw is the same request again: its draw number varies the seed, so each version shows different pixels
