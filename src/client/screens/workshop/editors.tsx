@@ -1,7 +1,7 @@
 import { effectiveStyle } from '../../../shared/style';
 import { useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { captionField, DOCUMENT_TEXT_MAX, PROP_STATE_MAX, readableCaption, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
+import { captionField, DOCUMENT_TEXT_MAX, PROP_STATE_MAX, readableCaption, SHOT_END_STATE_MAX, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared';
 import { DEFAULT_MOTION_PROMPT, SHOT_COUNT_FLOOR, SHOT_COUNT_MAX } from '../../../shared/shot-limits';
 import { DocField } from '../../ui/DocField';
 import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
@@ -459,6 +459,10 @@ export function ShotListDoc(props: ShotListProps) {
                 })}
                 {props.issues[`shots.${i}.durationSeconds`] && <div id={`${fieldId(`shots.${i}.durationSeconds`)}-error`} className="derr !mt-0"><CrossIcon /><span>{props.issues[`shots.${i}.durationSeconds`]}</span></div>}
                 {field(`shots.${i}.action`, `Shot ${n} action`, shot.action, (d, v) => { if (d.shots[i].imagePrompt === d.shots[i].action) d.shots[i].imagePrompt = v; d.shots[i].action = v; }, { placeholder: 'Describe what happens in this shot' })}
+                {(!props.readOnly || shot.endState) && field(`shots.${i}.endState`, `Shot ${n} end position`, shot.endState ?? '', (d, v) => {
+                  if (v.trim()) d.shots[i].endState = v;
+                  else delete d.shots[i].endState;
+                }, { look: 'small', caption: 'End position', placeholder: 'Optional · where a vehicle, body, or object ends up', maxLength: SHOT_END_STATE_MAX })}
                 {/* the one line burned in for this shot (subtitle, else dialogue); clearing it leaves the shot silent */}
                 {field(`shots.${i}.line`, `Shot ${n} line on screen`, shot[lineField] ?? '', (d, v) => {
                   if (v.trim()) d.shots[i][lineField] = v;

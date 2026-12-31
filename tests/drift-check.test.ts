@@ -146,6 +146,26 @@ describe('clip check verdicts', () => {
   });
 });
 
+describe('end position in the check request', () => {
+  const sent = async (kind: 'clipCheck' | 'keyframeCheck', endState?: string) => {
+    submit.mockClear();
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage });
+    const shot = { ...recorded[0].shot, ...(endState ? { endState } : {}) };
+    const input = { shot, subjects: recorded[0].subjects, keyframe: { assetId: 'key', localPath: 'key.png' } };
+    await new FalVisionProvider(strip, still).submit(kind === 'clipCheck'
+      ? { kind, input: { ...input, clip: { assetId: 'clip', localPath: 'clip.mp4' } } }
+      : { kind, input }, { reservationId: 'r' });
+    const prompt = (submit.mock.calls[0][1] as { input: { prompt: string } }).input.prompt;
+    return JSON.parse(prompt.replace(/^Written shot \(data\):\n/, '')) as Record<string, unknown>;
+  };
+
+  it('gives the clip check the end position only when the shot sets one, and never the keyframe check', async () => {
+    expect(await sent('clipCheck', 'The ferry ends clear of the gate.')).toMatchObject({ endState: 'The ferry ends clear of the gate.' });
+    expect(await sent('clipCheck'), 'no end position').not.toHaveProperty('endState');
+    expect(await sent('keyframeCheck', 'The ferry ends clear of the gate.'), 'a keyframe shows the start').not.toHaveProperty('endState');
+  });
+});
+
 describe('checks stored before partly stopped being a finding', () => {
   it('reads an old partly review as the current judge reads it, and keeps unclear and differs checks', () => {
     const { db, project } = setup('fal');
@@ -194,11 +214,11 @@ describe('paid eval script', () => {
     const script = path.join(import.meta.dirname, '..', 'scripts', 'drift-check-eval.ts');
     const run = spawnSync(process.execPath, ['--import', 'tsx', script], { encoding: 'utf8', timeout: 30_000 });
     expect(run.status).toBe(2);
-    expect(run.stderr).toContain('16 checks at about $0.0084 each (about $0.1344)');
+    expect(run.stderr).toContain('22 checks at about $0.0084 each (about $0.1848)');
     const cap = Number(/default cap is \$(\d+\.\d+)/.exec(run.stderr)?.[1]);
     const fixtures = path.join(import.meta.dirname, 'fixtures', 'drift-check', 'eval');
     const cases = JSON.parse(fs.readFileSync(path.join(fixtures, 'cases.json'), 'utf8')) as Array<{ id: string; subject: 'clip' | 'keyframe'; image: string; shot: ShotListShot; subjects: DriftCheckSubjects }>;
-    expect(cases).toHaveLength(16);
+    expect(cases).toHaveLength(22);
     const vision = new FalVisionProvider(strip, still);
     const reserves = cases.reduce((sum, item) => {
       const base = { shot: item.shot, subjects: item.subjects, keyframe: { assetId: item.id, localPath: item.image } };

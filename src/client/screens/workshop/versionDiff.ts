@@ -45,6 +45,8 @@ function shown(item: Item, bible: BibleInput | undefined): Item {
     if (key === 'propSlugs' && Array.isArray(value)) return [[key, value.map(name(bible?.props))]];
     if (key === 'locationSlug') return [[key, name(bible?.locations)(value)]];
     if (key === 'durationSeconds' && typeof value === 'number') return [[key, `${value} s`]];
+    // the shot's end position, named apart from a prop's end state
+    if (key === 'endState') return [['endPosition', value]];
     // the row label carries the number
     if (key === 'ordinal' || key === 'shotKey') return [];
     return [[key, value]];
