@@ -1,4 +1,4 @@
-import { referenceSlugs, startKeyframeShowsAction } from './schema';
+import { laterActions, referenceSlugs, startKeyframeShowsAction } from './schema';
 import type { Asset, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
 import type { WorkshopData } from '../client/data/workshop';
 import type { BoardShot, Job, JobItem, Production } from '../client/data/production';
@@ -99,6 +99,8 @@ export type ShotView = {
   /** The newest job that touched this shot failed on it, and nothing has run since. */
   failure: { job: Job; item: JobItem } | null;
   stale: boolean;
+  /** The actions of the shots after this one (`laterActions`): a clip check that read other ones is out of date. */
+  later: string[];
 };
 
 const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) => b.createdAt.localeCompare(a.createdAt);
@@ -133,6 +135,7 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
 
 export function shotViews(production: Production): ShotView[] {
   const jobs = production.jobs.filter(shotJob).sort(newestFirst);
+  const actions = production.shots.map((shot) => ({ ordinal: shot.ordinal, action: shot.content.action }));
   return production.shots.map((shot, index) => {
     const versions = (kind: Asset['kind']) => production.assets.filter((a) => a.shotId === shot.id && a.kind === kind).sort((a, b) => b.version - a.version);
     const keyframes = versions('keyframe');
@@ -168,6 +171,7 @@ export function shotViews(production: Production): ShotView[] {
       active: latest && item && isActive(latest) && !done ? { job: latest, item, position: itemIndex + 1 } : null,
       failure: latest && item && currentFailure(latest, item, shot, production.characters) ? { job: latest, item } : null,
       stale: shot.staleAt !== null,
+      later: laterActions(shot.ordinal, actions),
     };
   });
 }

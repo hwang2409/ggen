@@ -400,17 +400,40 @@ export const DriftCheck = z.object({
   shotFingerprint: text(200).optional(),
   // the end position a clip check judged against; absent when the shot had none
   endState: text(SHOT_END_STATE_MAX).optional(),
+  // `laterFingerprint` of the later shot actions the check read; absent on checks made before checks read them
+  laterFingerprint: text(200).optional(),
   checkedAt: timestamp,
   reason: text(600).optional(),
 }).strict();
 export type DriftCheck = z.infer<typeof DriftCheck>;
 
+/** The actions of the episode's shots after `ordinal`, in order: what a drift check must not see happen yet. */
+export const laterActions = (ordinal: number, shots: readonly { ordinal: number; action: string }[]): string[] =>
+  shots.filter((shot) => shot.ordinal > ordinal).sort((a, b) => a.ordinal - b.ordinal).map((shot) => shot.action);
+
+/** A short stable hash of the later actions a check read (53-bit cyrb53, base 36); the same in the browser and the server. */
+export function laterFingerprint(later: readonly string[]): string {
+  const text = JSON.stringify(later);
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
 /**
- * A done clip check judged against another end position than the shot has now. The clip stays current (the end position
- * is not in its fingerprint), but the verdict is out of date: it is offered again, never run again on its own.
+ * A done clip check judged against another end position, or other later shot actions, than the shot has now. The clip
+ * stays current (neither is in its fingerprint), but the verdict is out of date: it is offered again, never run again on
+ * its own. A check stored before checks read the later actions has no `laterFingerprint` and is judged on its end position only.
  */
-export function clipCheckOutdated(check: DriftCheck | null, shot: { endState?: string }): boolean {
-  return check?.state === 'done' && (check.endState ?? '') !== (shot.endState ?? '');
+export function clipCheckOutdated(check: DriftCheck | null, shot: { endState?: string }, later: readonly string[]): boolean {
+  if (check?.state !== 'done') return false;
+  return (check.endState ?? '') !== (shot.endState ?? '') || (check.laterFingerprint !== undefined && check.laterFingerprint !== laterFingerprint(later));
 }
 
 export const Asset = z.object({

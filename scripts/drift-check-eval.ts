@@ -8,11 +8,11 @@
 //
 // --only     run only these fixtures: an id runs both subjects, id:clip or id:keyframe runs one.
 // --cap      the ledger cap in dollars; no call starts whose reserve would pass it. The default is the sum of the
-//            selected checks' reserves (about $0.80 for all 25), so a run with a new ledger never stops on it.
+//            selected checks' reserves (about $0.83 for all 26), so a run with a new ledger never stops on it.
 // --ledger   keep the ledger in this file, so the cap holds across reruns; default is a new temporary database.
 // --out      write the raw model outputs and usage as JSON.
 // --rejudge  free: apply the current judge and cases to the model outputs a --out file recorded; no network call.
-// Not run in CI: it needs FAL_AI_KEY (or FAL_KEY). A check settles at about $0.0084, so all 25 cost about $0.21.
+// Not run in CI: it needs FAL_AI_KEY (or FAL_KEY). A check settles at about $0.0084, so all 26 cost about $0.22.
 import dotenv from 'dotenv';
 import fs from 'node:fs';
 import os from 'node:os';

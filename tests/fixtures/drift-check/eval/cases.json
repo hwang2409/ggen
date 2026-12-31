@@ -1282,6 +1282,71 @@
   ]
  },
  {
+  "id": "h3-2-rec",
+  "subject": "keyframe",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "recurring state: the h3 shot 2 keyframe with a story where the lantern is already lit, goes dark in shot 3 and lights again in shot 7, so the lit lantern is correct",
+  "image": "h3-2-keyframe.jpg",
+  "shot": {
+   "ordinal": 2,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "char_elena"
+   ],
+   "locationSlug": "loc_lighthouse_interior",
+   "framing": "medium shot",
+   "action": "Elena steps up onto the raised iron pedestal beside the clockwork housing.",
+   "endState": "Elena stands planted on the upper iron step beside the clockwork housing, facing frame-right.",
+   "continuityNotes": "Screen direction moves left to right.",
+   "imagePrompt": "9:16 medium shot of Elena in a slate-blue wool coat and dark pleated skirt stepping onto an elevated iron pedestal beside a massive clockwork mechanism inside a granite lighthouse lantern room.",
+   "motionPrompt": "Elena takes a firm step upward onto the pedestal and halts her footing.",
+   "propSlugs": [
+    "prop_brass_key"
+   ],
+   "propStates": [
+    {
+     "slug": "prop_brass_key",
+     "state": "held firmly in right hand at waist level"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "char_elena",
+     "name": "Elena",
+     "role": "Granddaughter of the retired lighthouse keeper",
+     "description": "A composed, determined young woman carrying out a quiet final tribute to her family's coastal legacy.",
+     "wardrobe": "A heavy slate-blue wool coat over a cream high-collar blouse, a dark pleated skirt, sturdy laced leather boots, and a forest-green hand-knit wool scarf.",
+     "identityRules": [
+      "Almond-shaped hazel eyes with detailed specular highlights",
+      "Auburn hair tied back in a low loose chignon with loose side-swept bangs framing her face",
+      "Fair complexion with light wind-chapped blush across cheeks and nose bridge",
+      "Always wears the forest-green wool scarf tucked neatly into the slate-blue coat collar"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "prop_brass_key",
+     "name": "Keeper's Brass Key",
+     "description": "The mechanical starter key that activates the central clockwork and ignition of the beacon lantern.",
+     "neutralAppearance": "A solid brass key measuring four inches in length, featuring a plain circular bow with no engravings, a cylindrical shaft showing faint horizontal lathe marks, and a single rectangular notched bit with slightly rounded, aged edges."
+    }
+   ]
+  },
+  "later": [
+   "A gust rattles the glass and the giant lantern goes dark.",
+   "Elena slides the cylindrical shaft of the brass key directly into the starter keyhole of the clockwork housing.",
+   "Elena grips the circular bow with both hands and leans her weight into the heavy key.",
+   "The brass key rotates a quarter-turn, locking the tumbler into place with an internal mechanical snap.",
+   "Elena steps back as the giant lantern ignites into brilliant gold light, beginning its slow rotation."
+  ]
+ },
+ {
   "id": "h3-4",
   "subject": "keyframe",
   "role": "drift",

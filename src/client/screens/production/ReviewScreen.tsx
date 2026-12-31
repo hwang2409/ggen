@@ -216,7 +216,7 @@ function clipsMatch(views: ShotView[], n: (v: ShotView) => string): Check {
   const label = 'Clips match shots';
   const current = views.filter((v) => v.clip && v.clipCurrent && v.clip.staleAt === null && !v.stale);
   // a check of an end position the shot no longer has counts as unchecked: its verdict is out of date
-  const checked = current.filter((v) => v.clip!.driftCheck?.state === 'done' && !clipCheckOutdated(v.clip!.driftCheck, v.shot.content));
+  const checked = current.filter((v) => v.clip!.driftCheck?.state === 'done' && !clipCheckOutdated(v.clip!.driftCheck, v.shot.content, v.later));
   const differs = checked.filter((v) => v.clip!.driftCheck!.verdict === 'differs');
   if (differs.length) return { label, ok: false, value: shotList(differs, n), why: `A model says ${differs.length === 1 ? 'this clip differs' : 'these clips differ'} from the shot list. It can be wrong. Watch the ${differs.length === 1 ? 'shot' : 'shots'}, then keep or redo ${differs.length === 1 ? 'it' : 'them'}.`, shots: differs };
   if (current.length === 0) return { label, ok: null, value: 'no clips', shots: [] };

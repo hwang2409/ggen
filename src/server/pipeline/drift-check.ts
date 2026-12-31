@@ -43,12 +43,69 @@ export const LATER_ACTION_MAX = 200;
 const FINDING_MAX = 400;
 const FINDINGS_MAX = 24;
 
-/** The actions of the shots after `ordinal`, in order: what must not show yet. */
-export const laterActions = (ordinal: number, shots: readonly Pick<ShotListShot, 'ordinal' | 'action'>[]): string[] =>
-  shots.filter((shot) => shot.ordinal > ordinal).sort((a, b) => a.ordinal - b.ordinal).map((shot) => shot.action);
+/**
+ * Object states a later action can make, as pairs of opposite sides: lit or dark, open or closed, there or gone, broken
+ * or whole. A word after a negation ("no lit lamp") names no state.
+ */
+const STATE_PAIRS: readonly (readonly [RegExp, RegExp])[] = [
+  [/\b(?:light(?:s|ed|ing)?|lit|ignit\w*|glow\w*|illuminat\w*|blaz(?:e|es|ed|ing)|kindl\w*|(?:switch|turn|flick|power)\w*\s+(?:\w+\s+){0,3}?on)\b/g,
+    /\b(?:unlit|extinguish\w*|snuff\w*|dous(?:e|es|ed|ing)|darken\w*|(?:go|goes|going|went|gone|is|are|was|were)\s+(?:dark|out)|blow(?:s|n)?\s+(?:\w+\s+){0,3}?out|blew\s+(?:\w+\s+){0,3}?out|(?:switch|turn|flick|power)\w*\s+(?:\w+\s+){0,3}?off)\b/g],
+  [/\b(?:open(?:s|ed|ing)?|unlock\w*|unseal\w*)\b/g, /\b(?:clos(?:e|es|ed|ing)|shut\w*|lock(?:s|ed|ing)?|seal(?:s|ed|ing)?)\b/g],
+  [/\b(?:appear(?:s|ed|ing)?|emerg\w*|materializ\w*)\b/g, /\b(?:disappear\w*|vanish\w*|gone)\b/g],
+  [/\b(?:break(?:s|ing)?|broke|broken|shatter\w*|smash\w*)\b/g, /\b(?:repair\w*|mend(?:s|ed|ing)?|fix(?:es|ed|ing)?|restor\w*)\b/g],
+];
+const NEGATION = /\b(?:no|not|never|without|nor)\s+(?:\w+\s+)?$/;
+// words that name no object: two actions that share only these are not about the same thing
+const NOT_OBJECTS = new Set(('the and with into onto from her his their its she him they them then than that this these those there here '
+  + 'for over under out off back still only now all both while toward towards through beside behind front side left right '
+  + 'slowly quickly gently suddenly frame shot hand hands finger fingers palm arm arms face eye eyes head body foot feet '
+  + 'look looks stare stares staring gaze gazes watch watches stand stands step steps hold holds grip grips reach reaches '
+  + 'turn turns slide slides lift lifts lean leans move moves remain remains begin beginning into above below around '
+  + 'very more one two directly firmly again brilliant bright warm cold full are were been being has have had '
+  // the words of a several-word state ("switches the lamp off", "goes dark")
+  + 'switche switch switched turned flick flicked power powered off dark out goe went blow blown blew').split(' '));
+
+type StateChange = { pair: number; side: 0 | 1; objects: Set<string> };
+
+/** The state sides a text names, each with the object words of the whole text. */
+function stateChanges(text: string, people: ReadonlySet<string>): StateChange[] {
+  const lower = text.toLowerCase();
+  const sides: { pair: number; side: 0 | 1 }[] = [];
+  STATE_PAIRS.forEach((pair, index) => pair.forEach((pattern, side) => {
+    for (const match of lower.matchAll(pattern)) {
+      if (!NEGATION.test(lower.slice(0, match.index))) sides.push({ pair: index, side: side as 0 | 1 });
+    }
+  }));
+  if (!sides.length) return [];
+  // the object stays a word of the text ("switches the lamp off"): only the state words themselves are dropped
+  const stateWord = (word: string) => STATE_PAIRS.some((pair) => pair.some((pattern) => new RegExp(`^(?:${pattern.source})$`).test(word)));
+  const objects = new Set((lower.match(/[a-z][a-z'-]{2,}/g) ?? [])
+    .filter((word) => !stateWord(word))
+    .map((word) => word.replace(/'s$/, '').replace(/(?<=..)s$/, ''))
+    .filter((word) => !NOT_OBJECTS.has(word) && !people.has(word)));
+  return sides.map((side) => ({ ...side, objects }));
+}
+
+const sameThing = (a: StateChange, b: StateChange) => [...a.objects].some((word) => b.objects.has(word));
+
+/**
+ * The later actions a check must look for early: those that make a state the shot may not show yet. A later action is
+ * left out when the written shot itself names the state it makes (its action, continuity notes, or a prop state), or
+ * when an earlier later action undoes that state first: a lamp lit now, put out in shot 3 and lit again in shot 6 is
+ * not lit early. Conservative: an action left out cannot be flagged early.
+ */
+export function earlyCandidates(shot: ShotListShot, later: readonly string[], subjects?: DriftCheckSubjects): string[] {
+  const people = new Set((subjects?.characters ?? []).flatMap((character) => [character.slug, ...character.name.toLowerCase().split(/\W+/)]).filter(Boolean));
+  const own = stateChanges([shot.action, shot.continuityNotes, ...(shot.propStates ?? []).flatMap((state) => [state.state, state.endState ?? ''])].join('. '), people);
+  const changes = later.map((action) => stateChanges(action, people));
+  return later.filter((_, index) => !changes[index].some((change) =>
+    own.some((named) => named.pair === change.pair && named.side === change.side && sameThing(named, change))
+    || changes.slice(0, index).flat().some((undo) => undo.pair === change.pair && undo.side !== change.side && sameThing(undo, change))));
+}
 
 /** The written shot as the model reads it: data, never instructions. Only a clip is judged against the end position. */
 export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject, later: readonly string[] = []) {
+  const pending = earlyCandidates(shot, later, subjects);
   const characters = new Map((subjects?.characters ?? []).map((character) => [character.slug, character]));
   const props = new Map((subjects?.props ?? []).map((prop) => [prop.slug, prop]));
   const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
@@ -71,7 +128,7 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
         ...(state ? { state: state.state, ...(state.endState ? { endState: state.endState } : {}) } : {}),
       };
     }),
-    ...(later.length ? { later: later.map((action) => shortAnchor(action, LATER_ACTION_MAX)) } : {}),
+    ...(pending.length ? { later: pending.map((action) => shortAnchor(action, LATER_ACTION_MAX)) } : {}),
   };
 }
 
@@ -216,8 +273,8 @@ export const checkedAsset = (request: DriftCheckRequest): Published => request.k
 
 /**
  * An asset may be checked on demand when it has no check, a failed one that was not a content rejection, or (a clip, given
- * its `shot`) a check judged against an end position the shot no longer has.
+ * its shot and the later shot actions) a check judged against an end position or later actions the shot no longer has.
  */
-export function needsDriftCheck(check: DriftCheck | null, shot?: Pick<ShotListShot, 'endState'>): boolean {
-  return check === null || (check.state === 'failed' && check.reason !== DRIFT_CHECK_REJECTED) || (shot !== undefined && clipCheckOutdated(check, shot));
+export function needsDriftCheck(check: DriftCheck | null, clip?: { shot: Pick<ShotListShot, 'endState'>; later: readonly string[] }): boolean {
+  return check === null || (check.state === 'failed' && check.reason !== DRIFT_CHECK_REJECTED) || (clip !== undefined && clipCheckOutdated(check, clip.shot, clip.later));
 }

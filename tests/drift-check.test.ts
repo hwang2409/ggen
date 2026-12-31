@@ -9,13 +9,13 @@ const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), 
 vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
-import type { DriftCheck, ShotListShot } from '../src/shared/schema';
+import { laterFingerprint, type DriftCheck, type ShotListShot } from '../src/shared/schema';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
-import { DriftCheckOutput, judgeDriftCheck, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
+import { DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
@@ -215,16 +215,44 @@ describe('action outcomes', () => {
   });
 });
 
+describe('later actions a check looks for early', () => {
+  const shot: ShotListShot = { ...recorded[0].shot, action: 'Mio climbs the tower stairs.', continuityNotes: 'Same coat.', castSlugs: [], propSlugs: [], propStates: [] };
+  const subjects: DriftCheckSubjects = { characters: [{ slug: 'mio', name: 'Mio', role: 'keeper', description: 'x', wardrobe: 'coat', identityRules: [] }], props: [] };
+  const sent = (written: ShotListShot, later: string[]) => driftCheckShotData(written, subjects, 'keyframe', later).later;
+
+  it('leaves out a state that recurs: lit in shot 1, put out in shot 3, lit again in shot 6', () => {
+    // shot 2 shows the lamp lit, which is right: shot 3 puts it out before shot 6 lights it again
+    const later = ['Mio switches the lamp off and the room goes dark.', 'Mio waits at the window.', 'Mio winds the clock.', 'Mio lights the lamp again.'];
+    expect(sent(shot, later)).toEqual(later.slice(0, 3));
+    expect(earlyCandidates(shot, later, subjects)).toEqual(later.slice(0, 3));
+  });
+
+  it('leaves out a state that the written shot names in its action, continuity notes, or a prop state', () => {
+    const later = ['The lantern ignites into gold light.'];
+    expect(sent({ ...shot, action: 'Mio climbs past the glowing lantern.' }, later)).toBeUndefined();
+    expect(sent({ ...shot, continuityNotes: 'The lantern is lit.' }, later)).toBeUndefined();
+    expect(sent({ ...shot, propStates: [{ slug: 'lantern', state: 'lantern glowing gold' }] }, later)).toBeUndefined();
+  });
+
+  it('keeps a change no earlier action undoes, a negated or opposite state, and an undo of another object', () => {
+    const later = ['Mio opens the hatch.', 'The lantern ignites into gold light.'];
+    expect(sent(shot, later)).toEqual(later);
+    expect(sent({ ...shot, continuityNotes: 'The lantern is dark and unlit; no lit lamp is visible.' }, later), 'the h3 shot 2 notes: unlit, and lit only after no').toEqual(later);
+    expect(sent(shot, ['Mio switches the radio off.', ...later]), 'a radio going off does not undo the lantern').toEqual(['Mio switches the radio off.', ...later]);
+    expect(sent(shot, ['Mio closes the hatch.', 'Mio opens the hatch.']), 'a hatch shut first is not open early').toEqual(['Mio closes the hatch.']);
+  });
+});
+
 describe('paid eval script', () => {
   it('prices a run at the measured cost per check, with a default cap that covers every fixture reserve', () => {
     const script = path.join(import.meta.dirname, '..', 'scripts', 'drift-check-eval.ts');
     const run = spawnSync(process.execPath, ['--import', 'tsx', script], { encoding: 'utf8', timeout: 30_000 });
     expect(run.status).toBe(2);
-    expect(run.stderr).toContain('25 checks at about $0.0084 each (about $0.2100)');
+    expect(run.stderr).toContain('26 checks at about $0.0084 each (about $0.2184)');
     const cap = Number(/default cap is \$(\d+\.\d+)/.exec(run.stderr)?.[1]);
     const fixtures = path.join(import.meta.dirname, 'fixtures', 'drift-check', 'eval');
     const cases = JSON.parse(fs.readFileSync(path.join(fixtures, 'cases.json'), 'utf8')) as Array<{ id: string; subject: 'clip' | 'keyframe'; image: string; shot: ShotListShot; subjects: DriftCheckSubjects; later?: string[] }>;
-    expect(cases).toHaveLength(25);
+    expect(cases).toHaveLength(26);
     const vision = new FalVisionProvider(strip, still);
     const reserves = cases.reduce((sum, item) => {
       const base = { shot: item.shot, subjects: item.subjects, ...(item.later ? { later: item.later } : {}), keyframe: { assetId: item.id, localPath: item.image } };
@@ -243,7 +271,7 @@ describe('automatic clip check', () => {
     expect(estimate).toMatchObject({ calls: 2, perCallUsdMicros: [100_000, expect.any(Number)] });
     // modeled maximum: sent bytes, framing, the strip image bound, and 3,000 completion tokens
     expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(27_500);
-    expect(estimate.perCallUsdMicros[1]).toBeLessThan(32_500);
+    expect(estimate.perCallUsdMicros[1]).toBeLessThan(33_500);
   });
 
   it.each([
@@ -371,6 +399,35 @@ describe('automatic clip check', () => {
     expect(await context.worker.runOnce()).toBe(true);
     expect(checks().n).toBe(2);
     expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done', endState: 'Emi sits on the stairs.' });
+  });
+
+  it('sends the later shots to the clip check and the on-demand check, and offers the check again once a later action is edited', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    const later = () => (context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal > 1 ORDER BY ordinal').all(context.project.id) as Array<{ content_json: string }>)
+      .map((row) => (JSON.parse(row.content_json) as ShotListShot).action);
+    const sentLater = (call: number) => JSON.parse((submit.mock.calls[call][1] as { input: { prompt: string } }).input.prompt.replace(/^Written shot \(data\):\n/, '')).later;
+    const { clip } = await runClip(context, shotId);
+    expect(later().length).toBeGreaterThan(0);
+    expect(sentLater(0), 'the automatic clip check reads the later shots').toEqual(later());
+    const judged = later();
+    const planCheck = () => planPipelineAction(context.db, context.pipeline, context.project.id, 'clip-checks', 1, [shotId]);
+    expect(planCheck, 'a check of the current later shots is not offered again').toThrow(/already checked/);
+
+    context.db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.action', ?) WHERE project_id = ? AND ordinal = 2").run('Emi waves from the far end of the pier.', context.project.id);
+    const checks = () => context.db.prepare("SELECT COUNT(*) AS n FROM spend_entries WHERE operation = 'clipCheck' AND state = 'settled'").get() as { n: number };
+    expect(checks().n, 'the edit runs no check by itself').toBe(1);
+    expect(planCheck, 'a check of the old later shots is offered again').not.toThrow();
+    expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done', laterFingerprint: laterFingerprint(judged) });
+    submit.mockResolvedValue({ request_id: 'check-2' });
+    result.mockResolvedValue({ requestId: 'check-2', data: { output: recorded[0].output, usage: recorded[0].usage } });
+    enqueue(context, 'clip-checks', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(checks().n).toBe(2);
+    expect(later()).toContain('Emi waves from the far end of the pier.');
+    expect(sentLater(1), 'the on-demand check reads the edited later shots').toEqual(later());
+    expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done', laterFingerprint: laterFingerprint(later()) });
   });
 
   it('marks free preview clips skipped without a check call', async () => {
