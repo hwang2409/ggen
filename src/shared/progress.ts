@@ -119,6 +119,9 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
   if (item.status !== 'failed') return false;
   const source = item.rejectedSource;
   if (!item.error?.contentRejected || !source?.shot) return true;
+  // a rejected edit is no failure of the shot's keyframe: a redraw is another request, and the fix itself shows the
+  // server's refusal of the same instruction
+  if (source.fix) return false;
   // the same rule as the start keyframe prompt: an action it leaves out is no new request
   const action = (content: BoardShot['content']) => job.type !== 'keyframe' || startKeyframeShowsAction(content) ? content.action : null;
   const visual = (content: BoardShot['content']) => [action(content), content.castSlugs, content.propSlugs ?? [], content.propStates ?? [],

@@ -420,6 +420,8 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const actions = (view: ShotView) => ({
     generate: (kind: InspectorKind) => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id } }]),
     estimate: (kind: InspectorKind) => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id } }),
+    fix: (assetId: string, instruction: string) => void start([{ kind: 'keyframe', target: { scope: 'shot', shotId: view.shot.id }, fix: { assetId, instruction } }]),
+    estimateFix: (assetId: string, instruction: string) => api.estimate({ kind: 'keyframe', target: { scope: 'shot', shotId: view.shot.id }, fix: { assetId, instruction } }),
     useVersion: async (asset: Asset) => {
       const { shot } = view;
       const choice = {
