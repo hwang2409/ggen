@@ -45,6 +45,7 @@
 .shot-card .end-tile { position: absolute; right: 4px; bottom: 22px; width: 28px; display: flex; flex-direction: column; align-items: stretch; }
 .shot-card .end-tile > .frame { width: 100%; border-radius: var(--r-1); outline: 1px solid rgba(255,255,255,.35); outline-offset: 0; }
 .shot-card .end-tile[data-empty] > .frame { background: rgba(18,18,18,.72); outline: 1px dashed var(--fg-3); }
+.shot-card .end-tile[data-verdict="differs"] > .frame { outline: 1.5px solid var(--amber); }
 .shot-card .end-label { font-size: 9px; line-height: 12px; text-align: center; background: rgba(18,18,18,.82); color: var(--fg-2); }
 .shot-grid > li:has(.shot-pick) .end-tile { bottom: 40px; } /* clear of the frame mark, which review mode moves above the number row */
 .shot-card .next { font-size: 12px; line-height: 16px; color: var(--fg-3); display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; min-width: 0; max-width: 100%; }

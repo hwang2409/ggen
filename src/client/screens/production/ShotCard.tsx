@@ -124,7 +124,8 @@ export function ShotCard({ view: latest, total, cast, provider, spend, now, sele
       aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}${drift.map((marker) => `, ${marker.title}`).join('')}${endLabel}`}>
       <span className="frames">
         <ShotFrame view={view} total={total} width={96} />
-        {endTile && <span className="end-tile" data-empty={end || view.active?.job.type === 'end_keyframe' ? undefined : true} aria-hidden="true">
+        {/* the end frame check's verdict outlines the tile as the card's marker names it */}
+        {endTile && <span className="end-tile" data-empty={end || view.active?.job.type === 'end_keyframe' ? undefined : true} data-verdict={drift.find((marker) => marker.subject === 'end_keyframe')?.verdict} aria-hidden="true">
           <EndFrame view={view} mark={false} /><span className="end-label">end</span>
         </span>}
       </span>

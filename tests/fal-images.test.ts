@@ -413,11 +413,11 @@ describe('fal image provider', () => {
     const endRequest = { ...startRequest, input: { ...startRequest.input, end: { start: trusted(start), endState: 'Maya stands at the open window, bell raised.' } } };
     const provider = new FalImageProvider(storage);
     try {
-      // one call at the start keyframe route price, and no check call
+      // one call at the start keyframe route price, then its check of the closing moment beside the start frame
       expect(provider.estimate(endRequest)).toEqual({ ...provider.estimate(startRequest), operation: 'end_keyframe' });
       expect(provider.estimate(endRequest)).toMatchObject({ usdMicros: 40_000, model: 'fal-ai/bytedance/seedream/v4.5/edit', operation: 'end_keyframe' });
-      expect(plannedDriftCheck(endRequest, provider)).toBeUndefined();
-      expect(plannedDriftCheck(startRequest, provider)).toBeDefined();
+      expect(plannedDriftCheck(endRequest, provider)).toMatchObject({ kind: 'keyframeCheck', input: { end: endRequest.input.end } });
+      expect(plannedDriftCheck(startRequest, provider)?.input).not.toHaveProperty('end');
       // a shot with no references still edits its start frame, never the text-to-image route
       const bare = { ...endRequest, input: { ...endRequest.input, shot: { ...shot, castSlugs: [] }, referenceAssets: [] } };
       expect(provider.estimate(bare)).toMatchObject({ usdMicros: 40_000, model: 'fal-ai/bytedance/seedream/v4.5/edit' });

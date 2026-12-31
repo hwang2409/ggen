@@ -88,7 +88,7 @@ export type Production = {
 };
 
 /** Generation actions available from the production board. */
-export type ShotGenerateRequest = GenerateRequest & { kind: 'keyframe' | 'end_keyframe' | 'clip' | 'clip_check' | 'captions' };
+export type ShotGenerateRequest = GenerateRequest & { kind: 'keyframe' | 'end_keyframe' | 'clip' | 'clip_check' | 'end_keyframe_check' | 'captions' };
 /** The shot assets one approval sets, each by its own route. */
 export type ShotAssetKind = 'keyframe' | 'end_keyframe' | 'clip';
 
@@ -168,7 +168,7 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
 const generationKind = EstimateResponse.shape.kind;
 // lane a's pipeline jobs (`type: 'pipeline'`) name their stage in `input.action`
 const pipelineKinds: Record<string, GenerationKind> = {
-  bible: 'bible', script: 'script', 'shot-list': 'shot_list', captions: 'captions', 'character-references': 'character_ref', keyframes: 'keyframe', 'end-keyframes': 'end_keyframe', clips: 'clip', 'clip-checks': 'clip_check',
+  bible: 'bible', script: 'script', 'shot-list': 'shot_list', captions: 'captions', 'character-references': 'character_ref', keyframes: 'keyframe', 'end-keyframes': 'end_keyframe', clips: 'clip', 'clip-checks': 'clip_check', 'end-keyframe-checks': 'end_keyframe_check',
 };
 
 /** The board kind of a server job type: `generate:<kind>`, `pipeline`, or `assemble`; null for anything else. */
@@ -237,9 +237,9 @@ export function jobView(job: ServerJob, model: string | null = null): Job | null
   const cancelled = job.status === 'cancelled' || job.status === 'cancel_requested';
   const items: JobItem[] = type === 'assemble'
     ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
-    // a clip job also checks each clip it makes (`<item>:check`); its row counts the clips, so only a check job lists checks,
-    // and a check's wardrobe call (`<item>:wardrobe:check`) is part of its check
-    : planned(job, job.items.filter((item) => type === 'clip_check' ? !item.itemKey.endsWith(':wardrobe:check') : !item.itemKey.endsWith(':check')).map((item) => itemView(item, cancelled)), status === 'queued' || status === 'running' ? 'queued' : 'cancelled');
+    // a clip or frame job also checks each asset it makes (`<item>:check`); its row counts the assets, so only a check job
+    // lists checks, and a check's wardrobe call (`<item>:wardrobe:check`) is part of its check
+    : planned(job, job.items.filter((item) => type === 'clip_check' || type === 'end_keyframe_check' ? !item.itemKey.endsWith(':wardrobe:check') : !item.itemKey.endsWith(':check')).map((item) => itemView(item, cancelled)), status === 'queued' || status === 'running' ? 'queued' : 'cancelled');
   return {
     id: job.id, type, subtitleMode: job.type === 'assemble' && (job.input as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required', provider: job.provider, model, status,
     progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),

@@ -56,7 +56,7 @@ function falReplies(data: Record<string, unknown>, wardrobe?: { output: string; 
 }
 
 /** Paid media comes from the mock renderer under the fal name; checks go through the real vision adapter and a stubbed fal client. */
-function paidClips(options: { afterClip?: () => void; beforeClip?: (request: GenerationRequest) => void; onMedia?: (request: GenerationRequest) => void; rejects?: (request: GenerationRequest) => boolean } = {}): GenerationProvider {
+function paidClips(options: { afterClip?: () => void; afterMedia?: (request: GenerationRequest) => void; beforeClip?: (request: GenerationRequest) => void; onMedia?: (request: GenerationRequest) => void; rejects?: (request: GenerationRequest) => boolean } = {}): GenerationProvider {
   const mock = new MockProvider();
   const vision = new FalVisionProvider(strip, still, ends);
   const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck' || request.kind === 'keyframeCheck' || request.kind === 'wardrobeCheck';
@@ -75,6 +75,7 @@ function paidClips(options: { afterClip?: () => void; beforeClip?: (request: Gen
       if (options.rejects?.(submitted.request)) throw new ProviderTerminalError('Rejected by the provider’s content check.', false, 'content_rejected');
       const clip = await mock.collect(submitted, state);
       if (submitted.kind === 'clip') options.afterClip?.();
+      options.afterMedia?.(submitted.request);
       return clip;
     },
   };
@@ -1066,5 +1067,182 @@ describe('fix with edit', () => {
     // a changed instruction, or a plain redraw, is another request
     expect(estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id, 'Put out the candle flame.'))!.blockedReason).toBeUndefined();
     expect(estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'keyframe', target: { scope: 'shot', shotId }, episode: 1 })!.blockedReason).toBeUndefined();
+  });
+});
+
+describe('end frame check', () => {
+  // the end frame is nearly the start frame: the lead never steps closer
+  const NOT_REACHED = { observed: 'Both stand where the start frame has them.', action: { verdict: 'not_shown', missing: 'the lead is still two steps back' }, sameAsStart: true, cast: [], props: [], unexpected: [], early: [] };
+  const SAME = 'The end frame is the same as the start frame: it does not show the end position.';
+  const usage = { cost: 0.0062, completion_tokens: 400 };
+  const ledgerOf = (context: Context, jobId: string) => context.db.prepare('SELECT state, operation, estimated_usd_micros AS estimated, actual_usd_micros AS actual FROM spend_entries WHERE job_id = ? ORDER BY rowid')
+    .all(jobId) as Array<{ state: string; operation: string; estimated: number; actual: number | null }>;
+  const endFrames = (context: Context, shotId: string) => createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'end_keyframe')
+    .filter((asset) => asset.shotId === shotId).sort((a, b) => a.version - b.version);
+
+  /**
+   * A free preview through the approved keyframe of the sample shot with an end position (and with `drawEnd`, a free
+   * preview end frame stored with no check, as end frames drawn before they were checked are); the project then
+   * switches to its configured provider.
+   */
+  async function readyForEndFrame(context: Context, { drawEnd = false } = {}) {
+    const { db, project } = context;
+    await readyForKeyframes(context);
+    const shot = db.prepare("SELECT id, content_json FROM shots WHERE project_id = ? AND json_extract(content_json, '$.endState') IS NOT NULL ORDER BY ordinal LIMIT 1").get(project.id) as { id: string; content_json: string };
+    enqueue(context, 'keyframes', [shot.id]);
+    expect(await context.worker.runOnce()).toBe(true);
+    const start = createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe').filter((asset) => asset.shotId === shot.id).at(-1)!;
+    approveShotAsset(db, shot.id, start.id, 'keyframe');
+    if (drawEnd) {
+      enqueue(context, 'end-keyframes', [shot.id]);
+      expect(await context.worker.runOnce()).toBe(true);
+      db.prepare("UPDATE assets SET drift_check_json = NULL WHERE shot_id = ? AND kind = 'end_keyframe'").run(shot.id);
+    }
+    useConfiguredProvider(context);
+    return { shotId: shot.id, startId: start.id, endState: (JSON.parse(shot.content_json) as ShotListShot).endState! };
+  }
+  const sentShot = () => JSON.parse((submit.mock.calls[0][1] as { input: { prompt: string } }).input.prompt.replace(/^Written shot \(data\):\n/, '')) as Record<string, unknown>;
+
+  it('reads the closing moment: the end position, and each prop on screen at the end in its end state', () => {
+    const b3 = recorded.find((item) => item.case === 'b3')!;
+    const subjects: DriftCheckSubjects = { characters: b3.subjects.characters, props: [
+      { slug: 'kite', name: 'Red Kite', description: 'a red diamond kite with a bow tail' },
+      { slug: 'spool', name: 'Line Spool', description: 'a wooden line spool' },
+    ] };
+    const shot: ShotListShot = { ...b3.shot, endState: 'Hina ends with both arms raised, the kite high above her.', propSlugs: ['kite', 'spool'], propStates: [
+      { slug: 'kite', state: 'off screen below the pier ledge', endState: 'rises into frame beside the lead' },
+      { slug: 'spool', state: 'in her right hand', endState: 'off screen below the pier ledge' },
+    ] };
+    const closing = driftCheckShotData(shot, subjects, 'end_keyframe');
+    expect(closing.endState).toBe('Hina ends with both arms raised, the kite high above her.');
+    // the kite comes into frame by the end and the spool leaves it: the end frame is judged on the kite, in its end state
+    expect(closing.props).toEqual([{ slug: 'kite', look: expect.any(String), state: 'rises into frame beside the lead' }]);
+    // the start keyframe keeps its opening reading
+    const opening = driftCheckShotData(shot, subjects, 'keyframe');
+    expect(opening).not.toHaveProperty('endState');
+    expect(opening.props.map(({ slug, state }) => [slug, state])).toEqual([['kite', 'off screen below the pier ledge'], ['spool', 'in her right hand']]);
+  });
+
+  it('checks a fal end frame beside its approved start frame, at the closing moment, and stores the verdict on it', async () => {
+    falReplies({ output: JSON.stringify(NOT_REACHED), usage });
+    const context = setup('fal', paidClips());
+    const { shotId, startId, endState } = await readyForEndFrame(context);
+    const job = enqueue(context, 'end-keyframes', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, job.id)!.status, JSON.stringify(getJob(context.db, job.id)!.error)).toBe('complete');
+
+    const [end] = endFrames(context, shotId);
+    // one call: the start frame first, then the end frame it is compared with
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(still.mock.calls).toEqual([[context.storage.pathForTrustedAsset(startId)], [context.storage.pathForTrustedAsset(end.id)]]);
+    const { input } = submit.mock.calls[0][1] as { input: { system_prompt: string; image_urls: string[] } };
+    expect(input.system_prompt).not.toBe(KEYFRAME_CHECK_SYSTEM_PROMPT);
+    expect(input.system_prompt).toMatch(/end frame/);
+    expect(input.image_urls).toHaveLength(2);
+    expect(sentShot()).toMatchObject({ endState });
+    expect(end.driftCheck).toMatchObject({ state: 'done', verdict: 'differs', endState, costUsdMicros: 6_200, findings: [
+      { kind: 'action', source: 'end_keyframe', text: SAME },
+      { kind: 'action', source: 'end_keyframe', text: 'Not at the end position: the lead is still two steps back.' },
+    ] });
+  });
+
+  it('prices the check with its end frame, reserves both before either is sent, and settles it under keyframeCheck in the end frame stage', async () => {
+    falReplies({ output: JSON.stringify(NOT_REACHED), usage });
+    const context = setup('fal', paidClips());
+    const { shotId } = await readyForEndFrame(context);
+    const estimate = estimateGeneration(context.db, context.pipeline, context.project.id, { kind: 'end_keyframe', target: { scope: 'shot', shotId }, episode: 1 })!;
+    expect(estimate.blockedReason).toBeUndefined();
+    expect(estimate).toMatchObject({ calls: 2, perCallUsdMicros: [100_000, expect.any(Number)] });
+    // two images: more than the one-image keyframe check bound
+    expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(32_500);
+    const job = enqueue(context, 'end-keyframes', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+
+    const ledger = ledgerOf(context, job.id);
+    expect(ledger.slice(0, 2).map(({ state }) => state)).toEqual(['reserved', 'reserved']);
+    expect(ledger.filter(({ operation }) => operation === 'keyframeCheck')).toEqual([
+      { state: 'reserved', operation: 'keyframeCheck', estimated: estimate.perCallUsdMicros[1], actual: null },
+      expect.objectContaining({ state: 'submitted', operation: 'keyframeCheck' }),
+      expect.objectContaining({ state: 'settled', operation: 'keyframeCheck', actual: 6_200 }),
+    ]);
+    const stage = getProjectSpend(context.db, context.project.id).buckets.filter((bucket) => bucket.stage === 'end_frames');
+    // the stub end frame settles at $0; the check spend is in the end frame stage
+    expect(stage.reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(6_200);
+  });
+
+  it('releases the check reservation when the end frame fails, or the job is cancelled after it settles', async () => {
+    const failed = setup('fal', paidClips({ rejects: (request) => request.kind === 'keyframe' }));
+    const { shotId } = await readyForEndFrame(failed);
+    const failedJob = enqueue(failed, 'end-keyframes', [shotId]);
+    await failed.worker.runOnce();
+    expect(getJob(failed.db, failedJob.id)!.status).toBe('failed');
+    expect(ledgerOf(failed, failedJob.id).filter(({ operation }) => operation === 'keyframeCheck').map(({ state }) => state)).toEqual(['reserved', 'released']);
+
+    let jobId = '';
+    const cancelled = setup('fal', paidClips({ afterMedia: () => requestCancellation(cancelled.db, jobId) }));
+    const ready = await readyForEndFrame(cancelled);
+    jobId = enqueue(cancelled, 'end-keyframes', [ready.shotId]).id;
+    expect(await cancelled.worker.runOnce()).toBe(true);
+    expect(getJob(cancelled.db, jobId)!.status).toBe('cancelled');
+    expect(ledgerOf(cancelled, jobId).filter(({ operation }) => operation === 'keyframeCheck').map(({ state }) => state)).toEqual(['reserved', 'released']);
+    expect(endFrames(cancelled, ready.shotId)[0].driftCheck).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('checks an end frame stored with no check on demand, as one priced call, and offers it only once', async () => {
+    falReplies({ output: JSON.stringify(NOT_REACHED), usage });
+    const context = setup('fal', paidClips());
+    const { shotId, startId, endState } = await readyForEndFrame(context, { drawEnd: true });
+    const [old] = endFrames(context, shotId);
+    expect(old.driftCheck).toBeNull();
+    const request = { kind: 'end_keyframe_check' as const, target: { scope: 'shot' as const, shotId }, episode: 1 };
+    // a kind the routes do not know is refused before any estimate
+    const priced = () => { try { return estimateGeneration(context.db, context.pipeline, context.project.id, request)!; } catch (error) { return { blockedReason: String(error), calls: 0 }; } };
+    const estimate = priced();
+    expect(estimate.blockedReason).toBeUndefined();
+    expect(estimate).toMatchObject({ calls: 1 });
+    const { job } = enqueueGeneration(context.db, context.pipeline, context.project.id, request)!;
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, job.id)!.status, JSON.stringify(getJob(context.db, job.id)!.error)).toBe('complete');
+
+    expect(still.mock.calls).toEqual([[context.storage.pathForTrustedAsset(startId)], [context.storage.pathForTrustedAsset(old.id)]]);
+    expect(endFrames(context, shotId)[0].driftCheck).toMatchObject({ state: 'done', verdict: 'differs', endState, findings: expect.arrayContaining([{ kind: 'action', source: 'end_keyframe', text: SAME }]) });
+    expect(ledgerOf(context, job.id).filter(({ state }) => state === 'settled')).toEqual([expect.objectContaining({ operation: 'keyframeCheck', actual: 6_200 })]);
+    expect(getProjectSpend(context.db, context.project.id).buckets.filter((bucket) => bucket.stage === 'end_frames').reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(6_200);
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, request)!.blockedReason).toMatch(/end frame of shot \d+ is already checked/);
+  });
+
+  it('fixes an end frame its check found different with an edit of that version, toward the closing moment', async () => {
+    falReplies({ output: JSON.stringify(NOT_REACHED), usage });
+    const sent: GenerationRequest[] = [];
+    const context = setup('fal', paidClips({ onMedia: (request) => sent.push(request) }));
+    const { shotId, startId, endState } = await readyForEndFrame(context);
+    enqueue(context, 'end-keyframes', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+    const [source] = endFrames(context, shotId);
+    expect(source.driftCheck).toMatchObject({ state: 'done', verdict: 'differs' });
+
+    const instruction = `Show the end position: ${endState} Change nothing else.`;
+    const fix = { kind: 'end_keyframe' as const, target: { scope: 'shot' as const, shotId }, episode: 1, fix: { assetId: source.id, instruction } };
+    const estimate = estimateGeneration(context.db, context.pipeline, context.project.id, fix)!;
+    expect(estimate.blockedReason).toBeUndefined();
+    expect(estimate).toMatchObject({ calls: 2 });
+    // fal gives the check of the new version its own request id
+    submit.mockImplementation(async () => ({ request_id: 'check-2' }));
+    const { job } = enqueueGeneration(context.db, context.pipeline, context.project.id, fix)!;
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, job.id)!.status, JSON.stringify(getJob(context.db, job.id)!.error)).toBe('complete');
+
+    const edit = sent.at(-1)!;
+    if (edit.kind !== 'keyframe') throw new Error('expected a keyframe request');
+    expect(edit.input.fix).toEqual({ source: { assetId: source.id, version: 1, localPath: context.storage.pathForTrustedAsset(source.id) }, instruction });
+    expect(edit.input.end).toMatchObject({ start: { assetId: startId }, endState });
+    const versions = endFrames(context, shotId);
+    expect(versions).toHaveLength(2);
+    expect(versions[1].metadata).toMatchObject({ sourceAssetId: startId, editOf: { assetId: source.id, version: 1 } });
+    // the edited version is checked too
+    expect(versions[1].driftCheck).toMatchObject({ state: 'done' });
+    // a start keyframe is not an end frame to fix
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, { ...fix, fix: { assetId: startId, instruction } })!.blockedReason).toMatch(/not an end frame of this shot/);
   });
 });

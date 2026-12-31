@@ -133,7 +133,8 @@ export type GenerationRequest =
       };
     }
   | {
-      // One vision call: the published keyframe, judged as the start of the written action.
+      // One vision call: the published keyframe, judged as the start of the written action; with `end`, an end frame
+      // judged as the shot's closing moment beside the approved start frame it was edited from.
       kind: 'keyframeCheck';
       input: {
         shot: ShotListInput['shots'][number];
@@ -141,6 +142,7 @@ export type GenerationRequest =
         // what the episode's later shots make happen: none of it may show yet
         later?: string[];
         keyframe: { assetId: string; localPath: string };
+        end?: { start: { assetId: string; localPath: string }; endState: string };
       };
     }
   | {

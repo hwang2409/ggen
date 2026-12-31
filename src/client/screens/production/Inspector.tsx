@@ -1,6 +1,6 @@
 import { CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { keyframeFixInstruction, onScreenCaption, startKeyframeShowsAction, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
+import { keyframeFixInstruction, onScreenCaption, startKeyframeShowsAction, type Asset, type BibleInput, type DriftCheck, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { Link } from '../../route';
@@ -13,13 +13,15 @@ import { ContentRejectedPanel } from './ContentRejectedPanel';
 import { currentCheck, DriftPanel, skippedNote, type DriftAction, type FixAction } from './DriftCheck';
 import { EndFrame, ShotFrame, showsEndFrame } from './ShotCard';
 
-export type InspectorKind = 'keyframe' | 'end_keyframe' | 'clip' | 'clip_check';
+export type InspectorKind = 'keyframe' | 'end_keyframe' | 'clip' | 'clip_check' | 'end_keyframe_check';
+/** The frames "Fix with edit" makes a new version of. */
+export type FixKind = 'keyframe' | 'end_keyframe';
 export type InspectorActions = {
   generate: (kind: InspectorKind) => void;
   estimate: (kind: InspectorKind) => Promise<EstimateResponse>;
-  /** "Fix with edit": a new keyframe version edited from `assetId` by `instruction`, and its price. */
-  fix: (assetId: string, instruction: string) => void;
-  estimateFix: (assetId: string, instruction: string) => Promise<EstimateResponse>;
+  /** "Fix with edit": a new keyframe or end frame version edited from `assetId` by `instruction`, and its price. */
+  fix: (kind: FixKind, assetId: string, instruction: string) => void;
+  estimateFix: (kind: FixKind, assetId: string, instruction: string) => Promise<EstimateResponse>;
   useVersion: (asset: Asset) => void;
   /** The user does not use this end frame: it stops waiting for review and the clip runs without it. Nothing is deleted. */
   dismissEndKeyframe: (asset: Asset) => void;
@@ -37,8 +39,8 @@ type Props = {
   /** Per kind, why a new one waits on the running job of that kind (`jobLock`); approvals stay open. */
   waits: Record<'keyframe' | 'end_keyframe' | 'clip', string | null>;
   busy: boolean;
-  /** A `clip-checks` job item for this shot is queued or running; such jobs do not mark the shot `active`. */
-  checking: boolean;
+  /** A `clip-checks` or `end-keyframe-checks` job item for this shot is queued or running; such jobs do not mark the shot `active`. */
+  checking: { clip: boolean; end_keyframe: boolean };
   approvalError?: string;
   previewingApproval: boolean;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
@@ -107,25 +109,35 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
     disabled: Boolean(active) || !clipEstimate || Boolean(lockOf(clipEstimate)) || Boolean(waits.clip) || Boolean(endWait) } : null;
   const clipCheck = currentCheck(view, 'clip');
   const keyframeCheck = currentCheck(view, 'keyframe');
+  const endCheck = currentCheck(view, 'end_keyframe');
   const estimateCheck = useCallback(() => estimate('clip_check'), [estimate]);
-  // the edit runs under the keyframe's own locks: one keyframe job per shot at a time
-  const fixedAsset = keyframeCheck?.asset;
-  const fix: FixAction | null = fixedAsset && keyframeCheck.check?.state === 'done' ? {
-    prefill: keyframeFixInstruction(keyframeCheck.check.findings ?? [], shot.content, bible.characters, bible.props ?? []),
-    estimate: (instruction) => actions.estimateFix(fixedAsset.id, instruction),
-    run: (instruction) => actions.fix(fixedAsset.id, instruction),
-    disabled: Boolean(active) || Boolean(waits.keyframe),
+  const estimateEndCheck = useCallback(() => estimate('end_keyframe_check'), [estimate]);
+  // the edit runs under the frame's own locks: one keyframe (or end frame) job per shot at a time
+  const fixOf = (kind: FixKind, current: typeof keyframeCheck): FixAction | null => current && current.check?.state === 'done' ? {
+    prefill: keyframeFixInstruction(current.check.findings ?? [], shot.content, bible.characters, bible.props ?? [], kind === 'end_keyframe' ? 'closing' : 'opening'),
+    estimate: (instruction) => actions.estimateFix(kind, current.asset.id, instruction),
+    run: (instruction) => actions.fix(kind, current.asset.id, instruction),
+    disabled: Boolean(active) || Boolean(waits[kind]),
   } : null;
-  // the server checks the approved clip, else the newest current one; a check is offered only on that clip
+  const fix = fixOf('keyframe', keyframeCheck);
+  const endFix = fixOf('end_keyframe', endCheck);
+  // the end frame panel's redraw is the end frame's own generate, at its price and under its locks
+  const endRedraw: DriftAction | null = endPrice ? { label: 'Redraw end frame', estimate: estimateLabel(endPrice, provider), onClick: () => actions.generate('end_keyframe'),
+    disabled: Boolean(active) || Boolean(lockOf(endPrice)) || Boolean(waits.end_keyframe) } : null;
+  // the server checks the approved clip (or end frame), else the newest current one; a check is offered only on that one
   const checkable = clip && clip.staleAt === null ? clip : view.clips.find((c) => c.staleAt === null) ?? null;
-  // one note per shot: free preview media skips both checks with the same words
-  const skipped = [...new Set([clipCheck, keyframeCheck].map((c) => c && skippedNote(c.asset, c.check)).filter((note) => note !== null))];
+  const approvedEnd = view.endKeyframes.find((a) => a.id === shot.approvedEndKeyframeAssetId && a.staleAt === null);
+  const checkableEnd = approvedEnd ?? view.endKeyframes.find((a) => a.staleAt === null) ?? null;
+  // one note per shot: free preview media skips every check with the same words
+  const skipped = [...new Set([clipCheck, keyframeCheck, endCheck].map((c) => c && skippedNote(c.asset, c.check)).filter((note) => note !== null))];
   const primaryLock = endWait ?? lock ?? (animatable ? waits.clip : waits.keyframe);
   // the lock lines in the footer; the primary names its lock line only when that line renders
   const lockLines = [lock && !contentRejected ? lock : null, active ? null : waits.keyframe, !active && animatable ? waits.clip : null, endWait]
     .filter((text): text is string => Boolean(text));
   const lockId = primaryLock && lockLines.includes(primaryLock) ? `${shot.id}-lock` : undefined;
-  const recheckable = !active && !checking && clipCheck !== null && clipCheck.asset === checkable && (clipCheck.check === null || clipCheck.check.state === 'failed' || clipCheck.outdated);
+  const recheckable = !active && !checking.clip && clipCheck !== null && clipCheck.asset === checkable && (clipCheck.check === null || clipCheck.check.state === 'failed' || clipCheck.outdated);
+  // an end frame drawn before end frames were checked has none: it is checked on demand
+  const endRecheckable = !active && !checking.end_keyframe && endCheck !== null && endCheck.asset === checkableEnd && (endCheck.check === null || endCheck.check.state === 'failed');
 
   return (
     <aside className="inspector" aria-labelledby={`${shot.id}-h`}>
@@ -164,7 +176,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 
         <div className={endState ? 'flex flex-col gap-4' : 'flex gap-4 items-start'}>
           <ShotMedia view={view} total={total} end={endState !== null} />
-          {endState && <EndFrameActions view={view} provider={provider} spend={spend} estimate={endPrice} wait={waits.end_keyframe} busy={busy} actions={actions} />}
+          {endState && <EndFrameActions view={view} provider={provider} spend={spend} estimate={endPrice} wait={waits.end_keyframe} busy={busy} actions={actions} check={endCheck?.check ?? null} />}
           <dl className="inspector-facts">
             <div><dt>Keyframe</dt><dd>{keyframe
               ? <StatusMarker tone={view.keyframeApproved ? 'approved' : 'draft'}>{`v${keyframe.version} ${view.keyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
@@ -198,9 +210,11 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           </dl>
         </div>
 
-        {clipCheck && <DriftPanel subject="clip" asset={clipCheck.asset} check={clipCheck.check} redraw={redraw} reclip={reclip} provider={provider} spend={spend} busy={busy} checking={checking}
+        {clipCheck && <DriftPanel subject="clip" asset={clipCheck.asset} check={clipCheck.check} redraw={redraw} reclip={reclip} provider={provider} spend={spend} busy={busy} checking={checking.clip}
           recheck={recheckable ? { estimate: estimateCheck, run: () => actions.generate('clip_check') } : null} endPositionHref={shot.content.endState ? null : storyHref} outdated={clipCheck.outdated} />}
         {keyframeCheck && <DriftPanel subject="keyframe" asset={keyframeCheck.asset} check={keyframeCheck.check} redraw={redraw} reclip={reclip} fix={fix} recheck={null} provider={provider} spend={spend} busy={busy} checking={false} />}
+        {endCheck && <DriftPanel subject="end_keyframe" asset={endCheck.asset} check={endCheck.check} redraw={endRedraw} reclip={null} fix={endFix} provider={provider} spend={spend} busy={busy} checking={checking.end_keyframe}
+          recheck={endRecheckable ? { estimate: estimateEndCheck, run: () => actions.generate('end_keyframe_check') } : null} />}
         {skipped.map((note) => <p key={note} className="drift-note">{note}</p>)}
 
         <section aria-labelledby={`${shot.id}-text`} className="flex flex-col gap-3">
@@ -320,8 +334,10 @@ function Versions({ label, assets, current }: { label: string; assets: Asset[]; 
  * The end frame's own steps, per shot only (no board batch): draw it once the start keyframe is approved, approve the one under review
  * through the same impact preview as every approval, or redraw it. Priced by the estimate route like every paid action.
  */
-function EndFrameActions({ view, provider, spend, estimate, wait, busy, actions }: {
+function EndFrameActions({ view, provider, spend, estimate, wait, busy, actions, check }: {
   view: ShotView; provider: ProviderMode; spend: SpendSummary; estimate: EstimateResponse | null; wait: string | null; busy: boolean; actions: InspectorActions;
+  /** The check of the shown end frame, whose verdict the near-miss line reads. */
+  check: DriftCheck | null;
 }) {
   const { endKeyframe, active } = view;
   if (!view.keyframeApproved) {
@@ -350,9 +366,18 @@ function EndFrameActions({ view, provider, spend, estimate, wait, busy, actions 
         </Button>
       </div>
       {/* a clip pulled toward an end frame that misses the end position moves worse than a plain clip */}
-      {review && !view.endKeyframeDismissed && <p className="text-12 text-fg-3">Approve only if it shows the end position. A near miss makes worse motion than no end frame.</p>}
+      {review && !view.endKeyframeDismissed && <p className="text-12 text-fg-3">{nearMissNote(check)}</p>}
     </div>
   );
+}
+
+/** Beside "Approve end frame": the check's verdict when there is one, since a near miss makes worse motion than no end frame. */
+function nearMissNote(check: DriftCheck | null): string {
+  const verdict = check?.state === 'done' ? check.verdict : undefined;
+  if (verdict === 'differs') return 'The check found this end frame differs from the shot. A near miss makes worse motion than no end frame: fix or redraw it, or do not use it.';
+  if (verdict === 'matches') return 'The check found it shows the end position. Approve only if it does.';
+  if (verdict === 'review') return 'The check could not tell if it shows the end position. Approve only if it does. A near miss makes worse motion than no end frame.';
+  return 'Approve only if it shows the end position. A near miss makes worse motion than no end frame.';
 }
 
 /**

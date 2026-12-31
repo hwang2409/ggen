@@ -1,5 +1,5 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
-import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, wardrobeCheckRequest, WardrobeCheckOutput, wardrobeFindings, withWardrobeFindings, type ClipCheckRequest, type DriftCheckRequest, type DriftCheckSubject, type WardrobeCheckRequest } from './drift-check.js';
+import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, plannedDriftCheck, subjectNoun, wardrobeCheckRequest, WardrobeCheckOutput, wardrobeFindings, withWardrobeFindings, type DriftCheckRequest, type DriftCheckSubject, type WardrobeCheckRequest } from './drift-check.js';
 import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
@@ -28,8 +28,10 @@ import { seriesMemory } from './series-memory.js';
 import { listed } from '../db/repositories/listed.js';
 
 export const PipelineActionSchema = z.enum([
-  'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'end-keyframes', 'clips', 'clip-checks', 'assembly',
+  'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'end-keyframes', 'clips', 'clip-checks', 'end-keyframe-checks', 'assembly',
 ]);
+/** The on-demand checks of a shot's current asset: a clip, or an end frame drawn before end frames were checked. */
+type CheckAction = 'clip-checks' | 'end-keyframe-checks';
 export type PipelineAction = z.infer<typeof PipelineActionSchema>;
 
 // Active-work estimates also read legacy kind-only request records.
@@ -177,36 +179,46 @@ function resolveShotIds(db: Database.Database, projectId: string, episodeId: str
   return ids;
 }
 
-/** The clip of a shot a check judges: the approved clip while it is current, else the newest current clip. */
-function checkableClip(db: Database.Database, shot: ShotRow): Asset | undefined {
+const CHECKED = {
+  'clip-checks': { kind: 'clip', approved: 'approved_clip_asset_id', noun: 'clip', redo: 'Make a new clip' },
+  'end-keyframe-checks': { kind: 'end_keyframe', approved: 'approved_end_keyframe_asset_id', noun: 'end frame', redo: 'Draw a new end frame' },
+} as const satisfies Record<CheckAction, { kind: Asset['kind']; approved: keyof ShotRow; noun: string; redo: string }>;
+
+/** The clip or end frame of a shot a check judges: the approved one while it is current, else the newest current one. */
+function checkableAsset(db: Database.Database, shot: ShotRow, action: CheckAction): Asset | undefined {
+  const { kind, approved: column } = CHECKED[action];
   const assets = createAssetRepository(db);
-  const approved = shot.approved_clip_asset_id ? assets.get(shot.approved_clip_asset_id) : undefined;
+  const approvedId = shot[column];
+  const approved = approvedId ? assets.get(approvedId) : undefined;
   if (approved && !approved.staleAt) return approved;
-  const newest = db.prepare("SELECT id FROM assets WHERE shot_id = ? AND kind = 'clip' AND stale_at IS NULL ORDER BY version DESC LIMIT 1").get(shot.id) as { id: string } | undefined;
+  const newest = db.prepare('SELECT id FROM assets WHERE shot_id = ? AND kind = ? AND stale_at IS NULL ORDER BY version DESC LIMIT 1').get(shot.id, kind) as { id: string } | undefined;
   return newest ? assets.get(newest.id) : undefined;
 }
 
-function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId: string, requested: string[] | undefined): string[] {
+function resolveCheckIds(db: Database.Database, projectId: string, episodeId: string, action: CheckAction, requested: string[] | undefined): string[] {
   const rows = shots(db, projectId, episodeId);
   if (requested?.some((id) => !rows.some((shot) => shot.id === id))) throw new EpisodeScopeError('itemIds must be listed shots in this episode');
   approvedDocument(db, projectId, 'shot_list', episodeId);
   const characterRows = characters(db, projectId);
+  const { noun, redo } = CHECKED[action];
+  // a clip check is also offered again once what it judged changed; an end frame changes with its shot (it goes stale)
   const basis = (shot: ShotRow) => {
+    if (action !== 'clip-checks') return undefined;
     const content = JSON.parse(shot.content_json) as ShotListShot;
     return { shot: content, later: laterShotActions(shot, rows), castReferenceIds: currentCastReferences(db, content, characterRows).map(({ assetId }) => assetId) };
   };
   const ids = selectIds(rows.map(({ id }) => id), requested, (id) => {
     const shot = rows.find((row) => row.id === id)!;
-    const clip = checkableClip(db, shot);
-    return !clip || !needsDriftCheck(clip.driftCheck, basis(shot));
+    const asset = checkableAsset(db, shot, action);
+    return !asset || !needsDriftCheck(asset.driftCheck, basis(shot));
   });
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
-    const clip = checkableClip(db, shot);
-    if (!clip) throw new Error(`shot ${shot.ordinal} has no current clip to check`);
-    if (clip.driftCheck?.state === 'failed' && clip.driftCheck.reason === DRIFT_CHECK_REJECTED) {
-      throw new Error(`${CONTENT_REJECTION_TITLE}. Make a new clip to check it.`);
+    const asset = checkableAsset(db, shot, action);
+    if (!asset) throw new Error(`shot ${shot.ordinal} has no current ${noun} to check`);
+    if (asset.driftCheck?.state === 'failed' && asset.driftCheck.reason === DRIFT_CHECK_REJECTED) {
+      throw new Error(`${CONTENT_REJECTION_TITLE}. ${redo} to check it.`);
     }
-    if (!needsDriftCheck(clip.driftCheck, basis(shot))) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
+    if (!needsDriftCheck(asset.driftCheck, basis(shot))) throw new Error(`the ${noun} of shot ${shot.ordinal} is already checked`);
   }
   return ids;
 }
@@ -236,7 +248,7 @@ function validateAndResolveItems(
     if (!shots(db, projectId, scopedId).length) throw new Error('current shots are required');
     return undefined;
   }
-  if (action === 'clip-checks') return resolveClipCheckIds(db, projectId, scopedId, requested);
+  if (action === 'clip-checks' || action === 'end-keyframe-checks') return resolveCheckIds(db, projectId, scopedId, action, requested);
   return resolveShotIds(db, projectId, scopedId, action, requested);
 }
 
@@ -677,23 +689,27 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
 }
 
 /**
- * The keyframe version a fix edits: a current keyframe of the shot that its check found different from the shot. A fix
- * is offered on a finding, so it never runs on a keyframe that matches or was not checked.
+ * The keyframe or end frame version a fix edits: a current one of the shot that its check found different from the shot.
+ * A fix is offered on a finding, so it never runs on a frame that matches or was not checked.
  */
-function keyframeFixSource(db: Database.Database, deps: PipelineDeps, projectId: string, shotId: string, assetId: string): KeyframeFix['source'] {
+function keyframeFixSource(db: Database.Database, deps: PipelineDeps, projectId: string, shotId: string, action: 'keyframes' | 'end-keyframes', assetId: string): KeyframeFix['source'] {
   const asset = createAssetRepository(db).get(assetId);
-  if (!asset || asset.projectId !== projectId || asset.shotId !== shotId || asset.kind !== 'keyframe') throw new Error('the keyframe to fix is not a keyframe of this shot');
-  if (!isAssetSourceCurrent(db, asset.id)) throw new Error('the keyframe to fix is stale; redraw the keyframe instead');
-  if (asset.driftCheck?.state !== 'done' || asset.driftCheck.verdict !== 'differs') throw new Error('only a keyframe that its check found different from the shot can be fixed with an edit');
+  const [kind, noun, one] = action === 'keyframes' ? ['keyframe', 'keyframe', 'a keyframe'] as const : ['end_keyframe', 'end frame', 'an end frame'] as const;
+  if (!asset || asset.projectId !== projectId || asset.shotId !== shotId || asset.kind !== kind) throw new Error(`the ${noun} to fix is not ${one} of this shot`);
+  if (!isAssetSourceCurrent(db, asset.id)) throw new Error(`the ${noun} to fix is stale; redraw the ${noun} instead`);
+  if (asset.driftCheck?.state !== 'done' || asset.driftCheck.verdict !== 'differs') throw new Error(`only ${one} that its check found different from the shot can be fixed with an edit`);
   return { assetId: asset.id, localPath: deps.storage.pathForTrustedAsset(asset.id), version: asset.version };
 }
 
-/** The start keyframe's request with the approved start frame and the end state: same route, price, and references. */
-function endKeyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
+/**
+ * The start keyframe's request with the approved start frame and the end state: same route, price, and references. A fix
+ * edits the end frame version it names instead of the start frame.
+ */
+function endKeyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], fix?: KeyframeFix): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   if (!row.approved_keyframe_asset_id) throw new Error('missing approved keyframe');
   if (!content.endState) throw new Error('missing end state');
-  const work = keyframeWork(id, deps, bible, characterRows, shotRows, 'closing');
+  const work = keyframeWork(id, deps, bible, characterRows, shotRows, 'closing', fix);
   if (work.request.kind !== 'keyframe') throw new Error('keyframe work returned another request');
   const start = { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) };
   return { ...mediaItem('end-keyframes', id), request: { ...work.request, input: { ...work.request.input, end: { start, endState: content.endState } } } };
@@ -724,7 +740,7 @@ function clipWork(db: Database.Database, id: string, deps: PipelineDeps, shotRow
 class MediaStyleConflict extends Error {}
 
 function mediaWork(db: Database.Database, action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], fix?: KeyframeFix): MediaWork {
-  if (fix && action !== 'keyframes') throw new Error('only a start keyframe can be fixed with an edit');
+  if (fix && action !== 'keyframes' && action !== 'end-keyframes') throw new Error('only a keyframe or an end frame can be fixed with an edit');
   // Recheck against current provenance: a style-only approval can keep an older shot list.
   const issues = styleReferenceIssues(bible.visualRules.style, bible);
   if (action !== 'character-references') {
@@ -734,7 +750,7 @@ function mediaWork(db: Database.Database, action: PipelineInput['action'], id: s
   if (issues.length) throw new MediaStyleConflict(issues.join('; '));
   const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
     : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows, 'opening', fix)
-    : action === 'end-keyframes' ? endKeyframeWork(id, deps, bible, characterRows, shotRows)
+    : action === 'end-keyframes' ? endKeyframeWork(id, deps, bible, characterRows, shotRows, fix)
     : action === 'clips' ? clipWork(db, id, deps, shotRows, bible, characterRows) : undefined;
   if (!work) throw new Error(`action ${action} does not generate media`);
   work.request.input.mediaProfile = effectiveStyle(bible.visualRules).mode;
@@ -950,10 +966,11 @@ async function runDriftCheck(
 async function checkCall(job: Job, context: JobContext, provider: GenerationProvider, itemKey: string, request: DriftCheckRequest, estimate?: CostEstimate): Promise<DriftCheck | undefined> {
   const subject = driftCheckSubject(request);
   const { endState } = request.input.shot;
-  const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), ...(subject === 'clip' && endState ? { endState } : {}), laterFingerprint: laterFingerprint(request.input.later ?? []), checkedAt: new Date().toISOString() });
+  // a clip or end frame check records the end position it judged against
+  const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), ...(subject !== 'keyframe' && endState ? { endState } : {}), laterFingerprint: laterFingerprint(request.input.later ?? []), checkedAt: new Date().toISOString() });
   try {
     const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
-    if (result.kind !== request.kind) throw new Error(`the ${subject} check returned the wrong result kind`);
+    if (result.kind !== request.kind) throw new Error(`the ${subjectNoun(subject)} check returned the wrong result kind`);
     return {
       state: 'done',
       // a replayed attempt holds the raw output it was collected with, maybe from an older check schema
@@ -965,7 +982,7 @@ async function checkCall(job: Job, context: JobContext, provider: GenerationProv
     if (error instanceof GenerationCancelledError) return undefined;
     const attempt = latestAttempt(context.db, job.id, itemKey);
     if (attempt?.state === 'submitted' || attempt?.state === 'collected') {
-      throw new RecoverableHandlerError(`the ${subject} check is still at fal`, { cause: error });
+      throw new RecoverableHandlerError(`the ${subjectNoun(subject)} check is still at fal`, { cause: error });
     }
     if (!attempt || (attempt.state !== 'settled' && attempt.state !== 'failed')) return undefined;
     return { state: 'failed', reason: failureReason(error, attempt.error), costUsdMicros: settledUsdMicros(context.db, attempt.reservationId), ...base() };
@@ -1036,36 +1053,51 @@ async function runWardrobeCheck(
   }
 }
 
-/** The check of a shot's current clip, against the keyframe that clip was animated from. */
-function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], characterRows: CharacterRow[], id: string): ClipCheckRequest {
+/**
+ * The check of a shot's current clip, against the keyframe that clip was animated from; or of its current end frame,
+ * beside the start frame it was edited from.
+ */
+function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], characterRows: CharacterRow[], action: CheckAction, id: string): DriftCheckRequest {
   const { row, content } = shotForWork(id, shotRows);
-  const clip = checkableClip(db, row);
-  const keyframeId = (clip?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
-  if (!clip || typeof keyframeId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
+  const asset = checkableAsset(db, row, action);
+  const sourceId = (asset?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
+  const subject = { shot: content, subjects: mediaSubjects(content, bible), later: laterShotActions(row, shotRows) };
+  const published = (assetId: string) => ({ assetId, localPath: deps.storage.pathForTrustedAsset(assetId) });
+  if (action === 'end-keyframe-checks') {
+    if (!asset || typeof sourceId !== 'string') throw new Error(`shot ${row.ordinal} has no end frame with a known start frame to check`);
+    if (!content.endState) throw new Error(`shot ${row.ordinal} has no end state to check the end frame against`);
+    return { kind: 'keyframeCheck', input: { ...subject, keyframe: published(asset.id), end: { start: published(sourceId), endState: content.endState } } };
+  }
+  if (!asset || typeof sourceId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
   const references = castReferences(db, deps, content, characterRows);
   return { kind: 'clipCheck', input: {
-    shot: content, subjects: mediaSubjects(content, bible), later: laterShotActions(row, shotRows),
-    keyframe: { assetId: keyframeId, localPath: deps.storage.pathForTrustedAsset(keyframeId) },
-    clip: { assetId: clip.id, localPath: deps.storage.pathForTrustedAsset(clip.id) },
+    ...subject, keyframe: published(sourceId), clip: published(asset.id),
     ...(references.length ? { castReferences: references } : {}),
   } };
 }
 
-async function runClipChecks(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput) {
+async function runChecks(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput & { action: CheckAction }) {
+  const clips = input.action === 'clip-checks';
   // wardrobe calls follow the check estimates in item order
   let chainedEstimateIndex = input.requests.length;
   for (const [index, id] of input.itemIds.entries()) {
     if (context.isCancellationRequested()) break;
-    const request = input.requests[index];
-    if (request.kind !== 'clipCheck') throw new Error('clip-checks plan contains a request that is not a clip check');
-    const wardrobeEstimate = wardrobeCheckRequest(request, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
-    const itemKey = `shot:${id}:clip:check`;
+    const check = input.requests[index];
+    const planned = check.kind === 'clipCheck' ? clips : check.kind === 'keyframeCheck' && Boolean(check.input.end) && !clips;
+    if (!planned || (check.kind !== 'clipCheck' && check.kind !== 'keyframeCheck')) {
+      throw new Error(`${input.action} plan contains a request that is not ${clips ? 'a clip' : 'an end frame'} check`);
+    }
+    const wardrobeEstimate = wardrobeCheckRequest(check, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
+    // the same item key as the check chained after the asset in its own job
+    const itemKey = `${mediaItem(clips ? 'clips' : 'end-keyframes', id).itemKey}:check`;
     if (context.completedItemIds().has(itemKey)) continue;
-    // a new clip, a stale clip, or a check written meanwhile makes this claim void
-    const basis = { shot: request.input.shot, later: request.input.later ?? [], castReferenceIds: (request.input.castReferences ?? []).map(({ assetId }) => assetId) };
-    if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId, basis)) continue;
-    if (provider.name === 'mock') saveDriftCheck(context.db, request.input.clip.assetId, skippedDriftCheck('clip', request.input.shot));
-    else await runDriftCheck(job, context, provider, itemKey, request, input.estimates[index], wardrobeEstimate);
+    // a new asset, a stale asset, or a check written meanwhile makes this claim void
+    const basis = check.kind === 'clipCheck'
+      ? { shot: check.input.shot, later: check.input.later ?? [], castReferenceIds: (check.input.castReferences ?? []).map(({ assetId }) => assetId) } : undefined;
+    const asset = checkedAsset(check);
+    if (!checkClaimIsCurrent(context.db, job.id, itemKey, asset.assetId, basis)) continue;
+    if (provider.name === 'mock') saveDriftCheck(context.db, asset.assetId, skippedDriftCheck(driftCheckSubject(check), check.input.shot));
+    else await runDriftCheck(job, context, provider, itemKey, check, input.estimates[index], wardrobeEstimate);
   }
   return { completedItemIds: [...context.completedItemIds()] };
 }
@@ -1095,13 +1127,11 @@ function withDriftCheck(
   estimate: CostEstimate | undefined,
   wardrobeEstimate: CostEstimate | undefined,
 ): DriftCheckChain {
-  // an end keyframe has no check: the keyframe check judges the opening and would flag every good end frame
-  if ((request.kind !== 'clip' && request.kind !== 'keyframe') || (request.kind === 'keyframe' && request.input.end)) {
-    return { reserve() {}, async run() {}, async resume() {}, release() {} };
-  }
+  if (request.kind !== 'clip' && request.kind !== 'keyframe') return { reserve() {}, async run() {}, async resume() {}, release() {} };
   const { db } = context;
   const itemKey = `${assetKey}:check`;
-  const subject: DriftCheckSubject = request.kind;
+  // an end keyframe is judged as the shot's closing moment, beside its start frame
+  const subject: DriftCheckSubject = request.kind === 'keyframe' && request.input.end ? 'end_keyframe' : request.kind;
   const check = async (asset: Pick<Asset, 'id'>) => {
     if (!estimate || !checkClaimIsCurrent(db, job.id, itemKey, asset.id)) return;
     const published = driftCheckRequest(request, { assetId: asset.id, localPath: deps.storage.pathForTrustedAsset(asset.id) });
@@ -1125,7 +1155,7 @@ function withDriftCheck(
     },
     release() {
       // only this item's unsent calls: the asset, its check, and the check's wardrobe call
-      releaseReservedAttempts(db, job.id, `the ${subject} did not complete`, [assetKey, itemKey, wardrobeItemKey(itemKey)]);
+      releaseReservedAttempts(db, job.id, `the ${subjectNoun(subject)} did not complete`, [assetKey, itemKey, wardrobeItemKey(itemKey)]);
     },
   };
 }
@@ -1219,7 +1249,7 @@ export function planPipelineAction(
     requiredShotCount(stored.target_seconds);
   }
   const resolvedItemIds = validateAndResolveItems(db, projectId, action, episodeId, itemIds) ?? [];
-  if (fix && (action !== 'keyframes' || itemIds?.length !== 1)) throw new Error('a fix edits the keyframe of one shot');
+  if (fix && ((action !== 'keyframes' && action !== 'end-keyframes') || itemIds?.length !== 1)) throw new Error('a fix edits the keyframe or end frame of one shot');
   const provider = pipelineProvider(deps, project.providerMode);
   let writingRetry: true | undefined;
   const requests = action === 'bible' || action === 'script' || action === 'shot-list'
@@ -1230,11 +1260,11 @@ export function planPipelineAction(
         return [writing.request];
       })()
     : action === 'captions' ? [captionRequest(db, projectId, requireEpisodeId(episodeId))]
-    : action === 'clip-checks' ? (() => {
+    : action === 'clip-checks' || action === 'end-keyframe-checks' ? (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const shotRows = shots(db, projectId, requireEpisodeId(episodeId));
         const characterRows = characters(db, projectId);
-        return resolvedItemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, characterRows, id));
+        return resolvedItemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, characterRows, action, id));
       })()
     : (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
@@ -1242,7 +1272,7 @@ export function planPipelineAction(
         const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
         return resolvedItemIds.map((id) => {
           const work = mediaWork(db, action, id, deps, bible, characterRows, shotRows,
-            fix && { source: keyframeFixSource(db, deps, projectId, id, fix.assetId), instruction: fix.instruction });
+            fix && { source: keyframeFixSource(db, deps, projectId, id, action as 'keyframes' | 'end-keyframes', fix.assetId), instruction: fix.instruction });
           if (provider.name === 'fal') assertMediaNotRejected(db, projectId, work.itemKey, work.request);
           return work.request;
         });
@@ -1291,8 +1321,8 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
       // Queued fal writing jobs may carry estimates from before a token cap change.
       const estimate = provider.name === 'fal' ? provider.estimate(request) : input.estimates[0];
       await runDocument(job, context, provider, input.action, request, estimate, input.writingRetry);
-    } else if (input.action === 'clip-checks') {
-      await runClipChecks(job, context, provider, input);
+    } else if (input.action === 'clip-checks' || input.action === 'end-keyframe-checks') {
+      await runChecks(job, context, provider, { ...input, action: input.action });
     } else {
       await runMediaBatch(job, context, deps, provider, input);
     }

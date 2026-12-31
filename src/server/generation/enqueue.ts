@@ -19,7 +19,7 @@ type GenerationPlan = { pipeline: PipelinePlan | null; adapter: AdapterInput; es
 
 const actions: Record<GenerateRequestType['kind'], AdapterInput['action']> = {
   bible: 'bible', script: 'script', shot_list: 'shot-list', captions: 'captions', character_ref: 'character-references',
-  keyframe: 'keyframes', end_keyframe: 'end-keyframes', clip: 'clips', clip_check: 'clip-checks',
+  keyframe: 'keyframes', end_keyframe: 'end-keyframes', clip: 'clips', clip_check: 'clip-checks', end_keyframe_check: 'end-keyframe-checks',
 };
 
 function adapterInput(input: GenerateRequestType): AdapterInput {
