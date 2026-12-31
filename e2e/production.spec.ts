@@ -713,6 +713,8 @@ test.describe('drift checks', () => {
       const panels = sheet.locator('.drift, .drift-note');
       await expect(panels.first()).toBeVisible();
       if (state === 'failed' || state === 'unchecked') await expect(sheet.getByRole('button', { name: /^Check clip/ })).toBeEnabled();
+      // free preview skips the keyframe and clip checks: one note for the shot
+      if (state === 'skipped') await expect(sheet.locator('.drift-note')).toHaveText(['Not checked: free preview.']);
       await panels.first().scrollIntoViewIfNeeded();
       await expect(sheet).toHaveScreenshot(`drift-inspector-${state}.png`);
     });

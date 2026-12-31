@@ -72,9 +72,9 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
 }
 
 /**
- * The checks as the server stores them (src/server/pipeline/clip-check.ts words them): 01 clip matches; 02 keyframe and clip
+ * The checks as the server stores them (src/server/pipeline/drift-check.ts words them): 01 clip matches; 02 keyframe and clip
  * differ, the clip on a defect that starts in its keyframe; 03 clip asks to check the action; 04 clip check failed; 05 a free
- * preview clip, not checked; 06 a clip from before checks; 07 keyframe asks to check the action; 08 and 10 match; 09 has a
+ * preview keyframe and clip, not checked; 06 a clip from before checks; 07 keyframe asks to check the action; 08 and 10 match; 09 has a
  * clip v2 waiting for review that differs.
  */
 function withDriftChecks(assets: Asset[], add: (id: string, ordinal: number, kind: 'keyframe' | 'clip', version: number, time: string) => Asset) {
@@ -93,6 +93,7 @@ function withDriftChecks(assets: Asset[], add: (id: string, ordinal: number, kin
     [clipOf(3), done('review', 'A pen hovers over a page.', [{ kind: 'action', source: 'clip', text: 'The action is not clear in these frames.' }])],
     [clipOf(4), { state: 'failed', reason: 'The check model did not answer in time.', checkedAt }],
     [Object.assign(clipOf(5), { provider: 'mock', model: 'mock/ffmpeg-push', costUsdMicros: 0 }), { state: 'skipped', reason: 'free preview clips are not checked', checkedAt }],
+    [keyframeOf(5), { state: 'skipped', reason: 'free preview keyframes are not checked', checkedAt }],
     [clipOf(6), null],
     [keyframeOf(7), done('review', 'Mara stands by a painting on a wall.', [{ kind: 'action', source: 'keyframe', text: 'Not visible: the safe stands open.' }])],
     [clipOf(7), done('matches', 'Mara swings a painting aside; an open safe is behind it.')],

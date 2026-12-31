@@ -57,7 +57,15 @@ type Props = {
   provider: ProviderMode;
   spend: SpendSummary;
   busy: boolean;
+  /** A `clip-checks` job item for this shot is queued or running. */
+  checking: boolean;
 };
+
+/** Why a skipped check was skipped, as one line; null when the check was not skipped. */
+export function skippedNote(asset: Asset, check: DriftCheck | null): string | null {
+  if (check?.state !== 'skipped') return null;
+  return `Not checked${asset.provider === 'mock' ? ': free preview.' : check.reason ? `: ${check.reason.replace(/\.?$/, '.')}` : '.'}`;
+}
 
 const footer: Record<DriftSubject, string> = {
   clip: 'A model checked 3 frames. It can be wrong.',
@@ -65,11 +73,12 @@ const footer: Record<DriftSubject, string> = {
 };
 
 /** Under the shot's media in the inspector: the verdict, its findings, what the model saw, and the step that fixes it. */
-export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy }: Props) {
+export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy, checking }: Props) {
   const label = `${subjectName(subject)} v${asset.version} check`;
-  if (check?.state === 'skipped') {
-    return <p className="drift-note">Not checked{asset.provider === 'mock' ? ': free preview.' : check.reason ? `: ${check.reason.replace(/\.?$/, '.')}` : '.'}</p>;
-  }
+  // a skipped check is a note, not a panel: the inspector shows it once per shot (`skippedNote`)
+  if (check?.state === 'skipped') return null;
+  // a running check job replaces an unchecked or failed state, and offers nothing to start
+  if (checking && (check === null || check.state === 'failed')) return <Panel label={label} title="Checking" mark={<span className="d" />} />;
   if (check === null && !recheck) return null;
   if (check === null || check.state === 'failed') {
     // a keyframe has no check of its own to start: it is checked when it is made
@@ -103,7 +112,7 @@ export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, pro
   );
 }
 
-function Panel({ label, title, mark, verdict, children }: { label: string; title: string; mark: ReactNode; verdict?: Verdict; children: ReactNode }) {
+function Panel({ label, title, mark, verdict, children }: { label: string; title: string; mark: ReactNode; verdict?: Verdict; children?: ReactNode }) {
   return (
     <section className="drift" aria-label={label} data-verdict={verdict}>
       <h3 className="drift-h"><span className="drift-mark" aria-hidden="true">{mark}</span>{title}</h3>

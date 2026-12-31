@@ -224,7 +224,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
     const at = now();
     const file = { episodeId: null, sourceUrl: null, width: 720, height: 1280, prompt: null, seed: null, metadata: null, driftCheck: null, staleAt: null, createdAt: at, costUsdMicros: usd, provider: job.provider };
     if (kind === 'clip_check') {
-      // the check of the shot's approved clip, as src/server/pipeline/orchestrator.ts runClipChecks saves it
+      // the check of the shot's approved clip, as src/server/pipeline/orchestrator.ts saves it (runDriftCheck, or a skipped mark on free preview)
       const clip = api.assets.find((a) => a.id === api.shots.find((x) => x.id === itemKey)?.approvedClipAssetId);
       if (clip) clip.driftCheck = job.provider === 'mock' ? { state: 'skipped', reason: 'free preview clips are not checked', checkedAt: at }
         : { state: 'done', verdict: 'matches', findings: [], observed: 'The clip shows the shot.', checkedAt: at };

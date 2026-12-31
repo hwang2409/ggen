@@ -10,7 +10,7 @@ import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
 import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, timecode, type CastReference, type ShotView } from './model';
 import { ContentRejectedPanel } from './ContentRejectedPanel';
-import { currentCheck, DriftPanel, type DriftAction } from './DriftCheck';
+import { currentCheck, DriftPanel, skippedNote, type DriftAction } from './DriftCheck';
 import { ShotFrame } from './ShotCard';
 
 export type InspectorActions = {
@@ -31,6 +31,8 @@ type Props = {
   /** Per kind, why a new one waits on the running job of that kind (`jobLock`); approvals stay open. */
   waits: Record<'keyframe' | 'clip', string | null>;
   busy: boolean;
+  /** A `clip-checks` job item for this shot is queued or running; such jobs do not mark the shot `active`. */
+  checking: boolean;
   approvalError?: string;
   previewingApproval: boolean;
   /** The story workshop, where the shot list (and so a shot's prompts and subtitle) is edited; the link opens it at this shot. */
@@ -51,7 +53,7 @@ function canUseVersion(asset: Asset, view: ShotView) {
 }
 
 /** Shot inspector: the one place to read a shot's state, pick its versions, and run its next paid call. */
-export function Inspector({ view, index, total, provider, spend, bible, references, waits, busy, approvalError, previewingApproval, storyHref, onClose, actions }: Props) {
+export function Inspector({ view, index, total, provider, spend, bible, references, waits, busy, checking, approvalError, previewingApproval, storyHref, onClose, actions }: Props) {
   const { shot, keyframe, clip, failure, active } = view;
   const heading = useRef<HTMLHeadingElement>(null);
   // a layout effect, so focus is on the heading in the same commit the inspector shows
@@ -87,7 +89,9 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   const estimateCheck = useCallback(() => estimate('clip_check'), [estimate]);
   // the server checks the approved clip, else the newest current one; a check is offered only on that clip
   const checkable = clip && clip.staleAt === null ? clip : view.clips.find((c) => c.staleAt === null) ?? null;
-  const recheckable = !active && clipCheck !== null && clipCheck.asset === checkable && (clipCheck.check === null || clipCheck.check.state === 'failed');
+  // one note per shot: free preview media skips both checks with the same words
+  const skipped = [...new Set([clipCheck, keyframeCheck].map((c) => c && skippedNote(c.asset, c.check)).filter((note) => note !== null))];
+  const recheckable = !active && !checking && clipCheck !== null && clipCheck.asset === checkable && (clipCheck.check === null || clipCheck.check.state === 'failed');
 
   return (
     <aside className="inspector" aria-labelledby={`${shot.id}-h`}>
@@ -146,9 +150,10 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           </dl>
         </div>
 
-        {clipCheck && <DriftPanel subject="clip" asset={clipCheck.asset} check={clipCheck.check} redraw={redraw} reclip={reclip} provider={provider} spend={spend} busy={busy}
+        {clipCheck && <DriftPanel subject="clip" asset={clipCheck.asset} check={clipCheck.check} redraw={redraw} reclip={reclip} provider={provider} spend={spend} busy={busy} checking={checking}
           recheck={recheckable ? { estimate: estimateCheck, run: () => actions.generate('clip_check') } : null} />}
-        {keyframeCheck && <DriftPanel subject="keyframe" asset={keyframeCheck.asset} check={keyframeCheck.check} redraw={redraw} reclip={reclip} recheck={null} provider={provider} spend={spend} busy={busy} />}
+        {keyframeCheck && <DriftPanel subject="keyframe" asset={keyframeCheck.asset} check={keyframeCheck.check} redraw={redraw} reclip={reclip} recheck={null} provider={provider} spend={spend} busy={busy} checking={false} />}
+        {skipped.map((note) => <p key={note} className="drift-note">{note}</p>)}
 
         <section aria-labelledby={`${shot.id}-text`} className="flex flex-col gap-3">
           <div className="flex items-center justify-between pb-2 border-b border-line">
