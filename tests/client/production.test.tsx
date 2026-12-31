@@ -829,6 +829,24 @@ describe('production board', () => {
     expect(estimateLabel([priced, { maxReservationUsdMicros: 0, blockedReason: 'an approved keyframe is required for every clip' } as EstimateResponse], 'fal', true)).toBeUndefined();
   });
 
+  it('shows a clip check judged against an old end position as out of date, with a priced check again and no verdict', async () => {
+    // shot 02's clip check says the clip differs; it judged the shot before this end position was written
+    const api = await open(`${board}?shot=${shotId(2)}`, 'checked', 'normal', (server) => {
+      Object.assign(server.shots.find((s) => s.id === shotId(2))!.content as object, { endState: 'Julian lets go of the contract on Mara\'s side.' });
+    });
+    const panel = await screen.findByRole('region', { name: 'Clip v2 check' });
+    expect(within(panel).getByRole('heading')).toHaveTextContent('Check out of date');
+    expect(panel).toHaveTextContent('The end position changed after this check.');
+    expect(panel, 'the old verdict and its findings are not shown as current').not.toHaveTextContent(/differs|Not visible/);
+    const again = within(panel).getByRole('button', { name: /^Check again/ });
+    await waitFor(() => expect(again).toHaveTextContent('$0.02'));
+    expect(writes(api, /^POST .*\/generate$/), 'the edit starts no check by itself').toHaveLength(0);
+    expect(card('02')).toHaveAccessibleName(/Keyframe differs from the shot/);
+    expect(card('02'), 'the card drops the outdated clip verdict').not.toHaveAccessibleName(/Clip differs/);
+    fireEvent.click(again);
+    await waitFor(() => expect(writes(api, /^POST .*\/generate$/)).toHaveLength(1));
+  });
+
   it('starts nothing on a click of a primary locked only on the client, under an estimate the server would accept', async () => {
     const pause = 'Paid generation is paused: a provider charged more than its reserved estimate.';
     const api = await open(`${board}?shot=${shotId(4)}`, 'episode', 'paused');

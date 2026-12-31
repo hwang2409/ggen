@@ -112,7 +112,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
   const lockLines = [lock && !contentRejected ? lock : null, active ? null : waits.keyframe, !active && animatable ? waits.clip : null, endWait]
     .filter((text): text is string => Boolean(text));
   const lockId = primaryLock && lockLines.includes(primaryLock) ? `${shot.id}-lock` : undefined;
-  const recheckable = !active && !checking && clipCheck !== null && clipCheck.asset === checkable && (clipCheck.check === null || clipCheck.check.state === 'failed');
+  const recheckable = !active && !checking && clipCheck !== null && clipCheck.asset === checkable && (clipCheck.check === null || clipCheck.check.state === 'failed' || clipCheck.outdated);
 
   return (
     <aside className="inspector" aria-labelledby={`${shot.id}-h`}>
@@ -185,7 +185,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
         </div>
 
         {clipCheck && <DriftPanel subject="clip" asset={clipCheck.asset} check={clipCheck.check} redraw={redraw} reclip={reclip} provider={provider} spend={spend} busy={busy} checking={checking}
-          recheck={recheckable ? { estimate: estimateCheck, run: () => actions.generate('clip_check') } : null} endPositionHref={shot.content.endState ? null : storyHref} />}
+          recheck={recheckable ? { estimate: estimateCheck, run: () => actions.generate('clip_check') } : null} endPositionHref={shot.content.endState ? null : storyHref} outdated={clipCheck.outdated} />}
         {keyframeCheck && <DriftPanel subject="keyframe" asset={keyframeCheck.asset} check={keyframeCheck.check} redraw={redraw} reclip={reclip} recheck={null} provider={provider} spend={spend} busy={busy} checking={false} />}
         {skipped.map((note) => <p key={note} className="drift-note">{note}</p>)}
 

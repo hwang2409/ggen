@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CONTENT_REJECTION_TITLE } from '../../shared/provider-errors.js';
-import type { BibleInput, DriftCheck, ShotListShot } from '../../shared/schema/index.js';
+import { clipCheckOutdated, type BibleInput, type DriftCheck, type ShotListShot } from '../../shared/schema/index.js';
 import { characterAnchors, propDesign, shortAnchor, stripTrailingPeriod } from '../providers/fal/subject-prompts.js';
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
 
@@ -195,7 +195,10 @@ export function driftCheckRequest(request: CheckedRequest, published?: Published
 /** The asset a check lands on. */
 export const checkedAsset = (request: DriftCheckRequest): Published => request.kind === 'clipCheck' ? request.input.clip : request.input.keyframe;
 
-/** An asset may be checked on demand when it has no check, or a failed one that was not a content rejection. */
-export function needsDriftCheck(check: DriftCheck | null): boolean {
-  return check === null || (check.state === 'failed' && check.reason !== DRIFT_CHECK_REJECTED);
+/**
+ * An asset may be checked on demand when it has no check, a failed one that was not a content rejection, or (a clip, given
+ * its `shot`) a check judged against an end position the shot no longer has.
+ */
+export function needsDriftCheck(check: DriftCheck | null, shot?: Pick<ShotListShot, 'endState'>): boolean {
+  return check === null || (check.state === 'failed' && check.reason !== DRIFT_CHECK_REJECTED) || (shot !== undefined && clipCheckOutdated(check, shot));
 }
