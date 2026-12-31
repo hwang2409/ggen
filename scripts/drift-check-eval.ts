@@ -76,7 +76,8 @@ function printTotals(outcomes: Outcome[], settledUsdMicros: number) {
   const drift = outcomes.filter((item) => item.role === 'drift');
   const controls = outcomes.filter((item) => item.role === 'control' && item.subject === 'clip');
   const keyframeControls = outcomes.filter((item) => item.role === 'control' && item.subject === 'keyframe');
-  const clips = outcomes.filter((item) => item.subject === 'clip' && item.verdict);
+  // a failed check is billed too, so it counts toward the mean
+  const clips = outcomes.filter((item) => item.subject === 'clip');
   const clipMean = clips.length ? clips.reduce((sum, item) => sum + item.settledUsdMicros, 0) / clips.length : 0;
   const scope = outcomes.filter((item) => item.role === 'scope');
   const line = (ok: boolean, text: string) => console.log(`${ok ? 'PASS' : 'FAIL'}  ${text}`);
