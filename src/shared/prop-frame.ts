@@ -29,17 +29,28 @@ const LINK_WORD = /^(?:the|a|an|its|of|and)$/i;
 const POSSESSIVE = /'s$/;
 const words = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
 
+/**
+ * The words of the "only ..." words that name a piece of the prop. A piece comes after the prop's name in a possessive
+ * (“the pipe's bowl”) or before “of” the name (“the brass bowl of the pipe”); other words before the name only describe it
+ * (“the lit lantern”, “Kenji's pipe”), and “and” adds another thing (“the pipe and its smoke”).
+ */
+function pieceWords(raw: readonly string[], named: number, nameWords: Set<string>): string[] {
+  const bareWords = raw.map((word) => word.replace(POSSESSIVE, ''));
+  const owner = raw.findIndex((word, index) => POSSESSIVE.test(word) && nameWords.has(bareWords[index]));
+  const of = bareWords.lastIndexOf('of', named);
+  const piece = owner >= 0 ? bareWords.slice(owner + 1) : of >= 0 ? bareWords.slice(0, of) : [];
+  return piece.filter((word) => !nameWords.has(word) && !MANNER_WORD.test(word) && !LINK_WORD.test(word));
+}
+
 function clauseFraming(clause: string, nameWords: Set<string>): PropFraming | undefined {
   const part = ONLY_PART.exec(clause)?.[1];
   if (part) {
     // “the pipe's bowl” names the pipe
-    const partWords = words(part).map((word) => word.replace(POSSESSIVE, ''));
+    const raw = words(part);
+    const partWords = raw.map((word) => word.replace(POSSESSIVE, ''));
     if (partWords.some((word) => EFFECT_WORD.test(word))) return { kind: 'whole' };
-    if (partWords.some((word) => nameWords.has(word))) {
-      // “only the brass bowl of the pipe”: the prop and a piece of it, so only that piece is in frame
-      const piece = partWords.filter((word) => !nameWords.has(word) && !MANNER_WORD.test(word) && !LINK_WORD.test(word));
-      return { kind: piece.length ? 'part' : 'whole' };
-    }
+    const named = partWords.findIndex((word) => nameWords.has(word));
+    if (named >= 0) return { kind: pieceWords(raw, named, nameWords).length ? 'part' : 'whole' };
     // "only the spool is in frame": a word is no proof that the thing is a piece of the prop, so the prop is not on screen
     return partWords.every((word) => MANNER_WORD.test(word)) ? { kind: 'part' } : { kind: 'other' };
   }

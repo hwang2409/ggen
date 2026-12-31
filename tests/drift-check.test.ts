@@ -1042,8 +1042,12 @@ describe('fix with edit', () => {
     expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe')).toHaveLength(2);
   });
 
-  it('refuses a fix of a keyframe its check did not find different, or of another shot', async () => {
+  it('refuses a fix of a stale keyframe, of a keyframe its check did not find different, or of another shot', async () => {
     const { context, shotId, source } = await differingKeyframe();
+    // a stale version is redrawn, not edited: its shot or references changed since it was drawn
+    context.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), source.id);
+    expect(estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!.blockedReason).toMatch(/the keyframe to fix is stale/);
+    context.db.prepare('UPDATE assets SET stale_at = NULL WHERE id = ?').run(source.id);
     context.db.prepare("UPDATE assets SET drift_check_json = json_set(drift_check_json, '$.verdict', 'matches') WHERE id = ?").run(source.id);
     expect(estimateGeneration(context.db, context.pipeline, context.project.id, fixRequest(shotId, source.id))!.blockedReason).toMatch(/only a keyframe that its check found different/);
     const other = (context.db.prepare('SELECT id FROM shots WHERE project_id = ? AND id != ? LIMIT 1').get(context.project.id, shotId) as { id: string }).id;

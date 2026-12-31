@@ -157,6 +157,13 @@ describe('how a prop state frames the prop', () => {
     ['its glow is no longer visible', lantern],
     ["only the lantern's faint glow is visible", lantern],
     ["the lantern's glow is not visible", lantern],
+    ["the kite's string is in frame", kiteName],
+    // a word before the prop's name describes it, and "and" adds another thing: the whole prop is in frame
+    ['only the lit lantern is visible', lantern],
+    ['only the old pipe is in frame', 'Carved Wooden Pipe'],
+    ["only Kenji's pipe is visible", 'Carved Wooden Pipe'],
+    ['only the pipe and its smoke are visible', 'Carved Wooden Pipe'],
+    ['only the lantern and Mio are in frame', lantern],
   ])('keeps the whole prop on screen for "%s"', (state, name) => {
     expect(propFraming(state, name).kind).toBe('whole');
   });

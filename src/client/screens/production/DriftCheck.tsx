@@ -169,7 +169,7 @@ function Panel({ label, title, mark, verdict, children }: { label: string; title
 /**
  * "Fix with edit": prices the edit with its instruction first, as every paid action does, and opens the instruction to
  * change before it runs. The server refuses an instruction that the provider's content check rejected before; that refusal
- * is the lock line until the instruction changes.
+ * is the lock line of the open editor, and holds "Run edit", until the instruction changes and is priced again.
  */
 function FixWithEdit({ fix, version, provider, spend, busy }: { fix: FixAction; version: number; provider: ProviderMode; spend: SpendSummary; busy: boolean }) {
   const id = useId();
@@ -191,10 +191,12 @@ function FixWithEdit({ fix, version, provider, spend, busy }: { fix: FixAction; 
   useEffect(() => { if (open) field.current?.focus(); }, [open]);
   const current = estimate?.instruction === text ? estimate.answer : null;
   const tooLong = text.length > KEYFRAME_FIX_INSTRUCTION_MAX;
-  const lock = current?.blockedReason ?? paidLock(spend, provider, current?.maxReservationUsdMicros ?? null);
+  // the cap holds every edit; a refusal of this instruction holds only "Run edit", so the editor still opens to change it
+  const capLock = paidLock(spend, provider, current?.maxReservationUsdMicros ?? null);
+  const lock = current?.blockedReason ?? capLock;
   const price = estimateLabel(current, provider);
   if (!open) {
-    return <Button size="sm" estimate={price} disabled={busy || fix.disabled || !current || Boolean(lock)} title={lock ?? undefined} onClick={() => setOpen(true)}>Fix with edit</Button>;
+    return <Button size="sm" estimate={price} disabled={busy || fix.disabled || Boolean(capLock)} title={capLock ?? undefined} onClick={() => setOpen(true)}>Fix with edit</Button>;
   }
   return (
     <div className="field basis-full mt-1">

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { keyframeFixInstruction } from '../src/shared/keyframe-fix';
+import { KEYFRAME_FIX_INSTRUCTION_MAX } from '../src/shared/schema/generation';
 
 // findings and shots of a paid harbor episode, as the keyframe check stored them
 const cast = [{ slug: 'shiori', name: 'Shiori' }, { slug: 'kenji', name: 'Kenji' }];
 const props = [{ slug: 'paper-lantern', name: 'Festival Paper Lantern' }, { slug: 'wooden-pipe', name: 'Carved Wooden Pipe' }];
+// half of a UTF-16 surrogate pair: a character split by a cut
+const HALF = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const finding = (kind: 'prop' | 'action' | 'unexpected', text: string) => ({ kind, source: 'keyframe' as const, text });
 
 describe('the instruction a keyframe fix starts from', () => {
@@ -24,5 +27,21 @@ describe('the instruction a keyframe fix starts from', () => {
       finding('unexpected', 'A second matchstick is in the keyframe. The shot does not name it.'),
     ], { castSlugs: ['kenji'], propStates: [{ slug: 'wooden-pipe', state }] }, cast, props))
       .toBe(`Only part of the Carved Wooden Pipe may be in frame (${state}); the frame edge cuts off the rest. Remove a second matchstick: the shot does not have it. Change nothing else.`);
+  });
+
+  it('cuts a long instruction after its last whole sentence that fits, and keeps the closing line', () => {
+    // 🏮 is two UTF-16 units: a cut by units alone can split it, and a cut at the limit drops "Change nothing else."
+    const staging = (n: number) => finding('action', `Wrong staging in the keyframe: the 🏮 lantern ${n} sits on the left rail of the ferry, not the right rail`);
+    const instruction = keyframeFixInstruction(Array.from({ length: 20 }, (_, n) => staging(n)), { castSlugs: [] }, cast, props);
+    expect(instruction.length).toBeLessThanOrEqual(KEYFRAME_FIX_INSTRUCTION_MAX);
+    expect(instruction, 'no half of a character').not.toMatch(HALF);
+    expect(instruction).toMatch(/^Fix the staging: the 🏮 lantern 0 sits .*, not the right rail\. Change nothing else\.$/u);
+    expect(instruction.split('Fix the staging').length - 1, 'every whole sentence that fits').toBe(10);
+
+    // one sentence longer than the limit: its whole words that fit
+    const long = keyframeFixInstruction([finding('action', `Wrong staging in the keyframe: ${'🏮 lantern '.repeat(120)}`)], { castSlugs: [] }, cast, props);
+    expect(long.length).toBeLessThanOrEqual(KEYFRAME_FIX_INSTRUCTION_MAX);
+    expect(long).not.toMatch(HALF);
+    expect(long).toMatch(/^Fix the staging: 🏮 lantern(?: 🏮 lantern)*(?: 🏮)? Change nothing else\.$/u);
   });
 });
