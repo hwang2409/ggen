@@ -67,6 +67,19 @@ describe.each(['anime', 'photoreal'] as const)('%s series media prompts', (mode)
     expect(clip(parsed)).toContain(changing.action);
   });
 
+  it('keeps the start frame at the opening when the shot has an end position', () => {
+    const lighting = {
+      ...shot, propSlugs: [], propStates: undefined,
+      action: 'Ava steps back as the giant lantern ignites into brilliant gold light.',
+      imagePrompt: 'Ava keeps both hands on the key beside the dark, unlit lantern.',
+      endState: 'Ava stands half a step back in brilliant gold light.',
+    };
+    const parsed = ShotListShot.parse(lighting);
+    expect(frame(parsed)).not.toContain('ignites');
+    expect(frame(parsed)).toContain(lighting.imagePrompt);
+    expect(clip(parsed)).toContain(lighting.action);
+  });
+
   it.each(['.', '...', '…'])('uses single punctuation around prop states ending in %s', (suffix) => {
     const changing = { ...shot, propStates: [{ slug: lamp.slug, state: `${dim}${suffix}`, endState: `${bright}${suffix}` }] };
     expect(frame(changing)).toContain(`Signal Lamp: ${dim}. For any listed override`);

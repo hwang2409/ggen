@@ -55,3 +55,28 @@ describe('a content-rejected end frame', () => {
     expect(endView('kf-2').failure).toBeNull();
   });
 });
+
+/** A start keyframe the provider's content check rejected, drawn from `source`; the shot now holds `now`. */
+const keyframeView = (source: BoardShot['content'], now: BoardShot['content']) => shotViews({
+  shots: [{ ...shot(null), content: now }], assets: [], characters: [{ slug: 'lamp', approvedAssetId: 'ref-lamp' }], jobs: [{
+    ...rejectedClip(undefined), type: 'keyframe',
+    items: [{
+      shotId: 'shot-1', status: 'failed', error: { title: 'Rejected', cause: 'Rejected.', mayHaveBeenCharged: false, contentRejected: true },
+      rejectedSource: { shot: source, referenceAssets: (source.propSlugs ?? []).map(() => ({ assetId: 'ref-lamp' })) },
+    }],
+  }],
+} as unknown as Production)[0];
+
+describe('a content-rejected start keyframe', () => {
+  const propChange = { ...content, endState: undefined, propSlugs: ['lamp'], propStates: [{ slug: 'lamp', state: 'Dark.', endState: 'Lit.' }] } as BoardShot['content'];
+  const plain = { ...content, endState: undefined } as BoardShot['content'];
+  it.each([['an end position', content], ['a prop end state', propChange]] as const)(
+    'stays the current failure after an action edit on a shot with %s, whose start prompt leaves the action out', (_, source) => {
+      expect(keyframeView(source, { ...source, action: 'The ferry stalls.' }).failure).not.toBeNull();
+      expect(keyframeView(source, { ...source, imagePrompt: 'A ferry in fog.' }).failure).toBeNull();
+    });
+
+  it('is a new request after an action edit on a shot without an end position', () => {
+    expect(keyframeView(plain, { ...plain, action: 'The ferry stalls.' }).failure).toBeNull();
+  });
+});

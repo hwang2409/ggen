@@ -5,7 +5,7 @@ import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { Bible, referenceSlugs, type Asset, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type DriftCheck, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
+import { Bible, referenceSlugs, startKeyframeShowsAction, type Asset, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type DriftCheck, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
 import { NEUTRAL_PROP_REFERENCE_RULE_VERSION } from '../../shared/prop-reference.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import {
@@ -740,7 +740,8 @@ function assertMediaNotRejected(db: Database.Database, projectId: string, itemKe
   const edit = request.kind === 'characterReference' ? 'Edit the character or prop in the series guide'
     : request.kind === 'clip' ? 'Edit the shot action or motion prompt, or use a different keyframe'
     : request.input.end ? 'Edit the shot end state, or use a different keyframe'
-    : 'Edit the shot action or image prompt';
+    : startKeyframeShowsAction(request.input.shot) ? 'Edit the shot action or image prompt'
+    : 'Edit the shot image prompt';
   throw new Error(`${CONTENT_REJECTION_TITLE}. ${edit} before regenerating.`);
 }
 

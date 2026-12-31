@@ -1,6 +1,6 @@
 import { CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { onScreenCaption, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
+import { onScreenCaption, startKeyframeShowsAction, type Asset, type BibleInput, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl } from '../../data/production';
 import { Link } from '../../route';
@@ -134,7 +134,8 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           <p className="text-13 text-fg-2">{approvalError}</p>
         </div>}
         {error?.contentRejected || rejectedNow ? (
-          <ContentRejectedPanel kind={endFailed ? 'end_keyframe' : failure?.job.type === 'clip' || (!failure && animatable) ? 'clip' : 'keyframe'} storyHref={storyHref} />
+          <ContentRejectedPanel kind={endFailed ? 'end_keyframe' : failure?.job.type === 'clip' || (!failure && animatable) ? 'clip'
+            : startKeyframeShowsAction(shot.content) ? 'keyframe' : 'image'} storyHref={storyHref} />
         ) : error && (
           <div className="err-block" role="alert">
             <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{endFailed ? `End frame: ${error.title.charAt(0).toLowerCase()}${error.title.slice(1)}` : error.title}</p>
