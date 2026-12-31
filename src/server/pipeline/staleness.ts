@@ -28,7 +28,8 @@ export function shotFingerprint(shot: unknown): string {
   const visual = JSON.parse(normalizeElement(ShotListShot, shot)) as Record<string, unknown>;
   delete visual.dialogue;
   delete visual.subtitle;
-  // the end position feeds no start keyframe or plain clip; adding one must not rebuy them
+  // adding or removing an end position drops or restores the action in the start keyframe prompt, but on purpose
+  // it does not make an approved start keyframe (or a plain clip) stale; adding one must not rebuy them
   delete visual.endState;
   delete visual.ordinal;
   delete visual.shotKey;

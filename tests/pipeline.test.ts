@@ -1037,7 +1037,9 @@ describe('microdrama pipeline', () => {
     if (action === 'character-references') {
       db.prepare("UPDATE characters SET description_json = json_set(description_json, '$.description', 'A new description') WHERE id = ?").run(id);
     } else {
-      db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.action', 'Looks out across the water.') WHERE id = ?").run(id);
+      // A start keyframe of a shot with an end position leaves the action out, so its edit is the image direction.
+      const field = action === 'keyframes' ? '$.imagePrompt' : '$.action';
+      db.prepare(`UPDATE shots SET content_json = json_set(content_json, '${field}', 'Looks out across the water.') WHERE id = ?`).run(id);
     }
     if (action === 'clips') {
       // A visual edit also invalidates the old source frame. Draw and approve the edited shot first.
@@ -1051,6 +1053,38 @@ describe('microdrama pipeline', () => {
     enqueuePipelineAction(context, action, [id]);
     await worker.runOnce();
     expect(submit).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['an end position', { endState: 'The lead ends one step closer to the camera.' }],
+    ['a prop end state', { propSlugs: ['amber-scarf'], propStates: [{ slug: 'amber-scarf', state: 'Folded.', endState: 'Unfolded.' }] }],
+  ] as const)('asks for an image prompt edit after a rejected start keyframe of a shot with %s, whose prompt leaves the action out', async (_, change) => {
+    const mock = new MockProvider();
+    let serial = 0;
+    const submit = vi.fn<GenerationProvider['submit']>(async (request, { reservationId }) => ({
+      provider: 'fal', requestId: `opening-rejection-${++serial}`, kind: request.kind, reservationId, request,
+    }));
+    const provider: GenerationProvider = {
+      name: 'fal', submit,
+      estimate: (request) => ({ usdMicros: 100_000, model: 'test-fal', operation: request.kind, repair: false }),
+      async poll() { return { state: 'completed' }; },
+      async collect() { throw new ProviderTerminalError('Rejected by the provider’s content check.', false, 'content_rejected'); },
+    };
+    const context = setup('mock', provider, () => mock);
+    const { db, project, worker } = context;
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    const { id, content_json } = db.prepare('SELECT id, content_json FROM shots WHERE project_id = ? ORDER BY ordinal LIMIT 1').get(project.id) as { id: string; content_json: string };
+    const content = JSON.parse(content_json) as Record<string, unknown>;
+    delete content.endState;
+    db.prepare('UPDATE shots SET content_json = ? WHERE id = ?').run(JSON.stringify({ ...content, ...change }), id);
+    createProjectRepository(db).update(project.id, { providerMode: 'fal' });
+    const rejected = enqueuePipelineAction(context, 'keyframes', [id]);
+    await worker.runOnce();
+    expect(getJob(db, rejected.id)).toMatchObject({ status: 'failed', error: { code: 'content_rejected' } });
+    db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.action', 'Looks out across the water.') WHERE id = ?").run(id);
+    expect(() => enqueuePipelineAction(context, 'keyframes', [id])).toThrow(/content check.*\. Edit the shot image prompt before regenerating\./i);
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 
   it('blocks an unchanged rejected end-frame clip, then allows a retry toward a new end keyframe with the same end state', async () => {
