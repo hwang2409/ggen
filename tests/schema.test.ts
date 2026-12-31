@@ -40,6 +40,16 @@ describe('shared schemas', () => {
     }
   });
 
+  it('takes an optional shot end position of at most 300 characters', () => {
+    const withEnd = (endState?: string) => ShotList.safeParse({ shots: [{ ...sampleShotList.shots[0], endState }, ...sampleShotList.shots.slice(1)] });
+    expect(withEnd("The ferry's bow points to starboard, clear of the gate.").data?.shots[0].endState).toBe("The ferry's bow points to starboard, clear of the gate.");
+    expect(withEnd(undefined).success, 'omitted').toBe(true);
+    expect(withEnd('x'.repeat(300)).success).toBe(true);
+    expect(withEnd('').success, 'empty').toBe(false);
+    expect(withEnd('   ').success, 'blank').toBe(false);
+    expect(withEnd('x'.repeat(301)).error?.issues).toMatchObject([{ code: 'too_big', path: ['shots', 0, 'endState'] }]);
+  });
+
   it('accepts the reusable microdrama fixtures', () => {
     expect(Bible.parse(sampleBible)).toEqual(sampleBible);
     expect(Script.parse(sampleScript)).toEqual(sampleScript);

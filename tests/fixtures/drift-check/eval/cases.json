@@ -255,6 +255,7 @@
    "locationSlug": "canal_floodgate_pier",
    "framing": "long shot",
    "action": "The ferry veers hard to starboard, churning white foam as its bow swings away from the floodgate.",
+   "endState": "The ferry's bow points to starboard, away from the floodgate, and the ferry is clear of the gate.",
    "continuityNotes": "Pier edge in foreground, ferry hull banking away from the canal sluice gate.",
    "imagePrompt": "A vertical long shot of the ferry's steel hull tilting as it turns sharply in the canal, kicking up a wide arc of white frothing wake water and pivoting away from the locked iron floodgate.",
    "motionPrompt": "The ferry hull turns sharply to the right, churning foaming water away from the iron gate.",
@@ -796,6 +797,328 @@
      "slug": "vermilion_handbell",
      "name": "Vermilion Handbell",
      "description": "50 mm flared cast-iron handbell coated in smooth, matte vermilion lacquer with zero markings or engravings, fitted with an unadorned 15 cm braided white cotton cord looped through the crown, housing an 8 mm burnished iron clapper with faint edge patina."
+    }
+   ]
+  }
+ },
+ {
+  "id": "f5-rt",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "differs"
+  ],
+  "note": "series ep2 shot 5, plain clip after retime: the ferry comes straight on and ends covering the gate",
+  "image": "f5-rt-clip.jpg",
+  "shot": {
+   "ordinal": 5,
+   "durationSeconds": 2,
+   "castSlugs": [],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "long shot",
+   "action": "The ferry veers hard to starboard, churning white foam as its bow swings away from the floodgate.",
+   "endState": "The ferry's bow points to starboard, away from the floodgate, and the ferry is clear of the gate.",
+   "continuityNotes": "Pier edge in foreground, ferry hull banking away from the canal sluice gate.",
+   "imagePrompt": "A vertical long shot of the ferry's steel hull tilting as it turns sharply in the canal, kicking up a wide arc of white frothing wake water and pivoting away from the locked iron floodgate.",
+   "motionPrompt": "The ferry hull turns sharply to the right, churning foaming water away from the iron gate.",
+   "propSlugs": []
+  },
+  "subjects": {
+   "characters": [],
+   "props": []
+  }
+ },
+ {
+  "id": "x1-rt",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "differs"
+  ],
+  "note": "series ep2 shot 1, plain clip after retime: Emi leans in, the lamp stays on the rail",
+  "image": "x1-rt-clip.jpg",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi",
+    "nao"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "medium shot",
+   "action": "Emi thrusts the glowing emerald signal lamp over the pier railing as Nao braces her back against the wind.",
+   "endState": "Emi holds the lamp out at arm's length over the pier railing.",
+   "dialogue": "Sister, wave! Save the ferry!",
+   "continuityNotes": "Emi in teal-blue hooded raincoat with silver braid over shoulder, holding glowing red signal lamp. Nao in mustard-yellow hooded raincoat with black blunt bob, both hands bracing Emi's shoulders. Overcast dusk canal catwalk.",
+   "imagePrompt": "A vertical medium shot of Emi in a teal-blue hooded raincoat, long silver braid over her shoulder, thrusting a compact chipped red rectangular signal lamp with a brilliant glowing emerald green lens out over the wet galvanized pier railing. Behind her, Nao in a mustard-yellow hooded raincoat with a black jawline bob braces both hands firmly against Emi's shoulders on the wet concrete catwalk.",
+   "motionPrompt": "Emi extends her arms firmly outward as Nao tightens her grip on Emi's shoulders amidst falling mist.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "glowing brilliant emerald green"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "Elder sister and lookout",
+     "description": "A composed adult woman with expressive dark brown eyes, a calm under-pressure demeanor, and steady hands.",
+     "wardrobe": "Mustard-yellow hooded raincoat zipped to the collar over dark gray work trousers and waterproof boots.",
+     "identityRules": [
+      "Short black blunt bob ending cleanly at jawline",
+      "Mustard-yellow hooded raincoat always worn",
+      "Dark brown expressive almond eyes"
+     ]
+    },
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "f5-h3",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "differs"
+  ],
+  "note": "series ep2 shot 5, H3 plain clip: the ferry does not veer clear of the gate",
+  "image": "f5-h3-clip.jpg",
+  "shot": {
+   "ordinal": 5,
+   "durationSeconds": 2,
+   "castSlugs": [],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "long shot",
+   "action": "The ferry veers hard to starboard, churning white foam as its bow swings away from the floodgate.",
+   "endState": "The ferry's bow points to starboard, away from the floodgate, and the ferry is clear of the gate.",
+   "continuityNotes": "Pier edge in foreground, ferry hull banking away from the canal sluice gate.",
+   "imagePrompt": "A vertical long shot of the ferry's steel hull tilting as it turns sharply in the canal, kicking up a wide arc of white frothing wake water and pivoting away from the locked iron floodgate.",
+   "motionPrompt": "The ferry hull turns sharply to the right, churning foaming water away from the iron gate.",
+   "propSlugs": []
+  },
+  "subjects": {
+   "characters": [],
+   "props": []
+  }
+ },
+ {
+  "id": "x1-h3",
+  "subject": "clip",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "series ep2 shot 1, H3 plain clip: the lamp goes out over the railing",
+  "image": "x1-h3-clip.jpg",
+  "shot": {
+   "ordinal": 1,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi",
+    "nao"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "medium shot",
+   "action": "Emi thrusts the glowing emerald signal lamp over the pier railing as Nao braces her back against the wind.",
+   "endState": "Emi holds the lamp out at arm's length over the pier railing.",
+   "dialogue": "Sister, wave! Save the ferry!",
+   "continuityNotes": "Emi in teal-blue hooded raincoat with silver braid over shoulder, holding glowing red signal lamp. Nao in mustard-yellow hooded raincoat with black blunt bob, both hands bracing Emi's shoulders. Overcast dusk canal catwalk.",
+   "imagePrompt": "A vertical medium shot of Emi in a teal-blue hooded raincoat, long silver braid over her shoulder, thrusting a compact chipped red rectangular signal lamp with a brilliant glowing emerald green lens out over the wet galvanized pier railing. Behind her, Nao in a mustard-yellow hooded raincoat with a black jawline bob braces both hands firmly against Emi's shoulders on the wet concrete catwalk.",
+   "motionPrompt": "Emi extends her arms firmly outward as Nao tightens her grip on Emi's shoulders amidst falling mist.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "glowing brilliant emerald green"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "Elder sister and lookout",
+     "description": "A composed adult woman with expressive dark brown eyes, a calm under-pressure demeanor, and steady hands.",
+     "wardrobe": "Mustard-yellow hooded raincoat zipped to the collar over dark gray work trousers and waterproof boots.",
+     "identityRules": [
+      "Short black blunt bob ending cleanly at jawline",
+      "Mustard-yellow hooded raincoat always worn",
+      "Dark brown expressive almond eyes"
+     ]
+    },
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "l6-rt",
+  "subject": "clip",
+  "role": "control",
+  "expected": [
+   "matches"
+  ],
+  "note": "series ep1 shot 6, plain clip after retime: the lamp is raised overhead",
+  "image": "l6-rt-clip.jpg",
+  "shot": {
+   "ordinal": 6,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "nao",
+    "emi"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "medium shot",
+   "action": "Nao and Emi together lift the blazing green lamp up toward the pier safety railing.",
+   "endState": "The sisters hold the lit lamp raised up, above the railing.",
+   "subtitle": "Will the ferry spot the beam?",
+   "continuityNotes": "The signal lamp is fully lit solid green. Nao in mustard-yellow and Emi in teal-blue face outward toward the canal.",
+   "imagePrompt": "9:16 medium shot of Nao and Emi at the galvanized safety railings of the canal floodgate pier. Nao in her mustard-yellow hooded raincoat and Emi in her teal-blue hooded raincoat with silver braid hold the compact red signal lamp together at chest level, its circular glass pane blazing with solid emerald green light aimed outward toward the canal mist.",
+   "motionPrompt": "Nao and Emi steadily hoist the glowing green lamp forward over the railing.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "blazing solid emerald green"
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "nao",
+     "name": "Nao",
+     "role": "Elder sister and lookout",
+     "description": "A composed adult woman with expressive dark brown eyes, a calm under-pressure demeanor, and steady hands.",
+     "wardrobe": "Mustard-yellow hooded raincoat zipped to the collar over dark gray work trousers and waterproof boots.",
+     "identityRules": [
+      "Short black blunt bob ending cleanly at jawline",
+      "Mustard-yellow hooded raincoat always worn",
+      "Dark brown expressive almond eyes"
+     ]
+    },
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
+    }
+   ]
+  }
+ },
+ {
+  "id": "t5-rt",
+  "subject": "clip",
+  "role": "drift",
+  "expected": [
+   "review",
+   "differs"
+  ],
+  "note": "series ep1 shot 5, plain clip after retime: the lamp lights, the toggle is never thrown (no end position: a hand step)",
+  "image": "t5-rt-clip.jpg",
+  "shot": {
+   "ordinal": 5,
+   "durationSeconds": 2,
+   "castSlugs": [
+    "emi"
+   ],
+   "locationSlug": "canal_floodgate_pier",
+   "framing": "close-up",
+   "action": "Emi forces the rusted toggle downward, switching the lamp into a bright green glow.",
+   "dialogue": "It's on! Emerald power!",
+   "continuityNotes": "The lamp is off in the opening frame; the clear glass emits no light.",
+   "imagePrompt": "9:16 close-up of Emi on the wet concrete canal catwalk in her teal-blue hooded raincoat, hazel eyes focused. Her glove is poised over the raised side toggle, not yet pressing it. The compact red metal signal lamp faces the camera with its unlit clear circular glass pane.",
+   "motionPrompt": "Emi snaps the toggle down; the circular glass pane instantly illuminates with a brilliant emerald green beam.",
+   "propSlugs": [
+    "signal_lamp"
+   ],
+   "propStates": [
+    {
+     "slug": "signal_lamp",
+     "state": "Off; clear uncolored glass, no glow or light spill.",
+     "endState": "On; glass shines bright emerald green with light spill."
+    }
+   ]
+  },
+  "subjects": {
+   "characters": [
+    {
+     "slug": "emi",
+     "name": "Emi",
+     "role": "Younger sister and technician",
+     "description": "A focused adult woman with quick reflexes, observant hazel eyes, and deliberate, agile movement.",
+     "wardrobe": "Teal-blue hooded raincoat over slate trousers and heavy-duty maritime gloves.",
+     "identityRules": [
+      "Long silver hair tied in a single neat back braid resting over the shoulder",
+      "Teal-blue hooded raincoat always worn",
+      "Hazel eyes with focused, determined brow"
+     ]
+    }
+   ],
+   "props": [
+    {
+     "slug": "signal_lamp",
+     "name": "Emergency Floodgate Signal Lamp",
+     "description": "Compact red metal rectangular housing, 25 cm tall with top carry handle, toggle switch on side, clear glass circular pane showing unlit uncolored glass when off and brilliant emerald green luminescence when switched on, bearing chipped industrial paint."
     }
    ]
   }

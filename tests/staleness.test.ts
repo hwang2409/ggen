@@ -467,6 +467,28 @@ describe('staleness impact planning', () => {
     expect(shotFingerprint({ ...shot, dialogue: 'You lied to me.' }), 'a dialogue rewrite keeps keyframes and clips current').toBe(shotFingerprint(shot));
     expect(shotFingerprint({ ...shot, subtitle: 'You lied to me.' }), 'a subtitle rewrite keeps keyframes and clips current').toBe(shotFingerprint(shot));
     expect(shotFingerprint({ ...shot, action: 'changed action' })).not.toBe(shotFingerprint(shot));
+    expect(shotFingerprint({ ...shot, endState: 'Ava ends at the door.' }), 'an end position feeds no start keyframe or plain clip').toBe(shotFingerprint(shot));
+  });
+
+  it('stales no keyframe, clip, or cut when an approved shot list changes only an end position', async () => {
+    const fixture = await createFixture();
+    try {
+      const edited = { shots: shotList.shots.map((shot, index) => index === 2 ? { ...shot, endState: 'Ava ends at the far door, facing the camera.' } : shot) };
+      const candidate = await fixture.postDocument(fixture.project.id, 'shot_list', edited);
+      const before = staleIds(fixture);
+      const impact = await fixture.json<StalenessImpact>(`/projects/${fixture.project.id}/impact`, impactRequest({ documentId: candidate.id }));
+      await fixture.approveDocument(candidate.id);
+      expectImpact(fixture, before, impact);
+      expect(impact.stale.shots).toEqual({ count: 0, ids: [] });
+      expect(impact.stale.assets.keyframe).toEqual({ count: 0, ids: [] });
+      expect(impact.stale.assets.clip).toEqual({ count: 0, ids: [] });
+      expect(impact.stale.assets.episode).toEqual({ count: 0, ids: [] });
+      expect(staleIds(fixture), 'nothing is written stale').toEqual(before);
+      const shot = (await fixture.json<Shot[]>(`/projects/${fixture.project.id}/shots?episode=1`)).find(({ ordinal }) => ordinal === 3)!;
+      expect(shot.content).toMatchObject({ endState: 'Ava ends at the far door, facing the camera.' });
+    } finally {
+      await fixture.close();
+    }
   });
 
   it('applies exactly the style-only redraft preview without touching approved story documents', async () => {

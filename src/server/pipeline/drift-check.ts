@@ -38,13 +38,14 @@ const LOOK_MAX = 160;
 const FINDING_MAX = 400;
 const FINDINGS_MAX = 24;
 
-/** The written shot as the model reads it: data, never instructions. */
-export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects = { characters: [], props: [] }) {
-  const characters = new Map(subjects.characters.map((character) => [character.slug, character]));
-  const props = new Map((subjects.props ?? []).map((prop) => [prop.slug, prop]));
+/** The written shot as the model reads it: data, never instructions. Only a clip is judged against the end position. */
+export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject) {
+  const characters = new Map((subjects?.characters ?? []).map((character) => [character.slug, character]));
+  const props = new Map((subjects?.props ?? []).map((prop) => [prop.slug, prop]));
   const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
   return {
     action: shot.action,
+    ...(subject === 'clip' && shot.endState ? { endState: shot.endState } : {}),
     framing: shot.framing,
     cast: shot.castSlugs.map((slug) => {
       const character = characters.get(slug);

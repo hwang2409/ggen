@@ -598,6 +598,8 @@ function makeShotList(bible: Extract<GenerationRequest, { kind: 'shotList' }>['i
       propSlugs: /amber scarf/i.test(scene.visual) ? bible.props.filter((prop) => prop.slug === 'amber-scarf').map((prop) => prop.slug) : [],
       locationSlug: (bible.locations[index > 6 ? 1 : 0] ?? bible.locations[0]).slug, framing: ['extreme close-up', 'wide vertical', 'over-shoulder'][number(seed, (index * 8) % 56) % 3],
       action, dialogue: scene.dialogue, subtitle: scene.caption,
+      // one shot ends in a written position, so the end-position field has sample data
+      ...(index === 1 ? { endState: 'The lead ends one step closer to the camera, centered in frame.' } : {}),
       continuityNotes: bible.continuityNotes[0] ?? 'match the previous eyeline',
       imagePrompt,
       motionPrompt: DEFAULT_MOTION_PROMPT,
