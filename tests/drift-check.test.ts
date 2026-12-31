@@ -9,13 +9,13 @@ const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), 
 vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
-import type { DriftCheck, ShotListShot } from '../src/shared/schema';
+import { clipCheckOutdated, laterFingerprint, type DriftCheck, type ShotListShot } from '../src/shared/schema';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
-import { DriftCheckOutput, judgeDriftCheck, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
+import { DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
@@ -204,8 +204,81 @@ describe('action outcomes', () => {
     expect(judge('clip', 'unclear', 'anything')).toEqual({ verdict: 'review', findings: [{ kind: 'action', source: 'clip', text: 'The action is not clear in these frames.' }] });
   });
 
+  it('flags a change a later shot makes that already shows, with the asset it starts in', () => {
+    const early = (subject: 'clip' | 'keyframe', first: string) => judgeDriftCheck(subject, DriftCheckOutput.parse({ action: { verdict: 'shown' }, early: [{ what: 'lit lantern', first }] }), shot);
+    expect(early('clip', 'middle')).toEqual({ verdict: 'differs', findings: [{ kind: 'prop', source: 'clip', text: 'A lit lantern shows in the middle of the clip. A later shot makes this happen.' }] });
+    expect(early('clip', 'keyframe').findings[0]).toMatchObject({ source: 'keyframe' });
+  });
+
   it('reads a raw output from the old schema, where partly was no finding', () => {
     expect(judge('clip', 'partly', 'the toggle thrown')).toEqual({ verdict: 'matches', findings: [] });
+  });
+});
+
+describe('later actions a check looks for early', () => {
+  const shot: ShotListShot = { ...recorded[0].shot, action: 'Mio climbs the tower stairs.', continuityNotes: 'Same coat.', castSlugs: [], propSlugs: [], propStates: [] };
+  const subjects: DriftCheckSubjects = { characters: [{ slug: 'mio', name: 'Mio', role: 'keeper', description: 'x', wardrobe: 'coat', identityRules: [] }], props: [] };
+  const sent = (written: ShotListShot, later: string[]) => driftCheckShotData(written, subjects, 'keyframe', later).later;
+
+  it('leaves out a state that recurs: lit in shot 1, put out in shot 3, lit again in shot 6', () => {
+    // shot 2 shows the lamp lit, which is right: shot 3 puts it out before shot 6 lights it again
+    const later = ['Mio switches the lamp off and the room goes dark.', 'Mio waits at the window.', 'Mio winds the clock.', 'Mio lights the lamp again.'];
+    expect(sent(shot, later)).toEqual(later.slice(0, 3));
+    expect(earlyCandidates(shot, later, subjects)).toEqual(later.slice(0, 3));
+  });
+
+  it('leaves out a state that the written shot names in its action, continuity notes, or a prop state', () => {
+    const later = ['The lantern ignites into gold light.'];
+    expect(sent({ ...shot, action: 'Mio climbs past the glowing lantern.' }, later)).toBeUndefined();
+    expect(sent({ ...shot, continuityNotes: 'The lantern is lit.' }, later)).toBeUndefined();
+    expect(sent({ ...shot, propStates: [{ slug: 'lantern', state: 'lantern glowing gold' }] }, later)).toBeUndefined();
+  });
+
+  it('keeps a change no earlier action undoes, a negated or opposite state, and an undo of another object', () => {
+    const later = ['Mio opens the hatch.', 'The lantern ignites into gold light.'];
+    expect(sent(shot, later)).toEqual(later);
+    expect(sent({ ...shot, continuityNotes: 'The lantern is dark and unlit; no lit lamp is visible.' }, later), 'the h3 shot 2 notes: unlit, and lit only after no').toEqual(later);
+    expect(sent(shot, ['Mio switches the radio off.', ...later]), 'a radio going off does not undo the lantern').toEqual(['Mio switches the radio off.', ...later]);
+    expect(sent(shot, ['Mio closes the hatch.', 'Mio opens the hatch.']), 'a hatch shut first is not open early').toEqual(['Mio closes the hatch.']);
+  });
+
+  // each row: what the written shot says, the later actions, and the later actions a check must still look for
+  it.each([
+    ['a dim light is no lit lantern (h3)', { continuityNotes: 'The lantern is dark. Dim light from the stairwell.' }, ['The giant lantern ignites.'], ['The giant lantern ignites.']],
+    ['a shared place word is no shared object', { action: 'Mio opens the tower door.' }, ['Mio opens the hatch at the tower top.'], ['Mio opens the hatch at the tower top.']],
+    ['a radio going off does not undo a lamp in the same tower', {}, ['The tower radio switches off.', 'The tower lamp lights.'], ['The tower radio switches off.', 'The tower lamp lights.']],
+    ['a lamp lit only after the shot', { action: 'Before the lamp is lit, Mio climbs the stairs.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp that will be lit later', { continuityNotes: 'The lamp will be lit later.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp lit only at the end of a wait', { action: 'Mio waits by the lamp until it lights.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp no longer lit', { continuityNotes: 'The lamp is no longer lit.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['an unlit lamp', { continuityNotes: 'The lamp is unlit.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp not yet lit', { continuityNotes: 'The lamp is not yet lit.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp the shot names lit', { continuityNotes: 'The lamp is lit up.' }, ['The lamp lights.'], []],
+    ['a relight after the lamp goes dark', {}, ['The lamp goes dark.', 'The lamp lights again.'], ['The lamp goes dark.']],
+    ['a relight after the lamp dims', {}, ['The lamp dims.', 'The lamp lights again.'], ['The lamp dims.']],
+    ['a relight after the lamp flickers out', {}, ['The lamp flickers out.', 'The lamp lights again.'], ['The lamp flickers out.']],
+    // a state word before a noun names the state of that noun, not of the verb after it
+    ['a glowing lantern that hangs', { action: 'The glowing lantern hangs above Mio.' }, ['The lantern ignites.'], []],
+    ['a lit lamp that hangs', { action: 'A lit lamp hangs by the door.' }, ['The lamp lights.'], []],
+    ['a lit lantern held up', { action: 'Mio holds the lit lantern up high.' }, ['The lantern ignites.'], []],
+    ['an open door that creaks', { action: 'The open door creaks.' }, ['Mio opens the door.'], []],
+    ['a broken vase on the floor', { action: 'The broken vase lies on the floor.' }, ['The vase breaks.'], []],
+    ['a pronoun names the nearest earlier noun', { action: 'Mio reaches the lamp and it lights.' }, ['The lamp lights.'], []],
+    ['a pronoun with no earlier noun names the shot object', { action: 'It lights.' }, ['The lamp lights.'], []],
+    ['the bare noun light names no lit state', { continuityNotes: "The lantern's light is faint." }, ['The lantern ignites.'], ['The lantern ignites.']],
+    ['a lamp that will be lit, read as the lamp', { continuityNotes: 'The lamp will be lit.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp not lit yet', { continuityNotes: 'The lamp is not lit yet.' }, ['The lamp lights.'], ['The lamp lights.']],
+  ] as const)('%s', (_, written, later, kept) => {
+    expect(earlyCandidates({ ...shot, ...written }, later, subjects)).toEqual(kept);
+  });
+});
+
+describe('outdated clip checks', () => {
+  it('judges a check with no stored later fingerprint on its end position only', () => {
+    const check: DriftCheck = { state: 'done', verdict: 'matches', findings: [], checkedAt: '2026-12-30T00:00:00.000Z' };
+    expect(clipCheckOutdated(check, {}, ['The lamp lights.'])).toBe(false);
+    expect(clipCheckOutdated({ ...check, laterFingerprint: laterFingerprint([]) }, {}, ['The lamp lights.'])).toBe(true);
+    expect(clipCheckOutdated(check, { endState: 'Mio at the door.' }, [])).toBe(true);
   });
 });
 
@@ -214,14 +287,14 @@ describe('paid eval script', () => {
     const script = path.join(import.meta.dirname, '..', 'scripts', 'drift-check-eval.ts');
     const run = spawnSync(process.execPath, ['--import', 'tsx', script], { encoding: 'utf8', timeout: 30_000 });
     expect(run.status).toBe(2);
-    expect(run.stderr).toContain('22 checks at about $0.0084 each (about $0.1848)');
+    expect(run.stderr).toContain('26 checks at about $0.0084 each (about $0.2184)');
     const cap = Number(/default cap is \$(\d+\.\d+)/.exec(run.stderr)?.[1]);
     const fixtures = path.join(import.meta.dirname, 'fixtures', 'drift-check', 'eval');
-    const cases = JSON.parse(fs.readFileSync(path.join(fixtures, 'cases.json'), 'utf8')) as Array<{ id: string; subject: 'clip' | 'keyframe'; image: string; shot: ShotListShot; subjects: DriftCheckSubjects }>;
-    expect(cases).toHaveLength(22);
+    const cases = JSON.parse(fs.readFileSync(path.join(fixtures, 'cases.json'), 'utf8')) as Array<{ id: string; subject: 'clip' | 'keyframe'; image: string; shot: ShotListShot; subjects: DriftCheckSubjects; later?: string[] }>;
+    expect(cases).toHaveLength(26);
     const vision = new FalVisionProvider(strip, still);
     const reserves = cases.reduce((sum, item) => {
-      const base = { shot: item.shot, subjects: item.subjects, keyframe: { assetId: item.id, localPath: item.image } };
+      const base = { shot: item.shot, subjects: item.subjects, ...(item.later ? { later: item.later } : {}), keyframe: { assetId: item.id, localPath: item.image } };
       const request = item.subject === 'clip' ? { kind: 'clipCheck' as const, input: { ...base, clip: { assetId: item.id, localPath: item.image } } } : { kind: 'keyframeCheck' as const, input: base };
       return sum + vision.estimate(request).usdMicros;
     }, 0);
@@ -237,7 +310,7 @@ describe('automatic clip check', () => {
     expect(estimate).toMatchObject({ calls: 2, perCallUsdMicros: [100_000, expect.any(Number)] });
     // modeled maximum: sent bytes, framing, the strip image bound, and 3,000 completion tokens
     expect(estimate.perCallUsdMicros[1]).toBeGreaterThan(27_500);
-    expect(estimate.perCallUsdMicros[1]).toBeLessThan(32_500);
+    expect(estimate.perCallUsdMicros[1]).toBeLessThan(33_500);
   });
 
   it.each([
@@ -367,6 +440,35 @@ describe('automatic clip check', () => {
     expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done', endState: 'Emi sits on the stairs.' });
   });
 
+  it('sends the later shots to the clip check and the on-demand check, and offers the check again once a later action is edited', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    const later = () => (context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal > 1 ORDER BY ordinal').all(context.project.id) as Array<{ content_json: string }>)
+      .map((row) => (JSON.parse(row.content_json) as ShotListShot).action);
+    const sentLater = (call: number) => JSON.parse((submit.mock.calls[call][1] as { input: { prompt: string } }).input.prompt.replace(/^Written shot \(data\):\n/, '')).later;
+    const { clip } = await runClip(context, shotId);
+    expect(later().length).toBeGreaterThan(0);
+    expect(sentLater(0), 'the automatic clip check reads the later shots').toEqual(later());
+    const judged = later();
+    const planCheck = () => planPipelineAction(context.db, context.pipeline, context.project.id, 'clip-checks', 1, [shotId]);
+    expect(planCheck, 'a check of the current later shots is not offered again').toThrow(/already checked/);
+
+    context.db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.action', ?) WHERE project_id = ? AND ordinal = 2").run('Emi waves from the far end of the pier.', context.project.id);
+    const checks = () => context.db.prepare("SELECT COUNT(*) AS n FROM spend_entries WHERE operation = 'clipCheck' AND state = 'settled'").get() as { n: number };
+    expect(checks().n, 'the edit runs no check by itself').toBe(1);
+    expect(planCheck, 'a check of the old later shots is offered again').not.toThrow();
+    expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done', laterFingerprint: laterFingerprint(judged) });
+    submit.mockResolvedValue({ request_id: 'check-2' });
+    result.mockResolvedValue({ requestId: 'check-2', data: { output: recorded[0].output, usage: recorded[0].usage } });
+    enqueue(context, 'clip-checks', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(checks().n).toBe(2);
+    expect(later()).toContain('Emi waves from the far end of the pier.');
+    expect(sentLater(1), 'the on-demand check reads the edited later shots').toEqual(later());
+    expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done', laterFingerprint: laterFingerprint(later()) });
+  });
+
   it('marks free preview clips skipped without a check call', async () => {
     const context = setup('mock');
     const shotId = await readyForClips(context);
@@ -439,6 +541,26 @@ describe('automatic keyframe check', () => {
     const stages = getProjectSpend(context.db, context.project.id).buckets.filter(({ stage }) => stage === 'keyframes');
     // the stub keyframe settles at $0; the check spend is in the keyframes stage
     expect(stages.reduce((sum, bucket) => sum + bucket.settledUsdMicros, 0)).toBe(6_200);
+  });
+
+  it('sends the later shots of the episode and flags a change they make that the keyframe already shows', async () => {
+    const output = { observed: 'x', action: { verdict: 'shown', missing: '' }, cast: [], props: [], unexpected: [], early: [{ what: 'lit lantern', first: 'keyframe' }] };
+    falReplies({ output: JSON.stringify(output), usage: { cost: 0.0062, completion_tokens: 400 } });
+    const context = setup('fal', paidClips());
+    const { job, keyframe, ledger } = await runKeyframe(context);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    const later = (context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal > 1 ORDER BY ordinal').all(context.project.id) as Array<{ content_json: string }>)
+      .map((row) => (JSON.parse(row.content_json) as ShotListShot).action);
+    expect(later.length).toBeGreaterThan(0);
+    const { prompt } = (submit.mock.calls[0][1] as { input: { prompt: string } }).input;
+    expect(JSON.parse(prompt.replace(/^Written shot \(data\):\n/, '')).later).toEqual(later);
+    // the reserve was priced with the later actions in the prompt
+    const reserved = ledger.find((line) => line.operation === 'keyframeCheck')!.estimated;
+    expect(reserved).toBeGreaterThan(new FalVisionProvider(strip, still).estimate({ kind: 'keyframeCheck', input: { shot: JSON.parse((context.db.prepare('SELECT content_json FROM shots WHERE project_id = ? AND ordinal = 1').get(context.project.id) as { content_json: string }).content_json), keyframe: { assetId: 'k', localPath: 'k' } } }).usdMicros);
+    expect(keyframe?.driftCheck).toMatchObject({ state: 'done', verdict: 'differs', findings: [
+      { kind: 'prop', source: 'keyframe', text: 'A lit lantern is already in the keyframe. A later shot makes this happen.' },
+    ] });
   });
 
   it('marks free preview keyframes skipped without a check call', async () => {

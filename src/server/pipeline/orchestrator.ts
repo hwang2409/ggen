@@ -5,7 +5,7 @@ import { styleReferenceIssues } from './style-reference.js';
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { Bible, referenceSlugs, startKeyframeShowsAction, type Asset, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type DriftCheck, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
+import { Bible, laterActions, laterFingerprint, referenceSlugs, startKeyframeShowsAction, type Asset, type BibleCharacter, type BibleInput, type BibleProp, type CharacterKind, type Document, type DriftCheck, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
 import { NEUTRAL_PROP_REFERENCE_RULE_VERSION } from '../../shared/prop-reference.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import {
@@ -191,7 +191,7 @@ function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId
   const ids = selectIds(rows.map(({ id }) => id), requested, (id) => {
     const shot = rows.find((row) => row.id === id)!;
     const clip = checkableClip(db, shot);
-    return !clip || !needsDriftCheck(clip.driftCheck, content(shot));
+    return !clip || !needsDriftCheck(clip.driftCheck, { shot: content(shot), later: laterShotActions(shot, rows) });
   });
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
     const clip = checkableClip(db, shot);
@@ -199,7 +199,7 @@ function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId
     if (clip.driftCheck?.state === 'failed' && clip.driftCheck.reason === DRIFT_CHECK_REJECTED) {
       throw new Error(`${CONTENT_REJECTION_TITLE}. Make a new clip to check it.`);
     }
-    if (!needsDriftCheck(clip.driftCheck, content(shot))) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
+    if (!needsDriftCheck(clip.driftCheck, { shot: content(shot), later: laterShotActions(shot, rows) })) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
   }
   return ids;
 }
@@ -613,6 +613,11 @@ function shotForWork(id: string, shotRows: ShotRow[]): { row: ShotRow; content: 
   return { row, content: JSON.parse(row.content_json) as ShotListInput['shots'][number] };
 }
 
+/** What the episode's later shots make happen: the drift check flags any of it that already shows. */
+function laterShotActions(row: ShotRow, shotRows: ShotRow[]): string[] {
+  return laterActions(row.ordinal, shotRows.map((shot) => ({ ordinal: shot.ordinal, action: (JSON.parse(shot.content_json) as ShotListInput['shots'][number]).action })));
+}
+
 function mediaSubjects(shot: ShotListInput['shots'][number], bible: BibleInput): Pick<BibleInput, 'characters' | 'props'> {
   const slugs = new Set(referenceSlugs(shot));
   return {
@@ -622,7 +627,7 @@ function mediaSubjects(shot: ShotListInput['shots'][number], bible: BibleInput):
 }
 
 function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
-  const { content } = shotForWork(id, shotRows);
+  const { row, content } = shotForWork(id, shotRows);
   const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
   const referenceAssets = referenceSlugs(content).map((slug) => {
     const assetId = bySlug.get(slug)?.approved_asset_id;
@@ -638,6 +643,7 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
         referenceAssets,
         visualRules: bible.visualRules,
         subjects: mediaSubjects(content, bible),
+        later: laterShotActions(row, shotRows),
       },
     },
     identity: { shotId: id },
@@ -668,6 +674,7 @@ function clipWork(id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: Bi
       durationSeconds: row.duration_seconds,
       visualRules: bible.visualRules,
       subjects: mediaSubjects(content, bible),
+      later: laterShotActions(row, shotRows),
       ...(end ? { end: { ...end, localPath: deps.storage.pathForTrustedAsset(end.assetId) } } : {}),
     } },
     identity: { shotId: id },
@@ -868,11 +875,11 @@ function saveDriftCheck(db: Database.Database, assetId: string, check: DriftChec
 }
 
 /** A check that has not spent yet runs only on a current asset that still needs one. A check already sent is always finished. */
-function checkClaimIsCurrent(db: Database.Database, jobId: string, itemKey: string, assetId: string, clipShot?: Pick<ShotListShot, 'endState'>): boolean {
+function checkClaimIsCurrent(db: Database.Database, jobId: string, itemKey: string, assetId: string, clip?: { shot: Pick<ShotListShot, 'endState'>; later: readonly string[] }): boolean {
   const attempt = latestAttempt(db, jobId, itemKey);
   if (attempt && attempt.state !== 'reserved' && attempt.state !== 'released') return true;
   const asset = createAssetRepository(db).get(assetId);
-  return Boolean(asset && !asset.staleAt && needsDriftCheck(asset.driftCheck, clipShot));
+  return Boolean(asset && !asset.staleAt && needsDriftCheck(asset.driftCheck, clip));
 }
 
 /**
@@ -891,7 +898,7 @@ async function runDriftCheck(
 ): Promise<void> {
   const subject = driftCheckSubject(request);
   const { endState } = request.input.shot;
-  const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), ...(subject === 'clip' && endState ? { endState } : {}), checkedAt: new Date().toISOString() });
+  const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), ...(subject === 'clip' && endState ? { endState } : {}), laterFingerprint: laterFingerprint(request.input.later ?? []), checkedAt: new Date().toISOString() });
   let check: DriftCheck;
   try {
     const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
@@ -922,7 +929,7 @@ function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: 
   const keyframeId = (clip?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   if (!clip || typeof keyframeId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
   return { kind: 'clipCheck', input: {
-    shot: content, subjects: mediaSubjects(content, bible),
+    shot: content, subjects: mediaSubjects(content, bible), later: laterShotActions(row, shotRows),
     keyframe: { assetId: keyframeId, localPath: deps.storage.pathForTrustedAsset(keyframeId) },
     clip: { assetId: clip.id, localPath: deps.storage.pathForTrustedAsset(clip.id) },
   } };
@@ -936,7 +943,7 @@ async function runClipChecks(job: Job, context: JobContext, provider: Generation
     const itemKey = `shot:${id}:clip:check`;
     if (context.completedItemIds().has(itemKey)) continue;
     // a new clip, a stale clip, or a check written meanwhile makes this claim void
-    if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId, request.input.shot)) continue;
+    if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId, { shot: request.input.shot, later: request.input.later ?? [] })) continue;
     if (provider.name === 'mock') saveDriftCheck(context.db, request.input.clip.assetId, skippedDriftCheck('clip', request.input.shot));
     else await runDriftCheck(job, context, provider, itemKey, request, input.estimates[index]);
   }

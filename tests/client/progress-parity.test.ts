@@ -99,7 +99,7 @@ describe('shared progress keeps dev client behavior', () => {
   });
 
   it('takes clip currency from the server: a clip the server says assembly would not cut is a stale clip to redo', () => {
-    const shot = { id: 'shot-1', ordinal: 1, staleAt: null, approvedKeyframeAssetId: 'kf-1', approvedClipAssetId: 'clip-1', updatedAt: '2026-01-02T00:00:00.000Z', clipCurrent: false };
+    const shot = { id: 'shot-1', ordinal: 1, staleAt: null, approvedKeyframeAssetId: 'kf-1', approvedClipAssetId: 'clip-1', updatedAt: '2026-01-02T00:00:00.000Z', clipCurrent: false, content: { action: 'Ava waits.' } };
     const assets = [
       { id: 'kf-1', shotId: 'shot-1', kind: 'keyframe', version: 1, staleAt: null, createdAt: '2026-01-01T00:00:00.000Z' },
       // not marked stale, yet the server's rule says it is not current (an older clip that does not name its keyframe)

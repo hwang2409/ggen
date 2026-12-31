@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GenerationProvider, GenerationRequest, SubmittedGeneration } from '../src/server/providers/types';
 import { estimateFalConceptFirstPass, FalProvider } from '../src/server/providers/fal';
+import { FalVisionProvider } from '../src/server/providers/fal/vision';
 
 function child(label: string): GenerationProvider {
   return {
@@ -35,6 +36,18 @@ describe('FalProvider', () => {
     for (const [request] of vi.mocked(estimator.estimate).mock.calls.slice(3, 17)) {
       expect(request.input).toMatchObject({ mediaProfile: 'anime' });
     }
+  });
+
+  it('prices each first-pass check with the later shot actions it will read', () => {
+    const vision = new FalVisionProvider();
+    const isCheck = (request: GenerationRequest) => request.kind === 'clipCheck' || request.kind === 'keyframeCheck';
+    const estimator = { estimate: vi.fn((request: GenerationRequest) => isCheck(request) ? vision.estimate(request) : { usdMicros: 0, model: 'x', operation: request.kind, repair: false }) };
+    const total = estimateFalConceptFirstPass(estimator, { targetSeconds: 13, castCount: 2, maxShots: 6 });
+    const checks = estimator.estimate.mock.calls.map(([request]) => request).filter(isCheck);
+    // shot n is checked against the actions of the shots after it, so the first shot reads five and the last none
+    expect(checks.map((request) => (request.input as { later?: string[] }).later?.length ?? 0)).toEqual([5, 4, 3, 2, 1, 0, 5, 4, 3, 2, 1, 0]);
+    const withoutLater = checks.reduce((sum, request) => sum + vision.estimate({ ...request, input: { ...request.input, later: [] } } as GenerationRequest).usdMicros, 0);
+    expect(total).toBeGreaterThan(withoutLater);
   });
 
   it.each(requests.map((request) => [request.kind, request] as const))('routes %s through the matching child for every method', async (kind, request) => {

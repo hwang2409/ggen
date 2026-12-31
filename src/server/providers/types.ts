@@ -100,6 +100,8 @@ export type GenerationRequest =
         referenceAssets: Array<{ assetId: string; localPath: string }>;
         visualRules: BibleInput['visualRules'];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
+        // the actions of the episode's later shots, in order: only the drift check reads them
+        later?: string[];
         seed?: number;
         // An end keyframe: the same shot at its last moment, edited from the approved start keyframe (the first input image).
         end?: { start: { assetId: string; localPath: string }; endState: string };
@@ -114,6 +116,7 @@ export type GenerationRequest =
         durationSeconds: number;
         visualRules?: BibleInput['visualRules'];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
+        later?: string[];
         // the approved end keyframe the clip must end on, and the end state it shows
         end?: { assetId: string; localPath: string; endState: string };
       };
@@ -124,6 +127,8 @@ export type GenerationRequest =
       input: {
         shot: ShotListInput['shots'][number];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
+        // what the episode's later shots make happen: none of it may show yet
+        later?: string[];
         keyframe: { assetId: string; localPath: string };
       };
     }
@@ -133,6 +138,7 @@ export type GenerationRequest =
       input: {
         shot: ShotListInput['shots'][number];
         subjects?: Pick<BibleInput, 'characters' | 'props'>;
+        later?: string[];
         keyframe: { assetId: string; localPath: string };
         // the published clip asset, already fitted to the shot length
         clip: { assetId: string; localPath: string };

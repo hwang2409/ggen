@@ -13,6 +13,7 @@ import { FalImageProvider } from './images.js';
 import { FalLlmProvider } from './llm.js';
 import { FalClipProvider } from './video.js';
 import { FalVisionProvider } from './vision.js';
+import { LATER_ACTION_MAX } from '../../pipeline/drift-check.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type Children = { llm: GenerationProvider; image: GenerationProvider; clip: GenerationProvider; vision: GenerationProvider };
@@ -80,6 +81,7 @@ const checkShotFixture = {
   ordinal: 1, durationSeconds: 2, castSlugs: ['lead'], locationSlug: 'place', framing: 'medium shot',
   action: 'concept estimate', continuityNotes: 'same', imagePrompt: 'estimate', motionPrompt: 'estimate', propSlugs: [],
 } satisfies ShotListInput['shots'][number];
+const laterFixture = (count: number) => Array.from({ length: count }, () => 'x'.repeat(LATER_ACTION_MAX));
 
 type WritingInput = {
   logline: string;
@@ -133,8 +135,9 @@ export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeco
     ...Array.from({ length: maxShots }, () => ({ kind: 'keyframe', input: { mediaProfile, shot: { castSlugs: ['lead'] } as ShotListInput['shots'][number], referenceAssets: [{ assetId: 'estimate', localPath: 'estimate' }], visualRules: bible.visualRules } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'clip', input: { mediaProfile, shot: {} as ShotListInput['shots'][number], keyframe: { assetId: 'estimate', localPath: 'estimate' }, durationSeconds: Math.floor(targetSeconds / maxShots) + (index < targetSeconds % maxShots ? 1 : 0) } } as GenerationRequest)),
     // every paid clip and every paid shot keyframe is checked once in the same job
-    ...Array.from({ length: maxShots }, () => ({ kind: 'clipCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, keyframe: { assetId: 'estimate', localPath: 'estimate' }, clip: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
-    ...Array.from({ length: maxShots }, () => ({ kind: 'keyframeCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, keyframe: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
+    // shot n's checks also read the actions of the shots after it, each at its longest
+    ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'clipCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, later: laterFixture(maxShots - 1 - index), keyframe: { assetId: 'estimate', localPath: 'estimate' }, clip: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
+    ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'keyframeCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, later: laterFixture(maxShots - 1 - index), keyframe: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
   ];
   return requests.reduce((sum, request) => sum + provider.estimate(request).usdMicros, 0);
 }

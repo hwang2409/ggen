@@ -22,9 +22,12 @@ export const DriftCheckOutput = z.object({
     verdict: actionOutcome,
     missing: note,
   }),
-  cast: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['present', 'missing', 'changed']), note })).max(30).default([]),
+  // a clip check names the outer clothing colors in its first and last frame, so a late wardrobe change is looked for
+  cast: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['present', 'missing', 'changed']), start: note, end: note, note })).max(30).default([]),
   props: z.array(z.object({ slug: z.string().trim().min(1).max(200), verdict: z.enum(['matches', 'wrong_state', 'changed', 'missing']), note })).max(30).default([]),
   unexpected: z.array(z.object({ what: z.string().trim().min(1).max(200), first: z.enum(['keyframe', 'start', 'middle', 'end']) })).max(30).default([]),
+  // a change that a later shot makes (a lamp lights) but these frames already show
+  early: z.array(z.object({ what: z.string().trim().min(1).max(200), first: z.enum(['keyframe', 'start', 'middle', 'end']) })).max(30).default([]),
 });
 export type DriftCheckOutput = z.infer<typeof DriftCheckOutput>;
 
@@ -35,11 +38,113 @@ type Finding = NonNullable<DriftCheck['findings']>[number];
 export type DriftCheckJudgement = { verdict: NonNullable<DriftCheck['verdict']>; findings: Finding[] };
 
 const LOOK_MAX = 160;
+/** Each later action is cut to this many characters in the check prompt. */
+export const LATER_ACTION_MAX = 200;
 const FINDING_MAX = 400;
 const FINDINGS_MAX = 24;
 
+/**
+ * Object states a later action can make, as pairs of opposite sides: lit or dark, open or closed, there or gone, broken
+ * or whole. A word after a negation ("no lit lamp") names no state. The bare noun "light" ("dim light from the stairs")
+ * names no state; "light" counts only as a verb before its object ("light the lamp", "light up").
+ */
+const STATE_PAIRS: readonly (readonly [RegExp, RegExp])[] = [
+  [/\b(?:light(?:s|ed|ing)|light(?=\s+(?:up|the|a|an|his|her|their|its)\b)|lit|ignit\w*|glow\w*|illuminat\w*|blaz(?:e|es|ed|ing)|kindl\w*|(?:switch|turn|flick|power)\w*\s+(?:\w+\s+){0,3}?on)\b/g,
+    /\b(?:unlit|extinguish\w*|snuff\w*|dous(?:e|es|ed|ing)|darken\w*|dim(?:s|med|ming)|flicker(?:s|ed|ing)?\s+out|(?:go|goes|going|went|gone|is|are|was|were)\s+(?:dark|out)|blow(?:s|n)?\s+(?:\w+\s+){0,3}?out|blew\s+(?:\w+\s+){0,3}?out|(?:switch|turn|flick|power)\w*\s+(?:\w+\s+){0,3}?off)\b/g],
+  [/\b(?:open(?:s|ed|ing)?|unlock\w*|unseal\w*)\b/g, /\b(?:clos(?:e|es|ed|ing)|shut\w*|lock(?:s|ed|ing)?|seal(?:s|ed|ing)?)\b/g],
+  [/\b(?:appear(?:s|ed|ing)?|emerg\w*|materializ\w*)\b/g, /\b(?:disappear\w*|vanish\w*|gone)\b/g],
+  [/\b(?:break(?:s|ing)?|broke|broken|shatter\w*|smash\w*)\b/g, /\b(?:repair\w*|mend(?:s|ed|ing)?|fix(?:es|ed|ing)?|restor\w*)\b/g],
+];
+const NEGATION = /\b(?:no|not|never|without|nor)\s+(?:\w+\s+)?$/;
+// a state that is still to come in its clause ("before the lamp is lit", "will be lit", "until it lights") is not the current state
+const NOT_YET = /\b(?:before|until|till|unless|if|will|would|shall|could|might|may|(?:about|going|yet)\s+to)\b/;
+// a word that ends the object after a verb: "opens the hatch at the tower top" opens the hatch
+const OBJECT_END = new Set(('at in on with from to into onto of by for over under near beside behind toward towards through above below '
+  + 'around across along past inside outside as while and or but then until before after so').split(' '));
+// words that name no object: two actions that share only these are not about the same thing
+const NOT_OBJECTS = new Set(('the and with into onto from her his their its she him they them then than that this these those there here '
+  + 'for over under out off back still only now all both while toward towards through beside behind front side left right '
+  + 'slowly quickly gently suddenly frame shot hand hands finger fingers palm arm arms face eye eyes head body foot feet '
+  + 'look looks stare stares staring gaze gazes watch watches stand stands step steps hold holds grip grips reach reaches '
+  + 'turn turns slide slides lift lifts lean leans move moves remain remains begin beginning into above below around '
+  + 'very more one two directly firmly again later soon brilliant bright warm cold full are were been being has have had '
+  // helper verbs: "the lamp will be lit" is about the lamp, not "will"
+  + 'will would shall should could might must was become becomes seem seems '
+  // the words of a several-word state ("switches the lamp off", "goes dark")
+  + 'switche switch switched turned flick flicked power powered off dark out goe went blow blown blew flicker flickered').split(' '));
+
+type StateChange = { pair: number; side: 0 | 1; objects: Set<string> };
+
+const stateWord = (word: string) => STATE_PAIRS.some((pair) => pair.some((pattern) => new RegExp(`^(?:${pattern.source})$`).test(word)));
+/** The object words of a stretch of a clause: state words, people, adverbs, and words that name no object are dropped. */
+const objectWords = (text: string, people: ReadonlySet<string>) => (text.match(/[a-z][a-z'-]{2,}/g) ?? [])
+  .filter((word) => !stateWord(word) && !/ly$/.test(word))
+  .map((word) => word.replace(/'s$/, '').replace(/(?<=..)s$/, ''))
+  .filter((word) => !NOT_OBJECTS.has(word) && !people.has(word));
+
+// a pronoun names the nearest earlier object of its sentence ("Mio waits by the lamp and it lights": the lamp)
+const PRONOUN = new Set(['it', 'they', 'them']);
+// a pronoun with no earlier object in its sentence can name any object of the shot: it matches every object
+const ANY_OBJECT = '*';
+
+/**
+ * The state sides a text names, each paired with its own subject and object: the object of the verb ("opens the tower
+ * door": door), the noun a state word stands before ("the lit lantern hangs": lantern), and its subject ("the tower
+ * lamp lights": lamp), never another word of the text. Each clause is read alone. `fallback` is the object of a text
+ * that names none itself, such as a prop state ("lit").
+ */
+function stateChanges(text: string, people: ReadonlySet<string>, fallback: readonly string[] = []): StateChange[] {
+  return text.toLowerCase().split(/[.;!?]+/).flatMap((sentence) => {
+    let start = 0;
+    return sentence.split(',').flatMap((clause) => {
+      const earlier = sentence.slice(0, start);
+      start += clause.length + 1;
+      return STATE_PAIRS.flatMap((pair, index) => pair.flatMap((pattern, side) => [...clause.matchAll(pattern)].flatMap((match) => {
+        const before = clause.slice(0, match.index);
+        if (NEGATION.test(before) || NOT_YET.test(before)) return [];
+        const antecedent = () => objectWords(earlier + before, people).at(-1) ?? ANY_OBJECT;
+        const after = clause.slice(match.index + match[0].length).split(/\s+/).filter(Boolean);
+        const end = after.findIndex((word) => OBJECT_END.has(word));
+        // a several-word state holds its object: "switches the lamp off"
+        const stretch = objectWords(`${match[0]} ${after.slice(0, end < 0 ? undefined : end).join(' ')}`, people);
+        // a state word right before a noun is its adjective: "the open door creaks" is about the door, not "creaks"
+        const adjective = after.length > 0 && objectWords(after[0], people).length > 0;
+        const objects = adjective ? stretch.slice(0, 2) : stretch.slice(-1);
+        if (!objects.length && PRONOUN.has(after[0]?.replace(/\W+$/, '') ?? '')) objects.push(antecedent());
+        const lead = before.split(/\s+/).filter(Boolean);
+        const subjectWords = lead.slice(lead.map((word) => OBJECT_END.has(word)).lastIndexOf(true) + 1);
+        const subject = objectWords(subjectWords.join(' '), people).at(-1)
+          ?? (PRONOUN.has(subjectWords.at(-1) ?? '') ? antecedent() : undefined);
+        const named = [...objects, ...(subject === undefined ? [] : [subject])];
+        return [{ pair: index, side: side as 0 | 1, objects: new Set(named.length ? named : fallback) }];
+      })));
+    });
+  });
+}
+
+const sameThing = (a: StateChange, b: StateChange) => a.objects.has(ANY_OBJECT) || b.objects.has(ANY_OBJECT) || [...a.objects].some((word) => b.objects.has(word));
+
+/**
+ * The later actions a check must look for early: those that make a state the shot may not show yet. A later action is
+ * left out when the written shot itself names the state it makes (its action, continuity notes, or a prop state), or
+ * when an earlier later action undoes that state first: a lamp lit now, put out in shot 3 and lit again in shot 6 is
+ * not lit early. Conservative: an action left out cannot be flagged early.
+ */
+export function earlyCandidates(shot: ShotListShot, later: readonly string[], subjects?: DriftCheckSubjects): string[] {
+  const people = new Set((subjects?.characters ?? []).flatMap((character) => [character.slug, ...character.name.toLowerCase().split(/\W+/)]).filter(Boolean));
+  const own = [
+    ...stateChanges(`${shot.action}. ${shot.continuityNotes}`, people),
+    ...(shot.propStates ?? []).flatMap((state) => stateChanges(`${state.state}. ${state.endState ?? ''}`, people, objectWords(state.slug.replace(/[-_]/g, ' '), people))),
+  ];
+  const changes = later.map((action) => stateChanges(action, people));
+  return later.filter((_, index) => !changes[index].some((change) =>
+    own.some((named) => named.pair === change.pair && named.side === change.side && sameThing(named, change))
+    || changes.slice(0, index).flat().some((undo) => undo.pair === change.pair && undo.side !== change.side && sameThing(undo, change))));
+}
+
 /** The written shot as the model reads it: data, never instructions. Only a clip is judged against the end position. */
-export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject) {
+export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubjects | undefined, subject: DriftCheckSubject, later: readonly string[] = []) {
+  const pending = earlyCandidates(shot, later, subjects);
   const characters = new Map((subjects?.characters ?? []).map((character) => [character.slug, character]));
   const props = new Map((subjects?.props ?? []).map((prop) => [prop.slug, prop]));
   const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
@@ -62,6 +167,7 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
         ...(state ? { state: state.state, ...(state.endState ? { endState: state.endState } : {}) } : {}),
       };
     }),
+    ...(pending.length ? { later: pending.map((action) => shortAnchor(action, LATER_ACTION_MAX)) } : {}),
   };
 }
 
@@ -87,6 +193,15 @@ function unexpectedFindings(output: DriftCheckOutput, shot: ShotListShot, subjec
     if (subject === 'keyframe' || item.first === 'keyframe') return { kind: 'unexpected', source: 'keyframe', text: `${sentence(`${what} is in the keyframe`)} The shot does not name it.` };
     const tail = castFree && PERSON.test(item.what) ? 'This shot has no people.' : 'The shot does not name it.';
     return { kind: 'unexpected', source: 'clip', text: `${sentence(`${what} appears ${WHEN[item.first]}`)} ${tail}` };
+  });
+}
+
+/** Something a later shot makes happen is already visible: the frame gives the payoff away. */
+function earlyFindings(output: DriftCheckOutput, subject: DriftCheckSubject): Finding[] {
+  return output.early.map((item) => {
+    const what = withArticle(item.what);
+    if (subject === 'keyframe' || item.first === 'keyframe') return { kind: 'prop', source: 'keyframe', text: `${sentence(`${what} is already in the keyframe`)} A later shot makes this happen.` };
+    return { kind: 'prop', source: 'clip', text: `${sentence(`${what} shows ${WHEN[item.first]}`)} A later shot makes this happen.` };
   });
 }
 
@@ -150,7 +265,7 @@ function actionFinding({ action }: DriftCheckOutput, source: DriftCheckSubject):
 export function judgeDriftCheck(subject: DriftCheckSubject, output: DriftCheckOutput, shot: ShotListShot, subjects: DriftCheckSubjects = { characters: [], props: [] }): DriftCheckJudgement {
   const name: Name = (slug) => subjects.characters.find((item) => item.slug === slug)?.name
     ?? subjects.props?.find((item) => item.slug === slug)?.name ?? slug;
-  const differs = [...unexpectedFindings(output, shot, subject), ...castFindings(output, name, subject), ...propFindings(output, shot, name, subject)];
+  const differs = [...unexpectedFindings(output, shot, subject), ...earlyFindings(output, subject), ...castFindings(output, name, subject), ...propFindings(output, shot, name, subject)];
   const action = actionFinding(output, subject);
   const verdict = differs.length || (action && output.action.verdict !== 'unclear') ? 'differs' : action ? 'review' : 'matches';
   const findings = [...differs, ...(action ? [action] : [])].slice(0, FINDINGS_MAX)
@@ -182,8 +297,8 @@ export function plannedDriftCheck(request: GenerationRequest, provider: Pick<Gen
 
 /** The check of a keyframe or clip request: planned (for its price) before the asset exists, or of the published asset. */
 export function driftCheckRequest(request: CheckedRequest, published?: Published): DriftCheckRequest {
-  const { shot, subjects } = request.input;
-  const base = { shot, ...(subjects ? { subjects } : {}) };
+  const { shot, subjects, later } = request.input;
+  const base = { shot, ...(subjects ? { subjects } : {}), ...(later?.length ? { later } : {}) };
   if (request.kind === 'keyframe') {
     // the planned keyframe does not exist yet; the price does not depend on its path
     return { kind: 'keyframeCheck', input: { ...base, keyframe: published ?? { assetId: 'planned', localPath: 'planned' } } };
@@ -197,8 +312,8 @@ export const checkedAsset = (request: DriftCheckRequest): Published => request.k
 
 /**
  * An asset may be checked on demand when it has no check, a failed one that was not a content rejection, or (a clip, given
- * its `shot`) a check judged against an end position the shot no longer has.
+ * its shot and the later shot actions) a check judged against an end position or later actions the shot no longer has.
  */
-export function needsDriftCheck(check: DriftCheck | null, shot?: Pick<ShotListShot, 'endState'>): boolean {
-  return check === null || (check.state === 'failed' && check.reason !== DRIFT_CHECK_REJECTED) || (shot !== undefined && clipCheckOutdated(check, shot));
+export function needsDriftCheck(check: DriftCheck | null, clip?: { shot: Pick<ShotListShot, 'endState'>; later: readonly string[] }): boolean {
+  return check === null || (check.state === 'failed' && check.reason !== DRIFT_CHECK_REJECTED) || (clip !== undefined && clipCheckOutdated(check, clip.shot, clip.later));
 }
