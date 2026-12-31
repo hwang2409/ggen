@@ -1,4 +1,4 @@
-import { laterActions, referenceSlugs, startKeyframeShowsAction } from './schema';
+import { CAST_REFERENCES_MAX, laterActions, referenceSlugs, startKeyframeShowsAction } from './schema';
 import type { Asset, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
 import type { WorkshopData } from '../client/data/workshop';
 import type { BoardShot, Job, JobItem, Production } from '../client/data/production';
@@ -101,6 +101,8 @@ export type ShotView = {
   stale: boolean;
   /** The actions of the shots after this one (`laterActions`): a clip check that read other ones is out of date. */
   later: string[];
+  /** The approved current reference of each cast member, in cast order (at most `CAST_REFERENCES_MAX`): a clip check that compared others is out of date. */
+  castReferenceIds: string[];
 };
 
 const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) => b.createdAt.localeCompare(a.createdAt);
@@ -131,6 +133,15 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
   if (job.type === 'end_keyframe' && (source.end && 'start' in source.end ? source.end.start.assetId : null) !== shot.approvedKeyframeAssetId) return false;
   return !source.referenceAssets || JSON.stringify(source.referenceAssets.map(({ assetId }) => assetId)) === JSON.stringify(
     referenceSlugs(shot.content).map((slug) => characters.find((character) => character.slug === slug)?.approvedAssetId));
+}
+
+/** As the server picks them for the wardrobe call: each cast member's approved reference while it is not stale. */
+function castReferenceIds(shot: BoardShot, production: Production): string[] {
+  return shot.content.castSlugs.flatMap((slug) => {
+    const character = production.characters.find((item) => item.slug === slug && item.kind === 'character');
+    const reference = production.assets.find((asset) => asset.id === character?.approvedAssetId);
+    return reference && reference.staleAt === null ? [reference.id] : [];
+  }).slice(0, CAST_REFERENCES_MAX);
 }
 
 export function shotViews(production: Production): ShotView[] {
@@ -172,6 +183,7 @@ export function shotViews(production: Production): ShotView[] {
       failure: latest && item && currentFailure(latest, item, shot, production.characters) ? { job: latest, item } : null,
       stale: shot.staleAt !== null,
       later: laterActions(shot.ordinal, actions),
+      castReferenceIds: castReferenceIds(shot, production),
     };
   });
 }

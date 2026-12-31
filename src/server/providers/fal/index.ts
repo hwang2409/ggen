@@ -1,5 +1,5 @@
 import type { createAssetStorage } from '../../assets/storage.js';
-import { NewProject, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared/schema/index.js';
+import { CAST_REFERENCES_MAX, NewProject, type BibleInput, type ScriptInput, type ShotListInput } from '../../../shared/schema/index.js';
 import type {
   CostEstimate,
   GenerationProvider,
@@ -13,7 +13,7 @@ import { FalImageProvider } from './images.js';
 import { FalLlmProvider } from './llm.js';
 import { FalClipProvider } from './video.js';
 import { FalVisionProvider } from './vision.js';
-import { CAST_REFERENCES_MAX, LATER_ACTION_MAX } from '../../pipeline/drift-check.js';
+import { LATER_ACTION_MAX } from '../../pipeline/drift-check.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type Children = { llm: GenerationProvider; image: GenerationProvider; clip: GenerationProvider; vision: GenerationProvider };

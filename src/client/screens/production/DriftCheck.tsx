@@ -15,7 +15,7 @@ type Verdict = NonNullable<DriftCheck['verdict']>;
 
 /**
  * The asset of `subject` the shot shows now, and its check; null when there is none or it is stale. `outdated`: a clip check
- * judged against an end position or later shots the shot no longer has, whose verdict is not shown as current.
+ * judged against an end position, later shots, or cast references the shot no longer has, whose verdict is not shown as current.
  */
 export function currentCheck(view: ShotView, subject: DriftSubject): { asset: Asset; check: DriftCheck | null; outdated: boolean } | null {
   if (view.stale) return null;
@@ -23,7 +23,7 @@ export function currentCheck(view: ShotView, subject: DriftSubject): { asset: As
   const asset = subject === 'keyframe' ? view.keyframe : view.pendingClip ?? view.clip;
   if (!asset || asset.staleAt !== null) return null;
   if (asset === view.clip && !view.pendingClip && !view.clipCurrent) return null;
-  return { asset, check: asset.driftCheck, outdated: subject === 'clip' && clipCheckOutdated(asset.driftCheck, view.shot.content, view.later) };
+  return { asset, check: asset.driftCheck, outdated: subject === 'clip' && clipCheckOutdated(asset.driftCheck, { shot: view.shot.content, later: view.later, castReferenceIds: view.castReferenceIds }) };
 }
 
 const subjectName = (subject: DriftSubject) => (subject === 'clip' ? 'Clip' : 'Keyframe');
@@ -66,7 +66,7 @@ type Props = {
   checking: boolean;
   /** The shot editor at this shot, when the shot has no end position yet; null when it has one. */
   endPositionHref?: string | null;
-  /** The check judged another end position or other later shots than the shot has now (`clipCheckOutdated`). */
+  /** The check judged another end position, other later shots, or other cast references than the shot has now (`clipCheckOutdated`). */
   outdated?: boolean;
 };
 

@@ -418,9 +418,10 @@ export function commitSettlement(db: Database.Database, attemptId: string): Gene
   });
 }
 
-export function releaseReservedAttempts(db: Database.Database, jobId: string, reason: string): number {
+/** Frees the job's reserved attempts, or only those of `itemKeys`: a call that was never sent costs nothing. */
+export function releaseReservedAttempts(db: Database.Database, jobId: string, reason: string, itemKeys?: readonly string[]): number {
   return immediate(db, () => {
-    const attempts = jobAttempts(db, jobId).filter((attempt) => attempt.state === 'reserved');
+    const attempts = jobAttempts(db, jobId).filter((attempt) => attempt.state === 'reserved' && (!itemKeys || itemKeys.includes(attempt.itemKey)));
     for (const attempt of attempts) {
       release(db, attempt.reservationId, reason);
       transition(db, attempt.id, 'reserved', 'released', { error: { message: reason } });

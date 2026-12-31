@@ -15,7 +15,7 @@ import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
-import { DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
+import { DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, wardrobeFindings, WardrobeCheckOutput, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
 import { approveCharacterAsset, approveShotAsset, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
@@ -308,11 +308,48 @@ describe('later actions a check looks for early', () => {
 });
 
 describe('outdated clip checks', () => {
+  const check: DriftCheck = { state: 'done', verdict: 'matches', findings: [], checkedAt: '2026-12-30T00:00:00.000Z' };
   it('judges a check with no stored later fingerprint on its end position only', () => {
-    const check: DriftCheck = { state: 'done', verdict: 'matches', findings: [], checkedAt: '2026-12-30T00:00:00.000Z' };
-    expect(clipCheckOutdated(check, {}, ['The lamp lights.'])).toBe(false);
-    expect(clipCheckOutdated({ ...check, laterFingerprint: laterFingerprint([]) }, {}, ['The lamp lights.'])).toBe(true);
-    expect(clipCheckOutdated(check, { endState: 'Mio at the door.' }, [])).toBe(true);
+    expect(clipCheckOutdated(check, { shot: {}, later: ['The lamp lights.'], castReferenceIds: [] })).toBe(false);
+    expect(clipCheckOutdated({ ...check, laterFingerprint: laterFingerprint([]) }, { shot: {}, later: ['The lamp lights.'], castReferenceIds: [] })).toBe(true);
+    expect(clipCheckOutdated(check, { shot: { endState: 'Mio at the door.' }, later: [], castReferenceIds: [] })).toBe(true);
+  });
+
+  it('judges a wardrobe call on the references it compared, and one stored before they were recorded without them', () => {
+    const [a, b] = [crypto.randomUUID(), crypto.randomUUID()];
+    const compared: DriftCheck = { ...check, wardrobe: { state: 'done', costUsdMicros: 1, referenceAssetIds: [a] } };
+    expect(clipCheckOutdated(compared, { shot: {}, later: [], castReferenceIds: [a] })).toBe(false);
+    expect(clipCheckOutdated(compared, { shot: {}, later: [], castReferenceIds: [b] }), 'a newly approved reference').toBe(true);
+    expect(clipCheckOutdated(compared, { shot: {}, later: [], castReferenceIds: [] }), 'a reference no longer current').toBe(true);
+    expect(clipCheckOutdated({ ...check, wardrobe: { state: 'done', costUsdMicros: 1 } }, { shot: {}, later: [], castReferenceIds: [b] })).toBe(false);
+  });
+});
+
+describe('wardrobe findings', () => {
+  const subjects: DriftCheckSubjects = { characters: [{ slug: 'elena', name: 'Elena' } as DriftCheckSubjects['characters'][number]], props: [] };
+  const references = [{ slug: 'elena' }];
+  const answer = (item: Partial<WardrobeCheckOutput['cast'][number]>) => WardrobeCheckOutput.parse({ cast: [{ slug: 'elena', garment: 'coat', start: '', end: '', color: 'same', silhouette: 'same', hair: 'same', note: '', ...item }] });
+  const texts = (output: WardrobeCheckOutput) => wardrobeFindings(output, references, subjects).map(({ text }) => text);
+
+  it('makes no finding for a part the model could not see', () => {
+    expect(texts(answer({ color: 'hidden', silhouette: 'hidden', hair: 'hidden' }))).toEqual([]);
+  });
+
+  it('makes no finding for a person who is not in the shot references', () => {
+    expect(texts({ cast: [{ ...answer({ color: 'differs', hair: 'differs' }).cast[0], slug: 'stranger' }] })).toEqual([]);
+  });
+
+  it.each([
+    ['dark blue coat', "Elena's coat changes color by the end of the clip."],
+    ['Light-Gray Hoodie', "Elena's hoodie changes color by the end of the clip."],
+    ['navy', "Elena's clothing changes color by the end of the clip."],
+    ['not visible', "Elena's clothing changes color by the end of the clip."],
+    ['none', "Elena's clothing changes color by the end of the clip."],
+    ['glowing cloak, hidden', "Elena's cloak changes color by the end of the clip."],
+    ['faded jeans', "Elena's jeans change color by the end of the clip."],
+    ['red dress', "Elena's dress changes color by the end of the clip."],
+  ])('names only the garment noun of %j, never a color or a visibility word', (garment, text) => {
+    expect(texts(answer({ garment, color: 'differs' }))).toEqual([text]);
   });
 });
 
@@ -427,6 +464,68 @@ describe('automatic clip check', () => {
     expect(clip?.driftCheck).toMatchObject({ state: 'done', verdict: recorded[0].verdict });
     expect(clip?.driftCheck).not.toHaveProperty('wardrobe');
     expect(ledger.filter(({ operation }) => operation === 'clipCheck').map(({ state }) => state)).toEqual(['reserved', 'submitted', 'settled']);
+  });
+
+  it.each([
+    { label: 'malformed', data: { output: '{"observed":"x","action":{"verdict":"maybe"}}', usage: { cost: 0.0062, completion_tokens: 400 } } },
+    { label: 'refused', data: null },
+  ])('releases the wardrobe call of a $label clip check as soon as the check fails, unsent and unsettled', async ({ data }) => {
+    if (data) falReplies(data);
+    else {
+      submit.mockResolvedValue({ request_id: 'check-1' });
+      status.mockResolvedValue({ status: 'COMPLETED' });
+      result.mockRejectedValue(Object.assign(new Error('unprocessable'), { status: 422, body: { detail: [{ type: 'content_policy_violation' }] } }));
+    }
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    const { job, clip } = await runClip(context, shotId);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    expect(clip?.driftCheck).toMatchObject({ state: 'failed' });
+    expect(clip?.driftCheck).not.toHaveProperty('wardrobe');
+    expect(submit, 'only the clip check is sent').toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls.some(([, { input }]) => input.system_prompt === WARDROBE_CHECK_SYSTEM_PROMPT)).toBe(false);
+    const wardrobe = context.db.prepare(`SELECT s.state, s.reason, s.actual_usd_micros AS actual FROM spend_entries s JOIN generation_attempts a ON a.reservation_id = s.reservation_id
+      WHERE a.job_id = ? AND a.item_key = ? ORDER BY s.created_at`).all(job.id, `shot:${shotId}:clip:wardrobe:check`) as Array<{ state: string; reason: string | null; actual: number | null }>;
+    // released by the failed check, not held until the job ends
+    expect(wardrobe).toEqual([{ state: 'released', reason: 'the clip check did not complete', actual: null }]);
+  });
+
+  it('sends no wardrobe call for a cast member whose reference is not current', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage }, { output: CLEAN_WARDROBE, usage: { cost: 0.0091, completion_tokens: 700 } });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    const { clip } = await runClip(context, shotId);
+    expect(submit.mock.calls.filter(([, { input }]) => input.system_prompt === WARDROBE_CHECK_SYSTEM_PROMPT)).toHaveLength(1);
+
+    // the clip stays current while the reference is stale: only the reference is left out of the on-demand check
+    context.db.prepare("UPDATE assets SET stale_at = ? WHERE kind = 'character_ref'").run(new Date().toISOString());
+    context.db.prepare("UPDATE assets SET drift_check_json = NULL WHERE id = ?").run(clip!.id);
+    submit.mockClear();
+    submit.mockResolvedValue({ request_id: 'check-2' });
+    result.mockResolvedValue({ requestId: 'check-2', data: { output: recorded[0].output, usage: recorded[0].usage } });
+    const plan = planPipelineAction(context.db, context.pipeline, context.project.id, 'clip-checks', 1, [shotId])!;
+    expect(plan.estimates, 'priced without a wardrobe call').toHaveLength(1);
+    const check = enqueue(context, 'clip-checks', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, check.id)?.status, JSON.stringify(getJob(context.db, check.id)?.error)).toBe('complete');
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls.some(([, { input }]) => input.system_prompt === WARDROBE_CHECK_SYSTEM_PROMPT)).toBe(false);
+    expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done' });
+  });
+
+  it('records the references a wardrobe call compared, and offers the check again once one is no longer current', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage }, { output: CLEAN_WARDROBE, usage: { cost: 0.0091, completion_tokens: 700 } });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    const { clip } = await runClip(context, shotId);
+    const lead = context.db.prepare('SELECT approved_asset_id AS id FROM characters WHERE project_id = ? AND slug = ?').get(context.project.id, castOf(context, shotId)[0].slug) as { id: string };
+    expect(clip?.driftCheck?.wardrobe).toMatchObject({ state: 'done', referenceAssetIds: [lead.id] });
+    const planCheck = () => planPipelineAction(context.db, context.pipeline, context.project.id, 'clip-checks', 1, [shotId]);
+    expect(planCheck, 'a check of the current references is not offered again').toThrow(/already checked/);
+
+    context.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(new Date().toISOString(), lead.id);
+    expect(planCheck, 'a check of a reference no longer current is offered again').not.toThrow();
   });
 
   it.each([
