@@ -186,3 +186,31 @@ describe('measurements in bible text', () => {
     expect(withoutMeasurements('A ceramic plate marked 25cm on the rim.')).toBe('A ceramic plate marked 25cm on the rim.');
   });
 });
+
+describe('a prop partly in frame', () => {
+  it('keeps its reference image and says which part shows and that the frame edge cuts off the rest', () => {
+    const tail: ShotListShot = { ...kiteShown, propStates: [{ slug: 'red_kite', state: 'only the tail is in frame' }] };
+    const named = keyframePrompt(tail, anime, 1, subjects);
+    expect(named).toContain('the first image is the canonical design reference for the Red Diamond Kite');
+    expect(named).toContain('Only the tail of the Red Diamond Kite is in frame; the rest of it is cut off by the frame edge.');
+    // the paid harbor shot: the pipe was drawn whole, bowl and all
+    const state = 'only partly in frame: the bottom point at the left edge, the spars cut off';
+    const partly = keyframePrompt({ ...kiteShown, propStates: [{ slug: 'red_kite', state }] }, anime, 1, subjects);
+    expect(partly).toContain(`Only part of the Red Diamond Kite is in frame (${state}); the rest of it is cut off by the frame edge.`);
+  });
+});
+
+describe('an unlit prop state', () => {
+  // a paid harbor episode drew the candle lit in every keyframe before the shot that lights it, from an unlit reference
+  const paperLantern = { slug: 'paper-lantern', name: 'Festival Paper Lantern', description: 'A floating lantern.', neutralAppearance: 'Crimson paper over a bamboo frame on a cedar raft with a central unlit tallow candle.' };
+  const state = 'six-sided crimson paper lantern with central unlit tallow candle on cedar raft';
+  const shot: ShotListShot = { ...kiteShown, propSlugs: ['paper-lantern'], propStates: [{ slug: 'paper-lantern', state }] };
+
+  it('is described as dark, and the keyframe never names a glow', () => {
+    for (const rules of [anime, visualRules]) {
+      const prompt = keyframePrompt(shot, rules, 1, { characters: [], props: [paperLantern] });
+      expect(prompt).toContain(`Festival Paper Lantern: ${state} (unlit: nothing on it burns; it is dark except for the light of the scene)`);
+      expect(prompt).not.toMatch(/glow|emitted light/i);
+    }
+  });
+});

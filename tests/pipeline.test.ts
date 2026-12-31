@@ -15,7 +15,7 @@ import { JobRegistry, JobWorker, getJob, missingApprovedClips, registerAssemblyH
 import { activeReservationsForJob, assertActiveReservation, getSpendSummary } from '../src/server/spend';
 import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { styleReferenceIssues } from '../src/server/pipeline/style-reference';
-import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, setDocumentStatus } from '../src/server/pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, planCharacterReferenceStaleness, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { MockProvider } from '../src/server/providers/mock';
 import { ProviderTerminalError, type CostEstimate, type GenerationProvider, type GenerationRequest, type SubmittedGeneration } from '../src/server/providers/types';
 import { LlmSchemaError } from '../src/server/providers/fal/llm';
@@ -1211,4 +1211,77 @@ describe('shot cast', () => {
     const shot = { ...sampleShotList.shots[0], action, dialogue: undefined, subtitle: undefined, castSlugs: [], propSlugs: [] };
     expect(withNamedCast({ shots: [shot] }, { characters }).shots[0].castSlugs).toEqual(expected);
   });
+});
+
+describe('what each frame is drawn from', () => {
+  // a paid harbor episode: Kenji's identity rule holds his pipe, and in one shot the lantern is off screen below the ledge
+  const pipe = { slug: 'wooden-pipe', name: 'Carved Wooden Pipe', description: 'An heirloom pipe.', neutralAppearance: 'A cherry-brown briar bowl and a black mouthpiece.' };
+  const lantern = { slug: 'paper-lantern', name: 'Festival Paper Lantern', description: 'A floating lantern.', neutralAppearance: 'Crimson paper over bamboo with a central unlit candle.' };
+  const holdsPipe = 'Always holds his carved wooden pipe in his right hand';
+
+  async function harbor() {
+    const context = setup();
+    const { db, project } = context;
+    const documents = createDocumentRepository(db);
+    await run(context.worker, db, enqueuePipelineAction(context, 'bible').id);
+    const generated = documents.list(project.id, project.latestEpisode.id, 'bible').at(-1)!;
+    if (generated.kind !== 'bible') throw new Error('expected a bible');
+    const [lead, ...others] = generated.content.characters;
+    const bible = { ...generated.content, characters: [{ ...lead, identityRules: [...lead.identityRules, holdsPipe, 'Wears a knitted wool cap'] }, ...others], props: [pipe, lantern] };
+    setDocumentStatus(db, documents.create(project.id, { kind: 'bible', content: bible }).id, 'approved');
+    for (const [action, kind] of [['script', 'script'], ['shot-list', 'shot_list']] as const) {
+      await run(context.worker, db, enqueuePipelineAction(context, action).id);
+      approveLatestDocument(db, project.id, kind);
+    }
+    const list = documents.list(project.id, project.latestEpisode.id, 'shot_list').at(-1)!;
+    if (list.kind !== 'shot_list') throw new Error('expected a shot list');
+    const [first, second, ...rest] = list.content.shots;
+    const shots = [
+      { ...first, castSlugs: [lead.slug], propSlugs: ['wooden-pipe', 'paper-lantern'], propStates: [
+        { slug: 'wooden-pipe', state: 'only partly in frame: the mouthpiece tip at the right edge, bowl cut off' },
+        { slug: 'paper-lantern', state: 'off screen below the pier ledge' },
+      ] },
+      { ...second, castSlugs: [lead.slug], propSlugs: ['paper-lantern'], propStates: [{ slug: 'paper-lantern', state: 'unlit candle on its raft' }] },
+      ...rest,
+    ];
+    setDocumentStatus(db, documents.create(project.id, { kind: 'shot_list', episodeId: project.latestEpisode.id, content: { ...list.content, shots } }).id, 'approved');
+    await approveGeneratedAssets(context, 'character-references');
+    const refs = new Map((db.prepare('SELECT slug, id, approved_asset_id FROM characters WHERE project_id = ?').all(project.id) as Array<{ slug: string; id: string; approved_asset_id: string }>).map((row) => [row.slug, row]));
+    const shotIds = (db.prepare('SELECT id FROM shots WHERE project_id = ? ORDER BY ordinal').all(project.id) as Array<{ id: string }>).map(({ id }) => id);
+    return { context, lead, refs, shotIds };
+  }
+
+  it('sends no reference image for a prop its shot state keeps off screen, and keeps one for a prop partly in frame', async () => {
+    const { context, lead, refs, shotIds } = await harbor();
+    const { db, project, pipeline } = context;
+    const plan = planPipelineAction(db, pipeline, project.id, 'keyframes', 1, shotIds.slice(0, 2))!;
+    const [offScreen, onScreen] = plan.requests as Array<Extract<GenerationRequest, { kind: 'keyframe' }>>;
+    const ids = (request: typeof offScreen) => request.input.referenceAssets.map(({ assetId }) => assetId);
+    expect(ids(offScreen), 'shot 1: the cast and the pipe, not the off-screen lantern').toEqual([refs.get(lead.slug)!.approved_asset_id, refs.get('wooden-pipe')!.approved_asset_id]);
+    expect(ids(onScreen), 'shot 2 draws the lantern').toEqual([refs.get(lead.slug)!.approved_asset_id, refs.get('paper-lantern')!.approved_asset_id]);
+
+    const { assets } = await approveGeneratedAssets(context, 'keyframes');
+    const keyframe = assets.find(({ shotId }) => shotId === shotIds[0])!;
+    expect(keyframe.prompt, 'the off-screen lantern is not named in the keyframe').not.toMatch(/Festival Paper Lantern|paper-lantern/);
+    expect(keyframe.prompt).toContain('Carved Wooden Pipe');
+    expect(isAssetSourceCurrent(db, keyframe.id), 'a keyframe drawn without the off-screen prop is current').toBe(true);
+
+    // a new lantern reference stales what draws the lantern, as an untagged prop would not stale shot 1
+    const lanternId = refs.get('paper-lantern')!.id;
+    await run(context.worker, db, enqueuePipelineAction(context, 'character-references', [lanternId]).id);
+    const fresh = createAssetRepository(db).list(project.id, project.latestEpisode.id, 'character_ref').find(({ characterId, id }) => characterId === lanternId && id !== refs.get('paper-lantern')!.approved_asset_id)!;
+    const impact = planCharacterReferenceStaleness(db, lanternId, fresh.id)!;
+    const staleShots = new Set(createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe').filter(({ id }) => impact.stale.assets.keyframe.ids.includes(id)).map(({ shotId }) => shotId));
+    expect([...staleShots]).toEqual([shotIds[1]]);
+  }, 30_000);
+
+  it('draws the character reference without an identity rule that holds a bible prop, and keeps the rule in keyframes', async () => {
+    const { context, lead, refs, shotIds } = await harbor();
+    const { db } = context;
+    const reference = createAssetRepository(db).get(refs.get(lead.slug)!.approved_asset_id)!;
+    expect(reference.prompt).not.toMatch(/pipe/i);
+    expect(reference.prompt, 'a worn item stays').toContain('Wears a knitted wool cap');
+    const { assets } = await approveGeneratedAssets(context, 'keyframes');
+    expect(assets.find(({ shotId }) => shotId === shotIds[1])!.prompt).toContain(holdsPipe);
+  }, 30_000);
 });
