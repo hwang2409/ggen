@@ -9,7 +9,7 @@ const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), 
 vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
-import { laterFingerprint, type DriftCheck, type ShotListShot } from '../src/shared/schema';
+import { clipCheckOutdated, laterFingerprint, type DriftCheck, type ShotListShot } from '../src/shared/schema';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
@@ -240,6 +240,34 @@ describe('later actions a check looks for early', () => {
     expect(sent({ ...shot, continuityNotes: 'The lantern is dark and unlit; no lit lamp is visible.' }, later), 'the h3 shot 2 notes: unlit, and lit only after no').toEqual(later);
     expect(sent(shot, ['Mio switches the radio off.', ...later]), 'a radio going off does not undo the lantern').toEqual(['Mio switches the radio off.', ...later]);
     expect(sent(shot, ['Mio closes the hatch.', 'Mio opens the hatch.']), 'a hatch shut first is not open early').toEqual(['Mio closes the hatch.']);
+  });
+
+  // each row: what the written shot says, the later actions, and the later actions a check must still look for
+  it.each([
+    ['a dim light is no lit lantern (h3)', { continuityNotes: 'The lantern is dark. Dim light from the stairwell.' }, ['The giant lantern ignites.'], ['The giant lantern ignites.']],
+    ['a shared place word is no shared object', { action: 'Mio opens the tower door.' }, ['Mio opens the hatch at the tower top.'], ['Mio opens the hatch at the tower top.']],
+    ['a radio going off does not undo a lamp in the same tower', {}, ['The tower radio switches off.', 'The tower lamp lights.'], ['The tower radio switches off.', 'The tower lamp lights.']],
+    ['a lamp lit only after the shot', { action: 'Before the lamp is lit, Mio climbs the stairs.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp that will be lit later', { continuityNotes: 'The lamp will be lit later.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp lit only at the end of a wait', { action: 'Mio waits by the lamp until it lights.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp no longer lit', { continuityNotes: 'The lamp is no longer lit.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['an unlit lamp', { continuityNotes: 'The lamp is unlit.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp not yet lit', { continuityNotes: 'The lamp is not yet lit.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['a lamp the shot names lit', { continuityNotes: 'The lamp is lit up.' }, ['The lamp lights.'], []],
+    ['a relight after the lamp goes dark', {}, ['The lamp goes dark.', 'The lamp lights again.'], ['The lamp goes dark.']],
+    ['a relight after the lamp dims', {}, ['The lamp dims.', 'The lamp lights again.'], ['The lamp dims.']],
+    ['a relight after the lamp flickers out', {}, ['The lamp flickers out.', 'The lamp lights again.'], ['The lamp flickers out.']],
+  ] as const)('%s', (_, written, later, kept) => {
+    expect(earlyCandidates({ ...shot, ...written }, later, subjects)).toEqual(kept);
+  });
+});
+
+describe('outdated clip checks', () => {
+  it('judges a check with no stored later fingerprint on its end position only', () => {
+    const check: DriftCheck = { state: 'done', verdict: 'matches', findings: [], checkedAt: '2026-12-30T00:00:00.000Z' };
+    expect(clipCheckOutdated(check, {}, ['The lamp lights.'])).toBe(false);
+    expect(clipCheckOutdated({ ...check, laterFingerprint: laterFingerprint([]) }, {}, ['The lamp lights.'])).toBe(true);
+    expect(clipCheckOutdated(check, { endState: 'Mio at the door.' }, [])).toBe(true);
   });
 });
 

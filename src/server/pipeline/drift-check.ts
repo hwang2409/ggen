@@ -45,45 +45,60 @@ const FINDINGS_MAX = 24;
 
 /**
  * Object states a later action can make, as pairs of opposite sides: lit or dark, open or closed, there or gone, broken
- * or whole. A word after a negation ("no lit lamp") names no state.
+ * or whole. A word after a negation ("no lit lamp") names no state. The bare noun "light" ("dim light from the stairs")
+ * names no state; "light" counts only as a verb before its object ("light the lamp", "light up").
  */
 const STATE_PAIRS: readonly (readonly [RegExp, RegExp])[] = [
-  [/\b(?:light(?:s|ed|ing)?|lit|ignit\w*|glow\w*|illuminat\w*|blaz(?:e|es|ed|ing)|kindl\w*|(?:switch|turn|flick|power)\w*\s+(?:\w+\s+){0,3}?on)\b/g,
-    /\b(?:unlit|extinguish\w*|snuff\w*|dous(?:e|es|ed|ing)|darken\w*|(?:go|goes|going|went|gone|is|are|was|were)\s+(?:dark|out)|blow(?:s|n)?\s+(?:\w+\s+){0,3}?out|blew\s+(?:\w+\s+){0,3}?out|(?:switch|turn|flick|power)\w*\s+(?:\w+\s+){0,3}?off)\b/g],
+  [/\b(?:light(?:s|ed|ing)|light(?=\s+(?:up|the|a|an|his|her|their|its)\b)|lit|ignit\w*|glow\w*|illuminat\w*|blaz(?:e|es|ed|ing)|kindl\w*|(?:switch|turn|flick|power)\w*\s+(?:\w+\s+){0,3}?on)\b/g,
+    /\b(?:unlit|extinguish\w*|snuff\w*|dous(?:e|es|ed|ing)|darken\w*|dim(?:s|med|ming)|flicker(?:s|ed|ing)?\s+out|(?:go|goes|going|went|gone|is|are|was|were)\s+(?:dark|out)|blow(?:s|n)?\s+(?:\w+\s+){0,3}?out|blew\s+(?:\w+\s+){0,3}?out|(?:switch|turn|flick|power)\w*\s+(?:\w+\s+){0,3}?off)\b/g],
   [/\b(?:open(?:s|ed|ing)?|unlock\w*|unseal\w*)\b/g, /\b(?:clos(?:e|es|ed|ing)|shut\w*|lock(?:s|ed|ing)?|seal(?:s|ed|ing)?)\b/g],
   [/\b(?:appear(?:s|ed|ing)?|emerg\w*|materializ\w*)\b/g, /\b(?:disappear\w*|vanish\w*|gone)\b/g],
   [/\b(?:break(?:s|ing)?|broke|broken|shatter\w*|smash\w*)\b/g, /\b(?:repair\w*|mend(?:s|ed|ing)?|fix(?:es|ed|ing)?|restor\w*)\b/g],
 ];
 const NEGATION = /\b(?:no|not|never|without|nor)\s+(?:\w+\s+)?$/;
+// a state that is still to come in its clause ("before the lamp is lit", "will be lit", "until it lights") is not the current state
+const NOT_YET = /\b(?:before|until|till|unless|if|will|would|shall|could|might|may|(?:about|going|yet)\s+to)\b/;
+// a word that ends the object after a verb: "opens the hatch at the tower top" opens the hatch
+const OBJECT_END = new Set(('at in on with from to into onto of by for over under near beside behind toward towards through above below '
+  + 'around across along past inside outside as while and or but then until before after so').split(' '));
 // words that name no object: two actions that share only these are not about the same thing
 const NOT_OBJECTS = new Set(('the and with into onto from her his their its she him they them then than that this these those there here '
   + 'for over under out off back still only now all both while toward towards through beside behind front side left right '
   + 'slowly quickly gently suddenly frame shot hand hands finger fingers palm arm arms face eye eyes head body foot feet '
   + 'look looks stare stares staring gaze gazes watch watches stand stands step steps hold holds grip grips reach reaches '
   + 'turn turns slide slides lift lifts lean leans move moves remain remains begin beginning into above below around '
-  + 'very more one two directly firmly again brilliant bright warm cold full are were been being has have had '
+  + 'very more one two directly firmly again later soon brilliant bright warm cold full are were been being has have had '
   // the words of a several-word state ("switches the lamp off", "goes dark")
-  + 'switche switch switched turned flick flicked power powered off dark out goe went blow blown blew').split(' '));
+  + 'switche switch switched turned flick flicked power powered off dark out goe went blow blown blew flicker flickered').split(' '));
 
 type StateChange = { pair: number; side: 0 | 1; objects: Set<string> };
 
-/** The state sides a text names, each with the object words of the whole text. */
-function stateChanges(text: string, people: ReadonlySet<string>): StateChange[] {
-  const lower = text.toLowerCase();
-  const sides: { pair: number; side: 0 | 1 }[] = [];
-  STATE_PAIRS.forEach((pair, index) => pair.forEach((pattern, side) => {
-    for (const match of lower.matchAll(pattern)) {
-      if (!NEGATION.test(lower.slice(0, match.index))) sides.push({ pair: index, side: side as 0 | 1 });
-    }
-  }));
-  if (!sides.length) return [];
-  // the object stays a word of the text ("switches the lamp off"): only the state words themselves are dropped
-  const stateWord = (word: string) => STATE_PAIRS.some((pair) => pair.some((pattern) => new RegExp(`^(?:${pattern.source})$`).test(word)));
-  const objects = new Set((lower.match(/[a-z][a-z'-]{2,}/g) ?? [])
-    .filter((word) => !stateWord(word))
-    .map((word) => word.replace(/'s$/, '').replace(/(?<=..)s$/, ''))
-    .filter((word) => !NOT_OBJECTS.has(word) && !people.has(word)));
-  return sides.map((side) => ({ ...side, objects }));
+const stateWord = (word: string) => STATE_PAIRS.some((pair) => pair.some((pattern) => new RegExp(`^(?:${pattern.source})$`).test(word)));
+/** The object words of a stretch of a clause: state words, people, adverbs, and words that name no object are dropped. */
+const objectWords = (text: string, people: ReadonlySet<string>) => (text.match(/[a-z][a-z'-]{2,}/g) ?? [])
+  .filter((word) => !stateWord(word) && !/ly$/.test(word))
+  .map((word) => word.replace(/'s$/, '').replace(/(?<=..)s$/, ''))
+  .filter((word) => !NOT_OBJECTS.has(word) && !people.has(word));
+
+/**
+ * The state sides a text names, each paired with its own subject and object: the object of the verb ("opens the tower
+ * door": door) and its subject ("the tower lamp lights": lamp), never another word of the text. Each clause is read
+ * alone. `fallback` is the object of a text that names none itself, such as a prop state ("lit").
+ */
+function stateChanges(text: string, people: ReadonlySet<string>, fallback: readonly string[] = []): StateChange[] {
+  return text.toLowerCase().split(/[.;!?,]+/).flatMap((clause) => STATE_PAIRS.flatMap((pair, index) => pair.flatMap((pattern, side) =>
+    [...clause.matchAll(pattern)].flatMap((match) => {
+      const before = clause.slice(0, match.index);
+      if (NEGATION.test(before) || NOT_YET.test(before)) return [];
+      const words = clause.slice(match.index).split(/\s+/);
+      const end = words.findIndex((word, at) => at > 0 && OBJECT_END.has(word) && !match[0].split(/\s+/).includes(word));
+      const object = objectWords(words.slice(0, end < 0 ? undefined : end).join(' '), people).at(-1);
+      const lead = before.split(/\s+/);
+      const subject = objectWords(lead.slice(lead.map((word) => OBJECT_END.has(word)).lastIndexOf(true) + 1).join(' '), people).at(-1);
+      const named = [object, subject].filter((word): word is string => word !== undefined);
+      const objects = new Set(named.length ? named : fallback);
+      return [{ pair: index, side: side as 0 | 1, objects }];
+    }))));
 }
 
 const sameThing = (a: StateChange, b: StateChange) => [...a.objects].some((word) => b.objects.has(word));
@@ -96,7 +111,10 @@ const sameThing = (a: StateChange, b: StateChange) => [...a.objects].some((word)
  */
 export function earlyCandidates(shot: ShotListShot, later: readonly string[], subjects?: DriftCheckSubjects): string[] {
   const people = new Set((subjects?.characters ?? []).flatMap((character) => [character.slug, ...character.name.toLowerCase().split(/\W+/)]).filter(Boolean));
-  const own = stateChanges([shot.action, shot.continuityNotes, ...(shot.propStates ?? []).flatMap((state) => [state.state, state.endState ?? ''])].join('. '), people);
+  const own = [
+    ...stateChanges(`${shot.action}. ${shot.continuityNotes}`, people),
+    ...(shot.propStates ?? []).flatMap((state) => stateChanges(`${state.state}. ${state.endState ?? ''}`, people, objectWords(state.slug.replace(/[-_]/g, ' '), people))),
+  ];
   const changes = later.map((action) => stateChanges(action, people));
   return later.filter((_, index) => !changes[index].some((change) =>
     own.some((named) => named.pair === change.pair && named.side === change.side && sameThing(named, change))
