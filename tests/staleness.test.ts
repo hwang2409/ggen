@@ -742,7 +742,6 @@ describe('staleness impact planning', () => {
       const board = async () => shotViews({
         shots: await json<ListedShot[]>(`/projects/${project.id}/shots?episode=1`),
         assets: await json<Asset[]>(`/projects/${project.id}/assets?episode=1`),
-        characters: [],
         jobs: [],
       } as unknown as Production);
       const retired = fixture.shots[2];

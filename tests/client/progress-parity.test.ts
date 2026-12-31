@@ -77,7 +77,7 @@ describe('shared progress keeps dev client behavior', () => {
     const v2 = crypto.randomUUID();
     db.prepare(`INSERT INTO shots
       (id, project_id, episode_id, ordinal, duration_seconds, content_json, stale_at, created_at, updated_at)
-      VALUES (?, ?, ?, 1, 3, '{"castSlugs":[]}', ?, ?, ?)`)
+      VALUES (?, ?, ?, 1, 3, '{}', ?, ?, ?)`)
       .run(shotId, project.id, project.latestEpisode.id, '2026-01-02T12:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-02T12:00:00.000Z');
     insertAsset(db, project.id, v1, 'keyframe', 1, { shotId }, '2026-01-02T00:00:00.000Z');
     insertAsset(db, project.id, v2, 'keyframe', 2, { shotId }, '2026-01-03T00:00:00.000Z');
@@ -86,7 +86,6 @@ describe('shared progress keeps dev client behavior', () => {
     const production = {
       shots: createShotRepository(db).list(project.id, project.latestEpisode.id),
       assets: createAssetRepository(db).list(project.id, project.latestEpisode.id),
-      characters: [],
       jobs: [],
     } as unknown as Production;
     const sharedViews = shotViews(production);
@@ -100,13 +99,13 @@ describe('shared progress keeps dev client behavior', () => {
   });
 
   it('takes clip currency from the server: a clip the server says assembly would not cut is a stale clip to redo', () => {
-    const shot = { id: 'shot-1', ordinal: 1, staleAt: null, approvedKeyframeAssetId: 'kf-1', approvedClipAssetId: 'clip-1', updatedAt: '2026-01-02T00:00:00.000Z', clipCurrent: false, content: { action: 'Ava waits.', castSlugs: [] } };
+    const shot = { id: 'shot-1', ordinal: 1, staleAt: null, approvedKeyframeAssetId: 'kf-1', approvedClipAssetId: 'clip-1', updatedAt: '2026-01-02T00:00:00.000Z', clipCurrent: false, content: { action: 'Ava waits.' } };
     const assets = [
       { id: 'kf-1', shotId: 'shot-1', kind: 'keyframe', version: 1, staleAt: null, createdAt: '2026-01-01T00:00:00.000Z' },
       // not marked stale, yet the server's rule says it is not current (an older clip that does not name its keyframe)
       { id: 'clip-1', shotId: 'shot-1', kind: 'clip', version: 1, staleAt: null, createdAt: '2026-01-01T00:00:00.000Z' },
     ];
-    const views = shotViews({ shots: [shot], assets, characters: [], jobs: [] } as unknown as Production);
+    const views = shotViews({ shots: [shot], assets, jobs: [] } as unknown as Production);
     expect(views[0].clipCurrent, 'the board follows the server, not the stale mark').toBe(false);
     expect(batchPlans(views).clips.shots.map((s) => s.id)).toEqual(['shot-1']);
   });

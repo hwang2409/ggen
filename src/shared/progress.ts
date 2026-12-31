@@ -137,8 +137,9 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
 
 /** As the server picks them for the wardrobe call: each cast member's approved reference while it is not stale. */
 function castReferenceIds(shot: BoardShot, production: Production): string[] {
-  return shot.content.castSlugs.flatMap((slug) => {
-    const character = production.characters.find((item) => item.slug === slug && item.kind === 'character');
+  // the summary route and older fixtures pass unvalidated shot content and may leave the cast list out
+  return (shot.content.castSlugs ?? []).flatMap((slug) => {
+    const character = (production.characters ?? []).find((item) => item.slug === slug && item.kind === 'character');
     const reference = production.assets.find((asset) => asset.id === character?.approvedAssetId);
     return reference && reference.staleAt === null ? [reference.id] : [];
   }).slice(0, CAST_REFERENCES_MAX);
