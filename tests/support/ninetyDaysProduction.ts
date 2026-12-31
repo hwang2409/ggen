@@ -174,7 +174,8 @@ export function ninetyDaysProjectSpend(): ProjectSpendReads {
       buckets: [
         bucket('story', 'openai/gpt-oss-20b', 40_000),
         bucket('references', 'blackforestlabs/flux-3/klein/text-to-image', 18_000),
-        bucket('keyframes', 'blackforestlabs/flux-3/klein/edit-image', 162_000),
+        bucket('keyframes', 'blackforestlabs/flux-3/klein/edit-image', 122_000),
+        bucket('end_frames', 'fal-ai/bytedance/seedream/v4.5/edit', 40_000),
         bucket('clips', 'fal-ai/wan/v2.7/image-to-video', 3_200_000, 500_000),
       ],
     },

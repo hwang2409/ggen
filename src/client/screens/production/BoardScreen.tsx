@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { hasReadableCaption, shotAssetImpactFingerprint, StalenessImpact, type Asset, type EstimateResponse, type Project, type ProviderMode, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { ApiError, isActive, type Job, type Production, type ProductionApi, type ShotAssetKind, type ShotGenerateRequest } from '../../data/production';
-import { Link, stagePath, useSearchParam, useStagePath } from '../../route';
+import { closeLayer, Link, openLayer, replaceUrl, stagePath, useSearchParam, useStagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
 import { EmptyState } from '../../ui/EmptyState';
@@ -22,23 +22,20 @@ type Props = { project: Project; api: ProductionApi; spend: SpendSummary | null;
 
 export function BoardScreen({ project, api, spend, onSpend }: Props) {
   const { load, reload, retry } = useProduction(api, spend, onSpend);
-  const shot = useSearchParam('shot');
-  const [picker, setPicker] = useState({ shot, selected: shot });
-  if (picker.shot !== shot) setPicker({ shot, selected: shot });
-  const selected = picker.shot === shot ? picker.selected : shot;
-  const setSelected = useCallback((selected: string | null) => setPicker({ shot, selected }), [shot]);
+  // the open shot is the URL's `?shot=`: opening one adds a history entry, so back closes it; stepping shots replaces it
+  const selected = useSearchParam('shot');
+  const select = useCallback((id: string) => {
+    if (selected === null) openLayer(shotUrl(id));
+    else if (id !== selected) replaceUrl(shotUrl(id));
+  }, [selected]);
+  const close = useCallback(() => closeLayer(shotUrl(null)), []);
   const writes = useBoardWrites(api, reload);
 
-  // focus returns to the shot's card once the inspector is gone, in the same commit (no frame callback to outlive the screen)
-  const returnTo = useRef<string | null>(null);
-  const close = useCallback(() => {
-    returnTo.current = selected;
-    setSelected(null);
-  }, [selected, setSelected]);
+  // focus returns to the shot's card once the inspector is gone, by close or by back (no frame callback to outlive the screen)
+  const shown = useRef(selected);
   useEffect(() => {
-    if (selected !== null || !returnTo.current) return;
-    document.querySelector<HTMLElement>(`[data-shot="${returnTo.current}"]`)?.focus();
-    returnTo.current = null;
+    if (selected === null && shown.current) document.querySelector<HTMLElement>(`[data-shot="${shown.current}"]`)?.focus();
+    shown.current = selected;
   }, [selected]);
 
   useHoldShortcuts(load.status === 'loading' ? stagePath(project.id, 'board') : null);
@@ -63,7 +60,15 @@ export function BoardScreen({ project, api, spend, onSpend }: Props) {
       </main>
     );
   }
-  return <Board project={project} data={load.data} api={api} selected={selected} onSelect={setSelected} onClose={close} writes={writes} />;
+  return <Board project={project} data={load.data} api={api} selected={selected} onSelect={select} onClose={close} writes={writes} />;
+}
+
+/** This board's URL with `?shot=` set to `id`, or without it; the episode and any other query stay. */
+function shotUrl(id: string | null): string {
+  const url = new URL(window.location.href);
+  if (id === null) url.searchParams.delete('shot');
+  else url.searchParams.set('shot', id);
+  return url.pathname + url.search;
 }
 
 /** Every board write goes through the one owner; keys make a double click a no-op. */
@@ -241,8 +246,8 @@ function BoardHeader({ summary, children }: { summary: string; children?: ReactN
         <h1 className="text-20 font-semibold">Production</h1>
         <p className="text-13 text-fg-3 num whitespace-nowrap">{summary}</p>
       </div>
-      {/* several batch steps at once wrap under each other, never squeeze the summary */}
-      {children && <div className="flex items-center justify-end flex-wrap gap-3 ml-auto max-[699px]:justify-start max-[699px]:ml-0">{children}</div>}
+      {/* one row beside the title while it fits; else the whole toolbar wraps under the title (production.css) */}
+      {children && <div className="board-tools">{children}</div>}
     </div>
   );
 }
@@ -279,6 +284,9 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const now = useNow(running.length > 0);
   const index = views.findIndex((v) => v.shot.id === selected);
   const open = index >= 0 ? views[index] : null;
+  // a `?shot=` with no such shot (a removed shot, an old link) leaves the URL, so the URL never names a shot that is not open
+  const unknownShot = selected !== null && !open;
+  useEffect(() => { if (unknownShot) replaceUrl(shotUrl(null)); }, [unknownShot]);
 
   const approvalFailed = failure?.key?.startsWith('version:') || failure?.key === BATCH;
   const approvalError = open && (['keyframe', 'end_keyframe', 'clip'] as const).some((kind) => versionKey(open.shot.id, kind) === failure?.key)

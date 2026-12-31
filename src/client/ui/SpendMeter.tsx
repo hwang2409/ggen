@@ -280,11 +280,12 @@ function PausedNotice({ spend, onSpend }: { spend: SpendSummary; onSpend: (spend
   );
 }
 
-const stageNames: Record<ProjectSpendStage, [one: string, many: string]> = {
-  story: ['story', 'story'], references: ['reference', 'references'], keyframes: ['keyframe', 'keyframes'], clips: ['clip', 'clips'], assembly: ['edit', 'edits'],
+const stageNames: Record<ProjectSpendStage, [one: string, many: string, title: string]> = {
+  story: ['story', 'story', 'Story'], references: ['reference', 'references', 'References'], keyframes: ['keyframe', 'keyframes', 'Keyframes'],
+  end_frames: ['end frame', 'end frames', 'End frames'], clips: ['clip', 'clips', 'Clips'], assembly: ['edit', 'edits', 'Assembly'],
 };
 const items = (count: number, stage: ProjectSpendStage) => `${count} ${stageNames[stage][count === 1 ? 0 : 1]}`;
-const title = (stage: ProjectSpendStage) => stage[0].toUpperCase() + stage.slice(1);
+const title = (stage: ProjectSpendStage) => stageNames[stage][2];
 
 /** Each state names the project it was read for; the panel treats another project's state as still loading. */
 type Load = { projectId: string } & ({ status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: ProjectSpend });

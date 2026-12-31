@@ -70,7 +70,7 @@ export const ResumeRefusedResponse = z.object({
 }).strict();
 export type ResumeRefusedResponse = z.infer<typeof ResumeRefusedResponse>;
 
-export const ProjectSpendStage = z.enum(['story', 'references', 'keyframes', 'clips', 'assembly']);
+export const ProjectSpendStage = z.enum(['story', 'references', 'keyframes', 'end_frames', 'clips', 'assembly']);
 export type ProjectSpendStage = z.infer<typeof ProjectSpendStage>;
 export const ProjectSpendBucket = z.object({
   stage: ProjectSpendStage,

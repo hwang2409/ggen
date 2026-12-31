@@ -389,10 +389,20 @@ export const DriftCheck = z.object({
   model: text(200).optional(),
   costUsdMicros: z.number().int().nonnegative().optional(),
   shotFingerprint: text(200).optional(),
+  // the end position a clip check judged against; absent when the shot had none
+  endState: text(SHOT_END_STATE_MAX).optional(),
   checkedAt: timestamp,
   reason: text(600).optional(),
 }).strict();
 export type DriftCheck = z.infer<typeof DriftCheck>;
+
+/**
+ * A done clip check judged against another end position than the shot has now. The clip stays current (the end position
+ * is not in its fingerprint), but the verdict is out of date: it is offered again, never run again on its own.
+ */
+export function clipCheckOutdated(check: DriftCheck | null, shot: { endState?: string }): boolean {
+  return check?.state === 'done' && (check.endState ?? '') !== (shot.endState ?? '');
+}
 
 export const Asset = z.object({
   episodeId: Id.nullable(),

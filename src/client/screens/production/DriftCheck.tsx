@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Asset, DriftCheck, EstimateResponse, ProviderMode } from '../../../shared';
+import { clipCheckOutdated, type Asset, type DriftCheck, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { Link } from '../../route';
 import { Button } from '../../ui/Button';
@@ -13,14 +13,17 @@ import { estimateLabel, paidLock, type ShotView } from './model';
 export type DriftSubject = 'keyframe' | 'clip';
 type Verdict = NonNullable<DriftCheck['verdict']>;
 
-/** The asset of `subject` the shot shows now, and its check; null when there is none or it is stale. */
-export function currentCheck(view: ShotView, subject: DriftSubject): { asset: Asset; check: DriftCheck | null } | null {
+/**
+ * The asset of `subject` the shot shows now, and its check; null when there is none or it is stale. `outdated`: a clip check
+ * judged against an end position the shot no longer has, whose verdict is not shown as current.
+ */
+export function currentCheck(view: ShotView, subject: DriftSubject): { asset: Asset; check: DriftCheck | null; outdated: boolean } | null {
   if (view.stale) return null;
   // the clip shown is the one under review, else the approved one, as the inspector's player picks
   const asset = subject === 'keyframe' ? view.keyframe : view.pendingClip ?? view.clip;
   if (!asset || asset.staleAt !== null) return null;
   if (asset === view.clip && !view.pendingClip && !view.clipCurrent) return null;
-  return { asset, check: asset.driftCheck };
+  return { asset, check: asset.driftCheck, outdated: subject === 'clip' && clipCheckOutdated(asset.driftCheck, view.shot.content) };
 }
 
 const subjectName = (subject: DriftSubject) => (subject === 'clip' ? 'Clip' : 'Keyframe');
@@ -34,7 +37,8 @@ export function verdictTitle(subject: DriftSubject, verdict: Verdict): string {
 /** A done check that asks for a look: `differs`, or `review` when only the action is unclear. Matches and other states show nothing on the card. */
 export function cardDrift(view: ShotView): { subject: DriftSubject; verdict: 'differs' | 'review'; text: string; title: string }[] {
   return (['keyframe', 'clip'] as const).flatMap((subject) => {
-    const verdict = currentCheck(view, subject)?.check;
+    const current = currentCheck(view, subject);
+    const verdict = current?.outdated ? null : current?.check;
     if (verdict?.state !== 'done' || (verdict.verdict !== 'differs' && verdict.verdict !== 'review')) return [];
     const differs = verdict.verdict === 'differs';
     const text = subject === 'clip' ? (differs ? 'differs' : 'check action') : differs ? 'keyframe differs' : 'check keyframe';
@@ -53,7 +57,7 @@ type Props = {
   redraw: DriftAction | null;
   /** "New clip": the inspector's clip generate; null when the keyframe is not approved. */
   reclip: DriftAction | null;
-  /** The on-demand clip check (`clip-checks`), offered on an unchecked or failed clip; null on a keyframe. */
+  /** The on-demand clip check (`clip-checks`), offered on an unchecked, failed, or outdated clip check; null on a keyframe. */
   recheck: { estimate: () => Promise<EstimateResponse>; run: () => void } | null;
   provider: ProviderMode;
   spend: SpendSummary;
@@ -62,6 +66,8 @@ type Props = {
   checking: boolean;
   /** The shot editor at this shot, when the shot has no end position yet; null when it has one. */
   endPositionHref?: string | null;
+  /** The check judged another end position than the shot has now (`clipCheckOutdated`). */
+  outdated?: boolean;
 };
 
 /**
@@ -84,12 +90,12 @@ const footer: Record<DriftSubject, string> = {
 };
 
 /** Under the shot's media in the inspector: the verdict, its findings, what the model saw, and the step that fixes it. */
-export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy, checking, endPositionHref }: Props) {
+export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, provider, spend, busy, checking, endPositionHref, outdated = false }: Props) {
   const label = `${subjectName(subject)} v${asset.version} check`;
   // a skipped check is a note, not a panel: the inspector shows it once per shot (`skippedNote`)
   if (check?.state === 'skipped') return null;
   // a running check job replaces an unchecked or failed state, and offers nothing to start
-  if (checking && (check === null || check.state === 'failed')) return <Panel label={label} title="Checking" mark={<span className="d" />} />;
+  if (checking && (check === null || check.state === 'failed' || outdated)) return <Panel label={label} title="Checking" mark={<span className="d" />} />;
   if (check === null && !recheck) return null;
   if (check === null || check.state === 'failed') {
     // a keyframe has no check of its own to start: it is checked when it is made
@@ -98,6 +104,15 @@ export function DriftPanel({ subject, asset, check, redraw, reclip, recheck, pro
       <Panel label={label} title={check ? 'Check failed' : 'Not checked'} mark={check ? <AlertIcon className="i text-fg-3" /> : <span className="d" />}>
         {check && <p className="text-13 text-fg-2">{check.reason ?? 'No reason was recorded.'}</p>}
         {recheck && <RecheckAction key={asset.id} recheck={recheck} provider={provider} spend={spend} busy={busy} />}
+      </Panel>
+    );
+  }
+  // the verdict judged an end position the shot no longer has: it is not shown, so it cannot read as current
+  if (outdated) {
+    return (
+      <Panel label={label} title="Check out of date" mark={<span className="d" />}>
+        <p className="text-13 text-fg-2">The end position changed after this check.</p>
+        {recheck && <RecheckAction key={asset.id} recheck={recheck} provider={provider} spend={spend} busy={busy} label="Check again" />}
       </Panel>
     );
   }
@@ -139,8 +154,8 @@ function Panel({ label, title, mark, verdict, children }: { label: string; title
   );
 }
 
-/** "Check clip": asks the estimate route for its price first, as every paid action does; a refusal names its reason. */
-function RecheckAction({ recheck, provider, spend, busy }: { recheck: NonNullable<Props['recheck']>; provider: ProviderMode; spend: SpendSummary; busy: boolean }) {
+/** "Check clip" (or "Check again"): asks the estimate route for its price first, as every paid action does; a refusal names its reason. */
+function RecheckAction({ recheck, provider, spend, busy, label = 'Check clip' }: { recheck: NonNullable<Props['recheck']>; provider: ProviderMode; spend: SpendSummary; busy: boolean; label?: string }) {
   const [estimate, setEstimate] = useState<EstimateResponse | null>(null);
   const { estimate: ask } = recheck;
   useEffect(() => {
@@ -152,7 +167,7 @@ function RecheckAction({ recheck, provider, spend, busy }: { recheck: NonNullabl
   return (
     <>
       {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
-      <div className="flex"><Button size="sm" estimate={estimateLabel(estimate, provider)} disabled={busy || !estimate || Boolean(lock)} onClick={recheck.run}>Check clip</Button></div>
+      <div className="flex"><Button size="sm" estimate={estimateLabel(estimate, provider)} disabled={busy || !estimate || Boolean(lock)} onClick={recheck.run}>{label}</Button></div>
     </>
   );
 }

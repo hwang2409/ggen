@@ -94,11 +94,29 @@ export function navigate(path: string): void {
   notify();
 }
 
-/** Rewrites the current history entry's query on the same screen: no leave check, no new entry. */
+/** Rewrites the current history entry's query on the same screen: no leave check, no new entry. The entry keeps its layer mark. */
 export function replaceUrl(url: string): void {
-  window.history.replaceState(null, '', url);
+  window.history.replaceState(window.history.state, '', url);
   shownUrl = here();
   notify();
+}
+
+type LayerState = { layer?: unknown } | null;
+
+/** Opens a layer of the same screen (`?shot=`) as one new history entry, so back closes it. */
+export function openLayer(url: string): void {
+  window.history.pushState({ layer: true }, '', url);
+  shownUrl = here();
+  notify();
+}
+
+/**
+ * Closes a layer: back over the entry `openLayer` made, so closing leaves no extra entry; a layer the page loaded with
+ * (a shared link, a reload) has no entry of its own, so its URL is rewritten to `url` instead.
+ */
+export function closeLayer(url: string): void {
+  if ((window.history.state as LayerState)?.layer) window.history.back();
+  else replaceUrl(url);
 }
 
 /** One query parameter of the URL the screens show (`?shot=`), kept current through navigate, replaceUrl, and back/forward. */

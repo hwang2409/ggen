@@ -344,6 +344,29 @@ describe('automatic clip check', () => {
     expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip')[0].driftCheck).toBeNull();
   });
 
+  it('offers a clip check again, never on its own, once the end position it judged is edited', async () => {
+    falReplies({ output: recorded[0].output, usage: recorded[0].usage });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context);
+    const setEndState = (endState: string) => context.db.prepare("UPDATE shots SET content_json = json_set(content_json, '$.endState', ?) WHERE id = ?").run(endState, shotId);
+    setEndState('Emi stands at the door.');
+    const { clip } = await runClip(context, shotId);
+    expect(clip?.driftCheck).toMatchObject({ state: 'done', endState: 'Emi stands at the door.' });
+    const planCheck = () => planPipelineAction(context.db, context.pipeline, context.project.id, 'clip-checks', 1, [shotId]);
+    expect(planCheck, 'a check of the current end position is not offered again').toThrow(/already checked/);
+
+    setEndState('Emi sits on the stairs.');
+    const checks = () => context.db.prepare("SELECT COUNT(*) AS n FROM spend_entries WHERE operation = 'clipCheck' AND state = 'settled'").get() as { n: number };
+    expect(checks().n, 'the edit runs no check by itself').toBe(1);
+    expect(planCheck, 'a check of the old end position is offered again').not.toThrow();
+    submit.mockResolvedValue({ request_id: 'check-2' });
+    result.mockResolvedValue({ requestId: 'check-2', data: { output: recorded[0].output, usage: recorded[0].usage } });
+    enqueue(context, 'clip-checks', [shotId]);
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(checks().n).toBe(2);
+    expect(createAssetRepository(context.db).get(clip!.id)?.driftCheck).toMatchObject({ state: 'done', endState: 'Emi sits on the stairs.' });
+  });
+
   it('marks free preview clips skipped without a check call', async () => {
     const context = setup('mock');
     const shotId = await readyForClips(context);

@@ -1,7 +1,7 @@
 import { handoffUrl } from '../../data/api';
 import { clock } from '../../ui/clock';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
-import { hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type EpisodeSummary, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
+import { clipCheckOutdated, hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type EpisodeSummary, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
 import { Link, stagePath, useStagePath } from '../../route';
@@ -215,7 +215,8 @@ const shotList = (views: ShotView[], n: (v: ShotView) => string) => `${views.len
 function clipsMatch(views: ShotView[], n: (v: ShotView) => string): Check {
   const label = 'Clips match shots';
   const current = views.filter((v) => v.clip && v.clipCurrent && v.clip.staleAt === null && !v.stale);
-  const checked = current.filter((v) => v.clip!.driftCheck?.state === 'done');
+  // a check of an end position the shot no longer has counts as unchecked: its verdict is out of date
+  const checked = current.filter((v) => v.clip!.driftCheck?.state === 'done' && !clipCheckOutdated(v.clip!.driftCheck, v.shot.content));
   const differs = checked.filter((v) => v.clip!.driftCheck!.verdict === 'differs');
   if (differs.length) return { label, ok: false, value: shotList(differs, n), why: `A model says ${differs.length === 1 ? 'this clip differs' : 'these clips differ'} from the shot list. It can be wrong. Watch the ${differs.length === 1 ? 'shot' : 'shots'}, then keep or redo ${differs.length === 1 ? 'it' : 'them'}.`, shots: differs };
   if (current.length === 0) return { label, ok: null, value: 'no clips', shots: [] };

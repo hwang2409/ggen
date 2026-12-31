@@ -187,9 +187,11 @@ function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId
   const rows = shots(db, projectId, episodeId);
   if (requested?.some((id) => !rows.some((shot) => shot.id === id))) throw new EpisodeScopeError('itemIds must be listed shots in this episode');
   approvedDocument(db, projectId, 'shot_list', episodeId);
+  const content = (shot: ShotRow) => JSON.parse(shot.content_json) as ShotListShot;
   const ids = selectIds(rows.map(({ id }) => id), requested, (id) => {
-    const clip = checkableClip(db, rows.find((shot) => shot.id === id)!);
-    return !clip || !needsDriftCheck(clip.driftCheck);
+    const shot = rows.find((row) => row.id === id)!;
+    const clip = checkableClip(db, shot);
+    return !clip || !needsDriftCheck(clip.driftCheck, content(shot));
   });
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
     const clip = checkableClip(db, shot);
@@ -197,7 +199,7 @@ function resolveClipCheckIds(db: Database.Database, projectId: string, episodeId
     if (clip.driftCheck?.state === 'failed' && clip.driftCheck.reason === DRIFT_CHECK_REJECTED) {
       throw new Error(`${CONTENT_REJECTION_TITLE}. Make a new clip to check it.`);
     }
-    if (!needsDriftCheck(clip.driftCheck)) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
+    if (!needsDriftCheck(clip.driftCheck, content(shot))) throw new Error(`the clip of shot ${shot.ordinal} is already checked`);
   }
   return ids;
 }
@@ -865,11 +867,11 @@ function saveDriftCheck(db: Database.Database, assetId: string, check: DriftChec
 }
 
 /** A check that has not spent yet runs only on a current asset that still needs one. A check already sent is always finished. */
-function checkClaimIsCurrent(db: Database.Database, jobId: string, itemKey: string, assetId: string): boolean {
+function checkClaimIsCurrent(db: Database.Database, jobId: string, itemKey: string, assetId: string, clipShot?: Pick<ShotListShot, 'endState'>): boolean {
   const attempt = latestAttempt(db, jobId, itemKey);
   if (attempt && attempt.state !== 'reserved' && attempt.state !== 'released') return true;
   const asset = createAssetRepository(db).get(assetId);
-  return Boolean(asset && !asset.staleAt && needsDriftCheck(asset.driftCheck));
+  return Boolean(asset && !asset.staleAt && needsDriftCheck(asset.driftCheck, clipShot));
 }
 
 /**
@@ -887,7 +889,8 @@ async function runDriftCheck(
   estimate?: CostEstimate,
 ): Promise<void> {
   const subject = driftCheckSubject(request);
-  const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), checkedAt: new Date().toISOString() });
+  const { endState } = request.input.shot;
+  const base = () => ({ shotFingerprint: shotFingerprint(request.input.shot), ...(subject === 'clip' && endState ? { endState } : {}), checkedAt: new Date().toISOString() });
   let check: DriftCheck;
   try {
     const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
@@ -932,7 +935,7 @@ async function runClipChecks(job: Job, context: JobContext, provider: Generation
     const itemKey = `shot:${id}:clip:check`;
     if (context.completedItemIds().has(itemKey)) continue;
     // a new clip, a stale clip, or a check written meanwhile makes this claim void
-    if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId)) continue;
+    if (!checkClaimIsCurrent(context.db, job.id, itemKey, request.input.clip.assetId, request.input.shot)) continue;
     if (provider.name === 'mock') saveDriftCheck(context.db, request.input.clip.assetId, skippedDriftCheck('clip', request.input.shot));
     else await runDriftCheck(job, context, provider, itemKey, request, input.estimates[index]);
   }
