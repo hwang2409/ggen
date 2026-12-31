@@ -111,12 +111,12 @@ export function keyframePrompt(
     ? `${propStates} For any listed override, copy only the prop’s design from its reference. Do not copy visual effects of its pictured state, such as emitted light or glow, unless the specified opening state calls for them. Show only the opening state in this still; it takes priority over any conflicting shot directions.\n\n`
     : '';
   // The action can describe the completed transition. Only the image direction stages its opening.
-  const action = shot.propStates?.some(({ endState }) => endState) ? '' : ` ${shot.action}.`;
+  const action = shot.propStates?.some(({ endState }) => endState) ? '' : ` ${stripTrailingPeriod(shot.action)}.`;
   const composition = shotComposition(shot);
   if (style.mode === 'anime') {
-    return `Create one keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}Target frame: ${shot.framing}.${action} Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${composition}\n\n${animeStyleBlock(style, 'keyframe')}`;
+    return `Create one keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}Target frame: ${stripTrailingPeriod(shot.framing)}.${action} Shot image direction: ${stripTrailingPeriod(shot.imagePrompt)}. Location: ${shot.locationSlug}. Continuity: ${stripTrailingPeriod(shot.continuityNotes)}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${composition}\n\n${animeStyleBlock(style, 'keyframe')}`;
   }
-  return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}\n`}${stateDirection}Target frame: ${shot.framing}.${action} Shot image direction: ${shot.imagePrompt}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. ${composition}`;
+  return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}\n`}${stateDirection}Target frame: ${stripTrailingPeriod(shot.framing)}.${action} Shot image direction: ${stripTrailingPeriod(shot.imagePrompt)}. Location: ${shot.locationSlug}. Continuity: ${stripTrailingPeriod(shot.continuityNotes)}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. ${composition}`;
 }
 
 /** The end keyframe: an edit of the approved start frame (the first image) to the shot's last moment, with the same references after it. */
@@ -132,7 +132,7 @@ export function endKeyframePrompt(
   const propStates = propStateBlock(shot, 'closing', subjects?.props);
   const stateDirection = propStates ? `${propStates} Show only these closing states in this still.\n\n` : '';
   const start = `The first image is the start frame of this shot. Draw the same shot at its last moment: ${stripTrailingPeriod(endState)}. Keep the camera, framing, place, character identities, wardrobe, prop designs, and rendering style of the start frame. Change only what the end state names.`;
-  const tail = `Shot action: ${stripTrailingPeriod(shot.action)}. Location: ${shot.locationSlug}. Continuity: ${shot.continuityNotes}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${shotComposition(shot)}`;
+  const tail = `Shot action: ${stripTrailingPeriod(shot.action)}. Location: ${shot.locationSlug}. Continuity: ${stripTrailingPeriod(shot.continuityNotes)}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${shotComposition(shot)}`;
   const header = `Create the last frame of a vertical 9:16 microdrama shot.\n\n${start}\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}${tail}`;
   return style.mode === 'anime' ? `${header}\n\n${animeStyleBlock(style, 'keyframe')}` : header;
 }
