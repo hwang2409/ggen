@@ -268,6 +268,14 @@ describe('later actions a check looks for early', () => {
     ['the bare noun light names no lit state', { continuityNotes: "The lantern's light is faint." }, ['The lantern ignites.'], ['The lantern ignites.']],
     ['a lamp that will be lit, read as the lamp', { continuityNotes: 'The lamp will be lit.' }, ['The lamp lights.'], ['The lamp lights.']],
     ['a lamp not lit yet', { continuityNotes: 'The lamp is not lit yet.' }, ['The lamp lights.'], ['The lamp lights.']],
+    // a helper verb ending in s names no object: "was" is not cut to "wa", "has" to "ha"
+    ['a lamp that was lit', { continuityNotes: 'The lamp was lit.' }, ['The lamp lights.'], []],
+    ['a lamp that has been lit', { continuityNotes: 'The lamp has been lit.' }, ['The lamp lights.'], []],
+    // a state set off by commas, with no subject of its own, names the noun before it in the sentence
+    ['an appositive state names the noun before it', { action: 'The lantern, glowing, hangs by the door.' }, ['The lantern ignites.'], []],
+    ['an appositive state names only the noun before it', { action: 'The lantern, glowing, hangs by the door.' }, ['The lamp lights.'], ['The lamp lights.']],
+    ['one verb with two objects names both', { action: 'Mio opens the door and the window.' }, ['The window opens.'], []],
+    ['a second verb after and is no second object', { action: 'Mio opens the door and walks out.' }, ['The walk opens.'], ['The walk opens.']],
   ] as const)('%s', (_, written, later, kept) => {
     expect(earlyCandidates({ ...shot, ...written }, later, subjects)).toEqual(kept);
   });
