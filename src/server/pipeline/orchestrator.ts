@@ -15,8 +15,8 @@ import {
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, RecoverableHandlerError, releaseReservedAttempts, runGeneration, wardrobeItemKey, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
-import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CastReference, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
-import { keyframeRequestPrompt, referencePrompt } from '../providers/fal/images.js';
+import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CastReference, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type KeyframeFix, type SeriesContext } from '../providers/types.js';
+import { keyframeImages, keyframeRequestPrompt, referencePrompt } from '../providers/fal/images.js';
 import { frameReferenceSlugs } from '../../shared/prop-frame.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
@@ -300,9 +300,11 @@ export function enqueuePipelinePlan(
     });
     const active = activePipelineItems(db, projectId, action, plan.episodeId);
     if (active) {
+      // a fix is its own request: a redraw of the shot does not cover it, and it covers only the same fix
+      const fixes = [...active.requests, ...plan.requests].some((request) => request.kind === 'keyframe' && request.input.fix);
       const coversRequest = action === 'captions'
         ? captionSourcesEqual(active.requests[0], plan.requests[0])
-        : action === 'bible' ? JSON.stringify(active.requests[0]) === JSON.stringify(plan.requests[0])
+        : action === 'bible' || fixes ? JSON.stringify(active.requests) === JSON.stringify(plan.requests)
         : (active.intent === 'default' || intent === 'explicit') && resolved.every((id) => active.itemIds.includes(id));
       if (coversRequest) return getJob(db, active.jobId)!;
       throw new PipelineJobRunningError(action, active.jobId);
@@ -393,6 +395,8 @@ async function publishMedia(
         ...(request.kind === 'clip' ? { sourceAssetId: request.input.keyframe.assetId } : {}),
         ...(request.kind === 'clip' && request.input.end ? { endSourceAssetId: request.input.end.assetId } : {}),
         ...(request.kind === 'keyframe' && request.input.end ? { sourceAssetId: request.input.end.start.assetId, endState: request.input.end.endState } : {}),
+        // a fix is an edit of one keyframe version by an instruction; its currency is that of any keyframe of the shot
+        ...(request.kind === 'keyframe' && request.input.fix ? { editOf: { assetId: request.input.fix.source.assetId, version: request.input.fix.source.version, instruction: request.input.fix.instruction } } : {}),
         ...(request.kind !== 'characterReference' ? { shotFingerprint: shotFingerprint(request.input.shot) } : {}),
       },
     }, {
@@ -647,7 +651,7 @@ function castReferences(db: Database.Database, deps: PipelineDeps, shot: ShotLis
 }
 
 /** A still of the shot, drawn from the references of the subjects on screen at its moment (`frameReferenceSlugs`). */
-function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], moment: 'opening' | 'closing' = 'opening'): MediaWork {
+function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], moment: 'opening' | 'closing' = 'opening', fix?: KeyframeFix): MediaWork {
   const { row, content } = shotForWork(id, shotRows);
   const bySlug = new Map(characterRows.map((character) => [character.slug, character]));
   const referenceAssets = frameReferenceSlugs(content, bible.props ?? [], moment).map((slug) => {
@@ -665,10 +669,23 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
         visualRules: bible.visualRules,
         subjects: mediaSubjects(content, bible),
         later: laterShotActions(row, shotRows),
+        ...(fix ? { fix } : {}),
       },
     },
     identity: { shotId: id },
   };
+}
+
+/**
+ * The keyframe version a fix edits: a current keyframe of the shot that its check found different from the shot. A fix
+ * is offered on a finding, so it never runs on a keyframe that matches or was not checked.
+ */
+function keyframeFixSource(db: Database.Database, deps: PipelineDeps, projectId: string, shotId: string, assetId: string): KeyframeFix['source'] {
+  const asset = createAssetRepository(db).get(assetId);
+  if (!asset || asset.projectId !== projectId || asset.shotId !== shotId || asset.kind !== 'keyframe') throw new Error('the keyframe to fix is not a keyframe of this shot');
+  if (!isAssetSourceCurrent(db, asset.id)) throw new Error('the keyframe to fix is stale; redraw the keyframe instead');
+  if (asset.driftCheck?.state !== 'done' || asset.driftCheck.verdict !== 'differs') throw new Error('only a keyframe that its check found different from the shot can be fixed with an edit');
+  return { assetId: asset.id, localPath: deps.storage.pathForTrustedAsset(asset.id), version: asset.version };
 }
 
 /** The start keyframe's request with the approved start frame and the end state: same route, price, and references. */
@@ -706,7 +723,8 @@ function clipWork(db: Database.Database, id: string, deps: PipelineDeps, shotRow
 
 class MediaStyleConflict extends Error {}
 
-function mediaWork(db: Database.Database, action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[]): MediaWork {
+function mediaWork(db: Database.Database, action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], fix?: KeyframeFix): MediaWork {
+  if (fix && action !== 'keyframes') throw new Error('only a start keyframe can be fixed with an edit');
   // Recheck against current provenance: a style-only approval can keep an older shot list.
   const issues = styleReferenceIssues(bible.visualRules.style, bible);
   if (action !== 'character-references') {
@@ -715,7 +733,7 @@ function mediaWork(db: Database.Database, action: PipelineInput['action'], id: s
   }
   if (issues.length) throw new MediaStyleConflict(issues.join('; '));
   const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
-    : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows)
+    : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows, 'opening', fix)
     : action === 'end-keyframes' ? endKeyframeWork(id, deps, bible, characterRows, shotRows)
     : action === 'clips' ? clipWork(db, id, deps, shotRows, bible, characterRows) : undefined;
   if (!work) throw new Error(`action ${action} does not generate media`);
@@ -742,8 +760,7 @@ function mediaContent(request: MediaRequest): string {
   }
   const { visualRules, mediaProfile, seed } = request.input;
   if (request.kind === 'keyframe') {
-    const { referenceAssets, end } = request.input;
-    const images = [...(end ? [end.start] : []), ...referenceAssets].map(({ assetId }) => assetId);
+    const images = keyframeImages(request.input).map(({ assetId }) => assetId);
     return JSON.stringify([mediaProfile ?? 'photoreal', seed, images, keyframeRequestPrompt(request.input)]);
   }
   if ('prop' in request.input && !request.input.prop.neutralAppearance) {
@@ -768,6 +785,7 @@ function assertMediaNotRejected(db: Database.Database, projectId: string, itemKe
     && mediaContent(JSON.parse(row.request) as MediaRequest) === mediaContent(request))) return;
   const edit = request.kind === 'characterReference' ? 'Edit the character or prop in the series guide'
     : request.kind === 'clip' ? 'Edit the shot action or motion prompt, or use a different keyframe'
+    : request.input.fix ? 'Change the edit instruction'
     : request.input.end ? 'Edit the shot end state, or use a different keyframe'
     : startKeyframeShowsAction(request.input.shot) ? 'Edit the shot action or image prompt'
     : 'Edit the shot image prompt';
@@ -791,7 +809,7 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
     const characterRows = characters(db, job.projectId);
     const episodeId = planned.kind === 'characterReference' ? null : requireEpisodeId(job.episodeId);
     if (episodeId) approvedDocument(db, job.projectId, 'shot_list', episodeId);
-    const current = mediaWork(db, input.action, id, deps, bible, characterRows, episodeId ? shots(db, job.projectId, episodeId) : []);
+    const current = mediaWork(db, input.action, id, deps, bible, characterRows, episodeId ? shots(db, job.projectId, episodeId) : [], planned.kind === 'keyframe' ? planned.input.fix : undefined);
     // the shot list may have changed this shot since the plan
     if (current.request.kind !== 'characterReference' && planned.kind !== 'characterReference'
       && shotFingerprint(current.request.input.shot) !== shotFingerprint(planned.input.shot)) return false;
@@ -808,8 +826,8 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
         && (!plannedEnd || isAssetSourceCurrent(db, plannedEnd.assetId));
     }
     if (planned.kind === 'keyframe' && current.request.kind === 'keyframe') {
-      // an end keyframe also needs the same current start frame and end state
-      const images = (input: typeof planned.input) => [...(input.end ? [input.end.start] : []), ...input.referenceAssets].map(({ assetId }) => assetId);
+      // an end keyframe also needs the same current start frame and end state, and a fix the same current version it edits
+      const images = (input: typeof planned.input) => keyframeImages(input).map(({ assetId }) => assetId);
       const plannedIds = images(planned.input);
       return images(current.request.input).join() === plannedIds.join()
         && current.request.input.end?.endState === planned.input.end?.endState
@@ -1187,6 +1205,7 @@ export function planPipelineAction(
   episode: number | undefined,
   itemIds?: string[],
   styleDraft?: Project['styleSeed'],
+  fix?: { assetId: string; instruction: string },
 ): PipelinePlan | null {
   const project = createProjectRepository(db).get(projectId);
   if (!project) return null;
@@ -1200,6 +1219,7 @@ export function planPipelineAction(
     requiredShotCount(stored.target_seconds);
   }
   const resolvedItemIds = validateAndResolveItems(db, projectId, action, episodeId, itemIds) ?? [];
+  if (fix && (action !== 'keyframes' || itemIds?.length !== 1)) throw new Error('a fix edits the keyframe of one shot');
   const provider = pipelineProvider(deps, project.providerMode);
   let writingRetry: true | undefined;
   const requests = action === 'bible' || action === 'script' || action === 'shot-list'
@@ -1221,7 +1241,8 @@ export function planPipelineAction(
         const characterRows = characters(db, projectId);
         const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
         return resolvedItemIds.map((id) => {
-          const work = mediaWork(db, action, id, deps, bible, characterRows, shotRows);
+          const work = mediaWork(db, action, id, deps, bible, characterRows, shotRows,
+            fix && { source: keyframeFixSource(db, deps, projectId, id, fix.assetId), instruction: fix.instruction });
           if (provider.name === 'fal') assertMediaNotRejected(db, projectId, work.itemKey, work.request);
           return work.request;
         });

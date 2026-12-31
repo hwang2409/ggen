@@ -441,6 +441,46 @@ describe('fal image provider', () => {
     }
   });
 
+  it('fixes a keyframe by editing that version first, then the references, at the keyframe edit route and price', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const put = (tag: string) => storage.put(Buffer.concat([pngBytes, Buffer.from(tag)]), { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const [drawn, maya, lantern] = await Promise.all([put('drawn-v2'), put('maya-reference'), put('lantern')]);
+    const urls = new Map([[drawn.id, 'drawn'], [maya.id, 'maya'], [lantern.id, 'lantern']]);
+    const sizes = new Map(await Promise.all([drawn, maya, lantern].map(async (asset) => [(await fsp.readFile(storage.pathForTrustedAsset(asset.id))).length, `https://upload.invalid/${urls.get(asset.id)}.png`] as const)));
+    const urlForBytes = async (...args: unknown[]) => sizes.get((args[0] as Blob).size)!;
+    fal.storage.upload.mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes);
+    const trusted = (asset: { id: string }) => ({ assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) });
+    const anime = { ...visualRules, style: styleFromSeed({ mode: 'anime' }) };
+    const lanternShot = { ...shot, propSlugs: ['lantern'], propStates: [{ slug: 'lantern', state: 'unlit candle inside', endState: 'lit' }] };
+    const instruction = 'Make the candle inside the lantern unlit: no flame, no glow, dark wick. Change nothing else.';
+    const redraw = { kind: 'keyframe' as const, input: { mediaProfile: 'anime' as const, shot: lanternShot, referenceAssets: [trusted(maya), trusted(lantern)], visualRules: anime, subjects: { characters: [character], props: [{ slug: 'lantern', name: 'Paper lantern', description: 'a crimson paper lantern' }] } } };
+    const fix = { ...redraw, input: { ...redraw.input, fix: { source: { ...trusted(drawn), version: 2 }, instruction } } };
+    const provider = new FalImageProvider(storage);
+    try {
+      // the keyframe route and price, and the keyframe operation; the new version gets the usual keyframe check
+      expect(provider.estimate(fix)).toEqual(provider.estimate(redraw));
+      expect(provider.estimate(fix)).toMatchObject({ usdMicros: 40_000, model: 'fal-ai/bytedance/seedream/v4.5/edit', operation: 'keyframe' });
+      expect(plannedDriftCheck(fix, provider)).toBeDefined();
+      // a shot with no references still edits its keyframe, never the text-to-image route
+      const bare = { ...fix, input: { ...fix.input, shot: { ...shot, castSlugs: [] }, referenceAssets: [] } };
+      expect(provider.estimate(bare)).toMatchObject({ usdMicros: 40_000, model: 'fal-ai/bytedance/seedream/v4.5/edit' });
+
+      await provider.submit(fix, { reservationId: 'reservation-1' });
+      const [endpoint, { input }] = (fal.queue.submit.mock.calls as unknown as Array<[string, { input: { image_urls: string[]; prompt: string } }]>)[0];
+      expect(endpoint).toBe('fal-ai/bytedance/seedream/v4.5/edit');
+      expect(input.image_urls).toEqual(['https://upload.invalid/drawn.png', 'https://upload.invalid/maya.png', 'https://upload.invalid/lantern.png']);
+      expect(input.prompt).toMatch(/^Edit the first image, a keyframe of a vertical 9:16 microdrama shot\. Make the candle inside the lantern unlit: no flame, no glow, dark wick\. Change nothing else\.\n/);
+      expect(input.prompt).toContain('Keep everything else exactly as in the first image');
+      expect(input.prompt).toContain('- the second image is the canonical identity and wardrobe reference for Maya');
+      expect(input.prompt).toContain('- the third image is the canonical design reference for the Paper lantern');
+      // the edit names only the change: no redraw of the shot from its prompts
+      expect(input.prompt).not.toContain('Create one keyframe');
+    } finally {
+      db.close();
+    }
+  });
+
   it('sends cast then prop image_urls and binds the 2nd line to the prop name and description', async () => {
     process.env.FAL_KEY = 'test-only';
     const { db, project, storage } = setup();
