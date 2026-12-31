@@ -17,8 +17,9 @@ function imageRequest(request: GenerationRequest): ImageRequest {
 
 function checkReferences(request: ImageRequest): void {
   if (request.kind !== 'keyframe') return;
-  const count = request.input.referenceAssets.length + (request.input.end ? 1 : 0);
-  if (count > 10) throw new Error('keyframe supports at most 10 reference assets, counting the start frame of an end keyframe');
+  const count = request.input.referenceAssets.length;
+  if (count + (request.input.end ? 1 : 0) > 10) throw new Error('keyframe supports at most 10 reference assets, counting the start frame of an end keyframe');
+  // the start frame of an end keyframe is not a reference: it never stands in for a missing one
   if (count < referenceSlugs(request.input.shot).length) throw new Error('keyframe requires at least one reference per cast member and prop');
 }
 

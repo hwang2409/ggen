@@ -421,6 +421,47 @@ describe('microdrama pipeline', () => {
     expect(keyframe.staleAt).not.toBeNull();
   }, 30_000);
 
+  it('drops a queued end keyframe without reserving or submitting when its start frame or end state changes', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    await approveGeneratedAssets(context, 'keyframes');
+    const shot = context.db.prepare("SELECT id FROM shots WHERE project_id = ? AND json_extract(content_json, '$.endState') IS NOT NULL").get(context.project.id) as { id: string };
+    const attempts = (jobId: string) => context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(jobId);
+    const reservations = (jobId: string) => context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(jobId);
+    const endKeyframes = () => createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'end_keyframe');
+    // each change is prepared before the job is queued and applied after, while the job waits
+    const changes: Array<() => Promise<() => void>> = [
+      async () => {
+        const job = enqueuePipelineAction(context, 'keyframes', [shot.id]);
+        await run(context.worker, context.db, job.id);
+        const keyframe = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe').filter((asset) => asset.shotId === shot.id).at(-1)!;
+        return () => expect(approveShotAsset(context.db, shot.id, keyframe.id, 'keyframe'), 'a new start keyframe').toBe('updated');
+      },
+      async () => {
+        const shotList = createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'shot_list').at(-1)!;
+        if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+        const shots = shotList.content.shots.map((entry) => entry.endState ? { ...entry, endState: 'The lead ends at the far railing.' } : entry);
+        const edited = createDocumentRepository(context.db).create(context.project.id, { kind: 'shot_list', episodeId: context.project.latestEpisode.id, content: { shots } });
+        // only the end state changes: the start keyframe stays current
+        return () => setDocumentStatus(context.db, edited.id, 'approved');
+      },
+    ];
+    for (const prepare of changes) {
+      const apply = await prepare();
+      const job = enqueuePipelineAction(context, 'end-keyframes', [shot.id]);
+      apply();
+      await run(context.worker, context.db, job.id);
+      expect(attempts(job.id), 'no provider attempt for a changed source').toEqual({ count: 0 });
+      expect(reservations(job.id), 'no reservation for a changed source').toEqual({ count: 0 });
+      expect(endKeyframes()).toEqual([]);
+    }
+    // with nothing changed, the same job draws the end keyframe
+    const job = enqueuePipelineAction(context, 'end-keyframes', [shot.id]);
+    await run(context.worker, context.db, job.id);
+    expect(endKeyframes()).toHaveLength(1);
+  }, 30_000);
+
   it('deduplicates overlapping actions before reservation, submission, and publication', async () => {
     const context = setup();
     const submit = vi.fn(async (request: GenerationRequest, options: { reservationId: string }) => ({
