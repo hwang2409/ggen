@@ -18,7 +18,7 @@ export function exportRouter(db: Database.Database, storage: ReturnType<typeof c
     const episode = queryEpisode(db, request.params.id, request.query.episode);
     try {
       const handoff = await createHandoffPackage(db, storage, request.params.id, episode.id, zipRunner);
-      response.status(200).type('application/zip').set('Content-Disposition', `attachment; filename="${handoff.filename}"`).set('Content-Length', String(handoff.size));
+      response.status(200).type('application/zip').set('Content-Disposition', handoff.disposition).set('Content-Length', String(handoff.size));
       response.on('close', () => { void handoff.cleanup(); });
       response.on('finish', () => { void handoff.cleanup(); });
       response.sendFile(handoff.path, (error) => { if (error && !response.headersSent) response.status(500).json({ error: 'handoff download failed' }); void handoff.cleanup(); });

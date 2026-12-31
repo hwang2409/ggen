@@ -131,6 +131,17 @@ describe('slice 1 routes', () => {
     } finally { await app.close(); }
   });
 
+  it('keeps a non-ASCII script title in the episode download name', async () => {
+    const app=await setup();
+    try {
+      const project=CreateProjectResponse.parse(await (await app.request('/projects',{method:'POST',body:JSON.stringify({logline:'A bell rings in an empty alley.'})})).json());
+      app.db.prepare(`INSERT INTO documents (id, project_id, episode_id, kind, version, status, content_json, created_at, updated_at) VALUES (?, ?, ?, 'script', 1, 'approved', ?, ?, ?)`)
+        .run(crypto.randomUUID(),project.id,project.latestEpisode.id,JSON.stringify({title:'「鐘の路地」'}),new Date().toISOString(),new Date().toISOString());
+      const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('mp4'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'});
+      expect((await app.request(`/assets/${asset.id}?download=1`)).headers.get('content-disposition')).toBe(`attachment; filename="project-v1.mp4"; filename*=UTF-8''${encodeURIComponent('鐘の路地-v1.mp4')}`);
+    } finally { await app.close(); }
+  });
+
   it('names an episode download after the script title, unless the user renamed the project', async () => {
     const app=await setup();
     try {
@@ -139,7 +150,7 @@ describe('slice 1 routes', () => {
         .run(crypto.randomUUID(),project.id,project.latestEpisode.id,JSON.stringify({title:'Café: Last Delivery'}),new Date().toISOString(),new Date().toISOString());
       const asset=await createAssetStorage(app.db,app.assetsRoot).put(Buffer.from('mp4'),{projectId:project.id,episodeId:project.latestEpisode.id,kind:'episode',mime:'video/mp4',provider:'mock'});
       const filename=async () => (await app.request(`/assets/${asset.id}?download=1`)).headers.get('content-disposition');
-      expect(await filename()).toBe('attachment; filename="cafe-last-delivery-v1.mp4"');
+      expect(await filename()).toBe(`attachment; filename="cafe-last-delivery-v1.mp4"; filename*=UTF-8''caf%C3%A9-last-delivery-v1.mp4`);
       await app.request(`/projects/${project.id}`,{method:'PATCH',body:JSON.stringify({title:'Night Shift'})});
       expect(await filename()).toBe('attachment; filename="night-shift-v1.mp4"');
     } finally { await app.close(); }
