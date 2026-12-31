@@ -36,6 +36,7 @@ import { openDatabase, migrate } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
 import { characterPrompt, FalImageProvider, keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
+import { plannedDriftCheck } from '../src/server/pipeline/drift-check';
 import { downloadFalImage, removeDownloadedFile } from '../src/server/providers/fal/media';
 
 import { motionPrompt } from '../src/server/providers/fal/video';
@@ -385,6 +386,51 @@ describe('fal image provider', () => {
     await expect(provider.submit({ kind: 'characterReference', input: { character, visualRules } }, { reservationId: '' })).rejects.toThrow('reservationId');
     expect(fal.queue.submit).not.toHaveBeenCalled();
     db.close();
+  });
+
+  it('edits an end keyframe from the start frame first, then the references, at the start keyframe route and price', async () => {
+    process.env.FAL_KEY = 'test-only';
+    const { db, project, storage } = setup();
+    const put = (tag: string) => storage.put(Buffer.concat([pngBytes, Buffer.from(tag)]), { projectId: project.id, episodeId: project.latestEpisode.id, kind: 'episode', mime: 'image/png', provider: 'mock' });
+    const [start, maya, bell] = await Promise.all([put('start'), put('maya-reference'), put('b')]);
+    const urls = new Map([[start.id, 'start'], [maya.id, 'maya'], [bell.id, 'bell']]);
+    const sizes = new Map(await Promise.all([start, maya, bell].map(async (asset) => [(await fsp.readFile(storage.pathForTrustedAsset(asset.id))).length, `https://upload.invalid/${urls.get(asset.id)}.png`] as const)));
+    // uploads run in parallel; name each url by the bytes it received, not by call order
+    const urlForBytes = async (...args: unknown[]) => sizes.get((args[0] as Blob).size)!;
+    fal.storage.upload.mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes).mockImplementationOnce(urlForBytes);
+    const trusted = (asset: { id: string }) => ({ assetId: asset.id, localPath: storage.pathForTrustedAsset(asset.id) });
+    const anime = { ...visualRules, style: styleFromSeed({ mode: 'anime' }) };
+    const endShot = { ...shot, propSlugs: ['bell'], propStates: [{ slug: 'bell', state: 'silent on the sill', endState: 'ringing in her hand' }] };
+    const startRequest = { kind: 'keyframe' as const, input: { mediaProfile: 'anime' as const, shot: endShot, referenceAssets: [trusted(maya), trusted(bell)], visualRules: anime, subjects: { characters: [character], props: [{ slug: 'bell', name: 'Red handbell', description: 'a vermilion handbell' }] } } };
+    const endRequest = { ...startRequest, input: { ...startRequest.input, end: { start: trusted(start), endState: 'Maya stands at the open window, bell raised.' } } };
+    const provider = new FalImageProvider(storage);
+    try {
+      // one call at the start keyframe route price, and no check call
+      expect(provider.estimate(endRequest)).toEqual(provider.estimate(startRequest));
+      expect(provider.estimate(endRequest)).toMatchObject({ usdMicros: 40_000, model: 'fal-ai/bytedance/seedream/v4.5/edit', operation: 'keyframe' });
+      expect(plannedDriftCheck(endRequest, provider)).toBeUndefined();
+      expect(plannedDriftCheck(startRequest, provider)).toBeDefined();
+      // a shot with no references still edits its start frame, never the text-to-image route
+      const bare = { ...endRequest, input: { ...endRequest.input, shot: { ...shot, castSlugs: [] }, referenceAssets: [] } };
+      expect(provider.estimate(bare)).toMatchObject({ usdMicros: 40_000, model: 'fal-ai/bytedance/seedream/v4.5/edit' });
+
+      await provider.submit(endRequest, { reservationId: 'reservation-1' });
+      const [endpoint, { input }] = (fal.queue.submit.mock.calls as unknown as Array<[string, { input: { image_urls: string[]; prompt: string } }]>)[0];
+      expect(endpoint).toBe('fal-ai/bytedance/seedream/v4.5/edit');
+      expect(input.image_urls).toEqual(['https://upload.invalid/start.png', 'https://upload.invalid/maya.png', 'https://upload.invalid/bell.png']);
+      expect(input.prompt).toContain('The first image is the start frame of this shot. Draw the same shot at its last moment: Maya stands at the open window, bell raised.');
+      expect(input.prompt).toContain('Change only what the end state names.');
+      expect(input.prompt).toContain('- the second image is the canonical identity and wardrobe reference for Maya');
+      expect(input.prompt).toContain('- the third image is the canonical design reference for the Red handbell');
+      expect(input.prompt).toContain('Red handbell: ringing in her hand');
+      expect(input.prompt).not.toContain('silent on the sill');
+
+      const eleven = { ...endRequest, input: { ...endRequest.input, referenceAssets: Array.from({ length: 10 }, () => trusted(maya)) } };
+      await expect(provider.submit(eleven, { reservationId: 'reservation-2' })).rejects.toThrow('at most 10 reference assets');
+      expect(fal.queue.submit).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+    }
   });
 
   it('sends cast then prop image_urls and binds the 2nd line to the prop name and description', async () => {

@@ -71,7 +71,7 @@ async function setup(provider:MockProvider=new MockProvider(), falProvider?:Mock
   const request=(route:string,init?:RequestInit) => fetch(`${base}${route}`,{...init,headers:{'content-type':'application/json',...init?.headers}});
   const worker=createDefaultWorker(db,generation);
   const close=async() => { await server.close(); db.close(); };
-  return {db,request,worker,close};
+  return {db,request,worker,close,storage};
 }
 
 const post=(request:(route:string,init?:RequestInit)=>Promise<Response>,route:string,body:unknown) =>
@@ -503,6 +503,67 @@ describe('generic generation routes',() => {
       expect(getSpendSummary(app.db).reservedUsdMicros).toBe(0);
     } finally { await app.close(); }
   });
+
+  it('gates, generates, and approves an end keyframe apart from every keyframe query', async () => {
+    const app = await setup();
+    try {
+      const project = await (await post(app.request, '/projects', { logline: 'A secret.' })).json() as { id: string; latestEpisode: { id: string } };
+      const url = `/projects/${project.id}`;
+      const cast = Array.from({ length: 10 }, (_, index) => ({ ...sampleBible.characters[0], slug: index ? `c${index}` : 'ava', name: index ? `Cast ${index}` : 'Ava' }));
+      const shots = sampleShotList.shots.map((shot, index) => ({
+        ...shot,
+        ...(index === 0 ? { endState: 'Ava stands at the roof edge.' } : {}),
+        ...(index === 1 ? { castSlugs: cast.map(({ slug }) => slug), endState: 'They all face the door.' } : {}),
+      }));
+      for (const [kind, content] of [['bible', { ...sampleBible, characters: cast }], ['script', sampleScript], ['shot_list', { shots }]] as const) {
+        const created = await post(app.request, `${url}/documents`, { kind, content, ...(kind === 'bible' ? {} : { episodeId: project.latestEpisode.id }) });
+        expect(created.status, kind).toBe(201);
+        expect((await patch(app.request, `/documents/${(await created.json() as { id: string }).id}/status`, { status: 'approved' })).status).toBe(200);
+      }
+      const rows = await (await app.request(`${url}/shots?episode=1`)).json() as Array<{ id: string; ordinal: number }>;
+      const [first, second, third] = rows;
+      const estimate = async (kind: string, shotId: string) => EstimateResponse.parse(await (await post(app.request, `${url}/estimate`, { kind, episode: 1, target: { scope: 'shot', shotId } })).json());
+
+      expect((await estimate('end_keyframe', third.id)).blockedReason).toBe('an end state in the shot list is required for an end frame');
+      expect((await estimate('end_keyframe', second.id)).blockedReason).toBe('shot 2 has 10 references; an end frame supports at most 9 beside its start frame');
+      expect((await estimate('end_keyframe', first.id)).blockedReason).toBe('an approved character reference is required for Ava');
+      await generate(app, project.id, { kind: 'character_ref', target: { scope: 'missing' } });
+      for (const ref of await (await app.request(`${url}/assets?episode=1&kind=character_ref`)).json() as Array<{ id: string; characterId: string }>) {
+        expect((await patch(app.request, `/characters/${ref.characterId}/approved-asset`, { assetId: ref.id })).status).toBe(200);
+      }
+      expect((await estimate('end_keyframe', first.id)).blockedReason).toBe('an approved current keyframe is required before an end frame');
+
+      // an end keyframe alone is not a keyframe: the shot still needs one, and its clip still waits for one
+      const orphan = await app.storage.put(Buffer.from('end'), { projectId: project.id, shotId: first.id, kind: 'end_keyframe', mime: 'image/png', provider: 'mock' });
+      expect(EstimateResponse.parse(await (await post(app.request, `${url}/estimate`, { kind: 'keyframe', episode: 1, target: { scope: 'missing' } })).json()).calls).toBe(rows.length);
+      expect((await estimate('clip', first.id)).blockedReason).toBe('an approved keyframe is required for every clip');
+      expect((await patch(app.request, `/shots/${first.id}/approved-keyframe`, { assetId: orphan.id })).status).toBe(400);
+
+      await generate(app, project.id, { kind: 'keyframe', episode: 1, target: { scope: 'shot', shotId: first.id } });
+      const [keyframe] = await (await app.request(`${url}/assets?episode=1&kind=keyframe`)).json() as Asset[];
+      expect(keyframe.shotId).toBe(first.id);
+      expect((await patch(app.request, `/shots/${first.id}/approved-keyframe`, { assetId: keyframe.id })).status).toBe(200);
+      // the orphan was drawn from no start frame
+      expect((await patch(app.request, `/shots/${first.id}/approved-end-keyframe`, { assetId: orphan.id })).status).toBe(409);
+
+      expect(await estimate('end_keyframe', first.id)).toMatchObject({ kind: 'end_keyframe', calls: 1 });
+      const { jobId } = await generate(app, project.id, { kind: 'end_keyframe', episode: 1, target: { scope: 'shot', shotId: first.id } });
+      expect(getJob(app.db, jobId)!.input).toMatchObject({ action: 'end-keyframes' });
+      const ends = Asset.array().parse(await (await app.request(`${url}/assets?episode=1&kind=end_keyframe`)).json());
+      const end = ends.find((asset) => asset.id !== orphan.id)!;
+      const refs = await (await app.request(`${url}/characters`)).json() as Array<{ slug: string; approvedAssetId: string }>;
+      expect(end).toMatchObject({ shotId: first.id, kind: 'end_keyframe', driftCheck: null, staleAt: null });
+      expect(end.metadata).toMatchObject({
+        sourceAssetId: keyframe.id, endState: 'Ava stands at the roof edge.', referenceAssetIds: [refs.find(({ slug }) => slug === 'ava')!.approvedAssetId],
+        styleFingerprint: expect.any(String), shotFingerprint: expect.any(String),
+      });
+      expect((await app.request(`${url}/assets?episode=1&kind=keyframe`).then((response) => response.json()) as Asset[]).map(({ id }) => id)).toEqual([keyframe.id]);
+
+      const approved = await patch(app.request, `/shots/${first.id}/approved-end-keyframe`, { assetId: end.id });
+      expect(approved.status).toBe(200);
+      expect(await approved.json()).toMatchObject({ id: first.id, approvedKeyframeAssetId: keyframe.id, approvedEndKeyframeAssetId: end.id });
+    } finally { await app.close(); }
+  }, 30_000);
 
   it('blocks keyframe estimate and generate with prop wording until the prop reference is approved', async () => {
     const app = await setup();

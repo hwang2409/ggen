@@ -65,7 +65,7 @@ export type PipelineDeps = {
 
 type ApprovedDocument<K extends Document['kind']> = Extract<Document, { kind: K }>;
 type CharacterRow = { id: string; slug: string; kind: CharacterKind; description_json: string; approved_asset_id: string | null; stale_at: string | null };
-type ShotRow = { id: string; ordinal: number; duration_seconds: number; content_json: string; approved_keyframe_asset_id: string | null; approved_end_keyframe_asset_id: string | null; approved_clip_asset_id: string | null; stale_at: string | null };
+type ShotRow = { id: string; ordinal: number; duration_seconds: number; content_json: string; approved_keyframe_asset_id: string | null; approved_clip_asset_id: string | null; stale_at: string | null };
 
 function approvedDocument<K extends Document['kind']>(db: Database.Database, projectId: string, kind: K, ...scope: K extends 'bible' ? [] : [episodeId: string]): ApprovedDocument<K> {
   const document = createDocumentRepository(db).list(projectId, scope[0] ?? null, kind).find((item) => item.status === 'approved');
@@ -79,7 +79,7 @@ function characters(db: Database.Database, projectId: string): CharacterRow[] {
 }
 
 function shots(db: Database.Database, projectId: string, episodeId: string): ShotRow[] {
-  return db.prepare(`SELECT id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_end_keyframe_asset_id, approved_clip_asset_id, stale_at FROM shots WHERE project_id = ? AND episode_id = ? AND ${listed()} ORDER BY ordinal`)
+  return db.prepare(`SELECT id, ordinal, duration_seconds, content_json, approved_keyframe_asset_id, approved_clip_asset_id, stale_at FROM shots WHERE project_id = ? AND episode_id = ? AND ${listed()} ORDER BY ordinal`)
     .all(projectId, episodeId) as ShotRow[];
 }
 
