@@ -235,8 +235,9 @@ export function jobView(job: ServerJob, model: string | null = null): Job | null
   const cancelled = job.status === 'cancelled' || job.status === 'cancel_requested';
   const items: JobItem[] = type === 'assemble'
     ? [{ shotId: 'episode', status: status === 'queued' ? 'queued' : status === 'running' ? 'generating' : status === 'complete' ? 'complete' : status === 'cancelled' ? 'cancelled' : 'failed', error: null }]
-    // a clip job also checks each clip it makes (`<item>:check`); its row counts the clips, so only a check job lists checks
-    : planned(job, job.items.filter((item) => type === 'clip_check' || !item.itemKey.endsWith(':check')).map((item) => itemView(item, cancelled)), status === 'queued' || status === 'running' ? 'queued' : 'cancelled');
+    // a clip job also checks each clip it makes (`<item>:check`); its row counts the clips, so only a check job lists checks,
+    // and a check's wardrobe call (`<item>:wardrobe:check`) is part of its check
+    : planned(job, job.items.filter((item) => type === 'clip_check' ? !item.itemKey.endsWith(':wardrobe:check') : !item.itemKey.endsWith(':check')).map((item) => itemView(item, cancelled)), status === 'queued' || status === 'running' ? 'queued' : 'cancelled');
   return {
     id: job.id, type, subtitleMode: job.type === 'assemble' && (job.input as { subtitleMode?: unknown } | null)?.subtitleMode === 'none' ? 'none' : 'required', provider: job.provider, model, status,
     progressCurrent: job.progressCurrent, progressTotal: Math.max(type === 'assemble' ? 1 : 0, job.progressTotal),

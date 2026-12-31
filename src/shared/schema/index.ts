@@ -402,6 +402,14 @@ export const DriftCheck = z.object({
   endState: text(SHOT_END_STATE_MAX).optional(),
   // `laterFingerprint` of the later shot actions the check read; absent on checks made before checks read them
   laterFingerprint: text(200).optional(),
+  // the wardrobe call after a clip check, whose findings are in `findings`; absent on checks made before it and on shots
+  // with no cast reference. A failed wardrobe call never fails the check.
+  wardrobe: z.object({
+    state: z.enum(['done', 'failed']),
+    model: text(200).optional(),
+    costUsdMicros: z.number().int().nonnegative(),
+    reason: text(600).optional(),
+  }).strict().optional(),
   checkedAt: timestamp,
   reason: text(600).optional(),
 }).strict();

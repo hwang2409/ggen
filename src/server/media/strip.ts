@@ -15,12 +15,17 @@ export function stripFrameTimes(durationSeconds: number): [number, number, numbe
  * One 1080x480 JPEG: approved keyframe | clip start | middle | end, each panel 270x480.
  * `clipPath` is the published clip, already fitted to the shot length; its length is probed, never assumed.
  */
+async function clipSeconds(ffprobe: string, clipPath: string): Promise<number> {
+  const probed = await run(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', clipPath]);
+  const durationSeconds = Number(probed.stdout.trim());
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('the clip has no readable duration');
+  return durationSeconds;
+}
+
 export async function buildCheckStrip(keyframePath: string, clipPath: string): Promise<Buffer> {
   const tools = getMediaTools();
   requireMediaTools(tools);
-  const probed = await run(tools.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', clipPath]);
-  const durationSeconds = Number(probed.stdout.trim());
-  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('the clip has no readable duration');
+  const durationSeconds = await clipSeconds(tools.ffprobe, clipPath);
   const panel = `scale=${PANEL.width}:${PANEL.height}:force_original_aspect_ratio=decrease,pad=${PANEL.width}:${PANEL.height}:-1:-1,setsar=1`;
   const times = stripFrameTimes(durationSeconds);
   const { stdout } = await run(tools.ffmpeg, [
@@ -42,10 +47,22 @@ const STILL = { width: 432, height: 768 } as const;
  * a hand on a toggle readable.
  */
 export async function buildCheckStill(keyframePath: string): Promise<Buffer> {
+  return still(keyframePath);
+}
+
+/** The clip's first and last check frames (the strip's panels 2 and 4) as 432x768 stills: what the wardrobe call compares. */
+export async function buildClipEndStills(clipPath: string): Promise<[Buffer, Buffer]> {
+  const tools = getMediaTools();
+  requireMediaTools(tools);
+  const [first, , last] = stripFrameTimes(await clipSeconds(tools.ffprobe, clipPath));
+  return [await still(clipPath, first), await still(clipPath, last)];
+}
+
+async function still(path: string, atSeconds?: number): Promise<Buffer> {
   const tools = getMediaTools();
   requireMediaTools(tools);
   const { stdout } = await run(tools.ffmpeg, [
-    '-hide_banner', '-loglevel', 'error', '-i', keyframePath,
+    '-hide_banner', '-loglevel', 'error', ...(atSeconds === undefined ? [] : ['-ss', atSeconds.toFixed(3)]), '-i', path,
     '-vf', `scale=${STILL.width}:${STILL.height}:force_original_aspect_ratio=decrease,pad=${STILL.width}:${STILL.height}:-1:-1,setsar=1`,
     '-frames:v', '1', '-q:v', '3', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1',
   ], { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024 });

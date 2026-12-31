@@ -13,7 +13,7 @@ import { FalImageProvider } from './images.js';
 import { FalLlmProvider } from './llm.js';
 import { FalClipProvider } from './video.js';
 import { FalVisionProvider } from './vision.js';
-import { LATER_ACTION_MAX } from '../../pipeline/drift-check.js';
+import { CAST_REFERENCES_MAX, LATER_ACTION_MAX } from '../../pipeline/drift-check.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type Children = { llm: GenerationProvider; image: GenerationProvider; clip: GenerationProvider; vision: GenerationProvider };
@@ -50,7 +50,7 @@ export class FalProvider implements GenerationProvider {
   private child(request: GenerationRequest): GenerationProvider {
     if (request.kind === 'bible' || request.kind === 'script' || request.kind === 'shotList' || request.kind === 'captions' || request.kind === 'neutralAppearance') return this.children.llm;
     if (request.kind === 'characterReference' || request.kind === 'keyframe') return this.children.image;
-    if (request.kind === 'clipCheck' || request.kind === 'keyframeCheck') return this.children.vision;
+    if (request.kind === 'clipCheck' || request.kind === 'keyframeCheck' || request.kind === 'wardrobeCheck') return this.children.vision;
     return this.children.clip;
   }
 
@@ -138,6 +138,11 @@ export function estimateFalConceptFirstPass(provider: FalEstimator, { targetSeco
     // shot n's checks also read the actions of the shots after it, each at its longest
     ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'clipCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, later: laterFixture(maxShots - 1 - index), keyframe: { assetId: 'estimate', localPath: 'estimate' }, clip: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
     ...Array.from({ length: maxShots }, (_, index) => ({ kind: 'keyframeCheck', input: { shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, later: laterFixture(maxShots - 1 - index), keyframe: { assetId: 'estimate', localPath: 'estimate' } } } as GenerationRequest)),
+    // and every clip with cast is checked for wardrobe drift, at most four references each
+    ...(castCount > 0 ? Array.from({ length: maxShots }, () => ({ kind: 'wardrobeCheck', input: {
+      shot: checkShotFixture, subjects: { characters: bible.characters, props: [] }, clip: { assetId: 'estimate', localPath: 'estimate' },
+      references: Array.from({ length: Math.min(castCount, CAST_REFERENCES_MAX) }, (_, index) => ({ slug: `cast-${index}`, assetId: 'estimate', localPath: 'estimate' })),
+    } } as GenerationRequest)) : []),
   ];
   return requests.reduce((sum, request) => sum + provider.estimate(request).usdMicros, 0);
 }
