@@ -8,14 +8,15 @@ import { Button } from '../../ui/Button';
 import { AlertIcon, CrossIcon, LockIcon, PauseIcon, PlayIcon, RefreshIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
-import { estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, timecode, type CastReference, type ShotView } from './model';
+import { assetNoun, estimateLabel, locationLabel, modelLabel, pad2, paidLock, seconds, timecode, type CastReference, type ShotView } from './model';
 import { ContentRejectedPanel } from './ContentRejectedPanel';
 import { currentCheck, DriftPanel, skippedNote, type DriftAction } from './DriftCheck';
-import { ShotFrame } from './ShotCard';
+import { EndFrame, ShotFrame, showsEndFrame } from './ShotCard';
 
+export type InspectorKind = 'keyframe' | 'end_keyframe' | 'clip' | 'clip_check';
 export type InspectorActions = {
-  generate: (kind: 'keyframe' | 'clip' | 'clip_check') => void;
-  estimate: (kind: 'keyframe' | 'clip' | 'clip_check') => Promise<EstimateResponse>;
+  generate: (kind: InspectorKind) => void;
+  estimate: (kind: InspectorKind) => Promise<EstimateResponse>;
   useVersion: (asset: Asset) => void;
 };
 
@@ -29,7 +30,7 @@ type Props = {
   /** The shot's cast and props beside their approved references, from `castReferences`. */
   references: CastReference[];
   /** Per kind, why a new one waits on the running job of that kind (`jobLock`); approvals stay open. */
-  waits: Record<'keyframe' | 'clip', string | null>;
+  waits: Record<'keyframe' | 'end_keyframe' | 'clip', string | null>;
   busy: boolean;
   /** A `clip-checks` job item for this shot is queued or running; such jobs do not mark the shot `active`. */
   checking: boolean;
@@ -44,10 +45,10 @@ type Props = {
 /** micro-dollar costs under a cent keep three places: a keyframe is $0.009, not $0.01 */
 const cost = (micros: number) => (micros % 10_000 === 0 ? usd(micros) : `$${(micros / 1_000_000).toFixed(3)}`);
 
-/** Keep stale versions in history without offering them for approval. */
+/** Keep stale versions in history without offering them for approval. A clip or end frame is offered only while it was made from the approved start keyframe. */
 function canUseVersion(asset: Asset, view: ShotView) {
   if (asset.staleAt !== null) return false;
-  if (asset.kind !== 'clip') return true;
+  if (asset.kind === 'keyframe') return true;
   const source = (asset.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   return source === undefined || view.keyframes.some((keyframe) => keyframe.id === source && keyframe.id === view.shot.approvedKeyframeAssetId && keyframe.staleAt === null);
 }
@@ -71,12 +72,25 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
     return () => { live = false; };
   }, [estimate, animatable, shot.id, spend.settledUsdMicros, spend.reservedUsdMicros]);
   const current = estimates?.shotId === shot.id ? estimates : null;
+  // the end frame is priced on its own: it needs an end position and an approved start keyframe, and the route says which is missing
+  const endState = showsEndFrame(view) ? shot.content.endState ?? null : null;
+  const [endEstimate, setEndEstimate] = useState<{ shotId: string; estimate: EstimateResponse } | null>(null);
+  useEffect(() => {
+    if (!endState || !animatable) return;
+    let live = true;
+    void estimate('end_keyframe').then((e) => { if (live) setEndEstimate({ shotId: shot.id, estimate: e }); }, () => undefined);
+    return () => { live = false; };
+  }, [estimate, animatable, endState, shot.id, shot.approvedKeyframeAssetId, spend.settledUsdMicros, spend.reservedUsdMicros]);
+  const endPrice = endState && animatable && endEstimate?.shotId === shot.id ? endEstimate.estimate : null;
   const lockOf = (e: EstimateResponse | null | undefined) => e?.blockedReason ?? paidLock(spend, provider, e?.maxReservationUsdMicros ?? null);
   const keyframeEstimate = current?.keyframe ?? null;
   const next = animatable ? current?.clip ?? null : keyframeEstimate;
   const lock = lockOf(next);
   const error = failure?.item.error ?? null;
-  const contentRejected = error?.contentRejected || lock?.startsWith(CONTENT_REJECTION_TITLE);
+  // a failed end frame holds only the end frame: the start keyframe and clip steps below stay as they are
+  const endFailed = failure?.job.type === 'end_keyframe';
+  const rejectedNow = Boolean(lock?.startsWith(CONTENT_REJECTION_TITLE));
+  const contentRejected = (!endFailed && error?.contentRejected) || rejectedNow;
 
   // the check's own fixes are the inspector's keyframe and clip generates, at the same price and under the same locks
   const redraw: DriftAction = { label: 'Redraw keyframe', estimate: estimateLabel(keyframeEstimate, provider), onClick: () => actions.generate('keyframe'),
@@ -112,11 +126,11 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />That approval was not applied.</p>
           <p className="text-13 text-fg-2">{approvalError}</p>
         </div>}
-        {contentRejected ? (
+        {error?.contentRejected || rejectedNow ? (
           <ContentRejectedPanel kind={failure?.job.type === 'clip' || (!failure && animatable) ? 'clip' : 'keyframe'} storyHref={storyHref} />
         ) : error && (
           <div className="err-block" role="alert">
-            <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{error.title}</p>
+            <p className="flex items-center gap-2 font-semibold text-fg"><AlertIcon className="i text-red-text" />{endFailed ? `End frame: ${error.title.charAt(0).toLowerCase()}${error.title.slice(1)}` : error.title}</p>
             <p className="text-13 text-fg-2">
               {error.cause}{error.requestId && <> Request <span className="font-mono text-12">{error.requestId}</span>.</>}{' '}
               {error.mayHaveBeenCharged
@@ -127,8 +141,9 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
           </div>
         )}
 
-        <div className="flex gap-4 items-start">
-          <ShotMedia view={view} total={total} />
+        <div className={endState ? 'flex flex-col gap-4' : 'flex gap-4 items-start'}>
+          <ShotMedia view={view} total={total} end={endState !== null} />
+          {endState && <EndFrameActions view={view} provider={provider} spend={spend} estimate={endPrice} wait={waits.end_keyframe} busy={busy} actions={actions} />}
           <dl className="inspector-facts">
             <div><dt>Keyframe</dt><dd>{keyframe
               ? <StatusMarker tone={view.keyframeApproved ? 'approved' : 'draft'}>{`v${keyframe.version} ${view.keyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
@@ -137,12 +152,19 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
               : error ? <StatusMarker tone="failed">{`${error.contentRejected ? 'content rejected' : error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
               : clip ? <StatusMarker tone={view.clipCurrent ? 'complete' : 'stale'}>{`v${clip.version} ${view.clipCurrent ? 'in use' : 'stale'}`}</StatusMarker>
               : <StatusMarker tone="draft">not generated</StatusMarker>}</dd></div>
+            {endState && <div><dt>End frame</dt><dd>{view.endKeyframe
+              ? view.endKeyframe.staleAt !== null ? <StatusMarker tone="stale">{`v${view.endKeyframe.version} stale`}</StatusMarker>
+                : <StatusMarker tone={view.endKeyframeApproved ? 'approved' : 'draft'}>{`v${view.endKeyframe.version} ${view.endKeyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
+              : <StatusMarker tone="draft">none yet</StatusMarker>}</dd></div>}
             <div><dt>{references.length === 0 ? 'Keyframe source' : shot.content.propSlugs?.length ? 'Cast and prop references' : 'Cast references'}</dt><dd className="flex flex-col gap-2">
               {references.length === 0 && <span className="text-12 text-fg-3">Shot prompt only. No cast or props in this shot.</span>}
               {references.length > 0 && <ul className="cast-refs">{references.map((r) => <CastReferenceRow key={r.slug} {...r} />)}</ul>}
               {location && <span className="ref"><span className="swatch bg-ink-3" aria-hidden="true" />{location}</span>}
             </dd></div>
-            {view.keyframes.length > 1 && <div><dt>Versions</dt><dd className="flex gap-2">
+            {endState && view.endKeyframes.length > 0 ? <div><dt>Versions</dt><dd className="flex flex-col gap-3">
+              <Versions label="Start" assets={view.keyframes} current={keyframe} />
+              <Versions label="End" assets={view.endKeyframes} current={view.endKeyframe} />
+            </dd></div> : view.keyframes.length > 1 && <div><dt>Versions</dt><dd className="flex gap-2">
               {[...view.keyframes].reverse().map((asset) => (
                 <img key={asset.id} src={assetUrl(asset)} alt={`keyframe v${asset.version}`} className="version" data-current={asset.id === keyframe?.id || undefined} />
               ))}
@@ -151,7 +173,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
         </div>
 
         {clipCheck && <DriftPanel subject="clip" asset={clipCheck.asset} check={clipCheck.check} redraw={redraw} reclip={reclip} provider={provider} spend={spend} busy={busy} checking={checking}
-          recheck={recheckable ? { estimate: estimateCheck, run: () => actions.generate('clip_check') } : null} />}
+          recheck={recheckable ? { estimate: estimateCheck, run: () => actions.generate('clip_check') } : null} endPositionHref={shot.content.endState ? null : storyHref} />}
         {keyframeCheck && <DriftPanel subject="keyframe" asset={keyframeCheck.asset} check={keyframeCheck.check} redraw={redraw} reclip={reclip} recheck={null} provider={provider} spend={spend} busy={busy} checking={false} />}
         {skipped.map((note) => <p key={note} className="drift-note">{note}</p>)}
 
@@ -164,21 +186,22 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
             <div><dt>Line on screen</dt><dd className="serif text-16">{onScreenCaption(shot.content) ?? <span className="text-fg-3">none</span>}</dd></div>
             <div><dt>Image prompt</dt><dd className="font-mono text-12">{shot.content.imagePrompt}</dd></div>
             <div><dt>Motion prompt</dt><dd className="font-mono text-12">{shot.content.motionPrompt}</dd></div>
+            {endState && <div><dt>End position</dt><dd className="text-13">{endState}</dd></div>}
           </dl>
         </section>
 
         <section aria-label="History" className="flex flex-col">
           <h3 className="text-12 text-fg-3 font-normal pb-2 border-b border-line">History</h3>
-          {[...view.clips, ...view.keyframes].map((asset) => {
-            const inUse = asset.id === shot.approvedClipAssetId || asset.id === shot.approvedKeyframeAssetId;
+          {[...view.clips, ...view.endKeyframes, ...view.keyframes].map((asset) => {
+            const inUse = asset.id === shot.approvedClipAssetId || asset.id === shot.approvedKeyframeAssetId || asset.id === shot.approvedEndKeyframeAssetId;
             return (
               <div key={asset.id} className="history-row num">
-                <span className="text-fg">{asset.kind} v{asset.version}</span>
+                <span className="text-fg">{assetNoun(asset.kind)} v{asset.version}</span>
                 <span className="text-fg-3 ellip">{modelLabel(asset.model)}{asset.seed !== null && ` · seed ${asset.seed}`}</span>
                 <span className="text-fg-3">{cost(asset.costUsdMicros)}</span>
                 {inUse ? <StatusMarker tone="approved">in use</StatusMarker>
                   : canUseVersion(asset, view)
-                    ? <Button variant="text" size="sm" className="-mr-2" disabled={busy} onClick={() => actions.useVersion(asset)} aria-label={`Use ${asset.kind} v${asset.version}`}>Use this version</Button>
+                    ? <Button variant="text" size="sm" className="-mr-2" disabled={busy} onClick={() => actions.useVersion(asset)} aria-label={`Use ${assetNoun(asset.kind)} v${asset.version}`}>Use this version</Button>
                     : <StatusMarker tone="stale">source changed</StatusMarker>}
               </div>
             );
@@ -191,8 +214,9 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
         {/* a shot inside the running job already says so on its primary ("In queue", "Drawing") */}
         {!active && waits.keyframe && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.keyframe}</p>}
         {!active && animatable && waits.clip && <p className="lock-reason"><LockIcon className="i size-3.5" />{waits.clip}</p>}
+        {endState && animatable && !active && <EndFrameNote view={view} />}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          {error || lock ? (
+          {(error && !endFailed) || lock ? (
             <Button variant="text" popoverTarget={ledgerPopoverId}>Open ledger</Button>
           ) : (
             <Button variant="text" estimate={estimateLabel(keyframeEstimate, provider)} onClick={() => actions.generate('keyframe')}
@@ -209,7 +233,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
 
 function PrimaryAction({ view, provider, estimate, lock, busy, actions }: { view: ShotView; provider: ProviderMode; estimate: EstimateResponse | null; lock: string | null; busy: boolean; actions: InspectorActions }) {
   const { keyframe, clip, pendingClip, failure, active, shot } = view;
-  if (active) return <Button variant="primary" busy>{active.item.status === 'queued' ? 'In queue' : active.job.type === 'clip' ? 'Animating' : 'Drawing'}</Button>;
+  if (active) return <Button variant="primary" busy>{active.item.status === 'queued' ? 'In queue' : active.job.type === 'clip' ? 'Animating' : active.job.type === 'end_keyframe' ? 'Drawing end frame' : 'Drawing'}</Button>;
   if (keyframe && !view.keyframeApproved && canUseVersion(keyframe, view)) {
     return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(keyframe)}>Approve keyframe v{keyframe.version}</Button>;
   }
@@ -247,11 +271,58 @@ function CastReferenceRow({ name, reference, issue }: CastReference) {
 
 const mediaWidth = 160;
 
+/** One kind's versions as thumbnails, oldest first, the shown one outlined; labeled when the shot keeps both start and end frames. */
+function Versions({ label, assets, current }: { label: string; assets: Asset[]; current: Asset | null }) {
+  return (
+    <span className="flex items-center gap-2">
+      <span className="w-8 flex-none text-12 text-fg-3">{label}</span>
+      {assets.length === 0 ? <span className="text-12 text-fg-3">none yet</span> : [...assets].reverse().map((asset) => (
+        <img key={asset.id} src={assetUrl(asset)} alt={`${assetNoun(asset.kind)} v${asset.version}`} className="version" data-current={asset.id === current?.id || undefined} />
+      ))}
+    </span>
+  );
+}
+
+/**
+ * The end frame's own steps, per shot only (no board batch): draw it once the start keyframe is approved, approve the one under review
+ * through the same impact preview as every approval, or redraw it. Priced by the estimate route like every paid action.
+ */
+function EndFrameActions({ view, provider, spend, estimate, wait, busy, actions }: {
+  view: ShotView; provider: ProviderMode; spend: SpendSummary; estimate: EstimateResponse | null; wait: string | null; busy: boolean; actions: InspectorActions;
+}) {
+  const { endKeyframe, active } = view;
+  if (!view.keyframeApproved) return <p className="text-12 text-fg-3">Approve the start keyframe, then draw the end frame from it.</p>;
+  const lock = estimate?.blockedReason ?? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null) ?? (active ? null : wait);
+  const off = busy || Boolean(active) || !estimate || Boolean(lock);
+  const review = endKeyframe && !view.endKeyframeApproved && canUseVersion(endKeyframe, view) ? endKeyframe : null;
+  return (
+    <div className="flex flex-col gap-2">
+      {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {review && <Button size="sm" estimate="$0" disabled={busy} onClick={() => actions.useVersion(review)}>Approve end frame v{review.version}</Button>}
+        <Button size="sm" variant={review ? 'text' : 'secondary'} estimate={estimateLabel(estimate, provider)} disabled={off} onClick={() => actions.generate('end_keyframe')}>
+          {lock && <LockIcon />}{endKeyframe ? 'Redraw end frame' : 'Draw end frame'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Above the clip action: whether the next clip ends on the end frame. Only an approved, current end frame is sent with the clip. */
+function EndFrameNote({ view }: { view: ShotView }) {
+  const end = view.endKeyframe;
+  if (!end || end.staleAt !== null) return null;
+  const approved = view.shot.approvedEndKeyframeAssetId;
+  const inUse = view.endKeyframes.find((asset) => asset.id === approved && asset.staleAt === null);
+  if (inUse) return <p className="text-12 text-fg-3">The clip ends on end frame v{inUse.version}.{view.endKeyframeApproved ? '' : ` End frame v${end.version} waits for review.`}</p>;
+  return <p className="text-12 text-fg-3">End frame v{end.version} is not approved, so a new clip does not use it.</p>;
+}
+
 /**
  * The shot's frame: the keyframe still, or its clip once one exists. The clip shown is the one under review, else the one in
  * use, so picking a version in the history plays that version. Without a playable clip the still stays and says why.
  */
-function ShotMedia({ view, total }: { view: ShotView; total: number }) {
+function ShotMedia({ view, total, end }: { view: ShotView; total: number; end: boolean }) {
   const { shot, keyframe } = view;
   // null until the user picks: then a shot whose keyframe is settled opens on its clip, and one with a keyframe to review on the still
   const [picked, setPicked] = useState<'keyframe' | 'clip' | null>(null);
@@ -263,10 +334,14 @@ function ShotMedia({ view, total }: { view: ShotView; total: number }) {
   // the clip opens on the keyframe it was animated from, so nothing jumps when the video loads; older clips without one fall back
   const source = (playable?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
   const poster = view.keyframes.find((a) => a.id === source) ?? view.keyframes.find((a) => a.id === shot.approvedKeyframeAssetId) ?? keyframe;
+  const start = showClip ? <ClipPlayer key={playable.id} clip={playable} poster={poster} label={`Shot ${pad2(shot.ordinal)} clip v${playable.version}`} onError={() => setBroken(playable.id)} /> : (
+    <ShotFrame view={view} total={total} width={mediaWidth} mark={keyframe ? `keyframe v${keyframe.version}` : undefined} />
+  );
   return (
-    <div className="inspector-media" style={{ width: mediaWidth }}>
+    // with an end position the start and end frames sit side by side; the switch above picks only what the start side shows
+    <div className="inspector-media" style={{ width: end ? mediaWidth * 2 + 12 : mediaWidth }}>
       {playable && (
-        <div className="seg" role="radiogroup" aria-label="Show">
+        <div className="seg" role="radiogroup" aria-label="Show" style={end ? { width: mediaWidth } : undefined}>
           {(['keyframe', 'clip'] as const).map((kind) => (
             <label key={kind}>
               <input className="sr-only" type="radio" name={`${shot.id}-media`} value={kind} checked={showClip === (kind === 'clip')} onChange={() => setPicked(kind)} />
@@ -275,9 +350,7 @@ function ShotMedia({ view, total }: { view: ShotView; total: number }) {
           ))}
         </div>
       )}
-      {showClip ? <ClipPlayer key={playable.id} clip={playable} poster={poster} label={`Shot ${pad2(shot.ordinal)} clip v${playable.version}`} onError={() => setBroken(playable.id)} /> : (
-        <ShotFrame view={view} total={total} width={mediaWidth} mark={keyframe ? `keyframe v${keyframe.version}` : undefined} />
-      )}
+      {end ? <div className="inspector-frames">{showClip ? <div className="flex flex-col gap-2 flex-1 min-w-0">{start}</div> : start}<EndFrame view={view} width={mediaWidth} mark /></div> : start}
       {note && <p className="text-12 text-fg-3">{note}</p>}
     </div>
   );

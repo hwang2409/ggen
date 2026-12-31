@@ -82,6 +82,11 @@ export type ShotView = {
   clipCurrent: boolean;
   /** A clip made since the shot's last approval and not approved yet. */
   pendingClip: Asset | null;
+  /** End keyframes (`end_keyframe`): the shot's last moment, drawn from the approved start keyframe and `endState`. */
+  endKeyframes: Asset[];
+  /** An end keyframe made since the shot's last approval and not approved yet, else the approved one. */
+  endKeyframe: Asset | null;
+  endKeyframeApproved: boolean;
   /** The shot's item in a running job. `position` counts within that job. */
   active: { job: Job; item: JobItem; position: number } | null;
   /** The newest job that touched this shot failed on it, and nothing has run since. */
@@ -90,7 +95,7 @@ export type ShotView = {
 };
 
 const newestFirst = (a: { createdAt: string }, b: { createdAt: string }) => b.createdAt.localeCompare(a.createdAt);
-const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'clip';
+const shotJob = (job: Job) => job.type === 'keyframe' || job.type === 'end_keyframe' || job.type === 'clip';
 
 /** The newest version when it was made after the shot's last write (its approval) and is not the approved one. */
 const pending = (versions: Asset[], approved: Asset | undefined, shot: BoardShot) => {
@@ -103,7 +108,8 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
   const source = item.rejectedSource;
   if (!item.error?.contentRejected || !source?.shot) return true;
   const visual = (content: BoardShot['content']) => [content.action, content.castSlugs, content.propSlugs ?? [], content.propStates ?? [],
-    ...(job.type === 'clip' ? [content.motionPrompt, content.durationSeconds] : [content.imagePrompt, content.framing, content.locationSlug, content.continuityNotes])];
+    ...(job.type === 'clip' ? [content.motionPrompt, content.durationSeconds] : [content.imagePrompt, content.framing, content.locationSlug, content.continuityNotes]),
+    ...(job.type === 'end_keyframe' ? [content.endState] : [])];
   if (JSON.stringify(visual(source.shot)) !== JSON.stringify(visual(shot.content))) return false;
   if (job.type === 'clip') return source.keyframe?.assetId === shot.approvedKeyframeAssetId;
   return !source.referenceAssets || JSON.stringify(source.referenceAssets.map(({ assetId }) => assetId)) === JSON.stringify(
@@ -119,6 +125,9 @@ export function shotViews(production: Production): ShotView[] {
     const approvedKeyframe = keyframes.find((a) => a.id === shot.approvedKeyframeAssetId);
     const approvedClip = clips.find((a) => a.id === shot.approvedClipAssetId);
     const keyframe = pending(keyframes, approvedKeyframe, shot) ?? approvedKeyframe ?? null;
+    const endKeyframes = versions('end_keyframe');
+    const approvedEnd = endKeyframes.find((a) => a.id === shot.approvedEndKeyframeAssetId);
+    const endKeyframe = pending(endKeyframes, approvedEnd, shot) ?? approvedEnd ?? null;
     const latest = jobs.find((job) => job.items.some((item) => item.shotId === shot.id));
     const itemIndex = latest?.items.findIndex((item) => item.shotId === shot.id) ?? -1;
     const item = latest?.items[itemIndex];
@@ -133,6 +142,9 @@ export function shotViews(production: Production): ShotView[] {
       clip: approvedClip ?? null,
       clipCurrent: shot.clipCurrent,
       pendingClip: pending(clips, approvedClip, shot),
+      endKeyframes,
+      endKeyframe,
+      endKeyframeApproved: endKeyframe !== null && endKeyframe === approvedEnd,
       active: latest && item && isActive(latest) && !done ? { job: latest, item, position: itemIndex + 1 } : null,
       failure: latest && item && currentFailure(latest, item, shot, production.characters) ? { job: latest, item } : null,
       stale: shot.staleAt !== null,
@@ -147,7 +159,8 @@ export type BatchPlan = { type: 'keyframe' | 'clip'; why: 'stale' | 'missing' | 
  * never made, or approved but no longer current (`clipCurrent`). Each plan starts as one job for its shots.
  */
 export function batchPlans(views: ShotView[]): { keyframes: BatchPlan; clips: BatchPlan } {
-  const idle = views.filter((v) => !v.active && !v.failure);
+  // a failed end frame holds only the end frame: its start keyframe and clip still take part in the batch
+  const idle = views.filter((v) => !v.active && (!v.failure || v.failure.job.type === 'end_keyframe'));
   const animatable = idle.filter((v) => !v.stale && v.keyframeApproved && !v.clipCurrent && !v.pendingClip);
   const combine = (type: BatchPlan['type'], missing: BoardShot[], stale: BoardShot[]): BatchPlan => ({
     type, why: missing.length > 0 && stale.length > 0 ? 'all' : missing.length > 0 ? 'missing' : 'stale', shots: [...missing, ...stale],

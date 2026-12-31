@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CS
 import { flushSync } from 'react-dom';
 import { hasReadableCaption, shotAssetImpactFingerprint, StalenessImpact, type Asset, type EstimateResponse, type Project, type ProviderMode, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { ApiError, isActive, type Job, type Production, type ProductionApi, type ShotGenerateRequest } from '../../data/production';
+import { ApiError, isActive, type Job, type Production, type ProductionApi, type ShotAssetKind, type ShotGenerateRequest } from '../../data/production';
 import { Link, stagePath, useSearchParam, useStagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
@@ -11,9 +11,9 @@ import { ArrowRightIcon, CheckIcon, CrossIcon, LockIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, paidStop, usd } from '../../ui/SpendMeter';
 import { hasImpact, ImpactSheet } from '../workshop/impact';
-import { Inspector } from './Inspector';
+import { Inspector, type InspectorKind } from './Inspector';
 import { JobRow } from './JobRow';
-import { batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
+import { assetNoun, batchPlans, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, shotViews, type BatchPlan, type ShotView, type Step } from './model';
 import { ShotCard, ShotPick } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
 import { approveLabel, ApprovedBanner, BATCH, plural, useWrites, type Approval } from './useWrites';
@@ -94,7 +94,7 @@ function useBoardWrites(api: ProductionApi, reload: () => Promise<Production>) {
         setFailure({ message: `Started ${outcome.result.started} of ${requests.length}. The rest did not start: ${outcome.result.error}` });
       } else if (outcome.status === 'failed' && requests.length > 0) {
         const kind = requests[0].kind;
-        setFailure({ ...outcome.failure, ...((kind === 'keyframe' || kind === 'clip') && { kind }) });
+        setFailure({ ...outcome.failure, ...((kind === 'keyframe' || kind === 'clip') ? { kind } : kind === 'end_keyframe' ? { kind: 'end frame' as const } : {}) });
       }
     },
     // a 409 means the board's read is behind the server (a clip went missing meanwhile): reload, so the board names the shots
@@ -103,7 +103,7 @@ function useBoardWrites(api: ProductionApi, reload: () => Promise<Production>) {
       if (outcome.status === 'failed' && outcome.failure.status === 409) await reload().catch(() => undefined);
     },
     useVersion: ({ shotId, asset, expectedApprovedId }: VersionChoice, previewed?: StalenessImpact) => {
-      const kind = asset.kind === 'clip' ? 'clip' : 'keyframe';
+      const kind: ShotAssetKind = asset.kind === 'clip' || asset.kind === 'end_keyframe' ? asset.kind : 'keyframe';
       const checkImpact = async () => {
         setPreviewingShot(shotId);
         try { return await api.shotAssetImpact(shotId, asset.id); }
@@ -111,7 +111,7 @@ function useBoardWrites(api: ProductionApi, reload: () => Promise<Production>) {
       };
       return run(versionKey(shotId, kind), (signal) => confirmPlan(signal, checkImpact, previewed,
         (expectedImpact) => api.useVersion(shotId, kind, asset.id, expectedApprovedId, expectedImpact), checkImpact,
-      ), (result) => result === null ? `Now using ${kind} v${asset.version}` : null);
+      ), (result) => result === null ? `Now using ${assetNoun(kind)} v${asset.version}` : null);
     },
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
     // fast review: one combined plan for every picked version, one write for all of them or none; the server checks each
@@ -281,7 +281,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   const open = index >= 0 ? views[index] : null;
 
   const approvalFailed = failure?.key?.startsWith('version:') || failure?.key === BATCH;
-  const approvalError = open && [versionKey(open.shot.id, 'keyframe'), versionKey(open.shot.id, 'clip')].some((key) => key === failure?.key)
+  const approvalError = open && (['keyframe', 'end_keyframe', 'clip'] as const).some((kind) => versionKey(open.shot.id, kind) === failure?.key)
     ? failure?.message : undefined;
 
   // Esc closes the inspector; ←/→ step shots while it is open, except while typing
@@ -406,13 +406,14 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
   ].filter(Boolean).join(' · ');
 
   const actions = (view: ShotView) => ({
-    generate: (kind: 'keyframe' | 'clip' | 'clip_check') => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id } }]),
-    estimate: (kind: 'keyframe' | 'clip' | 'clip_check') => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id } }),
+    generate: (kind: InspectorKind) => void start([{ kind, target: { scope: 'shot', shotId: view.shot.id } }]),
+    estimate: (kind: InspectorKind) => api.estimate({ kind, target: { scope: 'shot', shotId: view.shot.id } }),
     useVersion: async (asset: Asset) => {
       const { shot } = view;
       const choice = {
-        shotId: shot.id, asset, expectedApprovedId: asset.kind === 'clip' ? shot.approvedClipAssetId : shot.approvedKeyframeAssetId,
-        subject: `Approving shot ${pad2(shot.ordinal)} ${asset.kind} v${asset.version}`,
+        shotId: shot.id, asset,
+        expectedApprovedId: asset.kind === 'clip' ? shot.approvedClipAssetId : asset.kind === 'end_keyframe' ? shot.approvedEndKeyframeAssetId : shot.approvedKeyframeAssetId,
+        subject: `Approving shot ${pad2(shot.ordinal)} ${assetNoun(asset.kind)} v${asset.version}`,
       };
       const outcome = await writes.useVersion(choice);
       if (outcome.status === 'written' && outcome.result) setImpactPreview({ choice, ...outcome.result });
@@ -570,7 +571,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       {open && (
         <>
           <button type="button" className="scrim" data-backdrop aria-label="Close inspector" tabIndex={-1} onClick={onClose} />
-          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} waits={{ keyframe: jobLock(views, open.shot, 'keyframe', castChips(data.bible!)), clip: jobLock(views, open.shot, 'clip', castChips(data.bible!)) }} busy={busy} checking={running.some((job) => job.type === 'clip_check' && job.items.some((item) => item.shotId === open.shot.id && item.status !== 'complete' && item.status !== 'failed' && item.status !== 'cancelled'))} approvalError={approvalError} previewingApproval={writes.previewingShot === open.shot.id && !impactPreview} storyHref={href('story', open.shot.id)} onClose={onClose} actions={actions(open)} />
+          <Inspector view={open} index={index} total={views.length} provider={provider} spend={data.spend} bible={data.bible!} references={castReferences(open.shot.content, open.keyframe, data.characters, data.assets, data.bible!)} waits={{ keyframe: jobLock(views, open.shot, 'keyframe', castChips(data.bible!)), end_keyframe: jobLock(views, open.shot, 'end_keyframe', castChips(data.bible!)), clip: jobLock(views, open.shot, 'clip', castChips(data.bible!)) }} busy={busy} checking={running.some((job) => job.type === 'clip_check' && job.items.some((item) => item.shotId === open.shot.id && item.status !== 'complete' && item.status !== 'failed' && item.status !== 'cancelled'))} approvalError={approvalError} previewingApproval={writes.previewingShot === open.shot.id && !impactPreview} storyHref={href('story', open.shot.id)} onClose={onClose} actions={actions(open)} />
         </>
       )}
       <ImpactSheet impact={impactPreview?.impact ?? null} subject={impactPreview?.choice.subject ?? ''} writing={busy}
