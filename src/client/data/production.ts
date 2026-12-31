@@ -105,6 +105,11 @@ export type ProductionApi = {
    * With `expectedImpact` it also requires the previewed stale asset sets, else 409 `impact changed`.
    */
   useVersion(shotId: string, kind: ShotAssetKind, assetId: string, expectedApprovedId?: string | null, expectedImpact?: string): Promise<void>;
+  /**
+   * `PATCH /api/shots/:id/dismissed-end-keyframe {assetId}`: the user does not use this end frame. It stops waiting for review, nothing
+   * is deleted, and the clip runs with no end frame. It stales nothing; 409 `end frame in use` for the approved end frame the clip ends on.
+   */
+  dismissEndKeyframe(shotId: string, assetId: string): Promise<void>;
   /** Fast review: `POST /api/projects/:id/impact {shots}`, the combined plan of approving these versions together. */
   shotAssetsImpact(shots: Array<{ shotId: string; assetId: string }>): Promise<StalenessImpact>;
   /**
@@ -289,6 +294,9 @@ export function createProductionApi(projectId: string, episode: number): Product
     shotAssetImpact: (shotId, assetId) => shotAssetImpact(projectId, shotId, assetId),
     async useVersion(shotId, kind, assetId, expectedApprovedId, expectedImpact) {
       await call(`/shots/${id(shotId)}/approved-${kind.replace('_', '-')}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId, expectedImpact } });
+    },
+    async dismissEndKeyframe(shotId, assetId) {
+      await call(`/shots/${id(shotId)}/dismissed-end-keyframe`, Shot, { method: 'PATCH', body: { assetId } });
     },
     shotAssetsImpact: (shots) => shotAssetsImpact(projectId, shots),
     async approveShots(request) {

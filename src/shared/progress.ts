@@ -87,6 +87,8 @@ export type ShotView = {
   /** An end keyframe made since the shot's last approval and not approved yet, else the approved one. */
   endKeyframe: Asset | null;
   endKeyframeApproved: boolean;
+  /** `endKeyframe` is the version the user chose not to use: it no longer waits for review, and the clip runs without it. */
+  endKeyframeDismissed: boolean;
   /**
    * The approved end frame of a shot with an end position, once it is stale (a new start keyframe or end position): the server refuses
    * every clip of the shot until a current end frame is approved (`validateClipGate`), so no clip is offered until then.
@@ -138,7 +140,10 @@ export function shotViews(production: Production): ShotView[] {
     const keyframe = pending(keyframes, approvedKeyframe, shot) ?? approvedKeyframe ?? null;
     const endKeyframes = versions('end_keyframe');
     const approvedEnd = endKeyframes.find((a) => a.id === shot.approvedEndKeyframeAssetId);
-    const endKeyframe = pending(endKeyframes, approvedEnd, shot) ?? approvedEnd ?? null;
+    // a dismissed version waits for nothing: the approved end frame stays the shown one, else the dismissed one shows as not used
+    const newestEnd = pending(endKeyframes, approvedEnd, shot);
+    const endDismissed = newestEnd !== null && newestEnd.id === shot.dismissedEndKeyframeAssetId;
+    const endKeyframe = (endDismissed ? approvedEnd ?? newestEnd : newestEnd ?? approvedEnd) ?? null;
     const latest = jobs.find((job) => job.items.some((item) => item.shotId === shot.id));
     const itemIndex = latest?.items.findIndex((item) => item.shotId === shot.id) ?? -1;
     const item = latest?.items[itemIndex];
@@ -156,6 +161,7 @@ export function shotViews(production: Production): ShotView[] {
       endKeyframes,
       endKeyframe,
       endKeyframeApproved: endKeyframe !== null && endKeyframe === approvedEnd,
+      endKeyframeDismissed: endKeyframe !== null && endKeyframe !== approvedEnd && endDismissed,
       endFrameStale: approvedEnd && approvedEnd.staleAt !== null && shot.content.endState ? approvedEnd : null,
       active: latest && item && isActive(latest) && !done ? { job: latest, item, position: itemIndex + 1 } : null,
       failure: latest && item && currentFailure(latest, item, shot, production.characters) ? { job: latest, item } : null,

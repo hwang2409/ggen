@@ -923,6 +923,35 @@ describe('production board', () => {
     expect(approve.closest('div')!.parentElement).toHaveTextContent('Approve only if it shows the end position. A near miss makes worse motion than no end frame.');
   });
 
+  it('lets an unused end frame go: it stops waiting for review after a reload, nothing is deleted, and a new end frame waits again', async () => {
+    const path = `${board}?shot=${shotId(7)}`;
+    const api = await open(path, 'board', 'normal', (server) => {
+      const shot = server.shots.find((s) => s.id === shotId(7))!;
+      Object.assign(shot.content as object, { endState: 'The safe door stands wide open.' });
+      const start = server.assets.find((a) => a.id === shot.approvedKeyframeAssetId)!;
+      server.assets.push({ ...start, id: uid(4701), kind: 'end_keyframe', version: 1, metadata: { sourceAssetId: start.id } });
+    });
+    const panel = await screen.findByRole('complementary');
+    expect(card('07')).toHaveAccessibleName(/, end frame v1 needs review$/);
+    expect(within(panel).getByText('v1 needs review')).toBeInTheDocument();
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Don’t use an end frame/ }));
+    await waitFor(() => expect(card('07')).toHaveAccessibleName(/, end frame v1 not used$/));
+    expect(within(inspector()).getByText('v1 not used')).toBeInTheDocument();
+    expect(inspector()).toHaveTextContent('End frame v1 is not used. The clip runs without an end frame.');
+    // one write, no impact preview: letting an unused end frame go stales nothing, and deletes nothing
+    expect(writes(api, /dismissed-end-keyframe$/)).toEqual([`PATCH /api/shots/${shotId(7)}/dismissed-end-keyframe`]);
+    expect(writes(api, /impact/)).toHaveLength(0);
+    expect(api.assets.find((a) => a.id === uid(4701))).toMatchObject({ kind: 'end_keyframe', staleAt: null });
+    await reload(path);
+    await waitFor(() => expect(card('07')).toHaveAccessibleName(/, end frame v1 not used$/));
+    // drawing a new end frame later puts it up for review again
+    const v1 = api.assets.find((a) => a.id === uid(4701))!;
+    api.assets.push({ ...v1, id: uid(4702), version: 2, createdAt: new Date(start + 60_000).toISOString() });
+    await reload(path);
+    await waitFor(() => expect(card('07')).toHaveAccessibleName(/, end frame v2 needs review$/));
+    expect(within(inspector()).getByText('v2 needs review')).toBeInTheDocument();
+  });
+
   it('opens a shared shot link with its inspector, and closing it rewrites the URL without a new entry', async () => {
     await open(`${board}?shot=${shotId(7)}`);
     expect(await screen.findByRole('heading', { name: 'Shot 07' })).toBeInTheDocument();

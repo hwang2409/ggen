@@ -52,7 +52,7 @@ export function ninetyDaysProduction(variant: ProductionVariant = 'board') {
     if (n === 2) clip = asset(clipId(n, 2), n, 'clip', 2, '08:30');
     return {
       id: shotId(n), projectId, episodeId: ninetyDaysProject.latestEpisode.id, ordinal: n, durationSeconds: content.durationSeconds, content,
-      approvedKeyframeAssetId: !ready && n === 9 ? null : keyframe.id, approvedEndKeyframeAssetId: null, approvedClipAssetId: clip?.id ?? null,
+      approvedKeyframeAssetId: !ready && n === 9 ? null : keyframe.id, approvedEndKeyframeAssetId: null, dismissedEndKeyframeAssetId: null, approvedClipAssetId: clip?.id ?? null,
       staleAt: !ready && n === 10 ? at('08:40') : null, createdAt: at('07:50'), updatedAt: at('08:40'),
     };
   });
