@@ -52,9 +52,12 @@ function storedReferenceSlugs(contentJson: string): string[] {
   return referenceSlugs(storedShot(contentJson));
 }
 
-/** the project's props by name: whether a prop state keeps a prop out of frame is read against its name */
-function propNames(db: Database.Database, projectId: string): Array<{ slug: string; name: string }> {
-  return (db.prepare("SELECT slug, name FROM characters WHERE project_id = ? AND kind = 'prop'").all(projectId) as Array<{ slug: string; name: string }>);
+/**
+ * The approved bible's props: the one source of prop names for the framing rules (keyframe gate, keyframe work,
+ * reference currency and staleness), so they can never disagree about whether a prop is in frame.
+ */
+export function bibleProps(db: Database.Database, projectId: string): BibleProp[] {
+  return approvedBible(db, projectId)?.props ?? [];
 }
 
 function staleAssets(
@@ -417,7 +420,7 @@ export function planCharacterReferenceStaleness(db: Database.Database, character
   const impact = emptyImpact();
   if (character.approved_asset_id === assetId) return finishImpact(db, character.project_id, impact, []);
   // a shot whose stills keep this prop out of frame draws no image of it, as if it were not tagged
-  const props = propNames(db, character.project_id);
+  const props = bibleProps(db, character.project_id);
   const shots = guideShots(db, character.project_id)
     .filter((shot) => shotReferenceSlugs(storedShot(shot.content_json), props).includes(character.slug));
   // Character approval keeps shot rows current; only their derived outputs transition.
@@ -565,7 +568,9 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
     || metadata.endState !== endStateOf(JSON.parse(shot.content_json))
     || !isAssetSourceCurrent(db, metadata.sourceAssetId))) return false;
 
-  const slugs = frameReferenceSlugs(storedShot(shot.content_json), propNames(db, asset.project_id), asset.kind === 'end_keyframe' ? 'closing' : 'opening');
+  const stored = storedShot(shot.content_json);
+  // only a prop state can keep a prop out of frame: a shot without one needs no bible read
+  const slugs = frameReferenceSlugs(stored, stored.propStates?.length ? bibleProps(db, asset.project_id) : [], asset.kind === 'end_keyframe' ? 'closing' : 'opening');
   const referenceAssetIds = metadata.referenceAssetIds;
   if (!Array.isArray(referenceAssetIds)) return false;
   const approvedBySlug = new Map((db.prepare(`SELECT slug, approved_asset_id FROM characters WHERE project_id = ?`)

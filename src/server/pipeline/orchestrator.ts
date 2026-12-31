@@ -21,7 +21,7 @@ import { frameReferenceSlugs } from '../../shared/prop-frame.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import { removeDownloadedFile } from '../providers/fal/media.js';
 import { REFERENCES_MAX, requiredShotCount, withNamedCast } from './shot-list.js';
-import { approvedBible, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
+import { approvedBible, bibleProps, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
 import { effectiveStyle, styleFingerprint, styleFromSeed } from '../../shared/style.js';
 import { EpisodeScopeError, createEpisodeRepository, episodeScope } from '../db/repositories/episodes.js';
 import { seriesMemory } from './series-memory.js';
@@ -119,17 +119,12 @@ function clipEnd(shot: ShotRow): { assetId: string; endState: string } | undefin
   return endState && shot.approved_end_keyframe_asset_id ? { assetId: shot.approved_end_keyframe_asset_id, endState } : undefined;
 }
 
-/** The bible props of the project's subjects, by name: what decides whether a prop state keeps a prop out of frame. */
-function propNames(rows: CharacterRow[]): Array<{ slug: string; name: string }> {
-  return rows.filter(({ kind }) => kind === 'prop').map(({ slug, description_json }) => ({ slug, name: (JSON.parse(description_json) as { name?: string }).name ?? slug }));
-}
-
 function validateKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow, moment: 'opening' | 'closing' = 'opening'): void {
   const content = JSON.parse(shot.content_json) as ShotListInput['shots'][number];
   if (referenceSlugs(content).length > REFERENCES_MAX) throw new Error(`shot ${shot.ordinal} has ${referenceSlugs(content).length} references; at most ${REFERENCES_MAX} are supported`);
   const rows = characters(db, projectId);
   // a prop its state keeps out of frame sends no image, so it needs no approved reference
-  const slugs = frameReferenceSlugs(content, propNames(rows), moment);
+  const slugs = frameReferenceSlugs(content, bibleProps(db, projectId), moment);
   const bySlug = new Map(rows.map((character) => [character.slug, character]));
   const propSet = new Set(content.propSlugs ?? []);
   for (const slug of slugs) {
@@ -151,7 +146,7 @@ function validateKeyframeGate(db: Database.Database, projectId: string, shot: Sh
 function validateEndKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow): void {
   const content = JSON.parse(shot.content_json) as ShotListShot;
   if (!content.endState) throw new Error(`shot ${shot.ordinal} has no end state; write one in the shot list first`);
-  const references = frameReferenceSlugs(content, propNames(characters(db, projectId)), 'closing').length;
+  const references = frameReferenceSlugs(content, bibleProps(db, projectId), 'closing').length;
   if (references > END_KEYFRAME_REFERENCES_MAX) {
     throw new Error(`shot ${shot.ordinal} has ${references} references; an end frame supports at most ${END_KEYFRAME_REFERENCES_MAX} beside its start frame`);
   }

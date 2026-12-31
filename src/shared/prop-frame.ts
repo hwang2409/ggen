@@ -5,8 +5,11 @@
 type ShotProps = { castSlugs: readonly string[]; propSlugs?: readonly string[]; propStates?: readonly { slug: string; state: string; endState?: string }[] };
 type PropName = { slug: string; name: string };
 
-/** All of the prop, part of it (the part the state names, if any), or none of it. */
-export type PropFraming = { kind: 'whole' } | { kind: 'part'; part?: string } | { kind: 'out' };
+/**
+ * All of the prop, part of it ("partly in frame", "half out of frame": the frame edge cuts it off), only another thing
+ * ("only the spool is in frame" for a kite: a separate object, so the prop itself may be absent), or none of it.
+ */
+export type PropFraming = { kind: 'whole' } | { kind: 'part' } | { kind: 'other' } | { kind: 'out' };
 /** A still of the shot (its opening or closing moment), or the clip, which shows a prop if either state does. */
 export type ShotMoment = 'opening' | 'clip' | 'closing';
 
@@ -14,7 +17,7 @@ const OUT_OF_FRAME = /\b(?:off[- ]?(?:screen|frame|camera)|out of (?:the )?(?:fr
 const ONLY_PART = /\bonly (?:the |its |a |an )?([\w -]{1,40}?) (?:is |are )?(?:in (?:the )?frame|in (?:the )?shot|in view|visible|on screen|shown)\b/i;
 // "half out of frame", "partly in frame", "cut off by the frame edge": some of the prop shows ("power cut off" says nothing of the frame)
 const PARTLY = /\b(?:(?:partly|partially|half(?:way)?)[- ](?:in|out|inside|outside|visible|hidden|off|on|cropped)\b|(?:cut off|cropped)(?: by| at)? (?:the )?(?:frame|edge|border)\b)/i;
-// "only partly in frame": a manner, not a part
+// "only partly in frame": how much of the prop shows, not another thing
 const MANNER_WORD = /^(?:partly|partially|half|halfway|just|barely|slightly)$/i;
 // "only a faint glow is visible": a light or effect of the prop, so the prop itself is on screen
 const EFFECT_WORD = /^(?:glow|glows|glowing|light|lights|beam|beams|shine|shimmer|sparkle|writing|text|words|color|colour|flame|flicker)$/i;
@@ -27,7 +30,8 @@ function clauseFraming(clause: string, nameWords: Set<string>): PropFraming | un
   if (part) {
     const partWords = words(part);
     if (partWords.some((word) => nameWords.has(word) || EFFECT_WORD.test(word))) return { kind: 'whole' };
-    return partWords.every((word) => MANNER_WORD.test(word)) ? { kind: 'part' } : { kind: 'part', part: part.trim() };
+    // "only the spool is in frame": a word is no proof that the thing is a piece of the prop, so the prop is not on screen
+    return partWords.every((word) => MANNER_WORD.test(word)) ? { kind: 'part' } : { kind: 'other' };
   }
   if (PARTLY.test(clause)) return { kind: 'part' };
   const match = OUT_OF_FRAME.exec(clause);
@@ -38,19 +42,14 @@ function clauseFraming(clause: string, nameWords: Set<string>): PropFraming | un
   return subject.every((word) => word === 'it' || nameWords.has(word)) ? { kind: 'out' } : undefined;
 }
 
-/** How one prop state frames the prop. Each clause is judged on its own; a part in frame wins over out, and out over a plain state. */
+/** How one prop state frames the prop. Each clause is judged on its own: part wins over out, out over other, and other over a plain state. */
 export function propFraming(state: string, propName: string): PropFraming {
   const nameWords = new Set(words(propName).filter((word) => word.length > 2));
   const clauses = state.split(/[;:,.]/).map((clause) => clauseFraming(clause, nameWords));
-  return clauses.find((framing) => framing?.kind === 'part') ?? clauses.find((framing) => framing?.kind === 'out') ?? { kind: 'whole' };
+  return (['part', 'out', 'other'] as const).map((kind) => clauses.find((framing) => framing?.kind === kind)).find(Boolean) ?? { kind: 'whole' };
 }
 
-/** Whether a prop state keeps the whole prop out of frame: "off screen below the ledge". A part in frame ("only the stem is in frame") does not. */
-export function stateKeepsPropOut(state: string, propName: string): boolean {
-  return propFraming(state, propName).kind === 'out';
-}
-
-const RANK = { whole: 2, part: 1, out: 0 } as const;
+const RANK = { whole: 3, part: 2, other: 1, out: 0 } as const;
 
 /** How a tagged prop is framed at a moment of the shot. A prop with no state is whole; a clip shows the most of its two states. */
 export function propFramingAt(shot: ShotProps, prop: PropName, moment: ShotMoment): PropFraming {
@@ -60,18 +59,21 @@ export function propFramingAt(shot: ShotProps, prop: PropName, moment: ShotMomen
   return states.map((state) => propFraming(state, prop.name)).reduce((best, framing) => RANK[framing.kind] > RANK[best.kind] ? framing : best);
 }
 
+/** Whether the prop itself is at least partly on screen: what a clip roster and a state block name. */
 export function propOnScreen(shot: ShotProps, prop: PropName, moment: ShotMoment): boolean {
-  return propFramingAt(shot, prop, moment).kind !== 'out';
+  const { kind } = propFramingAt(shot, prop, moment);
+  return kind === 'whole' || kind === 'part';
 }
 
 /**
- * The reference subjects a still of the shot is drawn from, in image order: the cast, then each tagged prop that is at
- * least partly on screen at that moment. A prop kept wholly out of frame sends no image, as if it were not tagged.
+ * The reference subjects a still of the shot is drawn from, in image order: the cast, then each tagged prop not kept
+ * wholly out of frame at that moment. A prop kept out sends no image, as if it were not tagged; a prop whose state shows
+ * only another thing keeps its image, and the still draws only what the state names.
  * `props` names the bible props; a prop missing from it is judged by its slug.
  */
 export function frameReferenceSlugs(shot: ShotProps, props: readonly PropName[], moment: 'opening' | 'closing'): string[] {
   const names = new Map(props.map(({ slug, name }) => [slug, name]));
-  return [...shot.castSlugs, ...(shot.propSlugs ?? []).filter((slug) => propOnScreen(shot, { slug, name: names.get(slug) ?? slug }, moment))];
+  return [...shot.castSlugs, ...(shot.propSlugs ?? []).filter((slug) => propFramingAt(shot, { slug, name: names.get(slug) ?? slug }, moment).kind !== 'out')];
 }
 
 /** Every reference subject any still of the shot is drawn from: what a new reference version makes stale. */

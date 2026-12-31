@@ -6,7 +6,7 @@ import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, partInFrameLine, propDesign, propStateBlock, referenceSubject, shotComposition, stripTrailingPeriod, withoutMeasurements } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, framingLine, propDesign, propStateBlock, referenceSubject, shotComposition, stripTrailingPeriod, withoutMeasurements } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -118,9 +118,9 @@ function referenceBinding(shot: ShotListInput['shots'][number], referenceCount: 
       const prop = propsBySlug.get(propSlug);
       const design = propDesign(prop, shot);
       const label = prop ? `${prop.name}${design ? ` (${design})` : ''}` : propSlug;
-      // a prop partly in frame (its stem, its mouthpiece): the reference shows all of it, the frame only that part
-      const part = partInFrameLine(shot, prop ?? { slug: propSlug, name: propSlug }, moment);
-      return `- the ${position} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.${part && ` ${part}`}`;
+      // the reference shows all of the prop; a frame that shows part of it, or only another thing, says so
+      const framing = framingLine(shot, prop ?? { slug: propSlug, name: propSlug }, moment);
+      return `- the ${position} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.${framing && ` ${framing}`}`;
     }
     return `- the ${position} image is an additional approved visual reference; use it only for continuity and composition.`;
   }).join('\n');

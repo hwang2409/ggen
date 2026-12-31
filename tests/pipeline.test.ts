@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { predatesNeutralPropRule } from '../src/shared/prop-reference';
 import { styleFromSeed } from '../src/shared/style';
 import { sampleBible, sampleShotList } from '../src/shared/schema/fixtures';
-import type { BibleInput } from '../src/shared/schema';
+import type { BibleInput, ShotListInput } from '../src/shared/schema';
 import { withNamedCast } from '../src/server/pipeline/shot-list';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
@@ -1219,7 +1219,17 @@ describe('what each frame is drawn from', () => {
   const lantern = { slug: 'paper-lantern', name: 'Festival Paper Lantern', description: 'A floating lantern.', neutralAppearance: 'Crimson paper over bamboo with a central unlit candle.' };
   const holdsPipe = 'Always holds his carved wooden pipe in his right hand';
 
-  async function harbor() {
+  type Shot = ShotListInput['shots'][number];
+  const harborShots = (lead: string, [first, second, ...rest]: Shot[]): Shot[] => [
+    { ...first, castSlugs: [lead], propSlugs: ['wooden-pipe', 'paper-lantern'], propStates: [
+      { slug: 'wooden-pipe', state: 'only partly in frame: the mouthpiece tip at the right edge, bowl cut off' },
+      { slug: 'paper-lantern', state: 'off screen below the pier ledge' },
+    ] },
+    { ...second, castSlugs: [lead], propSlugs: ['paper-lantern'], propStates: [{ slug: 'paper-lantern', state: 'unlit candle on its raft' }] },
+    ...rest,
+  ];
+
+  async function harbor(shotsFor = harborShots) {
     const context = setup();
     const { db, project } = context;
     const documents = createDocumentRepository(db);
@@ -1235,15 +1245,7 @@ describe('what each frame is drawn from', () => {
     }
     const list = documents.list(project.id, project.latestEpisode.id, 'shot_list').at(-1)!;
     if (list.kind !== 'shot_list') throw new Error('expected a shot list');
-    const [first, second, ...rest] = list.content.shots;
-    const shots = [
-      { ...first, castSlugs: [lead.slug], propSlugs: ['wooden-pipe', 'paper-lantern'], propStates: [
-        { slug: 'wooden-pipe', state: 'only partly in frame: the mouthpiece tip at the right edge, bowl cut off' },
-        { slug: 'paper-lantern', state: 'off screen below the pier ledge' },
-      ] },
-      { ...second, castSlugs: [lead.slug], propSlugs: ['paper-lantern'], propStates: [{ slug: 'paper-lantern', state: 'unlit candle on its raft' }] },
-      ...rest,
-    ];
+    const shots = shotsFor(lead.slug, list.content.shots);
     setDocumentStatus(db, documents.create(project.id, { kind: 'shot_list', episodeId: project.latestEpisode.id, content: { ...list.content, shots } }).id, 'approved');
     await approveGeneratedAssets(context, 'character-references');
     const refs = new Map((db.prepare('SELECT slug, id, approved_asset_id FROM characters WHERE project_id = ?').all(project.id) as Array<{ slug: string; id: string; approved_asset_id: string }>).map((row) => [row.slug, row]));
@@ -1273,6 +1275,28 @@ describe('what each frame is drawn from', () => {
     const impact = planCharacterReferenceStaleness(db, lanternId, fresh.id)!;
     const staleShots = new Set(createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe').filter(({ id }) => impact.stale.assets.keyframe.ids.includes(id)).map(({ shotId }) => shotId));
     expect([...staleShots]).toEqual([shotIds[1]]);
+  }, 30_000);
+
+  it('needs the reference of a prop that enters on screen only for the end frame, and judges that end frame by its closing state', async () => {
+    const { context, lead, refs, shotIds } = await harbor((lead, [first, ...rest]) => [{ ...first, castSlugs: [lead], endState: 'The lead ends at the railing.', propSlugs: ['paper-lantern'],
+      propStates: [{ slug: 'paper-lantern', state: 'off screen below the pier ledge', endState: 'rises into frame beside the lead' }] }, ...rest]);
+    const { db, project, pipeline } = context;
+    const lanternRef = refs.get('paper-lantern')!.approved_asset_id;
+    const setLantern = (assetId: string | null) => db.prepare("UPDATE characters SET approved_asset_id = ? WHERE project_id = ? AND slug = 'paper-lantern'").run(assetId, project.id);
+    setLantern(null);
+    expect(() => planPipelineAction(db, pipeline, project.id, 'keyframes', 1, [shotIds[0]]), 'the start frame does not draw the lantern').not.toThrow();
+    expect(() => planPipelineAction(db, pipeline, project.id, 'end-keyframes', 1, [shotIds[0]])).toThrow('shot 1 needs an approved current prop reference for Festival Paper Lantern');
+
+    setLantern(lanternRef);
+    await run(context.worker, db, enqueuePipelineAction(context, 'keyframes', [shotIds[0]]).id);
+    const keyframe = createAssetRepository(db).list(project.id, project.latestEpisode.id, 'keyframe').find(({ shotId }) => shotId === shotIds[0])!;
+    expect((keyframe.metadata as { referenceAssetIds: string[] }).referenceAssetIds).toEqual([refs.get(lead.slug)!.approved_asset_id]);
+    expect(approveShotAsset(db, shotIds[0], keyframe.id, 'keyframe')).toBe('updated');
+    await run(context.worker, db, enqueuePipelineAction(context, 'end-keyframes', [shotIds[0]]).id);
+    const end = createAssetRepository(db).list(project.id, project.latestEpisode.id, 'end_keyframe').find(({ shotId }) => shotId === shotIds[0])!;
+    expect((end.metadata as { referenceAssetIds: string[] }).referenceAssetIds, 'the end frame draws the lantern').toEqual([refs.get(lead.slug)!.approved_asset_id, lanternRef]);
+    expect(isAssetSourceCurrent(db, keyframe.id), 'the start frame drawn without the lantern is current').toBe(true);
+    expect(isAssetSourceCurrent(db, end.id), 'the end frame drawn with the lantern is current').toBe(true);
   }, 30_000);
 
   it('draws the character reference without an identity rule that holds a bible prop, and keeps the rule in keyframes', async () => {
