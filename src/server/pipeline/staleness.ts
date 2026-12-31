@@ -539,13 +539,10 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
   if (metadata.shotFingerprint !== undefined && metadata.shotFingerprint !== shotFingerprint(JSON.parse(shot.content_json))) return false;
 
   if (asset.kind === 'clip') {
-    // a clip ends on the shot's approved current end frame while it has an end state, else on none
-    const endId = shot.approved_end_keyframe_asset_id;
-    const expectedEnd = endId && endStateOf(JSON.parse(shot.content_json)) !== null && isAssetSourceCurrent(db, endId) ? endId : null;
     return typeof metadata.sourceAssetId === 'string'
       && metadata.sourceAssetId === shot.approved_keyframe_asset_id
       && isAssetSourceCurrent(db, metadata.sourceAssetId)
-      && (metadata.endSourceAssetId ?? null) === expectedEnd;
+      && (metadata.endSourceAssetId ?? null) === expectedClipEnd(db, shot);
   }
 
   // an end keyframe is drawn from the approved start frame toward the shot's end state, with the same references
@@ -563,6 +560,12 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
   return current.every((id): id is string => typeof id === 'string' && isAssetSourceCurrent(db, id))
     && current.length === referenceAssetIds.length
     && current.every((id, index) => id === referenceAssetIds[index]);
+}
+
+// a clip ends on the shot's approved current end frame while it has an end state, else on none
+function expectedClipEnd(db: Database.Database, shot: { content_json: string; approved_end_keyframe_asset_id: string | null }): string | null {
+  const endId = shot.approved_end_keyframe_asset_id;
+  return endId && endStateOf(JSON.parse(shot.content_json)) !== null && isAssetSourceCurrent(db, endId) ? endId : null;
 }
 
 export function finalizeAssetSourceCurrency(db: Database.Database, assetId: string): boolean {
