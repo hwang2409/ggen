@@ -1,4 +1,3 @@
-import { referenceSlugs } from '../../../shared/schema/index.js';
 import type {
   CostEstimate,
   GenerationProvider,
@@ -11,7 +10,7 @@ import type { createAssetStorage } from '../../assets/storage.js';
 import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalVideo, downloadH3Video, FalMediaContentError, uploadTrustedAsset } from './media.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propOnScreen, propStateBlock, shortAnchor, shotComposition } from './subject-prompts.js';
 
 type Storage = ReturnType<typeof createAssetStorage>;
 type ClipRequest = Extract<GenerationRequest, { kind: 'clip' }>;
@@ -26,6 +25,8 @@ function clipRequest(request: GenerationRequest): ClipRequest {
 
 // Wan 2.7 documents 5,000 characters; H3 takes up to 50,000. Use the lower ceiling for both.
 const MAX_CLIP_PROMPT = 5_000;
+// A whole bible look fits (a prop's spool and tail come late in its text); a long one still leaves room for the rest of the roster.
+const SUBJECT_MAX = 480;
 
 export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects, end }: Pick<ClipRequest['input'], 'shot' | 'durationSeconds' | 'mediaProfile' | 'subjects' | 'end'>): string {
   // with an end keyframe the clip must arrive at the written end state, which that image shows
@@ -40,7 +41,10 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects, en
     ...(mediaProfile === 'anime' ? ['Keep clean line art and flat cel shading stable.'] : []),
   ].filter(Boolean).join(' ');
 
-  const slugs = [...new Set(referenceSlugs(shot))];
+  // the roster names what the clip shows: the cast, and each tagged prop unless its state keeps it out of frame
+  const props = new Map(subjects?.props.map((prop) => [prop.slug, prop]));
+  const shownProps = (shot.propSlugs ?? []).filter((slug) => propOnScreen(shot, props.get(slug) ?? { slug, name: slug }, 'clip'));
+  const slugs = [...new Set([...shot.castSlugs, ...shownProps])];
   const cameraMotion = 'Camera/motion: ';
   const inFrame = 'In frame (cast and props): ';
   const separator = '; ';
@@ -51,9 +55,8 @@ export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects, en
   const opening = `${action}\n${cameraMotion}${motion}`;
   if (!slugs.length) return `${opening}\n${constraints}`;
 
-  const perSubject = Math.min(160, Math.floor((detailBudget - Array.from(motion).length) / slugs.length));
+  const perSubject = Math.min(SUBJECT_MAX, Math.floor((detailBudget - Array.from(motion).length) / slugs.length));
   const characters = new Map(subjects?.characters.map((character) => [character.slug, character]));
-  const props = new Map(subjects?.props.map((prop) => [prop.slug, prop]));
   const anchors = slugs.map((slug) => {
     const character = characters.get(slug);
     const prop = props.get(slug);

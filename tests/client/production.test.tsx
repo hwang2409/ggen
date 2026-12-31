@@ -1240,17 +1240,19 @@ describe('episode review', () => {
       const job = api.jobs[0].id;
       const settled = api.spend.lineItems.filter((l) => l.state === 'settled').map((l) => ({ ...l, jobId: job, operation: l.operation === 'character_ref' ? 'characterReference' : l.operation }));
       const line = (operation: string, usd: number, n: number) => ({ ...settled[0], id: uid(8800 + n), reservationId: uid(8900 + n), model: 'google/gemini-3.8-flash', operation, estimatedUsdMicros: usd, actualUsdMicros: usd });
-      const lineItems = [...settled, line('shotList', 40_124, 1), line('keyframeCheck', 86_147, 2), line('clipCheck', 57_130, 3)];
+      // a wardrobe call is ledgered under its clip check, with its own kind
+      const lineItems = [...settled, line('shotList', 40_124, 1), line('keyframeCheck', 86_147, 2), line('clipCheck', 57_130, 3), { ...line('clipCheck', 10_000, 4), kind: 'wardrobeCheck' }];
       const total = lineItems.reduce((sum, l) => sum + (l.actualUsdMicros ?? 0), 0);
       Object.assign(api.spend, { lineItems, settledUsdMicros: total, reservedUsdMicros: 0 });
     });
     const provenance = await screen.findByRole('region', { name: 'Provenance' });
     const meter = screen.getByRole('button', { name: /^Spend \$/ });
     const used = meter.querySelector('.v')!.textContent!;
-    expect(used).toBe('$3.60');
+    expect(used).toBe('$3.61');
     expect(within(provenance).getByText(/^this episode/)).toHaveTextContent(`this episode ${used}`);
     expect(within(provenance).getByRole('row', { name: /Total/ })).toHaveTextContent(used);
     expect(within(provenance).getByRole('row', { name: /2 drift checks/ })).toHaveTextContent('$0.14');
+    expect(within(provenance).getByRole('row', { name: /1 wardrobe check\b/ })).toHaveTextContent('$0.01');
     expect(within(provenance).getByRole('row', { name: /series guide, script, shots/ })).toHaveTextContent('$0.08');
   });
 

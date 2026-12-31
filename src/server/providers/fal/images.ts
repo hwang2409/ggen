@@ -5,7 +5,7 @@ import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propDesign, propStateBlock, shotComposition, stripTrailingPeriod } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propOnScreen, propStateBlock, shotComposition, stripTrailingPeriod } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -38,19 +38,23 @@ type QueueResult = { data: { images: FalImage[]; seed?: number; has_nsfw_concept
 
 const list = (items: string[]) => items.join(', ');
 const referenceBackdrop = 'Use a plain, light neutral gray backdrop with no color swatches, stripes, or panels.';
+// a bible palette can name a place (“ocean vermilion”); read literally, it paints that place, so it is framed as accents
+const paletteLine = (palette: string[]) => `Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ${list(palette)}.`;
+// an identity anchor can name a held object (“always grips the spool”); a reference that draws it puts that object in every shot
+const characterOnly = 'Show the character alone with empty, relaxed hands: no held objects, tools, or props, even if an anchor names one. Worn wardrobe and accessories stay.';
 const propSurface = 'No measurements or dimension labels (such as “25cm”) on the object. Keep markings as described, legible; do not add any undescribed text, labels, numbers, or logos.';
 
 function animeStyleBlock(style: ReturnType<typeof effectiveStyle>, scope: 'reference' | 'keyframe'): string {
   const brief = style.brief!;
-  const palette = scope === 'keyframe' ? `Palette: ${list(style.palette)}. ` : '';
+  const palette = scope === 'keyframe' ? `${paletteLine(style.palette)} ` : '';
   return `Anime rendering style:\nLinework: ${brief.linework}\nShading: ${brief.shading}\nCharacter design (apply without changing specified faces, hair, proportions, or wardrobe): ${brief.characterDesign}\nFraming: ${brief.framing}\n${palette}Never recolor established wardrobe or props.`;
 }
 export function characterPrompt(character: BibleInput['characters'][number], visualRules: BibleInput['visualRules']): string {
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
-    return `Canonical reference for the original character ${character.name}, ${character.role}. One person only. ${character.description}. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter pose with calm expression. Show the full head, hands, and wardrobe details. Vertical 9:16 with safe margins. ${referenceBackdrop} No decorative border, text, labels, numbers, measurements, logo, or collage.\n\n${animeStyleBlock(style, 'reference')}`;
+    return `Canonical reference for the original character ${character.name}, ${character.role}. One person only. ${character.description}. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter pose with calm expression. Show the full head, hands, and wardrobe details. ${characterOnly} Vertical 9:16 with safe margins. ${referenceBackdrop} No decorative border, text, labels, numbers, measurements, logo, or collage.\n\n${animeStyleBlock(style, 'reference')}`;
   }
-  return `Canonical character reference for ${character.name}, ${character.role}. One person only. ${character.description}. Stable facial geometry and visible identity. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter portrait, hands visible, calm neutral expression, eye-level camera, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, lens and lighting guidance ${list(visualRules.lensLighting)}. ${referenceBackdrop} No text, labels, numbers, measurements, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`;
+  return `Canonical character reference for ${character.name}, ${character.role}. One person only. ${character.description}. Stable facial geometry and visible identity. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter portrait, hands visible, calm neutral expression. ${characterOnly} Eye-level camera, even soft key light, true-to-life skin texture, full head and clothing details visible. Vertical 9:16 composition, centered with safe margins, lens and lighting guidance ${list(visualRules.lensLighting)}. ${referenceBackdrop} No text, labels, numbers, measurements, logo, collage, duplicate person, costume variation, props covering the face, extreme expression, or dramatic motion.`;
 }
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
@@ -74,7 +78,7 @@ export function keyframeRequestPrompt(input: Pick<KeyframeInput, 'shot' | 'visua
 }
 
 /** One line per reference image; `offset` input images (the start frame of an end keyframe) come before them. */
-function referenceBinding(shot: ShotListInput['shots'][number], referenceCount: number, subjects: Pick<BibleInput, 'characters' | 'props'> | undefined, offset: number): string {
+function referenceBinding(shot: ShotListInput['shots'][number], referenceCount: number, subjects: Pick<BibleInput, 'characters' | 'props'> | undefined, offset: number, moment: 'opening' | 'closing'): string {
   const propSlugs = shot.propSlugs ?? [];
   const castBySlug = new Map(subjects?.characters.map((character) => [character.slug, character]));
   const propsBySlug = new Map(subjects?.props.map((prop) => [prop.slug, prop]));
@@ -91,7 +95,9 @@ function referenceBinding(shot: ShotListInput['shots'][number], referenceCount: 
       const prop = propsBySlug.get(propSlug);
       const design = propDesign(prop, shot);
       const label = prop ? `${prop.name}${design ? ` (${design})` : ''}` : propSlug;
-      return `- the ${position} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.`;
+      // the prop is tagged for a part (its spool) or for later: the whole object must not be drawn
+      const outOfFrame = propOnScreen(shot, prop ?? { slug: propSlug, name: propSlug }, moment) ? '' : ` Its shot state keeps the whole ${prop?.name ?? propSlug} out of frame: draw only the parts that state names, or none.`;
+      return `- the ${position} image is the canonical design reference for the ${label}; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.${outOfFrame}`;
     }
     return `- the ${position} image is an additional approved visual reference; use it only for continuity and composition.`;
   }).join('\n');
@@ -105,7 +111,7 @@ export function keyframePrompt(
   subjects?: Pick<BibleInput, 'characters' | 'props'>,
 ): string {
   const style = effectiveStyle(visualRules);
-  const binding = referenceBinding(shot, referenceCount, subjects, 0);
+  const binding = referenceBinding(shot, referenceCount, subjects, 0, 'opening');
   const propStates = propStateBlock(shot, 'opening', subjects?.props);
   const stateDirection = propStates
     ? `${propStates} For any listed override, copy only the prop’s design from its reference. Do not copy visual effects of its pictured state, such as emitted light or glow, unless the specified opening state calls for them. Show only the opening state in this still; it takes priority over any conflicting shot directions.\n\n`
@@ -115,7 +121,7 @@ export function keyframePrompt(
   if (style.mode === 'anime') {
     return `Create one keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}References fix identity and design, not pose, crop, or background.\n\n`}${stateDirection}Target frame: ${stripTrailingPeriod(shot.framing)}.${action} Shot image direction: ${stripTrailingPeriod(shot.imagePrompt)}. Location: ${shot.locationSlug}. Continuity: ${stripTrailingPeriod(shot.continuityNotes)}. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. ${composition}\n\n${animeStyleBlock(style, 'keyframe')}`;
   }
-  return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}\n`}${stateDirection}Target frame: ${stripTrailingPeriod(shot.framing)}.${action} Shot image direction: ${stripTrailingPeriod(shot.imagePrompt)}. Location: ${shot.locationSlug}. Continuity: ${stripTrailingPeriod(shot.continuityNotes)}. Preserve screen direction and eyelines. Palette ${list(visualRules.palette)}; lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. ${composition}`;
+  return `Create one final cinematic keyframe for a vertical 9:16 microdrama shot.\n\n${binding && `${binding}\n`}${stateDirection}Target frame: ${stripTrailingPeriod(shot.framing)}.${action} Shot image direction: ${stripTrailingPeriod(shot.imagePrompt)}. Location: ${shot.locationSlug}. Continuity: ${stripTrailingPeriod(shot.continuityNotes)}. Preserve screen direction and eyelines. ${paletteLine(visualRules.palette)} Lens and lighting guidance ${list(visualRules.lensLighting)}. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. ${composition}`;
 }
 
 /** The end keyframe: an edit of the approved start frame (the first image) to the shot's last moment, with the same references after it. */
@@ -127,7 +133,7 @@ export function endKeyframePrompt(
   subjects?: Pick<BibleInput, 'characters' | 'props'>,
 ): string {
   const style = effectiveStyle(visualRules);
-  const binding = referenceBinding(shot, referenceCount, subjects, 1);
+  const binding = referenceBinding(shot, referenceCount, subjects, 1, 'closing');
   const propStates = propStateBlock(shot, 'closing', subjects?.props);
   const stateDirection = propStates ? `${propStates} Show only these closing states in this still.\n\n` : '';
   const start = `The first image is the start frame of this shot. Draw the same shot at its last moment: ${stripTrailingPeriod(endState)}. Keep the camera, framing, place, character identities, wardrobe, prop designs, and rendering style of the start frame. Change only what the end state names.`;

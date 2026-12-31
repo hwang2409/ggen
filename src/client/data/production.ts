@@ -64,7 +64,7 @@ export type Job = {
 };
 
 /** A settled ledger line of this project, for episode provenance. `usdMicros`: what it settled at, the amount the spend meter counts. */
-export type SpendEntry = { id: string; jobId: string | null; state: string; model: string; operation: string; usdMicros: number };
+export type SpendEntry = { id: string; jobId: string | null; state: string; model: string; operation: string; kind: string | null; usdMicros: number };
 
 export type Production = {
   /** The newest shot list; board cards exist only once it is approved. */
@@ -278,7 +278,7 @@ export function createProductionApi(projectId: string, episode: number): Product
       }).sort((a, b) => a.ordinal - b.ordinal);
       const jobIds = new Set(jobs.map((j) => j.id));
       const entries = spend.lineItems.filter((l) => l.state === 'settled' && l.jobId && jobIds.has(l.jobId)).map((l) => ({
-        id: l.id, jobId: l.jobId, state: l.state, model: l.model ?? '', operation: l.operation, usdMicros: l.actualUsdMicros ?? 0,
+        id: l.id, jobId: l.jobId, state: l.state, model: l.model ?? '', operation: l.operation, kind: l.kind, usdMicros: l.actualUsdMicros ?? 0,
       }));
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {

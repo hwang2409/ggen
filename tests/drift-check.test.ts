@@ -165,8 +165,8 @@ async function runClip(context: Context, shotId: string) {
   const job = enqueue(context, 'clips', [shotId]);
   expect(await context.worker.runOnce()).toBe(true);
   const clip = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip').at(-1);
-  const ledger = context.db.prepare('SELECT state, operation, estimated_usd_micros AS estimated, actual_usd_micros AS actual FROM spend_entries WHERE job_id = ? ORDER BY created_at')
-    .all(job.id) as Array<{ state: string; operation: string; estimated: number; actual: number | null }>;
+  const ledger = context.db.prepare('SELECT state, operation, kind, estimated_usd_micros AS estimated, actual_usd_micros AS actual FROM spend_entries WHERE job_id = ? ORDER BY created_at')
+    .all(job.id) as Array<{ state: string; operation: string; kind: string; estimated: number; actual: number | null }>;
   return { job: getJob(context.db, job.id)!, clip, ledger };
 }
 
@@ -484,6 +484,8 @@ describe('automatic clip check', () => {
     const settled = ledger.filter(({ state, operation }) => state === 'settled' && operation === 'clipCheck').map(({ actual }) => actual);
     expect(settled).toEqual([Math.ceil(recorded[0].usage.cost * 1_000_000), 10_200]);
     expect(ledger.filter(({ state, operation }) => state === 'reserved' && operation === 'clipCheck')).toHaveLength(2);
+    // the wardrobe call keeps its own kind, so the review counts it apart from the drift checks
+    expect(ledger.filter(({ state, operation }) => state === 'settled' && operation === 'clipCheck').map(({ kind }) => kind)).toEqual(['clipCheck', 'wardrobeCheck']);
     const wardrobeCall = submit.mock.calls.find(([, { input }]) => input.system_prompt === WARDROBE_CHECK_SYSTEM_PROMPT)![1] as { input: { model: string; reasoning: boolean; system_prompt: string; prompt: string } };
     expect(wardrobeCall.input).toMatchObject({ model: 'google/gemini-3.8-flash', reasoning: true });
     expect(`${wardrobeCall.input.system_prompt} ${wardrobeCall.input.prompt}`, 'no rule says light changes clothing color').not.toMatch(/\blight|shadow|tint/i);
