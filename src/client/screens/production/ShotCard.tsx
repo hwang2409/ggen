@@ -6,6 +6,7 @@ import { assetUrl } from '../../data/production';
 import { CheckIcon, LockIcon } from '../../ui/icons';
 import { Chip } from '../../ui/Tag';
 import { StatusMarker } from '../../ui/StatusMarker';
+import { cardDrift } from './DriftCheck';
 import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
 
 /**
@@ -81,9 +82,10 @@ export function ShotCard({ view: latest, total, cast, provider, spend, now, sele
   const noteId = useId();
   const note = shot.content.continuityNotes === sharedNote ? null : shot.content.continuityNotes;
   const line = onScreenCaption(shot.content);
+  const drift = cardDrift(view);
   return (
     <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={note ? noteId : undefined}
-      aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}`}>
+      aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}${drift.map((marker) => `, ${marker.title}`).join('')}`}>
       <ShotFrame view={view} total={total} width={96} />
       <span className="meta">
         <span className="head">
@@ -98,7 +100,11 @@ export function ShotCard({ view: latest, total, cast, provider, spend, now, sele
         {/* two lines on the card; the full note is the card's description and the hover title */}
         {note && <span className="note" id={noteId} title={note}>{note}</span>}
         <span className="foot">
-          <StatusMarker tone={status.left.tone}>{status.left.text}</StatusMarker>
+          {/* the check's markers follow what they judge; the next step stays on the right */}
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+            <StatusMarker tone={status.left.tone}>{status.left.text}</StatusMarker>
+            {drift.map((marker) => <span key={marker.subject} title={marker.title} className="inline-flex"><StatusMarker tone={marker.verdict === 'differs' ? 'warn' : 'draft'}>{marker.text}</StatusMarker></span>)}
+          </span>
           {status.right?.waiting ? <StatusMarker tone="draft">{status.right.text}</StatusMarker>
             : status.right && <span className="next num">{status.right.lock && <LockIcon className="i size-3.5" />}{status.right.text}</span>}
         </span>

@@ -95,6 +95,15 @@
 .inspector .version { width: 30px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: var(--r-1); }
 .inspector .version[data-current] { outline: 2px solid var(--lime); outline-offset: 2px; }
 .err-block { padding: 14px 16px; border: 1px solid #6b2a24; background: #1f1513; border-radius: var(--r-2); display: flex; flex-direction: column; gap: 8px; }
+/* the model's check of the shown clip or keyframe: advice in a plain panel; only its mark carries the verdict's color */
+.drift { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-2); display: flex; flex-direction: column; gap: 8px; }
+.drift[data-verdict="differs"] { border-color: #5a4720; }
+.drift-h { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--fg); }
+.drift-mark { width: 16px; height: 16px; flex: none; display: flex; align-items: center; justify-content: center; }
+.drift-mark .d { width: 8px; height: 8px; border: 1.5px solid var(--fg-3); border-radius: 50%; }
+.drift-findings { margin: 0; padding: 0 0 0 24px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 18px; color: var(--fg); list-style: square; }
+.drift-findings li::marker { color: var(--fg-3); }
+.drift-note { margin: 0; font-size: 12px; line-height: 16px; color: var(--fg-3); }
 .history-row { display: grid; grid-template-columns: 76px 1fr auto auto; gap: 12px; align-items: center; font-size: 12px; line-height: 16px; min-height: 36px; border-bottom: 1px solid var(--line); }
 .scrim { display: none; }
 @media (max-width: 1279px) {
@@ -131,6 +140,7 @@
 .checks .mark { display: flex; color: var(--fg-3); }
 .checks li[data-state="pass"] .mark { color: var(--lime); }
 .checks li[data-state="note"] .value { color: var(--fg-3); }
+.checks .mark .dot { width: 8px; height: 8px; margin: 0 4px; border: 1.5px solid var(--fg-3); border-radius: 50%; }
 .checks li[data-state="warn"] { flex: 1 0 100%; display: grid; grid-template-columns: 16px auto minmax(0, 1fr); align-items: start; column-gap: 8px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: 14px; }
 .checks li[data-state="warn"] .mark { height: 20px; align-items: center; color: var(--amber); }
 .checks li[data-state="warn"] .value { text-align: right; color: var(--fg); overflow-wrap: anywhere; }
