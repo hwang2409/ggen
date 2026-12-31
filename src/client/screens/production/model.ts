@@ -1,4 +1,4 @@
-import { referenceSlugs, type Asset, type BibleInput, type Character, type ProviderMode } from '../../../shared';
+import { referenceSlugs, type Asset, type BibleInput, type Character, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { paidStop, usd } from '../../ui/SpendMeter';
 
@@ -17,10 +17,17 @@ export function paidLock(spend: SpendSummary, provider: ProviderMode, estimateUs
   return null;
 }
 
-/** Estimate label inside an action: `$0.40`, batches `up to $0.90`, the free local preview `$0 · free`; nothing until the estimate answers. */
-export function estimateLabel(usdMicros: number | null, provider: ProviderMode, batch = false): string | undefined {
+/**
+ * Estimate label inside an action, from the server's estimates (a batch passes one per request): `$0.40`, batches `up to $0.90`,
+ * the free local preview `$0 · free`; nothing until the estimates answer. A blocked estimate priced no call, so a paid action
+ * it holds shows no price (its lock says why): its zero reserve is not a price, and `$0.00` would read as free.
+ */
+export function estimateLabel(estimates: EstimateResponse | readonly EstimateResponse[] | null | undefined, provider: ProviderMode, batch = false): string | undefined {
   if (provider === 'mock') return '$0 · free';
-  return usdMicros === null ? undefined : `${batch ? 'up to ' : ''}${usd(usdMicros)}`;
+  if (!estimates) return undefined;
+  const all = [estimates].flat();
+  if (all.some((e) => e.blockedReason)) return undefined;
+  return `${batch ? 'up to ' : ''}${usd(all.reduce((sum, e) => sum + e.maxReservationUsdMicros, 0))}`;
 }
 
 /** The newest version of one asset kind in the project (the episode, its subtitles), or null. */

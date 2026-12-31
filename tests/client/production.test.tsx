@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
 import { ninetyDaysId, uid } from '../support/ninetyDays';
 import { episodeId, shotId, type ProductionVariant, type SpendVariant } from '../support/ninetyDaysProduction';
-import { ShotListShot } from '../../src/shared';
+import { ShotListShot, type EstimateResponse } from '../../src/shared';
 import { rulerTicks } from '../../src/client/screens/production/ReviewScreen';
 import { deliveryFailures, deliveryReady } from '../support/deliveryFixtures';
 
@@ -804,6 +804,22 @@ describe('production board', () => {
     expect(screen.queryByRole('button', { name: /^Assemble/ })).not.toBeInTheDocument();
     fireEvent.click(rebuild);
     expect(writes(api, /^POST .*assemble$/)).toHaveLength(1);
+  });
+
+  it('shows a paid action the server blocks with its reason and no price, never $0.00', async () => {
+    await open(`${board}?shot=${shotId(4)}`, 'episode', 'normal', (server) => { server.blockedReason = 'an approved keyframe is required for every clip'; });
+    const panel = await screen.findByRole('complementary');
+    expect(await within(panel).findAllByText('an approved keyframe is required for every clip')).not.toHaveLength(0);
+    for (const name of [/^New clip/, /^Check clip/]) {
+      const action = within(panel).getByRole('button', { name });
+      expect(action).toBeDisabled();
+      expect(action, 'a blocked estimate priced no call; its zero reserve is not a price').not.toHaveTextContent('$');
+    }
+    // a batch with one blocked request shows no partial sum either
+    const { estimateLabel } = await import('../../src/client/screens/production/model');
+    const priced = { maxReservationUsdMicros: 400_000 } as EstimateResponse;
+    expect(estimateLabel([priced, priced], 'fal', true)).toBe('up to $0.80');
+    expect(estimateLabel([priced, { maxReservationUsdMicros: 0, blockedReason: 'an approved keyframe is required for every clip' } as EstimateResponse], 'fal', true)).toBeUndefined();
   });
 
   it('keeps Watch episode in the header while a done shot is inspected, and a new clip there is not the primary', async () => {

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -8,7 +9,7 @@ const { submit, status, result, config } = vi.hoisted(() => ({ submit: vi.fn(), 
 vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
 vi.mock('@fal-ai/client', () => ({ fal: { config, queue: { submit, status, result } } }));
 
-import type { ShotListShot } from '../src/shared/schema';
+import type { DriftCheck, ShotListShot } from '../src/shared/schema';
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
@@ -143,6 +144,52 @@ describe('clip check verdicts', () => {
     }
     if (item.case === 'a1') expect(judged.findings[0]).toEqual({ kind: 'unexpected', source: 'clip', text: 'A walking person appears in the middle of the clip. This shot has no people.' });
   });
+});
+
+describe('checks stored before partly stopped being a finding', () => {
+  it('reads an old partly review as the current judge reads it, and keeps unclear and differs checks', () => {
+    const { db, project } = setup('fal');
+    const assets = createAssetRepository(db);
+    const stored = (check: Omit<DriftCheck, 'state' | 'checkedAt'>) => {
+      const asset = assets.insertNext({ projectId: project.id, kind: 'keyframe', provider: 'fal', mime: 'image/png' }, crypto.randomUUID(), (version) => `keyframe-${version}.png`);
+      assets.setDriftCheck(asset.id, { state: 'done', checkedAt: '2026-12-30T00:00:00.000Z', model: 'google/gemini-3.8-flash', ...check });
+      return asset.id;
+    };
+    const action = (source: 'clip' | 'keyframe', text: string) => ({ verdict: 'review' as const, findings: [{ kind: 'action' as const, source, text }] });
+    const partlyClip = stored(action('clip', 'Part of the written action is not visible.'));
+    const partlyKeyframe = stored(action('keyframe', 'Not set up in the keyframe: the toggle thrown.'));
+    const unclear = stored(action('clip', 'The action is not clear in these frames.'));
+    const differs = stored({ verdict: 'differs', findings: [{ kind: 'cast', source: 'clip', text: 'Aya looks different.' }, { kind: 'action', source: 'clip', text: 'Not visible: the toggle thrown.' }] });
+    db.prepare('DELETE FROM schema_migrations WHERE version = ?').run('0019_drift_check_partly.sql');
+    migrate(db);
+
+    const shot = recorded[0].shot;
+    const current = judgeDriftCheck('clip', { observed: '', action: { verdict: 'partly', missing: 'the toggle thrown' }, cast: [], props: [], unexpected: [] }, { ...shot, castSlugs: [], propSlugs: [] });
+    expect(current).toEqual({ verdict: 'matches', findings: [] });
+    for (const id of [partlyClip, partlyKeyframe]) expect(assets.get(id)!.driftCheck, 'a partly action is no finding under the current judge').toMatchObject(current);
+    expect(assets.get(unclear)!.driftCheck).toMatchObject(action('clip', 'The action is not clear in these frames.'));
+    expect(assets.get(differs)!.driftCheck).toMatchObject({ verdict: 'differs' });
+  });
+});
+
+describe('paid eval script', () => {
+  it('prices a run at the measured cost per check, with a default cap that covers every fixture reserve', () => {
+    const script = path.join(import.meta.dirname, '..', 'scripts', 'drift-check-eval.ts');
+    const run = spawnSync(process.execPath, ['--import', 'tsx', script], { encoding: 'utf8', timeout: 30_000 });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain('16 checks at about $0.0084 each (about $0.1344)');
+    const cap = Number(/default cap is \$(\d+\.\d+)/.exec(run.stderr)?.[1]);
+    const fixtures = path.join(import.meta.dirname, 'fixtures', 'drift-check', 'eval');
+    const cases = JSON.parse(fs.readFileSync(path.join(fixtures, 'cases.json'), 'utf8')) as Array<{ id: string; subject: 'clip' | 'keyframe'; image: string; shot: ShotListShot; subjects: DriftCheckSubjects }>;
+    expect(cases).toHaveLength(16);
+    const vision = new FalVisionProvider(strip, still);
+    const reserves = cases.reduce((sum, item) => {
+      const base = { shot: item.shot, subjects: item.subjects, keyframe: { assetId: item.id, localPath: item.image } };
+      const request = item.subject === 'clip' ? { kind: 'clipCheck' as const, input: { ...base, clip: { assetId: item.id, localPath: item.image } } } : { kind: 'keyframeCheck' as const, input: base };
+      return sum + vision.estimate(request).usdMicros;
+    }, 0);
+    expect(Math.round(cap * 1_000_000), 'the default cap stops no fixture run on a new ledger').toBeGreaterThanOrEqual(reserves - 100);
+  }, 30_000);
 });
 
 describe('automatic clip check', () => {
