@@ -88,7 +88,7 @@ export function validate<K extends DocumentKind>(kind: K, content: ContentOf<K>)
       if (!(s.durationSeconds >= 2 && s.durationSeconds <= 5)) issues[`shots.${i}.durationSeconds`] = 'Clips are 2–5 s in v0. Split the beat into two shots or shorten it.';
       else if (!Number.isInteger(s.durationSeconds)) issues[`shots.${i}.durationSeconds`] = 'Clips are whole seconds in v0. Round it to 2, 3, 4, or 5 s.';
       required(issues, `shots.${i}.action`, s.action, 'The action');
-      if ((s.endState?.trim().length ?? 0) > SHOT_END_STATE_MAX) issues[`shots.${i}.endState`] = `Keep the end position under ${SHOT_END_STATE_MAX} characters.`;
+      if ((s.endState?.trim().length ?? 0) > SHOT_END_STATE_MAX) issues[`shots.${i}.endState`] = `Keep the end position to ${SHOT_END_STATE_MAX} characters or fewer.`;
       subtitle(issues, `shots.${i}.line`, readableCaption(s));
       required(issues, `shots.${i}.imagePrompt`, s.imagePrompt, 'The image prompt');
       required(issues, `shots.${i}.motionPrompt`, s.motionPrompt, 'The motion prompt');
