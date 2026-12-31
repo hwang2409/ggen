@@ -29,7 +29,7 @@
 .shot-card .note { font-size: 12px; line-height: 16px; color: var(--fg-3); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .shot-card .foot { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 8px; }
 /* the end frame tile is inset in the start frame's lower right, above the number row: the card keeps the width every other card has */
-.shot-card .frames { position: relative; flex: none; align-self: flex-start; }
+.shot-card .frames { position: relative; flex: none; display: flex; } /* a flex box, so the start frame stretches to the card as it did without the wrapper */
 .shot-card .end-tile { position: absolute; right: 4px; bottom: 22px; width: 28px; display: flex; flex-direction: column; align-items: stretch; }
 .shot-card .end-tile > .frame { width: 100%; border-radius: var(--r-1); outline: 1px solid rgba(255,255,255,.35); outline-offset: 0; }
 .shot-card .end-tile[data-empty] > .frame { background: rgba(18,18,18,.72); outline: 1px dashed var(--fg-3); }

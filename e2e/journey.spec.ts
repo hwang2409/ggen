@@ -120,15 +120,15 @@ test('mock mode finishes episode 1 and starts episode 2 without regenerating ref
     return (await response.json() as { status: string }).status;
   }, { timeout: 30_000 }).toBe('complete');
   await page.getByRole('button', { name: shot(1) }).first().click();
-  await expect(page.getByRole('button', { name: /approve keyframe/i })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: /approve (keyframe|start frame)/i })).toBeVisible({ timeout: 30_000 });
   for (let ordinal = 1; ordinal <= 11; ordinal += 1) {
     await page.getByRole('button', { name: shot(ordinal) }).first().click();
     const draw = page.getByRole('button', { name: /draw keyframe/i });
     if (await draw.isVisible()) {
       await draw.click();
-      await expect(page.getByRole('button', { name: /approve keyframe/i })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole('button', { name: /approve (keyframe|start frame)/i })).toBeVisible({ timeout: 30_000 });
     }
-    const approveKeyframe = page.getByRole('button', { name: /approve keyframe/i });
+    const approveKeyframe = page.getByRole('button', { name: /approve (keyframe|start frame)/i });
     if (await approveKeyframe.isVisible()) {
       await approveKeyframe.click();
       await expect(approveKeyframe).toHaveCount(0, { timeout: 30_000 });
@@ -136,7 +136,7 @@ test('mock mode finishes episode 1 and starts episode 2 without regenerating ref
     const animate = page.getByRole('button', { name: /^animate/i }).last();
     await expect(animate).toBeVisible();
     await animate.click();
-    const approveKeyframeAfterClip = page.getByRole('button', { name: /approve keyframe/i });
+    const approveKeyframeAfterClip = page.getByRole('button', { name: /approve (keyframe|start frame)/i });
     if (await approveKeyframeAfterClip.isVisible()) await approveKeyframeAfterClip.click();
     const approveClip = page.getByRole('button', { name: /approve clip/i });
     await expect(approveClip, `clip generation failed for shot ${ordinal}`).toBeVisible({ timeout: 30_000 });
