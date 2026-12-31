@@ -167,6 +167,10 @@ describe('palette accents', () => {
   it('drops a place word from a color that keeps a distinct hue', () => {
     expect(accents(['ocean vermilion', 'sand', 'dusk'])).toBe('vermilion, sand, dusk');
   });
+
+  it('drops a harbor or pier word too: a paid harbor episode sent "harbor crimson" whole', () => {
+    expect(accents(['harbor crimson', 'harbour teal', 'pier slate', 'dock gray'])).toBe('crimson, teal, slate, dock gray');
+  });
 });
 
 describe('measurements in bible text', () => {

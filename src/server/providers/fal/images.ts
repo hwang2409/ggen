@@ -40,7 +40,7 @@ const list = (items: string[]) => items.join(', ');
 const referenceBackdrop = 'Use a plain, light neutral gray backdrop with no color swatches, stripes, or panels.';
 // a bible palette can name a place (“ocean vermilion”); read literally, it paints that place, so it is framed as accents
 // and place words are dropped: “ocean vermilion” still painted the sea red under the accent framing alone
-const PLACE_WORD = /^(?:ocean|sea|seas|sky|skies|water|waves?|river|lake|beach|shore|sand|grass|forest|mist|fog|clouds?|sunset|sunrise|dawn|dusk|moon|sun|snow|earth|soil|field|hills?|mountains?|meadow|street|city)$/i;
+const PLACE_WORD = /^(?:ocean|sea|seas|sky|skies|water|waves?|river|lake|beach|shore|coast|harbou?rs?|piers?|docks?|wharfs?|quays?|sand|grass|forest|mist|fog|clouds?|sunset|sunrise|dawn|dusk|moon|sun|snow|earth|soil|field|hills?|mountains?|meadow|street|city)$/i;
 // standard color names that contain a place word name a hue, not a place: an entry that includes one stays whole
 const COMPOUND_COLOR = /\b(?:sea[- ]?(?:green|foam|glass)|sky[- ]blue|forest[- ]green|snow[- ]white|(?:desert[- ])?sand|moss[- ]green|olive|midnight[- ]blue|sunset[- ]orange|earth[- ]brown)\b/i;
 const BASIC_HUE = /^(?:red|green|blue|yellow|orange|purple|violet|pink|brown|white|black|gr[ae]y)$/i;
