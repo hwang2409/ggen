@@ -1,5 +1,6 @@
 import { createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
 import { finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from '../src/server/pipeline/staleness';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { serve } from './support/listen.js';
 import fsp from 'node:fs/promises';
@@ -1087,6 +1088,66 @@ describe('staleness impact planning', () => {
           expect(staleIds(fixture), `${refusal}: nothing went stale`).toEqual(before);
           expect(approved(), `${refusal}: no shot was approved, not even the ones before it`).toEqual(approvedBefore);
         }
+      } finally {
+        await fixture.close();
+      }
+    });
+
+    it('refuses a clip batch whose last clip was made from an older keyframe, in the preview and on approve, and writes nothing', async () => {
+      const fixture = await createFixture();
+      try {
+        const { project, shots, storage, keyframes, clips, request } = fixture;
+        const picked = shots.slice(0, 3);
+        const olderKeyframe = await storage.put(Buffer.from('older keyframe'), {
+          kind: 'keyframe', projectId: project.id, shotId: picked[2].id, provider: 'mock', mime: 'image/png', metadata: keyframes.get(picked[2].ordinal)!.metadata,
+        });
+        const choices = [];
+        for (const [i, shot] of picked.entries()) {
+          const source = i === 2 ? olderKeyframe.id : keyframes.get(shot.ordinal)!.id;
+          const clip = await storage.put(Buffer.from(`replacement clip ${shot.ordinal}`), {
+            kind: 'clip', projectId: project.id, shotId: shot.id, provider: 'mock', mime: 'video/mp4', metadata: { sourceAssetId: source },
+          });
+          choices.push({ shotId: shot.id, assetId: clip.id, expectedApprovedId: clips.get(shot.ordinal)!.id });
+        }
+        const approvedClips = () => picked.map((shot) => (fixture.db.prepare('SELECT approved_clip_asset_id AS id FROM shots WHERE id = ?').get(shot.id) as { id: string }).id);
+        const before = staleIds(fixture);
+        const approvedBefore = approvedClips();
+
+        const preview = await request(`/projects/${project.id}/impact`, impactRequest({ shots: choices.map(({ shotId, assetId }) => ({ shotId, assetId })) }));
+        expect(preview.status, 'the batch preview refuses a stale source').toBe(409);
+        expect(await preview.json()).toEqual({ error: 'asset source is no longer current' });
+        // the first two clips stale the same cut the third would, so their plan is the plan the whole batch would confirm
+        const plan = await fixture.json<StalenessImpact>(`/projects/${project.id}/impact`, impactRequest({ shots: choices.slice(0, 2).map(({ shotId, assetId }) => ({ shotId, assetId })) }));
+        const approval = await request(`/projects/${project.id}/approved-shot-assets`, {
+          method: 'PATCH', body: JSON.stringify({ kind: 'clip', shots: choices, expectedImpact: shotAssetImpactFingerprint(plan) }),
+        });
+        expect(approval.status, 'the batch approval refuses a stale source').toBe(409);
+        expect(await approval.json()).toEqual({ error: 'asset source is no longer current' });
+        expect(staleIds(fixture), 'nothing went stale').toEqual(before);
+        expect(approvedClips(), 'no clip of the batch was approved, not even the ones before it').toEqual(approvedBefore);
+      } finally {
+        await fixture.close();
+      }
+    });
+
+    it('refuses a batch whose shots belong to more than one episode, in the preview and on approve', async () => {
+      const { fixture, picked, choices, preview, approve, approved } = await batchFixture();
+      try {
+        const impact = await preview();
+        const otherEpisode = randomUUID();
+        const timestamp = new Date().toISOString();
+        fixture.db.prepare('INSERT INTO episodes (id, project_id, number, created_at, updated_at) VALUES (?, ?, 2, ?, ?)').run(otherEpisode, fixture.project.id, timestamp, timestamp);
+        fixture.db.prepare('UPDATE shots SET episode_id = ? WHERE id = ?').run(otherEpisode, picked[1].id);
+        const before = staleIds(fixture);
+        const approvedBefore = approved();
+
+        const refusedPreview = await fixture.request(`/projects/${fixture.project.id}/impact`, impactRequest({ shots: choices.map(({ shotId, assetId }) => ({ shotId, assetId })) }));
+        expect(refusedPreview.status, 'a cross-episode preview is refused').toBe(400);
+        const refused = await approve(impact);
+        expect(refused.status, 'a cross-episode batch is refused').toBe(400);
+        expect(await refused.json()).toEqual({ error: 'asset does not belong to shot' });
+        expect(staleIds(fixture), 'nothing went stale').toEqual(before);
+        expect(approved(), 'no shot of the batch was approved').toEqual(approvedBefore);
       } finally {
         await fixture.close();
       }
