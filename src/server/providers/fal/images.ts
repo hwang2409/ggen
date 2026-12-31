@@ -44,11 +44,15 @@ const PLACE_WORD = /^(?:ocean|sea|seas|sky|skies|water|waves?|river|lake|beach|s
 // standard color names that contain a place word name a hue, not a place: an entry that includes one stays whole
 const COMPOUND_COLOR = /\b(?:sea[- ]?(?:green|foam|glass)|sky[- ]blue|forest[- ]green|snow[- ]white|(?:desert[- ])?sand|moss[- ]green|olive|midnight[- ]blue|sunset[- ]orange|earth[- ]brown)\b/i;
 const BASIC_HUE = /^(?:red|green|blue|yellow|orange|purple|violet|pink|brown|white|black|gr[ae]y)$/i;
+// a word that names a color on its own; “misty” or “pale” only qualify one
+const HUE_WORD = /^(?:red|green|blue|yellow|orange|purple|violet|pink|brown|white|black|gr[ae]y|vermill?ion|crimson|scarlet|ochre|teal|cyan|magenta|indigo|amber|gold|golden|silver|ivory|cream|beige|tan|maroon|navy|turquoise|coral|peach|lavender|lilac|mauve|rust|copper|bronze|jade|emerald|sage|slate|charcoal|cobalt|azure|cerulean|ultramarine|umber|sienna|khaki|mint|lime|plum|burgundy|rose|saffron|mustard|aqua|celadon|sepia|taupe|ash|pearl|ruby|sapphire|ink|cinnabar)$/i;
 function accentColor(entry: string): string {
   if (COMPOUND_COLOR.test(entry)) return entry;
   const kept = entry.split(/\s+/).filter((word) => !word.split('-').some((part) => PLACE_WORD.test(part))).join(' ');
-  // dropping the place word must leave a hue of its own: “sky-blue” or “sea green” would lose what the color is
-  return kept === '' || BASIC_HUE.test(kept) ? entry : kept;
+  // dropping the place word must leave a hue of its own: “sky-blue” or “sea green” would lose what the color is,
+  // and “misty sea” would leave only “misty”
+  const hasHue = kept.split(/[\s-]+/).some((word) => HUE_WORD.test(word));
+  return !hasHue || BASIC_HUE.test(kept) ? entry : kept;
 }
 const paletteLine = (palette: string[]) => `Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ${list(palette.map(accentColor))}.`;
 // an identity anchor can name a held object (“always grips the spool”); a reference that draws it puts that object in every shot
