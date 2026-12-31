@@ -746,7 +746,18 @@ export class MockProvider implements GenerationProvider {
     const keyframePath = request.input.keyframe.localPath;
     try { await readFile(keyframePath); } catch { throw new Error(`keyframe file is missing: ${keyframePath}`); }
     const clipPath = path.join(root, `${fileKey}.mp4`);
-    await run(['-y', '-loop', '1', '-i', keyframePath, '-t', String(request.input.durationSeconds), '-vf', `zoompan=z='min(zoom+${anime ? '0.0004,1.04' : '0.0008,1.08'})':d=1:s=${WIDTH}x${HEIGHT}:fps=30`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
+    const seconds = request.input.durationSeconds;
+    const zoom = `zoompan=z='min(zoom+${anime ? '0.0004,1.04' : '0.0008,1.08'})':d=1:s=${WIDTH}x${HEIGHT}:fps=30`;
+    const { end } = request.input;
+    if (end) {
+      try { await readFile(end.localPath); } catch { throw new Error(`end keyframe file is missing: ${end.localPath}`); }
+    }
+    // with an end frame the preview fades from the keyframe into it, so its last frame is the end frame
+    const video = end
+      ? ['-loop', '1', '-t', String(seconds), '-i', keyframePath, '-loop', '1', '-t', String(seconds), '-i', end.localPath,
+        '-filter_complex', `[0]${zoom},format=yuv420p[a];[1]scale=${WIDTH}:${HEIGHT},setsar=1,fps=30,format=yuv420p[b];[a][b]xfade=transition=fade:duration=${seconds * 0.4}:offset=${seconds * 0.5}`, '-t', String(seconds)]
+      : ['-loop', '1', '-i', keyframePath, '-t', String(seconds), '-vf', zoom];
+    await run(['-y', ...video, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', clipPath]);
     await readFile(clipPath);
     return { kind: 'clip', file: { path: clipPath, mime: 'video/mp4', width: WIDTH, height: HEIGHT, durationSeconds: request.input.durationSeconds }, actualUsdMicros: 0, model: 'mock', seed, providerRequestId };
   }

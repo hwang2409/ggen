@@ -34,6 +34,18 @@ import { FalClipProvider, motionPrompt } from '../src/server/providers/fal/video
 const WAN_ENDPOINT = 'fal-ai/wan/v2.7/image-to-video';
 const H3_ENDPOINT = 'minimax/h3-max-turbo/image-to-video';
 const shot = { ordinal: 1, durationSeconds: 2, castSlugs: ['maya'], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'watchful pose', motionPrompt: 'Maya slowly raises one eyebrow', propSlugs: [] };
+// The plain clip prompt for `shot`, as both profiles submitted it before end frames existed.
+const PLAIN_PROMPT = 'Action: waits\nCamera/motion: Maya slowly raises one eyebrow\nIn frame (cast and props): maya\n'
+  + 'Animate the keyframe as one continuous 2-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.';
+const PLAIN_WAN = JSON.stringify({
+  negative_prompt: 'identity drift, face distortion, extra limbs, new people, new objects, wardrobe change, object transformation, camera shake, fast motion, cut, transition, text, subtitles, logo',
+  resolution: '720p', duration: 2, enable_prompt_expansion: false, enable_safety_checker: true,
+  image_url: 'https://upload.invalid/keyframe.png', prompt: PLAIN_PROMPT,
+});
+const PLAIN_H3 = JSON.stringify({
+  duration: 2, resolution: '768P', generate_audio: false, prompt_expansion_mode: 'disabled', enable_safety_checker: true,
+  image_url: 'https://upload.invalid/keyframe.png', prompt: `${PLAIN_PROMPT} Keep clean line art and flat cel shading stable.`,
+});
 let directory = '';
 let mediaRoot = '';
 let db: ReturnType<typeof openDatabase> | undefined;
@@ -219,6 +231,43 @@ describe('fal clip provider', () => {
     for (const anchor of expected) expect(prompt).toContain(anchor);
     if (!propSlugs.length) expect(prompt).not.toContain('Handbell');
     if (!castSlugs.length) expect(prompt).not.toContain('Maya');
+  });
+
+  // The exact bytes each profile submitted before end frames existed: a clip without one must not change.
+  it.each([
+    ['photoreal', WAN_ENDPOINT, PLAIN_WAN],
+    ['anime', H3_ENDPOINT, PLAIN_H3],
+  ] as const)('submits the %s request byte for byte as before when there is no end frame', async (mediaProfile, endpoint, expected) => {
+    const { storage, request } = await setup();
+    await new FalClipProvider(storage).submit({ ...request, input: { ...request.input, mediaProfile } }, { reservationId: 'reservation-1' });
+    expect(fal.storage.upload).toHaveBeenCalledTimes(1);
+    expect(fal.queue.submit.mock.calls).toHaveLength(1);
+    const [calledEndpoint, { input }] = fal.queue.submit.mock.calls[0] as unknown as [string, { input: unknown }];
+    expect(calledEndpoint).toBe(endpoint);
+    expect(JSON.stringify(input)).toBe(expected);
+  });
+
+  it.each(['photoreal', 'anime'] as const)('sends the approved end keyframe as end_image_url on %s at the same price', async (mediaProfile) => {
+    const { storage, request } = await setup();
+    const plain = { ...request, input: { ...request.input, mediaProfile } };
+    const endState = 'Maya stands at the far railing, facing the sea.';
+    const withEnd = { ...plain, input: { ...plain.input, end: { ...plain.input.keyframe, endState } } };
+    fal.storage.upload.mockResolvedValueOnce('https://upload.invalid/keyframe.png').mockResolvedValueOnce('https://upload.invalid/end.png');
+    const provider = new FalClipProvider(storage);
+    expect(provider.estimate(withEnd)).toEqual(provider.estimate(plain));
+    const submitted = await provider.submit(withEnd, { reservationId: 'reservation-1' });
+    expect(fal.storage.upload).toHaveBeenCalledTimes(2);
+    const { prompt, end_image_url: endImageUrl, ...params } = submitted.media!.params as Record<string, unknown>;
+    expect(endImageUrl).toBe('https://upload.invalid/end.png');
+    expect(params.image_url).toBe('https://upload.invalid/keyframe.png');
+    expect(String(prompt).split('\n').slice(0, 3)).toEqual(['Action: waits', `End frame: ${endState}`, 'Camera/motion: Maya slowly raises one eyebrow']);
+    expect(fal.queue.submit).toHaveBeenCalledWith(mediaProfile === 'anime' ? H3_ENDPOINT : WAN_ENDPOINT, { input: submitted.media!.params });
+    // apart from the end image and its prompt line, the request is the plain one
+    fal.queue.submit.mockClear();
+    await provider.submit(plain, { reservationId: 'reservation-2' });
+    const plainInput = (fal.queue.submit.mock.calls[0] as unknown as [string, { input: Record<string, unknown> }])[1].input;
+    expect({ ...plainInput, prompt: undefined }).toEqual({ ...params, prompt: undefined });
+    expect(String(plainInput.prompt)).toBe(String(prompt).replace(`\nEnd frame: ${endState}`, ''));
   });
 
   it('changes the prompt when only the shot motion is edited', () => {

@@ -27,8 +27,9 @@ function clipRequest(request: GenerationRequest): ClipRequest {
 // Wan 2.7 documents 5,000 characters; H3 takes up to 50,000. Use the lower ceiling for both.
 const MAX_CLIP_PROMPT = 5_000;
 
-export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects }: Pick<ClipRequest['input'], 'shot' | 'durationSeconds' | 'mediaProfile' | 'subjects'>): string {
-  const action = `Action: ${shot.action}`;
+export function motionPrompt({ shot, durationSeconds, mediaProfile, subjects, end }: Pick<ClipRequest['input'], 'shot' | 'durationSeconds' | 'mediaProfile' | 'subjects' | 'end'>): string {
+  // with an end keyframe the clip must arrive at the written end state, which that image shows
+  const action = `Action: ${shot.action}${end ? `\nEnd frame: ${end.endState}` : ''}`;
   const constraints = [
     `Animate the keyframe as one continuous ${durationSeconds}-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move.`,
     'No new people or objects enter the frame.',
@@ -89,10 +90,14 @@ export class FalClipProvider implements GenerationProvider {
     if (!options.reservationId?.trim()) throw new Error('reservationId is required');
     const clip = clipRequest(request);
     const imageUrl = await uploadTrustedAsset(this.storage, clip.input.keyframe.assetId, clip.input.keyframe.localPath);
+    const { end } = clip.input;
+    const endImageUrl = end ? await uploadTrustedAsset(this.storage, end.assetId, end.localPath) : undefined;
     const route = falMediaProfile(clip.input.mediaProfile).clip;
+    // both clip models take a last frame at the same per-second price
     const params = {
       ...route.params(clip.input.durationSeconds),
       image_url: imageUrl,
+      ...(endImageUrl ? { end_image_url: endImageUrl } : {}),
       prompt: motionPrompt(clip.input),
     };
     const submitted = await falCall('submit', () => getFalClient().queue.submit(route.endpoint, { input: params as never }));

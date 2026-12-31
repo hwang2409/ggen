@@ -216,6 +216,8 @@ function addRetired(db: Database.Database, impact: StalenessImpact, table: 'char
 const shotFrameKinds = `(${SHOT_FRAME_KINDS.map((kind) => `'${kind}'`).join(', ')})`;
 /** SQL: the shot column that approves an asset of kind `a.kind`. */
 const approvedShotAsset = "CASE a.kind WHEN 'clip' THEN s.approved_clip_asset_id WHEN 'end_keyframe' THEN s.approved_end_keyframe_asset_id ELSE s.approved_keyframe_asset_id END";
+/** SQL: a clip animated toward an end keyframe. */
+const endFrameClip = "json_extract(metadata_json, '$.endSourceAssetId') IS NOT NULL";
 const approvedColumn: Record<ShotFrameKind, string> = { keyframe: 'approved_keyframe_asset_id', end_keyframe: 'approved_end_keyframe_asset_id', clip: 'approved_clip_asset_id' };
 
 const currentAsset = `CASE
@@ -303,8 +305,12 @@ function planShotListStaleness(db: Database.Database, document: Extract<Document
     }
     // a retired row keeps its frames as history; one that comes back unchanged brings them back, current unless they went stale meanwhile
     if (sameShot(row, shot) && !(back && row.frame_stale)) {
-      // the end state is drawn only into the end keyframe
-      if (endStateOf(JSON.parse(row.content_json)) !== endStateOf(shot)) addAssets(db, impact, "shot_id = ? AND kind = 'end_keyframe'", [row.id]);
+      // the end state is drawn only into the end keyframe and the clips that end on one; a plain clip stays current
+      if (endStateOf(JSON.parse(row.content_json)) !== endStateOf(shot)) {
+        const clips = impact.stale.assets.clip.count;
+        addAssets(db, impact, `shot_id = ? AND (kind = 'end_keyframe' OR (kind = 'clip' AND ${endFrameClip}))`, [row.id]);
+        if (impact.stale.assets.clip.count > clips) changed = true;
+      }
       continue;
     }
     changed = true;
@@ -419,8 +425,8 @@ export function planShotAssetStaleness(db: Database.Database, projectId: string,
   if (target.approved_id === assetId) return finishImpact(db, projectId, impact, []);
   // a new start frame stales the clip and the end frame drawn from the old one
   if (target.kind === 'keyframe') addAssets(db, impact, "shot_id = ? AND kind IN ('clip', 'end_keyframe')", [shotId]);
-  // no clip or cut uses an end keyframe yet
-  if (target.kind === 'end_keyframe') return finishImpact(db, projectId, impact, []);
+  // a new end frame stales the clip, which ended on the old one or on none
+  if (target.kind === 'end_keyframe') addAssets(db, impact, "shot_id = ? AND kind = 'clip'", [shotId]);
   addAssets(db, impact, "project_id = ? AND episode_id = ? AND kind IN ('episode', 'subtitle')", [projectId, target.episode_id]);
   return finishImpact(db, projectId, impact, [target.episode_id]);
 }
@@ -511,7 +517,7 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
       stale_at: string | null;
     } | undefined;
   if (!asset || asset.stale_at !== null) return false;
-  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown; styleFingerprint?: string; shotFingerprint?: string; endState?: unknown };
+  const metadata = JSON.parse(asset.metadata_json) as { referenceAssetIds?: unknown; sourceAssetId?: unknown; endSourceAssetId?: unknown; styleFingerprint?: string; shotFingerprint?: string; endState?: unknown };
   if (metadata.styleFingerprint !== undefined) {
     const bible = approvedBible(db, asset.project_id);
     if (!bible || styleFingerprint(bible.visualRules) !== metadata.styleFingerprint) return false;
@@ -520,11 +526,12 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
   if (!(SHOT_FRAME_KINDS as readonly string[]).includes(asset.kind)) return true;
   if (!asset.shot_id) return false;
 
-  const shot = db.prepare(`SELECT project_id, content_json, approved_keyframe_asset_id, retired_at
+  const shot = db.prepare(`SELECT project_id, content_json, approved_keyframe_asset_id, approved_end_keyframe_asset_id, retired_at
     FROM shots WHERE id = ?`).get(asset.shot_id) as {
       project_id: string;
       content_json: string;
       approved_keyframe_asset_id: string | null;
+      approved_end_keyframe_asset_id: string | null;
       retired_at: string | null;
     } | undefined;
   if (!shot || shot.project_id !== asset.project_id || shot.retired_at !== null) return false;
@@ -534,7 +541,8 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
   if (asset.kind === 'clip') {
     return typeof metadata.sourceAssetId === 'string'
       && metadata.sourceAssetId === shot.approved_keyframe_asset_id
-      && isAssetSourceCurrent(db, metadata.sourceAssetId);
+      && isAssetSourceCurrent(db, metadata.sourceAssetId)
+      && (metadata.endSourceAssetId ?? null) === expectedClipEnd(db, shot);
   }
 
   // an end keyframe is drawn from the approved start frame toward the shot's end state, with the same references
@@ -552,6 +560,12 @@ export function isAssetSourceCurrent(db: Database.Database, assetId: string): bo
   return current.every((id): id is string => typeof id === 'string' && isAssetSourceCurrent(db, id))
     && current.length === referenceAssetIds.length
     && current.every((id, index) => id === referenceAssetIds[index]);
+}
+
+// a clip ends on the shot's approved current end frame while it has an end state, else on none
+function expectedClipEnd(db: Database.Database, shot: { content_json: string; approved_end_keyframe_asset_id: string | null }): string | null {
+  const endId = shot.approved_end_keyframe_asset_id;
+  return endId && endStateOf(JSON.parse(shot.content_json)) !== null && isAssetSourceCurrent(db, endId) ? endId : null;
 }
 
 export function finalizeAssetSourceCurrency(db: Database.Database, assetId: string): boolean {
