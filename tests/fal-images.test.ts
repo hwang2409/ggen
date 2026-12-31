@@ -35,7 +35,7 @@ import { JobRegistry, JobWorker, registerGenerationHandler } from '../src/server
 import { openDatabase, migrate } from '../src/server/db';
 import { createProjectRepository } from '../src/server/db/repositories';
 import { resetFalClientForTests } from '../src/server/providers/fal/client';
-import { characterPrompt, FalImageProvider, keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
+import { characterPrompt, endKeyframePrompt, FalImageProvider, keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
 import { plannedDriftCheck } from '../src/server/pipeline/drift-check';
 import { downloadFalImage, removeDownloadedFile } from '../src/server/providers/fal/media';
 
@@ -58,6 +58,14 @@ async function makeFixture(format: 'png' | 'jpg' | 'mp4', size = '720x1280'): Pr
   try { return await fsp.readFile(file); } finally { await fsp.rm(file, { force: true }); }
 }
 const shot = { ordinal: 1, durationSeconds: 3, castSlugs: ['maya'], propSlugs: [] as string[], locationSlug: 'roof', framing: 'close-up', action: 'waits', continuityNotes: 'keep the coat', imagePrompt: 'unused', motionPrompt: 'unused' };
+it('ends each writer sentence in keyframe prompts with exactly one period', () => {
+  const written = { ...shot, framing: 'Tight close-up.', action: 'Maya waits.', imagePrompt: 'Maya on the roof.', continuityNotes: 'Overcast dusk canal catwalk.' };
+  for (const rules of [visualRules, { ...visualRules, style: styleFromSeed({ mode: 'anime' }) }]) {
+    for (const prompt of [keyframePrompt(written, rules), endKeyframePrompt(written, rules, 'Maya stands.')]) {
+      expect(prompt).not.toMatch(/\.\./);
+    }
+  }
+});
 it('round-trips a server-built anime keyframe prompt through the asset list schema', () => {
   const style = styleFromSeed({ mode: 'anime' });
   const prop = { slug: 'bell', name: 'Red handbell', description: 'A vermilion handbell with a chipped wooden handle. '.repeat(8).trim() };
