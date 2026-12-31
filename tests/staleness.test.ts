@@ -1423,6 +1423,65 @@ describe('end keyframe staleness and approval', () => {
     expect(isAssetSourceCurrent(fixture.db, end.id)).toBe(false);
   }
 
+  const dismiss = (fixture: Fixture, shotId: string, assetId: string) => fixture.request(`/shots/${shotId}/dismissed-end-keyframe`, { method: 'PATCH', body: JSON.stringify({ assetId }) });
+  const endPointers = (fixture: Fixture, shotId: string) => fixture.db.prepare('SELECT approved_end_keyframe_asset_id AS approved, dismissed_end_keyframe_asset_id AS dismissed FROM shots WHERE id = ?').get(shotId);
+
+  it('dismisses an unused end frame without deleting it or staling anything, and the plain clip stays current', async () => {
+    const fixture = await createFixture(bible, endList);
+    try {
+      const shot = fixture.shots[0];
+      const clip = fixture.clips.get(1)!;
+      const end = await putEnd(fixture, {});
+      const before = staleIds(fixture);
+      const response = await dismiss(fixture, shot.id, end.id);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ id: shot.id, approvedEndKeyframeAssetId: null, dismissedEndKeyframeAssetId: end.id });
+      expect(staleIds(fixture)).toEqual(before);
+      expect(isAssetSourceCurrent(fixture.db, clip.id)).toBe(true);
+      expect(fixture.storage.get(end.id)).toMatchObject({ id: end.id, staleAt: null });
+      // the choice is stored: the next read of the shots carries it
+      const listed = await fixture.json<Array<Shot>>(`/projects/${fixture.project.id}/shots?episode=1`);
+      expect(listed.find((entry) => entry.id === shot.id)).toMatchObject({ dismissedEndKeyframeAssetId: end.id });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('dismissing lets a stale approved end frame go, so the clip runs plain, and stales nothing more', async () => {
+    const { fixture, shot, end } = await withEndKeyframe();
+    try {
+      fixture.db.prepare('UPDATE assets SET stale_at = ? WHERE id = ?').run(staleTimestamp, end.id);
+      const plain = await putClip(fixture);
+      expect(isAssetSourceCurrent(fixture.db, plain.id)).toBe(true);
+      const before = staleIds(fixture);
+      expect((await dismiss(fixture, shot.id, end.id)).status).toBe(200);
+      expect(endPointers(fixture, shot.id)).toEqual({ approved: null, dismissed: end.id });
+      expect(staleIds(fixture)).toEqual(before);
+      expect(isAssetSourceCurrent(fixture.db, plain.id)).toBe(true);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('keeps the approved end frame in use when a newer one is dismissed, and refuses to dismiss the one in use', async () => {
+    const { fixture, shot, end } = await withEndKeyframe();
+    try {
+      const next = await putEnd(fixture, {});
+      const before = staleIds(fixture);
+      expect((await dismiss(fixture, shot.id, next.id)).status).toBe(200);
+      expect(endPointers(fixture, shot.id)).toEqual({ approved: end.id, dismissed: next.id });
+      // dropping the end frame the clip ends on would stale it: that is an approval with an impact preview, not a dismissal
+      expect((await dismiss(fixture, shot.id, end.id)).status).toBe(409);
+      expect(endPointers(fixture, shot.id)).toEqual({ approved: end.id, dismissed: next.id });
+      expect(staleIds(fixture)).toEqual(before);
+      // another shot's end frame, or a start keyframe, is not this shot's end frame
+      expect((await dismiss(fixture, shot.id, (await putEnd(fixture, {}, fixture.shots[1].id)).id)).status).toBe(400);
+      expect((await dismiss(fixture, shot.id, fixture.keyframes.get(1)!.id)).status).toBe(400);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   it('approves through the impact-confirmed route and refuses a foreign, stale, or mismatched end keyframe', async () => {
     const { fixture, shot, end } = await withEndKeyframe();
     try {

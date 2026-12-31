@@ -118,6 +118,8 @@ function useBoardWrites(api: ProductionApi, reload: () => Promise<Production>) {
         (expectedImpact) => api.useVersion(shotId, kind, asset.id, expectedApprovedId, expectedImpact), checkImpact,
       ), (result) => result === null ? `Now using ${assetNoun(kind)} v${asset.version}` : null);
     },
+    // shares the end frame approval's key: choosing and dismissing the same end frame never race
+    dismissEndKeyframe: (shotId: string, asset: Asset) => run(versionKey(shotId, 'end_keyframe'), () => api.dismissEndKeyframe(shotId, asset.id), () => `End frame v${asset.version} not used`),
     cancelQueued: (jobId: string) => run(`cancel:${jobId}`, () => api.cancelQueued(jobId), () => 'Queued items cancelled'),
     // fast review: one combined plan for every picked version, one write for all of them or none; the server checks each
     // shot still approves what the board read, so a choice made elsewhere meanwhile refuses the whole batch
@@ -428,6 +430,7 @@ function Board({ project, data, api, selected, onSelect, onClose, writes }: Boar
       const outcome = await writes.useVersion(choice);
       if (outcome.status === 'written' && outcome.result) setImpactPreview({ choice, ...outcome.result });
     },
+    dismissEndKeyframe: (asset: Asset) => void writes.dismissEndKeyframe(view.shot.id, asset),
   });
   const bulk = (plan: BatchPlan, step: Step, onBlocked?: (reason: string | null) => void) => plan.shots.length > 0 && (
     <BulkAction plan={plan} provider={provider} spend={data.spend} variant={primary === step ? 'primary' : 'secondary'} busy={busy} api={api} onStart={start} onBlocked={onBlocked} />

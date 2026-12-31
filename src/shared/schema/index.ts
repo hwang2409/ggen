@@ -329,6 +329,8 @@ export const Shot = z.object({
   content: z.unknown(),
   approvedKeyframeAssetId: Id.nullable(),
   approvedEndKeyframeAssetId: Id.nullable(),
+  /** The end frame version the user chose not to use: it no longer waits for review. A newer version waits again. */
+  dismissedEndKeyframeAssetId: Id.nullable(),
   approvedClipAssetId: Id.nullable(),
   staleAt: timestamp.nullable(),
   createdAt: timestamp,

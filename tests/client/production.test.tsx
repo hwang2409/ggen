@@ -923,6 +923,35 @@ describe('production board', () => {
     expect(approve.closest('div')!.parentElement).toHaveTextContent('Approve only if it shows the end position. A near miss makes worse motion than no end frame.');
   });
 
+  it('lets an unused end frame go: it stops waiting for review after a reload, nothing is deleted, and a new end frame waits again', async () => {
+    const path = `${board}?shot=${shotId(7)}`;
+    const api = await open(path, 'board', 'normal', (server) => {
+      const shot = server.shots.find((s) => s.id === shotId(7))!;
+      Object.assign(shot.content as object, { endState: 'The safe door stands wide open.' });
+      const start = server.assets.find((a) => a.id === shot.approvedKeyframeAssetId)!;
+      server.assets.push({ ...start, id: uid(4701), kind: 'end_keyframe', version: 1, metadata: { sourceAssetId: start.id } });
+    });
+    const panel = await screen.findByRole('complementary');
+    expect(card('07')).toHaveAccessibleName(/, end frame v1 needs review$/);
+    expect(within(panel).getByText('v1 needs review')).toBeInTheDocument();
+    fireEvent.click(await within(panel).findByRole('button', { name: /^Don’t use an end frame/ }));
+    await waitFor(() => expect(card('07')).toHaveAccessibleName(/, end frame v1 not used$/));
+    expect(within(inspector()).getByText('v1 not used')).toBeInTheDocument();
+    expect(inspector()).toHaveTextContent('End frame v1 is not used. The clip runs without an end frame.');
+    // one write, no impact preview: letting an unused end frame go stales nothing, and deletes nothing
+    expect(writes(api, /dismissed-end-keyframe$/)).toEqual([`PATCH /api/shots/${shotId(7)}/dismissed-end-keyframe`]);
+    expect(writes(api, /impact/)).toHaveLength(0);
+    expect(api.assets.find((a) => a.id === uid(4701))).toMatchObject({ kind: 'end_keyframe', staleAt: null });
+    await reload(path);
+    await waitFor(() => expect(card('07')).toHaveAccessibleName(/, end frame v1 not used$/));
+    // drawing a new end frame later puts it up for review again
+    const v1 = api.assets.find((a) => a.id === uid(4701))!;
+    api.assets.push({ ...v1, id: uid(4702), version: 2, createdAt: new Date(start + 60_000).toISOString() });
+    await reload(path);
+    await waitFor(() => expect(card('07')).toHaveAccessibleName(/, end frame v2 needs review$/));
+    expect(within(inspector()).getByText('v2 needs review')).toBeInTheDocument();
+  });
+
   it('opens a shared shot link with its inspector, and closing it rewrites the URL without a new entry', async () => {
     await open(`${board}?shot=${shotId(7)}`);
     expect(await screen.findByRole('heading', { name: 'Shot 07' })).toBeInTheDocument();
@@ -1203,6 +1232,26 @@ describe('episode review', () => {
     expect(handoff).toHaveAccessibleDescription('ZIP · episode.mp4, a poster image, metadata.json · $0');
     expect(screen.getByText('Handoff').closest('li')).toHaveTextContent(/^Pass.*available/);
     expect(screen.queryByText(/Subtitles are burned in/)).not.toBeInTheDocument();
+  });
+
+  it('counts every settled call of the episode, drift checks and the shot list included, so its total is the meter\u2019s', async () => {
+    await open(review, 'episode', 'normal', (api) => {
+      // every paid call belongs to this episode's job and nothing is in flight: the meter and the review must say the same amount
+      const job = api.jobs[0].id;
+      const settled = api.spend.lineItems.filter((l) => l.state === 'settled').map((l) => ({ ...l, jobId: job, operation: l.operation === 'character_ref' ? 'characterReference' : l.operation }));
+      const line = (operation: string, usd: number, n: number) => ({ ...settled[0], id: uid(8800 + n), reservationId: uid(8900 + n), model: 'google/gemini-3.8-flash', operation, estimatedUsdMicros: usd, actualUsdMicros: usd });
+      const lineItems = [...settled, line('shotList', 40_124, 1), line('keyframeCheck', 86_147, 2), line('clipCheck', 57_130, 3)];
+      const total = lineItems.reduce((sum, l) => sum + (l.actualUsdMicros ?? 0), 0);
+      Object.assign(api.spend, { lineItems, settledUsdMicros: total, reservedUsdMicros: 0 });
+    });
+    const provenance = await screen.findByRole('region', { name: 'Provenance' });
+    const meter = screen.getByRole('button', { name: /^Spend \$/ });
+    const used = meter.querySelector('.v')!.textContent!;
+    expect(used).toBe('$3.60');
+    expect(within(provenance).getByText(/^this episode/)).toHaveTextContent(`this episode ${used}`);
+    expect(within(provenance).getByRole('row', { name: /Total/ })).toHaveTextContent(used);
+    expect(within(provenance).getByRole('row', { name: /2 drift checks/ })).toHaveTextContent('$0.14');
+    expect(within(provenance).getByRole('row', { name: /series guide, script, shots/ })).toHaveTextContent('$0.08');
   });
 
   it('opens a finished episode whose keyframe carries a 2,800-character provider prompt', async () => {

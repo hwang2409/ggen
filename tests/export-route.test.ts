@@ -46,7 +46,8 @@ describe('handoff export route', () => {
     const reference = await f.storage.put(Buffer.from('reference'), { projectId: f.project.id, characterId, kind: 'character_ref', provider: 'mock', model: 'fixture', mime: 'image/png', costUsdMicros: 7, metadata: {} });
     const secondKeyframe = await f.storage.put(Buffer.from('second poster'), { projectId: f.project.id, shotId: secondShotId, kind: 'keyframe', provider: 'mock', model: 'fixture', mime: 'image/png', costUsdMicros: 8, metadata: { referenceAssetIds: [reference.id] } });
     f.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ? WHERE id = ?').run(secondKeyframe.id, secondShotId);
-    const secondClip = await f.storage.put(Buffer.from('second clip'), { projectId: f.project.id, shotId: secondShotId, kind: 'clip', provider: 'mock', model: 'fixture', mime: 'video/mp4', costUsdMicros: 9, metadata: { sourceAssetId: secondKeyframe.id } });
+    const endFrame = await f.storage.put(Buffer.from('second end'), { projectId: f.project.id, shotId: secondShotId, kind: 'end_keyframe', provider: 'mock', model: 'fixture', mime: 'image/png', costUsdMicros: 6, metadata: { sourceAssetId: secondKeyframe.id, endState: 'The door is open.', referenceAssetIds: [reference.id] } });
+    const secondClip = await f.storage.put(Buffer.from('second clip'), { projectId: f.project.id, shotId: secondShotId, kind: 'clip', provider: 'mock', model: 'fixture', mime: 'video/mp4', costUsdMicros: 9, metadata: { sourceAssetId: secondKeyframe.id, endSourceAssetId: endFrame.id } });
     f.db.prepare('UPDATE shots SET approved_keyframe_asset_id = ?, approved_clip_asset_id = ? WHERE id = ?').run(secondKeyframe.id, secondClip.id, secondShotId);
     f.db.prepare('UPDATE assets SET stale_at = NULL WHERE id IN (?, ?)').run(secondKeyframe.id, secondClip.id);
     const episode = f.storage.get(f.pair[0].id)!;
@@ -58,8 +59,12 @@ describe('handoff export route', () => {
       const zip = join(f.dir, 'result.zip'); await writeFile(zip, Buffer.from(await response.arrayBuffer()));
       const listing = await (await import('node:child_process')).execFileSync('unzip', ['-Z1', zip], { encoding: 'utf8' });
       expect(listing.trim().split('\n').sort()).toEqual(['episode.mp4', 'metadata.json', 'poster.png', 'subtitles.srt']);
-      const metadata = JSON.parse((await (await import('node:child_process')).execFileSync('unzip', ['-p', zip, 'metadata.json'], { encoding: 'utf8' })) as string) as { sourceClipAssetIds: string[]; provenance: Array<{ assetId: string; costUsdMicros: number }> };
-      expect(new Set(metadata.provenance.map((asset) => asset.assetId))).toEqual(new Set([f.clip.id, secondClip.id, (f.storage.get(f.clip.id)!.metadata as { sourceAssetId: string }).sourceAssetId, secondKeyframe.id, reference.id]));
+      const metadata = JSON.parse((await (await import('node:child_process')).execFileSync('unzip', ['-p', zip, 'metadata.json'], { encoding: 'utf8' })) as string) as { sourceClipAssetIds: string[]; provenance: Array<{ assetId: string; kind: string; costUsdMicros: number; endSourceAssetId?: string }> };
+      // the clip animated toward an end frame names it, and the end frame is listed with the other sources; a plain clip names none
+      expect(metadata.provenance.find((asset) => asset.assetId === secondClip.id)).toMatchObject({ endSourceAssetId: endFrame.id });
+      expect(metadata.provenance.find((asset) => asset.assetId === f.clip.id)).not.toHaveProperty('endSourceAssetId');
+      expect(metadata.provenance.find((asset) => asset.assetId === endFrame.id)).toMatchObject({ kind: 'end_keyframe', costUsdMicros: 6 });
+      expect(new Set(metadata.provenance.map((asset) => asset.assetId))).toEqual(new Set([f.clip.id, secondClip.id, (f.storage.get(f.clip.id)!.metadata as { sourceAssetId: string }).sourceAssetId, secondKeyframe.id, endFrame.id, reference.id]));
       expect(metadata.sourceClipAssetIds).toEqual([f.clip.id, secondClip.id]);
       expect(metadata.provenance.every((asset) => Number.isInteger(asset.costUsdMicros))).toBe(true);
       expect((await (await import('node:child_process')).execFileSync('unzip', ['-p', zip, 'poster.png']))).toEqual(Buffer.from('poster'));

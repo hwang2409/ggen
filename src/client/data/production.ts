@@ -63,7 +63,7 @@ export type Job = {
   error: string | null;
 };
 
-/** A settled ledger line of this project, for episode provenance. */
+/** A settled ledger line of this project, for episode provenance. `usdMicros`: what it settled at, the amount the spend meter counts. */
 export type SpendEntry = { id: string; jobId: string | null; state: string; model: string; operation: string; usdMicros: number };
 
 export type Production = {
@@ -105,6 +105,11 @@ export type ProductionApi = {
    * With `expectedImpact` it also requires the previewed stale asset sets, else 409 `impact changed`.
    */
   useVersion(shotId: string, kind: ShotAssetKind, assetId: string, expectedApprovedId?: string | null, expectedImpact?: string): Promise<void>;
+  /**
+   * `PATCH /api/shots/:id/dismissed-end-keyframe {assetId}`: the user does not use this end frame. It stops waiting for review, nothing
+   * is deleted, and the clip runs with no end frame. It stales nothing; 409 `end frame in use` for the approved end frame the clip ends on.
+   */
+  dismissEndKeyframe(shotId: string, assetId: string): Promise<void>;
   /** Fast review: `POST /api/projects/:id/impact {shots}`, the combined plan of approving these versions together. */
   shotAssetsImpact(shots: Array<{ shotId: string; assetId: string }>): Promise<StalenessImpact>;
   /**
@@ -272,7 +277,7 @@ export function createProductionApi(projectId: string, episode: number): Product
       }).sort((a, b) => a.ordinal - b.ordinal);
       const jobIds = new Set(jobs.map((j) => j.id));
       const entries = spend.lineItems.filter((l) => l.state === 'settled' && l.jobId && jobIds.has(l.jobId)).map((l) => ({
-        id: l.id, jobId: l.jobId, state: l.state, model: l.model ?? '', operation: l.operation, usdMicros: l.actualUsdMicros ?? l.estimatedUsdMicros,
+        id: l.id, jobId: l.jobId, state: l.state, model: l.model ?? '', operation: l.operation, usdMicros: l.actualUsdMicros ?? 0,
       }));
       if (shots.length > 0 && !bible) throw new Error('The bible these shots were built from did not load');
       return {
@@ -289,6 +294,9 @@ export function createProductionApi(projectId: string, episode: number): Product
     shotAssetImpact: (shotId, assetId) => shotAssetImpact(projectId, shotId, assetId),
     async useVersion(shotId, kind, assetId, expectedApprovedId, expectedImpact) {
       await call(`/shots/${id(shotId)}/approved-${kind.replace('_', '-')}`, Shot, { method: 'PATCH', body: { assetId, expectedApprovedId, expectedImpact } });
+    },
+    async dismissEndKeyframe(shotId, assetId) {
+      await call(`/shots/${id(shotId)}/dismissed-end-keyframe`, Shot, { method: 'PATCH', body: { assetId } });
     },
     shotAssetsImpact: (shots) => shotAssetsImpact(projectId, shots),
     async approveShots(request) {

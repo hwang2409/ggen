@@ -17,7 +17,7 @@ import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '.
 import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
 import { missingApprovedClips } from '../jobs/assemble.js';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { approveCharacterAsset, approveShotAsset, approveShotAssets, approvedBible, planCharacterReferenceStaleness, planDocumentStaleness, planShotAssetsStaleness, setDocumentStatus } from '../pipeline/staleness';
+import { approveCharacterAsset, approveShotAsset, approveShotAssets, approvedBible, dismissEndKeyframe, planCharacterReferenceStaleness, planDocumentStaleness, planShotAssetsStaleness, setDocumentStatus } from '../pipeline/staleness';
 import { CapExceededError } from '../spend/index.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
@@ -201,6 +201,17 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
   router.patch('/shots/:id/approved-keyframe',(request,response) => updateShotAsset('keyframe',request,response));
   router.patch('/shots/:id/approved-end-keyframe',(request,response) => updateShotAsset('end_keyframe',request,response));
   router.patch('/shots/:id/approved-clip',(request,response) => updateShotAsset('clip',request,response));
+  router.patch('/shots/:id/dismissed-end-keyframe',(request,response) => {
+    const shotProject = db.prepare('SELECT project_id, episode_id FROM shots WHERE id = ?').get(request.params.id) as { project_id: string; episode_id: string } | undefined;
+    if (!shotProject) return notFound(response);
+    if (rejectProjectWrite(shotProject.project_id, response)) return;
+    const {assetId}=parse(request.body,z.object({assetId:z.string().uuid()}).strict());
+    const result=dismissEndKeyframe(db,request.params.id,assetId);
+    if (result === 'not_found') return notFound(response);
+    if (result === 'invalid') return response.status(400).json({error:'asset is not an end frame of this shot'});
+    if (result === 'in_use') return response.status(409).json({error:'end frame in use'});
+    return response.json(shots.list(shotProject.project_id, shotProject.episode_id).find((entry) => entry.id === request.params.id));
+  });
   function updateShotAsset(kind:ShotFrameKind,request:Request<{id:string}>,response:Response) {
     const shotProject = db.prepare('SELECT project_id FROM shots WHERE id = ?').get(request.params.id) as { project_id: string } | undefined;
     if (!shotProject) return notFound(response);

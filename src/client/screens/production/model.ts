@@ -76,6 +76,9 @@ export const locationLabel = (bible: BibleInput, slug: string) => {
 
 export const modelLabel = (model: string | null) => model === null ? '—' : ({
   'fal-ai/wan/v2.7/image-to-video': 'wan 2.7 i2v',
+  'minimax/h3-max-turbo/image-to-video': 'h3 max turbo i2v',
+  'fal-ai/bytedance/seedream/v4.5/edit': 'seedream 4.5 edit',
+  'fal-ai/bytedance/seedream/v4.5/text-to-image': 'seedream 4.5',
   'blackforestlabs/flux-3/klein/edit-image': 'flux-3 klein',
   'blackforestlabs/flux-3/klein/text-to-image': 'flux-3 klein',
   'google/gemini-3.8-flash': 'gemini 3.8 flash',

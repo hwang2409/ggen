@@ -18,6 +18,8 @@ export type InspectorActions = {
   generate: (kind: InspectorKind) => void;
   estimate: (kind: InspectorKind) => Promise<EstimateResponse>;
   useVersion: (asset: Asset) => void;
+  /** The user does not use this end frame: it stops waiting for review and the clip runs without it. Nothing is deleted. */
+  dismissEndKeyframe: (asset: Asset) => void;
 };
 
 type Props = {
@@ -167,7 +169,7 @@ export function Inspector({ view, index, total, provider, spend, bible, referenc
               : error && endFailed ? <StatusMarker tone="failed">{`${error.contentRejected ? 'content rejected' : error.mayHaveBeenCharged ? 'timed out' : 'rejected'} · attempt ${failure!.job.attempt}`}</StatusMarker>
               : view.endKeyframe
               ? view.endKeyframe.staleAt !== null ? <StatusMarker tone="stale">{`v${view.endKeyframe.version} stale`}</StatusMarker>
-                : <StatusMarker tone={view.endKeyframeApproved ? 'approved' : 'draft'}>{`v${view.endKeyframe.version} ${view.endKeyframeApproved ? 'approved' : 'needs review'}`}</StatusMarker>
+                : <StatusMarker tone={view.endKeyframeApproved ? 'approved' : 'draft'}>{`v${view.endKeyframe.version} ${view.endKeyframeApproved ? 'approved' : view.endKeyframeDismissed ? 'not used' : 'needs review'}`}</StatusMarker>
               : <StatusMarker tone="draft">none yet</StatusMarker>}</dd></div>}
             <div><dt>{references.length === 0 ? 'Keyframe source' : shot.content.propSlugs?.length ? 'Cast and prop references' : 'Cast references'}</dt><dd className="flex flex-col gap-2">
               {references.length === 0 && <span className="text-12 text-fg-3">Shot prompt only. No cast or props in this shot.</span>}
@@ -321,17 +323,22 @@ function EndFrameActions({ view, provider, spend, estimate, wait, busy, actions 
   const lock = estimate?.blockedReason ?? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null) ?? (active ? null : wait);
   const off = busy || Boolean(active) || !estimate || Boolean(lock);
   const review = endKeyframe && !view.endKeyframeApproved && canUseVersion(endKeyframe, view) ? endKeyframe : null;
+  // not using it is a choice too: the version under review, or a stale approved one the clip waits on, stops holding the shot.
+  // An end frame in use stays; only the newer one is let go. A dismissed one can still be approved later.
+  const dismissible = view.endKeyframeDismissed ? null : !view.endKeyframeApproved ? endKeyframe : view.endFrameStale;
+  const inUse = view.endKeyframes.find((asset) => asset.id === view.shot.approvedEndKeyframeAssetId && asset.staleAt === null && asset !== dismissible);
   return (
     <div className="flex flex-col gap-2">
       {lock && <p className="lock-reason"><LockIcon className="i size-3.5" />{lock}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        {review && <Button size="sm" estimate="$0" disabled={busy} onClick={() => actions.useVersion(review)}>Approve end frame v{review.version}</Button>}
-        <Button size="sm" variant={review ? 'text' : 'secondary'} estimate={estimateLabel(estimate, provider)} disabled={off} onClick={() => actions.generate('end_keyframe')}>
+        {review && <Button size="sm" variant={view.endKeyframeDismissed ? 'text' : undefined} estimate="$0" disabled={busy} onClick={() => actions.useVersion(review)}>Approve end frame v{review.version}</Button>}
+        {dismissible && <Button size="sm" variant="text" estimate="$0" disabled={busy || Boolean(active)} onClick={() => actions.dismissEndKeyframe(dismissible)}>{inUse ? `Keep end frame v${inUse.version}` : 'Don\u2019t use an end frame'}</Button>}
+        <Button size="sm" variant={review || dismissible ? 'text' : 'secondary'} estimate={estimateLabel(estimate, provider)} disabled={off} onClick={() => actions.generate('end_keyframe')}>
           {lock && <LockIcon />}{endKeyframe ? 'Redraw end frame' : 'Draw end frame'}
         </Button>
       </div>
       {/* a clip pulled toward an end frame that misses the end position moves worse than a plain clip */}
-      {review && <p className="text-12 text-fg-3">Approve only if it shows the end position. A near miss makes worse motion than no end frame.</p>}
+      {review && !view.endKeyframeDismissed && <p className="text-12 text-fg-3">Approve only if it shows the end position. A near miss makes worse motion than no end frame.</p>}
     </div>
   );
 }
@@ -354,6 +361,7 @@ function EndFrameNote({ view }: { view: ShotView }) {
   const end = view.endKeyframe;
   // end frames stay optional: the clip may run without one, but the user should know it then ignores the end position
   if (!end) return <p className="text-12 text-fg-3">This shot has an end position. If the clip should end on it, draw and approve the end frame first.</p>;
+  if (view.endKeyframeDismissed) return <p className="text-12 text-fg-3">End frame v{end.version} is not used. The clip runs without an end frame.</p>;
   if (end.staleAt !== null) return null;
   const approved = view.shot.approvedEndKeyframeAssetId;
   const inUse = view.endKeyframes.find((asset) => asset.id === approved && asset.staleAt === null);

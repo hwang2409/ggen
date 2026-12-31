@@ -63,7 +63,7 @@ export function EndFrame({ view, width, mark }: { view: ShotView; width?: number
   const failed = failure?.job.type === 'end_keyframe';
   // a stale end frame dims and says so, so it never reads as the one the clip ends on
   const stale = !generating && !failed && endKeyframe !== null && endKeyframe.staleAt !== null;
-  const corner = failed ? 'end frame failed' : generating ? 'drawing' : endKeyframe ? `end frame v${endKeyframe.version}${stale ? ' stale' : ''}` : null;
+  const corner = failed ? 'end frame failed' : generating ? 'drawing' : endKeyframe ? `end frame v${endKeyframe.version}${stale ? ' stale' : view.endKeyframeDismissed ? ' not used' : ''}` : null;
   return (
     <div className={['frame', generating && 'scan generating', failed && 'failed', stale && 'stale'].filter(Boolean).join(' ')} style={width ? { width } : undefined}>
       {endKeyframe
@@ -118,7 +118,7 @@ export function ShotCard({ view: latest, total, cast, provider, spend, now, sele
   const endTile = showsEndFrame(view);
   const end = view.endKeyframe;
   const endLabel = !endTile ? '' : !end ? ', end position, no end frame yet'
-    : `, end frame v${end.version}${end.staleAt !== null ? ' stale' : view.endKeyframeApproved ? '' : ' needs review'}`;
+    : `, end frame v${end.version}${end.staleAt !== null ? ' stale' : view.endKeyframeApproved ? '' : view.endKeyframeDismissed ? ' not used' : ' needs review'}`;
   return (
     <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={note ? noteId : undefined}
       aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}${drift.map((marker) => `, ${marker.title}`).join('')}${endLabel}`}>
@@ -190,7 +190,7 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   if (keyframe && !view.keyframeApproved) return { left: { tone: 'draft', text: `keyframe v${keyframe.version}` }, right: { text: 'needs review' } };
   if (pendingClip) return { left: { tone: 'draft', text: `clip v${pendingClip.version}` }, right: { text: 'needs review' } };
   const end = view.endKeyframe;
-  if (showsEndFrame(view) && end && !view.endKeyframeApproved && end.staleAt === null) return { left: { tone: 'draft', text: `end frame v${end.version}` }, right: { text: 'needs review' } };
+  if (showsEndFrame(view) && end && !view.endKeyframeApproved && !view.endKeyframeDismissed && end.staleAt === null) return { left: { tone: 'draft', text: `end frame v${end.version}` }, right: { text: 'needs review' } };
   if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };
   // the server refuses the clip until a current end frame is approved, so the end frame is the next step, not the clip
   if (view.keyframeApproved && view.endFrameStale) return { left: { tone: 'stale', text: `end frame v${view.endFrameStale.version} stale` }, right: next('redraw end frame') };
