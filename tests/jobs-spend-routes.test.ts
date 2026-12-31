@@ -7,7 +7,7 @@ import { migrate, openDatabase } from '../src/server/db/index.js';
 import { createApp, createGenerationRuntime } from '../src/server/index.js';
 import { createAssetStorage } from '../src/server/assets/storage.js';
 import { FalProvider } from '../src/server/providers/fal/index.js';
-import { markSubmitted, reserve, settle } from '../src/server/spend/index.js';
+import { getProjectSpend, markSubmitted, reserve, settle } from '../src/server/spend/index.js';
 import { sampleBible, sampleScript, sampleShotList } from '../src/shared/schema/fixtures.js';
 import { createDocumentRepository, createEpisodeRepository, createProjectRepository } from '../src/server/db/repositories/index.js';
 import { serve, type Served } from './support/listen.js';
@@ -149,6 +149,22 @@ describe('jobs and spend routes', () => {
     expect(stage.itemCount).toBe(allInFlight ? 0 : active ? 1 : 2);
     expect(stage.maxReservationUsdMicros).toBe(blocked ? null : 0);
     if (blocked) expect(stage.unavailableReason).toMatch(/approved current|approved reference/);
+  });
+
+  it('counts an end frame call in the keyframes stage, by its action or by its operation alone', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ggen-end-spend-'));
+    directories.push(directory);
+    const db = openDatabase(path.join(directory, 'test.sqlite'));
+    migrate(db);
+    const timestamp = new Date().toISOString();
+    db.prepare("INSERT INTO projects (id,title,logline,provider_mode,target_seconds,status,created_at,updated_at) VALUES ('project-1','title','logline','fal',45,'active',?,?)").run(timestamp, timestamp);
+    const job = db.prepare("INSERT INTO jobs (id,project_id,type,provider,status,progress_total,input_json,created_at,updated_at) VALUES (?,'project-1','pipeline','fal','running',1,?,?,?)");
+    job.run('job-action', JSON.stringify({ action: 'end-keyframes' }), timestamp, timestamp);
+    job.run('job-legacy', '{}', timestamp, timestamp);
+    reserve(db, { jobId: 'job-action', estimateUsdMicros: 40_000, model: 'seedream-edit', operation: 'end_keyframe' });
+    reserve(db, { jobId: 'job-legacy', estimateUsdMicros: 5, model: 'seedream-edit', operation: 'end_keyframe' });
+    expect(getProjectSpend(db, 'project-1').buckets).toEqual([{ stage: 'keyframes', model: 'seedream-edit', settledUsdMicros: 0, reservedUsdMicros: 40_005 }]);
+    db.close();
   });
 
 describe('writing estimate', () => {

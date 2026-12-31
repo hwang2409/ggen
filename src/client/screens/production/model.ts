@@ -33,6 +33,9 @@ export function estimateLabel(estimates: EstimateResponse | readonly EstimateRes
 /** The newest version of one asset kind in the project (the episode, its subtitles), or null. */
 export const newest = (assets: Asset[], kind: Asset['kind']) => assets.filter((a) => a.kind === kind).sort((a, b) => b.version - a.version)[0] ?? null;
 
+/** A shot asset kind in the words the board uses: `end_keyframe` is the shot's end frame. */
+export const assetNoun = (kind: Asset['kind']) => (kind === 'end_keyframe' ? 'end frame' : kind);
+
 export const pad2 = (n: number) => String(n).padStart(2, '0');
 export const seconds = (s: number) => `${s.toFixed(1)} s`;
 /** m:ss for elapsed job time. */
@@ -155,17 +158,17 @@ export function nextStep(s: StepInput): { primary: Step | null; review: Noun[]; 
  * keyframe (or clip) job is queued or running, the next one waits for it. The reason names the shots in that job and, for keyframes, the
  * cast or prop reference they share. From current data only, so a refresh keeps the lock while the job runs; the server still refuses (409).
  */
-export function jobLock(views: ShotView[], shot: ShotView['shot'], kind: 'keyframe' | 'clip', cast: { slug: string; name: string }[]): string | null {
+export function jobLock(views: ShotView[], shot: ShotView['shot'], kind: 'keyframe' | 'end_keyframe' | 'clip', cast: { slug: string; name: string }[]): string | null {
   const busy = views.filter((v) => v.active?.job.type === kind);
   if (busy.length === 0) return null;
   const names = busy.map((v) => pad2(v.shot.ordinal));
   const who = names.length === 1 ? `shot ${names[0]} is`
     : names.length <= 3 ? `shots ${names.slice(0, -1).join(', ')} and ${names.at(-1)} are`
-    : `the ${names.length} ${kind}s in progress are`;
+    : `the ${names.length} ${assetNoun(kind)}s in progress are`;
   const mine = new Set(referenceSlugs(shot.content));
   const shared = kind === 'keyframe' ? [...new Set(busy.filter((v) => v.shot.id !== shot.id).flatMap((v) => referenceSlugs(v.shot.content)))].filter((slug) => mine.has(slug)) : [];
   const owners = shared.map((slug) => `${cast.find((c) => c.slug === slug)?.name ?? slug}'s`);
-  const why = owners.length === 0 ? `one ${kind} job runs at a time`
+  const why = owners.length === 0 ? `one ${assetNoun(kind)} job runs at a time`
     : `they share ${owners.length === 1 ? `${owners[0]} reference` : `${owners.slice(0, -1).join(', ')} and ${owners.at(-1)} references`}`;
-  return `New ${kind} opens again when ${who} done (${why}).`;
+  return `New ${assetNoun(kind)} opens again when ${who} done (${why}).`;
 }

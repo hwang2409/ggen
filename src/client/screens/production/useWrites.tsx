@@ -6,7 +6,7 @@ import { AlertIcon, CheckIcon, CrossIcon } from '../../ui/icons';
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** A write that did not commit: nothing changed. `key` is the write's key; `status` and `code` are the route's HTTP status and `error` code when it refused. */
-export type WriteFailure = { message: string; key?: string; status?: number; code?: string; kind?: 'keyframe' | 'clip' };
+export type WriteFailure = { message: string; key?: string; status?: number; code?: string; kind?: 'keyframe' | 'end frame' | 'clip' };
 
 /** `busy`: the same write is already running, so nothing was sent. `failed`: nothing changed. `written`: it committed. */
 export type Outcome<T> = { status: 'busy' } | { status: 'failed'; failure: WriteFailure } | { status: 'written'; result: T };

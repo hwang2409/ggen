@@ -205,7 +205,7 @@ function SpendCapEditor({ spend, onSpend }: { spend: SpendSummary; onSpend: (spe
 
 /** Overruns are often fractions of a cent: when any amount in a sentence is under $1, every amount in it keeps four decimals. */
 const exactFor = (...amounts: number[]) => (amounts.some((micros) => micros < 1_000_000) ? (micros: number) => `$${(micros / 1_000_000).toFixed(4)}` : usd);
-const callNames: Record<string, string> = { shot_list: 'shot list', character_ref: 'character reference' };
+const callNames: Record<string, string> = { shot_list: 'shot list', character_ref: 'character reference', end_keyframe: 'end frame' };
 const callName = (operation: string, model: string | null) => `${callNames[operation] ?? operation} call${model ? ` (${shortModel(model)})` : ''}`;
 const clockOf = (at: string) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 

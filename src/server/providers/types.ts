@@ -140,11 +140,14 @@ export type GenerationRequest =
     };
 
 export type GenerationKind = GenerationRequest['kind'];
+/** The ledger's name for a call: the request kind, except an end keyframe, which is its own call though it is a keyframe request. */
+export type SpendOperation = GenerationKind | 'end_keyframe';
+export const spendOperation = (request: GenerationRequest): SpendOperation => (request.kind === 'keyframe' && request.input.end ? 'end_keyframe' : request.kind);
 
 export type CostEstimate = {
   usdMicros: number;
   model: string;
-  operation: GenerationKind;
+  operation: SpendOperation;
   repair: boolean;
 };
 

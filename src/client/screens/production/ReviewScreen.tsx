@@ -379,10 +379,12 @@ function Review({ project, selection, nextEpisode, data, views, episode, assembl
   // the model column names what actually made each row; '—' when nothing did yet
   const models = (names: (string | null)[]) => [...new Set(names.map(modelLabel))].join(', ') || '—';
   const keyframes = views.flatMap((v) => v.keyframes);
+  const endFrames = views.flatMap((v) => v.endKeyframes);
   const references = data.assets.filter((a) => a.kind === 'character_ref');
   const writing = entriesFor(['bible', 'script', 'shot_list']);
   const extras = [
     { label: `${keyframes.length} keyframes`, model: models(keyframes.map((a) => a.model)), usdMicros: keyframes.reduce((s, a) => s + a.costUsdMicros, 0) },
+    ...(endFrames.length > 0 ? [{ label: `${endFrames.length} end frames`, model: models(endFrames.map((a) => a.model)), usdMicros: endFrames.reduce((s, a) => s + a.costUsdMicros, 0) }] : []),
     { label: `${references.length} references`, model: models(references.map((a) => a.model)), usdMicros: references.reduce((s, a) => s + a.costUsdMicros, 0) },
     { label: 'series guide, script, shots', model: models(writing.map((e) => e.model)), usdMicros: writing.reduce((s, e) => s + e.usdMicros, 0) },
   ];

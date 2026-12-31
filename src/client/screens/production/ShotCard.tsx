@@ -24,7 +24,9 @@ export function clipHistory({ clip, clips }: Pick<ShotView, 'clip' | 'clips'>) {
 
 /** The keyframe as a 9:16 frame with its corner mark and ordinal/duration overlay; the scan line while it generates. */
 export function ShotFrame({ view, total, width, mark }: { view: ShotView; total: number; width: number; mark?: string }) {
-  const { shot, keyframe, active, failure } = view;
+  const { shot, keyframe } = view;
+  // an end frame job shows on the end frame, not on the start keyframe
+  const { active, failure } = startWork(view);
   const tag = shotTag(view.index, total);
   const generating = active?.item.status === 'generating';
   const corner = mark ?? (failure ? `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed`
@@ -39,6 +41,33 @@ export function ShotFrame({ view, total, width, mark }: { view: ShotView; total:
         : <span className="frame-empty-label">no keyframe</span>}
       {corner && <span className={red ? 'mk red' : 'mk'}>{corner}</span>}
       <span className="ov num" aria-hidden="true"><span>{pad2(shot.ordinal)}</span><span>{seconds(shot.durationSeconds)}</span></span>
+    </div>
+  );
+}
+
+const startWork = ({ active, failure }: ShotView) => ({
+  active: active?.job.type === 'end_keyframe' ? null : active,
+  failure: failure?.job.type === 'end_keyframe' ? null : failure,
+});
+
+/** The end frame is part of the shot only while it has an end position: without one there is no end frame to show. */
+export const showsEndFrame = (view: ShotView) => Boolean(view.shot.content.endState);
+
+/**
+ * The shot's end frame (`end_keyframe`): the newest one under review, else the approved one, with the scan line while one is drawn.
+ * `mark`: the corner label in the inspector; the board's small tile has none.
+ */
+export function EndFrame({ view, width, mark }: { view: ShotView; width: number; mark: boolean }) {
+  const { shot, endKeyframe, active, failure } = view;
+  const generating = active?.job.type === 'end_keyframe' && active.item.status === 'generating';
+  const failed = failure?.job.type === 'end_keyframe';
+  const corner = failed ? 'end frame failed' : generating ? 'drawing' : endKeyframe ? `end frame v${endKeyframe.version}` : null;
+  return (
+    <div className={['frame', generating && 'scan generating', failed && 'failed'].filter(Boolean).join(' ')} style={{ width }}>
+      {endKeyframe
+        ? <img src={assetUrl(endKeyframe)} alt={`Shot ${pad2(shot.ordinal)} end frame v${endKeyframe.version}: ${shot.content.endState ?? ''}`} />
+        : mark && <span className="frame-empty-label">no end frame</span>}
+      {mark && corner && <span className={failed ? 'mk red' : 'mk'}>{corner}</span>}
     </div>
   );
 }
@@ -83,10 +112,14 @@ export function ShotCard({ view: latest, total, cast, provider, spend, now, sele
   const note = shot.content.continuityNotes === sharedNote ? null : shot.content.continuityNotes;
   const line = onScreenCaption(shot.content);
   const drift = cardDrift(view);
+  // the small end frame tile: only once an end frame exists (or is being drawn) for a shot with an end position
+  const endTile = showsEndFrame(view) && (view.endKeyframe || view.active?.job.type === 'end_keyframe');
   return (
     <button type="button" className="shot-card" data-shot={shot.id} aria-pressed={selected} data-failed={view.failure ? true : undefined} onClick={onOpen} aria-describedby={note ? noteId : undefined}
-      aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}${drift.map((marker) => `, ${marker.title}`).join('')}`}>
+      aria-label={`Shot ${pad2(shot.ordinal)}, ${seconds(shot.durationSeconds)} ${shot.content.framing}. ${status.left.text}${status.right ? `, ${status.right.text}` : ''}${drift.map((marker) => `, ${marker.title}`).join('')}${
+        endTile && view.endKeyframe ? `, end frame v${view.endKeyframe.version}${view.endKeyframeApproved ? '' : ' needs review'}` : ''}`}>
       <ShotFrame view={view} total={total} width={96} />
+      {endTile && <span className="end-tile" aria-hidden="true"><EndFrame view={view} width={32} mark={false} /><span>end</span></span>}
       <span className="meta">
         <span className="head">
           {/* the frame's overlay already shows the shot number and length */}
@@ -131,7 +164,7 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   if (active) {
     // the ledger reserves per job; the job row shows that amount, so a card names only mock work's $0
     const reserved = active.job.provider === 'mock' ? { text: '$0' } : null;
-    const what = active.job.type === 'clip' ? 'clip' : 'keyframe';
+    const what = active.job.type === 'clip' ? 'clip' : active.job.type === 'end_keyframe' ? 'end frame' : 'keyframe';
     if (active.item.status === 'queued') return { left: { tone: 'queued', text: `queued ${active.position} of ${active.job.progressTotal}` }, right: reserved };
     if (active.item.status === 'downloading') return { left: { tone: 'downloading', text: 'downloading' }, right: reserved };
     return { left: { tone: 'generating', text: `${what} · ${clock(now - Date.parse(active.job.createdAt))}` }, right: reserved };
@@ -140,7 +173,7 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
     const { error } = failure.item;
     if (error?.contentRejected) return { left: { tone: 'failed', text: CONTENT_REJECTION_TITLE }, right: { text: 'open to edit shot' } };
     return {
-      left: { tone: 'failed', text: `${failure.job.type === 'clip' ? 'clip' : 'keyframe'} failed` },
+      left: { tone: 'failed', text: `${failure.job.type === 'clip' ? 'clip' : failure.job.type === 'end_keyframe' ? 'end frame' : 'keyframe'} failed` },
       right: { text: error?.mayHaveBeenCharged ? 'reservation held' : `attempt ${failure.job.attempt} · not charged` },
     };
   }
@@ -148,7 +181,11 @@ export function cardStatus(view: ShotView, provider: ProviderMode, spend: SpendS
   const next = (verb: string) => (paidLock(spend, provider, null) ? { text: spend.paidDisabled ? 'paid paused' : 'paid stop', lock: true } : { text: `open to ${verb}${provider === 'mock' ? ' · $0' : ''}` });
   if (keyframe && !view.keyframeApproved) return { left: { tone: 'draft', text: `keyframe v${keyframe.version}` }, right: { text: 'needs review' } };
   if (pendingClip) return { left: { tone: 'draft', text: `clip v${pendingClip.version}` }, right: { text: 'needs review' } };
+  const end = view.endKeyframe;
+  if (showsEndFrame(view) && end && !view.endKeyframeApproved && end.staleAt === null) return { left: { tone: 'draft', text: `end frame v${end.version}` }, right: { text: 'needs review' } };
   if (view.stale) return { left: { tone: 'stale', text: 'source changed' }, right: next('redo') };
+  // the server refuses the clip until a current end frame is approved, so the end frame is the next step, not the clip
+  if (view.keyframeApproved && view.endFrameStale) return { left: { tone: 'stale', text: `end frame v${view.endFrameStale.version} stale` }, right: next('redraw end frame') };
   if (clip && !view.clipCurrent) return { left: { tone: 'stale', text: `clip v${clip.version} stale` }, right: next('redo') };
   if (clip) {
     // a clip redone after its keyframe changed is not a retry
