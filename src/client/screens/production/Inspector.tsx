@@ -329,6 +329,8 @@ function EndFrameActions({ view, provider, spend, estimate, wait, busy, actions 
           {lock && <LockIcon />}{endKeyframe ? 'Redraw end frame' : 'Draw end frame'}
         </Button>
       </div>
+      {/* a clip pulled toward an end frame that misses the end position moves worse than a plain clip */}
+      {review && <p className="text-12 text-fg-3">Approve only if it shows the end position. A near miss makes worse motion than no end frame.</p>}
     </div>
   );
 }

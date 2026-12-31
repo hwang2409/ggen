@@ -883,6 +883,57 @@ describe('production board', () => {
     expect(screen.queryByText(/^Episode ready/)).not.toBeInTheDocument();
   });
 
+  it('keeps the open shot in the URL: one history entry to open it, none to step shots, and back closes it', async () => {
+    await open(board);
+    const entries = window.history.length;
+    const shotParam = () => new URLSearchParams(window.location.search).get('shot');
+    fireEvent.click(await screen.findByRole('button', { name: /^Shot 03,/ }));
+    await screen.findByRole('heading', { name: 'Shot 03' });
+    expect(shotParam()).toBe(shotId(3));
+    expect(window.history.length).toBe(entries + 1);
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    await screen.findByRole('heading', { name: 'Shot 04' });
+    expect(shotParam()).toBe(shotId(4));
+    fireEvent.click(card('06'));
+    await screen.findByRole('heading', { name: 'Shot 06' });
+    expect(shotParam()).toBe(shotId(6));
+    expect(window.history.length, 'stepping and picking shots add no entries').toBe(entries + 1);
+    act(() => window.history.back());
+    await waitFor(() => expect(screen.queryByRole('complementary')).not.toBeInTheDocument());
+    expect(shotParam()).toBeNull();
+    expect(document.activeElement).toBe(card('06'));
+    act(() => window.history.forward());
+    expect(await screen.findByRole('heading', { name: 'Shot 06' })).toBeInTheDocument();
+    // closing returns to the entry before the shot opened, so no closed-board entry is left behind
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('complementary')).not.toBeInTheDocument());
+    expect(shotParam()).toBeNull();
+    expect(window.history.length).toBe(entries + 1);
+  });
+
+  it('asks for an exact end position beside the approval of an end frame', async () => {
+    await open(`${board}?shot=${shotId(7)}`, 'board', 'normal', (server) => {
+      const shot = server.shots.find((s) => s.id === shotId(7))!;
+      Object.assign(shot.content as object, { endState: 'The safe door stands wide open.' });
+      const start = server.assets.find((a) => a.id === shot.approvedKeyframeAssetId)!;
+      server.assets.push({ ...start, id: uid(4701), kind: 'end_keyframe', version: 1, metadata: { sourceAssetId: start.id } });
+    });
+    const panel = await screen.findByRole('complementary');
+    const approve = await within(panel).findByRole('button', { name: /^Approve end frame v1/ });
+    expect(approve.closest('div')!.parentElement).toHaveTextContent('Approve only if it shows the end position. A near miss makes worse motion than no end frame.');
+  });
+
+  it('opens a shared shot link with its inspector, and closing it rewrites the URL without a new entry', async () => {
+    await open(`${board}?shot=${shotId(7)}`);
+    expect(await screen.findByRole('heading', { name: 'Shot 07' })).toBeInTheDocument();
+    const entries = window.history.length;
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('complementary')).not.toBeInTheDocument());
+    expect(window.location.search).toBe('');
+    expect(window.history.length).toBe(entries);
+    expect(document.activeElement).toBe(card('07'));
+  });
+
   it('shows prompts and subtitle read-only, with the shot list as the one place to edit them', async () => {
     await open(`${board}?shot=${shotId(7)}`);
     const panel = await screen.findByRole('complementary');

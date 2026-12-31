@@ -26,9 +26,15 @@ function shortcutKey(event: KeyboardEvent): string | null {
   return event.key;
 }
 
+/**
+ * An open sheet (a modal dialog) or popover sits above the screen: Escape belongs to the platform, which closes only the
+ * topmost of them. A screen's Escape (such as closing the inspector) waits until none is open.
+ */
+const topLayerOpen = () => document.querySelector('dialog[open], :popover-open') !== null;
+
 function onKeyDown(event: KeyboardEvent) {
   const key = shortcutKey(event);
-  if (key === null) return;
+  if (key === null || (key === 'Escape' && topLayerOpen())) return;
   if (handler) { if (handler.onKey(key)) event.preventDefault(); }
   else if (holders.length > 0) held.push({ scope: holders[holders.length - 1], key });
 }
