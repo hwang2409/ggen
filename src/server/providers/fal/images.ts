@@ -5,7 +5,7 @@ import { assertFalContentAllowed, falCall, getFalClient } from './client.js';
 import { collectMediaOutput, downloadFalImage, downloadSeedreamImage, FalMediaContentError, trustedAssetPath, uploadTrustedAsset } from './media.js';
 import type { createAssetStorage } from '../../assets/storage.js';
 import { falMediaProfile } from './profiles.js';
-import { characterAnchors, distinctCastRule, propDesign, propOnScreen, propStateBlock, shotComposition, stripTrailingPeriod } from './subject-prompts.js';
+import { characterAnchors, distinctCastRule, propDesign, propOnScreen, propStateBlock, shotComposition, stripTrailingPeriod, withoutMeasurements } from './subject-prompts.js';
 
 const MIN_ESTIMATE = 10_000;
 type ImageRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' }>;
@@ -60,7 +60,9 @@ function animeStyleBlock(style: ReturnType<typeof effectiveStyle>, scope: 'refer
   const palette = scope === 'keyframe' ? `${paletteLine(style.palette)} ` : '';
   return `Anime rendering style:\nLinework: ${brief.linework}\nShading: ${brief.shading}\nCharacter design (apply without changing specified faces, hair, proportions, or wardrobe): ${brief.characterDesign}\nFraming: ${brief.framing}\n${palette}Never recolor established wardrobe or props.`;
 }
-export function characterPrompt(character: BibleInput['characters'][number], visualRules: BibleInput['visualRules']): string {
+export function characterPrompt(subject: BibleInput['characters'][number], visualRules: BibleInput['visualRules']): string {
+  // a reference draws a bible size (“five inches”) as a printed dimension label
+  const character = { ...subject, description: withoutMeasurements(subject.description), wardrobe: withoutMeasurements(subject.wardrobe), identityRules: subject.identityRules.map(withoutMeasurements) };
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {
     return `Canonical reference for the original character ${character.name}, ${character.role}. One person only. ${character.description}. Distinctive identity anchors: ${list(character.identityRules)}. Exact canonical wardrobe: ${character.wardrobe}. Neutral standing three-quarter pose with calm expression. Show the full head, hands, and wardrobe details. ${characterOnly} Vertical 9:16 with safe margins. ${referenceBackdrop} No decorative border, text, labels, numbers, measurements, logo, or collage.\n\n${animeStyleBlock(style, 'reference')}`;
@@ -70,7 +72,7 @@ export function characterPrompt(character: BibleInput['characters'][number], vis
 
 export function propPrompt(prop: BibleProp, visualRules: BibleInput['visualRules']): string {
   if (!prop.neutralAppearance?.trim()) throw new Error('A neutral appearance is required for a prop reference.');
-  const appearance = stripTrailingPeriod(prop.neutralAppearance);
+  const appearance = stripTrailingPeriod(withoutMeasurements(prop.neutralAppearance));
   const state = 'Show the prop in its neutral initial state, before any story-driven change (for example, a lantern is unlit).';
   const style = effectiveStyle(visualRules);
   if (style.mode === 'anime') {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { characterPrompt, keyframePrompt } from '../src/server/providers/fal/images';
+import { characterPrompt, keyframePrompt, propPrompt } from '../src/server/providers/fal/images';
 import { motionPrompt } from '../src/server/providers/fal/video';
 import { buildPrompt } from '../src/server/providers/fal/prompts';
 import { stateKeepsPropOut, withoutMeasurements } from '../src/server/providers/fal/subject-prompts';
@@ -89,6 +89,18 @@ describe('character references', () => {
     // Sota's rule "Always grips the wooden spool" gave his reference a kite and a wheel reel, which then replaced the kite's spool in shots
     for (const rules of [anime, visualRules]) {
       expect(characterPrompt(sota, rules)).toMatch(/empty, relaxed hands: no held objects, tools, or props, even if an anchor names one/);
+    }
+  });
+});
+
+describe('reference prompts', () => {
+  it('send no bible measurements: a paid pipe reference printed its "five inches" as a dimension label', () => {
+    for (const rules of [anime, visualRules]) {
+      const prop = propPrompt(kite, rules);
+      expect(prop).not.toMatch(/sixty centimeters|five-meter|eighty meters/);
+      expect(prop).toContain('crimson ripstop nylon');
+      const tall = { ...sota, description: 'An earnest boy, height 120 cm, with unruly black bangs.', wardrobe: 'A hoodie with a sleeve measuring forty centimeters long.' };
+      expect(characterPrompt(tall, rules)).not.toMatch(/120 cm|forty centimeters/);
     }
   });
 });
