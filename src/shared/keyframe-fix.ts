@@ -9,6 +9,8 @@ type Subject = { slug: string; name: string };
 // "A second matchstick" inside a sentence; a name keeps its capital
 const article = (text: string) => text.replace(/^(?:A|An|The)\b/, (word) => word.toLowerCase());
 const bare = (text: string) => text.trim().replace(/[.\s]+$/, '');
+// a lit state a later shot makes ("a lit tallow candle", "a burning paper lantern")
+const LIT = /\b(?:lit|burning|glowing|alight|aflame|ablaze|flaming)\b/i;
 const nameWords = (name: string) => name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 2);
 
 /** How the shot writes a prop at its opening: as a framing (part of it, none of it) when the state says so, else its state. */
@@ -44,7 +46,10 @@ export function keyframeFixInstruction(findings: readonly Finding[], shot: Shot,
     const unexpected = /^(.+?) is in the keyframe\b/.exec(text)?.[1];
     const person = cast.find((character) => text.startsWith(character.name));
     if (early) {
-      lines.push(`It is too early for ${article(early)}: a later shot makes that happen.`);
+      // the edit model follows a concrete target state ("unlit: no flame"), not a note that a state comes too early
+      const lit = LIT.exec(early);
+      const thing = lit && bare(early.replace(LIT, ' ').replace(/^\s*(?:a|an|the)\s+/i, '').replace(/\s+/g, ' '));
+      lines.push(thing ? `Make the ${thing} unlit: no flame, no glow, dark wick.` : `Undo ${article(early)}: a later shot makes that happen.`);
       const prop = propIn(early);
       if (prop) stateOf(prop);
     } else if (unexpected) {
