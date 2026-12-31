@@ -621,6 +621,17 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       for (const asset of api.assets) if (planned.has(asset.id)) asset.staleAt ??= at;
       return json(200, { approved: choices.length });
     }
+    if ((m = /^\/api\/shots\/([^/]+)\/dismissed-end-keyframe$/.exec(path)) && method === 'PATCH') {
+      // src/server/pipeline/staleness.ts dismissEndKeyframe: nothing is deleted or staled; a stale approved end frame is let go
+      const shot = api.shots.find((x) => x.id === m![1]);
+      const asset = api.assets.find((a) => a.id === (body as { assetId?: string }).assetId);
+      if (!shot || !asset) return json(404, { error: 'not found' });
+      if (asset.shotId !== shot.id || asset.kind !== 'end_keyframe') return json(400, { error: 'asset is not an end frame of this shot' });
+      const inUse = api.assets.find((a) => a.id === shot.approvedEndKeyframeAssetId && a.staleAt === null)?.id ?? null;
+      if (inUse === asset.id) return json(409, { error: 'end frame in use' });
+      Object.assign(shot, { dismissedEndKeyframeAssetId: asset.id, approvedEndKeyframeAssetId: inUse });
+      return json(200, shot);
+    }
     if ((m = /^\/api\/shots\/([^/]+)\/approved-(keyframe|clip)$/.exec(path)) && method === 'PATCH') {
       // src/server/pipeline/staleness.ts approveShotAsset: a new keyframe stales the shot's clips; any change stales the episode
       const shot = api.shots.find((x) => x.id === m![1]);

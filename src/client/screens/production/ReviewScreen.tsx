@@ -3,7 +3,7 @@ import { clock } from '../../ui/clock';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { clipCheckOutdated, hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type EpisodeSummary, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { assetUrl, isActive, type Production, type ProductionApi } from '../../data/production';
+import { assetUrl, isActive, type Production, type ProductionApi, type SpendEntry } from '../../data/production';
 import { Link, stagePath, useStagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
@@ -376,21 +376,29 @@ function Review({ project, selection, nextEpisode, data, views, episode, assembl
     return n > 0 ? `${n} ${name}` : null;
   };
   const clipSources = [clipsBy('fal', 'paid AI (fal.ai)'), clipsBy('mock', 'free local preview')].filter(Boolean).join(' · ') || 'none';
-  const entriesFor = (ops: string[]) => data.entries.filter((e) => e.state === 'settled' && ops.includes(e.operation));
+  // every cost here is the settled ledger of this episode's jobs, the ledger the spend meter sums, so the total always matches it.
+  // A shot's clips cost what their calls settled at; the rest of the ledger is grouped by the operation that spent it.
+  const spent = (entries: SpendEntry[]) => entries.reduce((sum, e) => sum + e.usdMicros, 0);
+  const entriesFor = (ops: readonly string[]) => data.entries.filter((e) => ops.includes(e.operation));
   // the model column names what actually made each row; '—' when nothing did yet
   const models = (names: (string | null)[]) => [...new Set(names.map(modelLabel))].join(', ') || '—';
   const keyframes = views.flatMap((v) => v.keyframes);
   const endFrames = views.flatMap((v) => v.endKeyframes);
   const references = data.assets.filter((a) => a.kind === 'character_ref');
-  const writing = entriesFor(['bible', 'script', 'shot_list']);
-  const extras = [
-    { label: `${keyframes.length} keyframes`, model: models(keyframes.map((a) => a.model)), usdMicros: keyframes.reduce((s, a) => s + a.costUsdMicros, 0) },
-    ...(endFrames.length > 0 ? [{ label: `${endFrames.length} end frames`, model: models(endFrames.map((a) => a.model)), usdMicros: endFrames.reduce((s, a) => s + a.costUsdMicros, 0) }] : []),
-    { label: `${references.length} references`, model: models(references.map((a) => a.model)), usdMicros: references.reduce((s, a) => s + a.costUsdMicros, 0) },
-    { label: 'series guide, script, shots', model: models(writing.map((e) => e.model)), usdMicros: writing.reduce((s, e) => s + e.usdMicros, 0) },
+  const writing = entriesFor(['bible', 'script', 'shotList', 'captions', 'neutralAppearance']);
+  const checks = entriesFor(['keyframeCheck', 'clipCheck']);
+  const named = [
+    { label: `${keyframes.length} keyframes`, model: models(keyframes.map((a) => a.model)), usdMicros: spent(entriesFor(['keyframe'])) },
+    ...(endFrames.length > 0 ? [{ label: `${endFrames.length} end frames`, model: models(endFrames.map((a) => a.model)), usdMicros: spent(entriesFor(['end_keyframe'])) }] : []),
+    { label: `${references.length} references`, model: models(references.map((a) => a.model)), usdMicros: spent(entriesFor(['characterReference'])) },
+    { label: 'series guide, script, shots', model: models(writing.map((e) => e.model)), usdMicros: spent(writing) },
+    ...(checks.length > 0 ? [{ label: `${checks.length} drift checks`, model: models(checks.map((e) => e.model)), usdMicros: spent(checks) }] : []),
   ];
   const clipCost = (v: ShotView) => v.clips.reduce((sum, a) => sum + a.costUsdMicros, 0);
-  const episodeCost = views.reduce((sum, v) => sum + clipCost(v), 0) + extras.reduce((sum, e) => sum + e.usdMicros, 0);
+  const episodeCost = spent(data.entries);
+  // a call that left no version (a failed or refused clip) still spent money, so it is still a row
+  const other = episodeCost - views.reduce((sum, v) => sum + clipCost(v), 0) - named.reduce((sum, e) => sum + e.usdMicros, 0);
+  const extras = other === 0 ? named : [...named, { label: 'other paid calls', model: '—', usdMicros: other }];
   const assembledAt = clock(episode.createdAt);
   const gap = 3;
   // each shot keeps a 44 px target, and every 5 s keeps its label: 64 px per 5 s clears the right-anchored end label too

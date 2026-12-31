@@ -261,7 +261,17 @@ const checkHandoff = async (page: Page, { below }: { below: boolean }) => {
 };
 
 test('episode review', async ({ page }) => {
-  await open(page, review, 'episode');
+  // the sample's paid calls belong to this episode, nothing is in flight: provenance and the meter say the same amount
+  const server = await mockApi(page, { production: 'episode' });
+  const job = server.jobs[0].id;
+  const lineItems = server.spend.lineItems.filter((l) => l.state === 'settled')
+    .map((l) => ({ ...l, jobId: job, operation: l.operation === 'character_ref' ? 'characterReference' : l.operation }));
+  Object.assign(server.spend, { lineItems, reservedUsdMicros: 0 });
+  await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+  await page.goto(review);
+  await page.evaluate(() => document.fonts.ready);
+  const used = await page.locator('.meter .v').textContent();
+  await expect(page.getByRole('region', { name: 'Provenance' }).getByText(/^this episode/)).toHaveText(`this episode ${used}`);
   // the episode's own title leads; the project logline is said once, under it
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Signature');
   await expect(page.getByText(logline)).toHaveCount(1);
@@ -577,6 +587,31 @@ test('desktop review actions are 44 px targets', async ({ page }) => {
     await expect.poll(async () => (await action.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   }
 });
+
+// paid models have long ids, and a new one has no short label yet: every provenance cell, Cost included, stays inside the column
+for (const width of [390, 900, 1440]) {
+  test(`provenance fits long model ids at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const server = await mockApi(page, { production: 'episode' });
+    for (const asset of server.assets) {
+      if (asset.kind === 'clip') Object.assign(asset, { provider: 'fal', model: 'minimax/h3-max-turbo/image-to-video' });
+      if (asset.kind === 'keyframe') Object.assign(asset, { provider: 'fal', model: 'vendorai/bytedance/seedream/v9.9/imagetoimageedit' });
+    }
+    await page.clock.setFixedTime(new Date('2026-12-28T09:00:00Z'));
+    await page.goto(review);
+    await page.evaluate(() => document.fonts.ready);
+    const summary = page.locator('summary', { hasText: 'Provenance' });
+    if (width < 1280) await summary.click();
+    const table = page.getByRole('table');
+    await expect(table).toContainText('Total');
+    const right = (await page.locator('.review-right details').boundingBox())!;
+    for (const cell of await table.locator('th, td').all()) {
+      const box = (await cell.boundingBox())!;
+      expect(box.x + box.width, `${await cell.textContent()} ends inside provenance`).toBeLessThanOrEqual(right.x + right.width + 0.5);
+    }
+    expect(await overflow(page)).toBe(0);
+  });
+}
 
 // a 45 s cut labels every 5 s interval at each width without crowding; where the track scrolls, its right edge fades
 // until the end is in reach, and the page never widens

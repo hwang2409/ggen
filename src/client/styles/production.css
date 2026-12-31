@@ -189,6 +189,8 @@
 @media (hover: hover) and (pointer: fine) { .review-right summary:hover .chev { color: var(--fg); } }
 .review-right details[open] summary { margin-bottom: 4px; }
 .ptable.prov td:is(:nth-child(2), :nth-child(3)), .ptable.prov th:is(:nth-child(2), :nth-child(3)) { padding-left: 12px; }
+/* a model id the labels do not know is one long word: it wraps anywhere, so the Cost column always stays in the column */
+.ptable.prov td:nth-child(3) { overflow-wrap: anywhere; }
 .ptable.prov tr[aria-current] td { background: var(--ink-2); }
 .ptable.prov tr.total td { color: var(--fg); }
 .strip { --strip-x: 32px; min-width: 0; padding: 14px var(--strip-x) 20px; border-top: 1px solid var(--line); background: var(--ink); display: flex; flex-direction: column; gap: 4px; }
