@@ -250,7 +250,7 @@ function PrimaryAction({ view, provider, estimate, lock, lockId, busy, actions }
   const { keyframe, clip, pendingClip, failure, active, shot } = view;
   if (active) return <Button variant="primary" busy>{active.item.status === 'queued' ? 'In queue' : active.job.type === 'clip' ? 'Animating' : active.job.type === 'end_keyframe' ? 'Drawing end frame' : 'Drawing'}</Button>;
   if (keyframe && !view.keyframeApproved && canUseVersion(keyframe, view)) {
-    return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(keyframe)}>Approve keyframe v{keyframe.version}</Button>;
+    return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(keyframe)}>Approve {shot.content.endState ? 'start frame' : 'keyframe'} v{keyframe.version}</Button>;
   }
   if (pendingClip && canUseVersion(pendingClip, view)) return <Button variant="primary" estimate="$0" disabled={busy} onClick={() => actions.useVersion(pendingClip)}>Approve clip v{pendingClip.version}</Button>;
   // a click before the estimate answers would start an unpriced call, so the action waits for it
@@ -419,11 +419,13 @@ function ClipPlayer({ clip, poster, label, onError }: { clip: Asset; poster: Ass
 }
 
 /** Why a shot has no clip to play, in the order its steps run. */
-function missingClip({ active, failure, keyframe, keyframeApproved }: ShotView): string {
-  if (active?.job.type === 'clip') return `Clip ${active.item.status}. The keyframe shows until it lands.`;
+function missingClip({ active, failure, keyframe, keyframeApproved, shot }: ShotView): string {
+  // beside an end frame the keyframe is the start frame
+  const noun = shot.content.endState ? 'start frame' : 'keyframe';
+  if (active?.job.type === 'clip') return `Clip ${active.item.status}. The ${noun} shows until it lands.`;
   if (failure?.job.type === 'clip' && failure.item.error?.contentRejected) return 'The clip was rejected by the provider’s content check.';
-  if (failure?.job.type === 'clip') return 'The clip failed, so the keyframe shows. Retry it below.';
-  if (!keyframe) return 'No clip yet. Draw a keyframe first.';
-  if (!keyframeApproved) return 'No clip yet. Approve the keyframe, then animate it.';
-  return 'No clip yet. Animate the approved keyframe to make one.';
+  if (failure?.job.type === 'clip') return `The clip failed, so the ${noun} shows. Retry it below.`;
+  if (!keyframe) return `No clip yet. Draw a ${noun} first.`;
+  if (!keyframeApproved) return `No clip yet. Approve the ${noun}, then animate it.`;
+  return `No clip yet. Animate the approved ${noun} to make one.`;
 }

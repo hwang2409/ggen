@@ -810,14 +810,20 @@ describe('production board', () => {
   });
 
   it('shows a paid action the server blocks with its reason and no price, never $0.00', async () => {
-    await open(`${board}?shot=${shotId(4)}`, 'episode', 'normal', (server) => { server.blockedReason = 'an approved keyframe is required for every clip'; });
+    const api = await open(`${board}?shot=${shotId(4)}`, 'episode', 'normal', (server) => { server.blockedReason = 'an approved keyframe is required for every clip'; });
     const panel = await screen.findByRole('complementary');
     expect(await within(panel).findAllByText('an approved keyframe is required for every clip')).not.toHaveLength(0);
     for (const name of [/^New clip/, /^Check clip/]) {
       const action = within(panel).getByRole('button', { name });
-      expect(action).toBeDisabled();
+      // the locked primary stays focusable and names its lock line; the check action is plainly disabled
+      if (name.source === '^New clip') {
+        expect(action).toHaveAttribute('aria-disabled', 'true');
+        expect(action).toHaveAccessibleDescription('an approved keyframe is required for every clip');
+        fireEvent.click(action);
+      } else expect(action).toBeDisabled();
       expect(action, 'a blocked estimate priced no call; its zero reserve is not a price').not.toHaveTextContent('$');
     }
+    expect(writes(api, /^POST .*\/generate$/), 'a click on the locked action starts nothing').toHaveLength(0);
     // a batch with one blocked request shows no partial sum either
     const { estimateLabel } = await import('../../src/client/screens/production/model');
     const priced = { maxReservationUsdMicros: 400_000 } as EstimateResponse;
