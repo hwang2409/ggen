@@ -263,6 +263,26 @@ describe('action outcomes', () => {
   });
 });
 
+describe('the look a check judges a subject by', () => {
+  // the kite of a paid episode: its spool and its tail of bows come after the first 160 characters. Cut there, the check
+  // called the kite's own spool "not named by the shot" on four keyframes and its bows a change of design.
+  const kite = { slug: 'red_kite', name: 'Red Diamond Kite', description: 'The hero kite.',
+    neutralAppearance: 'A traditional diamond-shaped kite made of crimson ripstop nylon stretched over a light bamboo spar cross-frame, measuring sixty centimeters tall. A five-meter segmented tail of five white cotton ribbon bows trails from the bottom point, tethered to a cylindrical turned-pine string spool wrapped with eighty meters of bleached braided twine.' };
+  const sota = { slug: 'sota', name: 'Sota Morino', role: 'Cautious younger brother', description: 'An earnest 8-year-old boy.',
+    wardrobe: 'Faded forest-green fleece pullover hoodie featuring an embroidered white cresting-wave badge on the left chest, tan corduroy trousers, and navy sneakers with beige soles.',
+    identityRules: ['Forest-green hoodie with embroidered white wave patch on left chest', 'Rounded dark eyes with thick straight black bangs falling just above the brows', 'Always grips the wooden spool with both gloveless hands'] };
+  const shot: ShotListShot = { ...recorded[0].shot, action: 'Sota grips the spool.', castSlugs: ['sota'], propSlugs: ['red_kite'], propStates: [] };
+
+  it('names every part of a prop and the whole wardrobe of a cast member', () => {
+    for (const subject of ['keyframe', 'clip'] as const) {
+      const sent = driftCheckShotData(shot, { characters: [sota], props: [kite] }, subject);
+      expect(sent.props[0].look).toContain('ribbon bows');
+      expect(sent.props[0].look).toContain('string spool');
+      expect(sent.cast[0].look).toContain('navy sneakers');
+    }
+  });
+});
+
 describe('later actions a check looks for early', () => {
   const shot: ShotListShot = { ...recorded[0].shot, action: 'Mio climbs the tower stairs.', continuityNotes: 'Same coat.', castSlugs: [], propSlugs: [], propStates: [] };
   const subjects: DriftCheckSubjects = { characters: [{ slug: 'mio', name: 'Mio', role: 'keeper', description: 'x', wardrobe: 'coat', identityRules: [] }], props: [] };

@@ -57,7 +57,8 @@ export type DriftCheckSubjects = Pick<BibleInput, 'characters' | 'props'>;
 type Finding = NonNullable<DriftCheck['findings']>[number];
 export type DriftCheckJudgement = { verdict: NonNullable<DriftCheck['verdict']>; findings: Finding[] };
 
-const LOOK_MAX = 160;
+// a whole bible description fits: a part cut from a look (a kite's spool, a boy's sneakers) is judged unnamed or changed
+const LOOK_MAX = 480;
 /** Each later action is cut to this many characters in the check prompt. */
 export const LATER_ACTION_MAX = 200;
 const FINDING_MAX = 400;
