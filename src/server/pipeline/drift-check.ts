@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CONTENT_REJECTION_TITLE } from '../../shared/provider-errors.js';
+import { writesDark } from '../../shared/light-state.js';
 import { frameReferenceSlugs } from '../../shared/prop-frame.js';
 import { CAST_REFERENCES_MAX, clipCheckOutdated, type BibleInput, type ClipCheckBasis, type DriftCheck, type ShotListShot } from '../../shared/schema/index.js';
 import { characterAnchors, propDesign, shortAnchor, stripTrailingPeriod } from '../providers/fal/subject-prompts.js';
@@ -159,6 +160,21 @@ function stateChanges(text: string, people: ReadonlySet<string>, fallback: reado
   });
 }
 
+/**
+ * A prop dark in every frame a check judges: the opening (keyframe), the closing (end frame), or both (clip). A judge
+ * that only looks for the flame misses a lantern whose paper still glows from inside, so a check asks about every light
+ * of such a prop (`unlit`). A clip whose action lights the prop ("Mio lights the lantern") shows that light come on.
+ */
+function unlitThroughout(shot: ShotListShot, slug: string, subject: DriftCheckSubject): boolean {
+  const state = shot.propStates?.find((written) => written.slug === slug);
+  if (!state) return false;
+  const judged = subject === 'keyframe' ? [state.state] : subject === 'end_keyframe' ? [state.endState ?? state.state] : [state.state, state.endState ?? state.state];
+  if (!judged.every(writesDark)) return false;
+  const prop = objectWords(slug.replace(/[-_]/g, ' '), new Set());
+  return subject !== 'clip' || !stateChanges(shot.action, new Set())
+    .some((change) => change.pair === 0 && change.side === 0 && (change.objects.has(ANY_OBJECT) || prop.some((word) => change.objects.has(word))));
+}
+
 const sameThing = (a: StateChange, b: StateChange) => a.objects.has(ANY_OBJECT) || b.objects.has(ANY_OBJECT) || [...a.objects].some((word) => b.objects.has(word));
 
 /**
@@ -209,6 +225,7 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
         look: shortAnchor(propDesign(prop, shot) ?? prop?.name ?? slug, LOOK_MAX),
         // the end frame shows each prop as it is at the end; its start state is in the start frame
         ...(!state ? {} : closing ? { state: state.endState ?? state.state } : { state: state.state, ...(state.endState ? { endState: state.endState } : {}) }),
+        ...(unlitThroughout(shot, slug, subject) ? { unlit: true } : {}),
       };
     }),
     ...(pending.length ? { later: pending.map((action) => shortAnchor(action, LATER_ACTION_MAX)) } : {}),
@@ -274,7 +291,9 @@ function propFindings(output: DriftCheckOutput, shot: ShotListShot, name: Name, 
       : source === 'keyframe' ? `${stripTrailingPeriod(state.state)} at the start`
       : source === 'end_keyframe' ? `${stripTrailingPeriod(state.endState ?? state.state)} at the end`
       : `${stripTrailingPeriod(state.state)}${state.endState ? `, then ${stripTrailingPeriod(state.endState)}` : ''}`;
-    return `${name(slug)}: ${written ? `the shot says ${written}` : 'the state does not match the shot'}`;
+    // a dark light source keeps the light the model saw: with no flame drawn, "the shot says unlit" alone does not say what is wrong
+    const seen = text && unlitThroughout(shot, slug, source) ? ` (${stripTrailingPeriod(text)})` : '';
+    return `${name(slug)}: ${written ? `the shot says ${written}${seen}` : 'the state does not match the shot'}`;
   };
   const propText: Partial<Record<DriftCheckOutput['props'][number]['verdict'], (slug: string, text: string) => string>> = {
     missing: (slug) => `${name(slug)} is not visible`,
