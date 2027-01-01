@@ -1,9 +1,11 @@
 import { propFraming } from './prop-frame';
+import { writesDark } from './light-state';
 import { KEYFRAME_FIX_INSTRUCTION_MAX } from './schema/generation';
 import type { DriftCheck } from './schema/index';
 
 type Finding = NonNullable<DriftCheck['findings']>[number];
-type Shot = { castSlugs: readonly string[]; endState?: string; propStates?: readonly { slug: string; state: string; endState?: string }[] };
+// the shot's props: those it lists (`propSlugs`) and those it writes a state for
+type Shot = { castSlugs: readonly string[]; endState?: string; propSlugs?: readonly string[]; propStates?: readonly { slug: string; state: string; endState?: string }[] };
 /** The frame a fix edits: the start keyframe (the shot's opening) or the end frame (its closing moment). */
 export type FixMoment = 'opening' | 'closing';
 type Subject = { slug: string; name: string };
@@ -28,18 +30,20 @@ function propLine(prop: Subject, state: string | undefined, moment: FixMoment): 
 
 type Context = {
   cast: readonly Subject[];
-  propIn: (text: string) => Subject | undefined;
-  /** The prop another thing is a part of ("tallow candle": the lantern whose state or look names a candle), if any. */
-  holderOf: (thing: string) => Prop | undefined;
+  propIn: (text: string) => Prop | undefined;
+  /** The shot's prop another thing is a part of ("candle": the lantern whose state or look names a candle), if any. */
+  holderOf: (part: string) => Prop | undefined;
 };
 /**
  * What one finding adds to the instruction: a line, a prop whose written state at the frame's moment follows it, and
  * (`end`) the shot's end position before it, once per instruction.
  */
-type Step = { line?: string; prop?: Subject; end?: true; dark?: true };
+type Step = { line?: string; prop?: Prop; end?: true; dark?: true };
 /** One kind of finding: undefined when the finding is not of this kind. The first rule that matches writes the finding. */
 type Rule = (text: string, kind: Finding['kind'], context: Context) => Step | undefined;
 
+// a place phrase after a thing: "lamp on the desk"
+const PLACE = /\s(?:on|in|at|inside|within|by|near|beside|under|over|behind|with|from|of|atop|above|below|against|next\s+to)\s/i;
 /**
  * "A lit tallow candle": the edit model follows a concrete target state ("unlit: no flame"), not a note that a state
  * comes too early. A part of a prop is named through it ("the tallow candle inside the Festival Paper Lantern"): a paid
@@ -48,15 +52,15 @@ type Rule = (text: string, kind: Finding['kind'], context: Context) => Step | un
 function earlyLine(early: string, context: Context): Step {
   const thing = LIT.test(early) && bare(early.replace(LIT, ' ').replace(/^\s*(?:a|an|the)\s+/i, '').replace(/\s+/g, ' '));
   if (!thing) return { line: `Undo ${article(early)}: a later shot makes that happen.`, prop: context.propIn(early) };
-  const holder = context.holderOf(thing);
+  // the part is the words before a place phrase: "lamp on the desk" is a lamp
+  const part = thing.split(PLACE)[0].trim();
+  const holder = context.holderOf(part);
   if (!holder) return { line: `Make the ${thing} unlit: no flame, no glow, dark wick.`, prop: context.propIn(early) };
-  return { line: `Make the ${thing} inside the ${holder.name} unlit: no flame, no glow, dark wick.`, prop: holder, dark: true };
+  return { line: `Make the ${part} inside the ${holder.name} unlit: no flame, no glow, dark wick.`, prop: holder, dark: true };
 }
 
 // what a lit holder shows its light through
 const SHELL = /\b(paper|glass|silk|fabric|cloth|shade|window|screen)\b/i;
-// a prop state that writes its light as off: the edit says so of the whole prop, so no glow is left behind
-const UNLIT = /\b(?:unlit|not\s+(?:yet\s+)?lit|extinguished|snuffed\s+out|switched\s+off|turned\s+off|(?:is|stays?|remains?)\s+(?:dark|off))\b/i;
 
 /** A prop that holds a dark light source is dark as a whole: nothing lights it from inside. */
 function darkLine(prop: Prop): string {
@@ -134,6 +138,22 @@ function wholeWords(text: string, room: number): string {
 }
 
 /**
+ * The shot's prop a part belongs to: one whose written state at the frame's moment names the part's noun ("candle"),
+ * else one whose neutral look names it. A bible prop the shot does not have is never a holder, nor is a part that is a
+ * prop itself ("a lit lantern").
+ */
+function holders(shot: Shot, props: readonly Prop[], states: ReadonlyMap<string, string>): Context['holderOf'] {
+  const inShot = new Set([...(shot.propSlugs ?? []), ...(shot.propStates ?? []).map(({ slug }) => slug)]);
+  const candidates = props.filter((prop) => inShot.has(prop.slug));
+  return (part) => {
+    const noun = part.toLowerCase().split(/\s+/).at(-1) ?? '';
+    const names = new RegExp(`\\b${escape(noun)}s?\\b`, 'i');
+    if (noun.length <= 2 || props.some((prop) => names.test(prop.name))) return undefined;
+    return candidates.find((prop) => names.test(states.get(prop.slug) ?? '')) ?? candidates.find((prop) => names.test(prop.neutralAppearance ?? ''));
+  };
+}
+
+/**
  * The instruction "Fix with edit" starts from: one line per finding of the frame's check (`judgeDriftCheck` in
  * src/server/pipeline/drift-check.ts writes their text), and for each prop a finding names, the shot's written state of
  * that prop at the frame's moment. An end frame (`closing`) is edited toward the closing state: the shot's end position
@@ -145,37 +165,26 @@ export function keyframeFixInstruction(findings: readonly Finding[], shot: Shot,
   // a prop a finding names: by its full name first ("Paper Lantern: the shot says ..."), else by a word of it ("a lit paper lantern")
   const propIn = (text: string) => props.find((prop) => text.startsWith(prop.name))
     ?? props.find((prop) => nameWords(prop.name).some((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)));
-  // the head noun of a part ("tallow candle": candle) in a prop's written state or neutral look, never the prop's own name
-  const holderOf = (thing: string) => {
-    const head = thing.toLowerCase().split(/\s+/).at(-1) ?? '';
-    const names = new RegExp(`\\b${escape(head)}s?\\b`, 'i');
-    return head.length > 2 && !props.some((prop) => names.test(prop.name))
-      ? props.find((prop) => names.test(`${states.get(prop.slug) ?? ''} ${prop.neutralAppearance ?? ''}`)) : undefined;
-  };
+  const holderOf = holders(shot, props, states);
   const lines: string[] = [];
-  const dark = new Set<string>();
-  const stated = new Set<string>();
-  let endStated = false;
+  const said = new Set<string>();
+  // a line said once per instruction: the end position, and each prop's dark line and written state
+  const once = (key: string, line: string) => {
+    if (said.has(key)) return;
+    said.add(key);
+    lines.push(line);
+  };
   for (const finding of findings) {
     if (finding.source !== (closing ? 'end_keyframe' : 'keyframe')) continue;
     const text = bare(finding.text);
     const step = RULES.reduce<Step | undefined>((found, rule) => found ?? rule(text, finding.kind, { cast, propIn, holderOf }), undefined) ?? { line: `${text}.` };
-    if (step.end && closing && shot.endState && !endStated) {
-      endStated = true;
-      lines.push(`Show the end position: ${bare(shot.endState)}.`);
-    }
+    if (step.end && closing && shot.endState) once('end', `Show the end position: ${bare(shot.endState)}.`);
     if (step.line) lines.push(step.line);
     if (!step.prop) continue;
     const state = states.get(step.prop.slug);
-    const prop = props.find(({ slug }) => slug === step.prop?.slug) ?? step.prop;
-    if ((step.dark || (state !== undefined && UNLIT.test(state))) && !dark.has(prop.slug)) {
-      dark.add(prop.slug);
-      lines.push(darkLine(prop));
-    }
-    if (!stated.has(prop.slug)) {
-      stated.add(prop.slug);
-      lines.push(propLine(prop, state, moment));
-    }
+    // a prop that holds a dark light, or that the shot writes dark: the edit says so of the whole prop, so no glow is left behind
+    if (step.dark || writesDark(state)) once(`dark:${step.prop.slug}`, darkLine(step.prop));
+    once(`state:${step.prop.slug}`, propLine(step.prop, state, moment));
   }
   return fitted(lines);
 }

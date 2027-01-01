@@ -313,6 +313,19 @@ describe('a light source the shot writes as dark', () => {
     for (const prompt of [KEYFRAME_CHECK_SYSTEM_PROMPT, END_KEYFRAME_CHECK_SYSTEM_PROMPT, CLIP_CHECK_SYSTEM_PROMPT]) expect(prompt).toMatch(GLOW);
   });
 
+  it('flags "is off" only for a light source, and not a dimming lamp or a dark place', () => {
+    for (const state of ['the lid is off', 'the door is off its hinges', 'the lamp dims', 'hangs in the darkened hallway', 'an unlit candle in a glowing lantern']) {
+      expect(driftCheckShotData(shotWith(state), subjects, 'keyframe').props[0], state).not.toHaveProperty('unlit');
+    }
+    expect(driftCheckShotData(shotWith('the lamp is off'), subjects, 'keyframe').props[0]).toMatchObject({ unlit: true });
+  });
+
+  it('asks a clip about no light of a prop its action lights, and the keyframe still is', () => {
+    const lit = { ...shotWith(UNLIT), action: 'Mio lights the lantern.' };
+    expect(driftCheckShotData(lit, subjects, 'clip').props[0]).not.toHaveProperty('unlit');
+    expect(driftCheckShotData(lit, subjects, 'keyframe').props[0]).toMatchObject({ unlit: true });
+  });
+
   it('keeps the light the judge saw in a dark prop finding, and keeps a lit prop finding as before', () => {
     const output = DriftCheckOutput.parse({ action: { verdict: 'shown' }, props: [{ slug: 'paper-lantern', verdict: 'wrong_state', note: 'paper glows warmly from inside' }] });
     expect(judgeDriftCheck('keyframe', output, shotWith(UNLIT), subjects)).toEqual({ verdict: 'differs', findings: [{ kind: 'prop', source: 'keyframe',
