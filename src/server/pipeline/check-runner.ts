@@ -12,7 +12,7 @@ import { shortAnchor } from '../providers/fal/subject-prompts.js';
 import { GenerationOutputError, ProviderTerminalError, type CostEstimate, type GenerationProvider, type GenerationRequest } from '../providers/types.js';
 import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, subjectNoun, wardrobeCheckRequest, WardrobeCheckOutput, wardrobeFindings, withWardrobeFindings, type DriftCheckRequest, type DriftCheckSubject, type WardrobeCheckRequest } from './drift-check.js';
 import type { CheckAction } from '../../shared/actions.js';
-import type { PipelineDeps } from './orchestrator.js';
+import type { PipelineDeps } from './action-context.js';
 import { shotFingerprint } from './staleness.js';
 
 /** What a clip check is judged against: the shot's end position, its later actions, and the cast references it compared. */
