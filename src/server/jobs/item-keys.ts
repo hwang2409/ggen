@@ -1,0 +1,46 @@
+/**
+ * The item key grammar of a job's calls: the only place that writes or reads one. The ledger (`generation_attempts`),
+ * saved job results, and the job outcome are keyed on these strings, so they are a stored format: never reword one.
+ *
+ *   character:<id>:reference        shot:<id>:keyframe | :end-keyframe | :clip      document:<kind>:initial | :repair
+ *   <media>:neutral (prop writer)   <media>:check (drift check)                     <media>:wardrobe:check (wardrobe call)
+ */
+
+/** What a call does for its item: the media itself, the legacy prop writer before it, its drift check, or the check's wardrobe call. */
+export type CallRole = 'primary' | 'neutral' | 'check' | 'wardrobe';
+export type MediaAction = 'character-references' | 'keyframes' | 'end-keyframes' | 'clips';
+export type DocumentKind = 'bible' | 'script' | 'shotList' | 'captions';
+
+const MEDIA_KEY = {
+  'character-references': (id: string) => `character:${id}:reference`,
+  keyframes: (id: string) => `shot:${id}:keyframe`,
+  'end-keyframes': (id: string) => `shot:${id}:end-keyframe`,
+  clips: (id: string) => `shot:${id}:clip`,
+} as const satisfies Record<MediaAction, (id: string) => string>;
+
+const SUFFIX = { primary: '', neutral: ':neutral', check: ':check', wardrobe: ':wardrobe:check' } as const satisfies Record<CallRole, string>;
+
+/** The key of one call of a media item: the media itself, or a call chained to it. */
+export const mediaCallKey = (action: MediaAction, id: string, role: CallRole = 'primary'): string => `${MEDIA_KEY[action](id)}${SUFFIX[role]}`;
+
+export const documentItemKey = (kind: DocumentKind, attempt: 'initial' | 'repair'): string => `document:${kind}:${attempt}`;
+
+/** The role of a stored call, from its key: attempts and saved items carry only the key. */
+export function storedCallRole(itemKey: string): CallRole {
+  if (itemKey.endsWith(SUFFIX.wardrobe)) return 'wardrobe';
+  if (itemKey.endsWith(SUFFIX.check)) return 'check';
+  if (itemKey.endsWith(SUFFIX.neutral)) return 'neutral';
+  return 'primary';
+}
+
+/**
+ * An advisory call (a check, or its wardrobe call) judges work its job already finished. Its refusal is recorded on that
+ * work by the handler and never fails the job; its spend is still settled or released like any attempt.
+ */
+export const isAdvisoryRole = (role: CallRole): boolean => role === 'check' || role === 'wardrobe';
+export const isAdvisoryItem = (itemKey: string): boolean => isAdvisoryRole(storedCallRole(itemKey));
+
+/** Progress counts the work a job makes. Advisory checks count only in a job that runs checks alone; a wardrobe call is part of its check. */
+export function progressUnits(roles: readonly CallRole[]): number {
+  return roles.filter((role) => !isAdvisoryRole(role)).length || roles.filter((role) => role !== 'wardrobe').length;
+}

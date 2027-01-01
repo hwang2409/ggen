@@ -13,7 +13,7 @@ import { clipCheckOutdated, laterFingerprint, type DriftCheck, type ShotListShot
 import { createAssetStorage } from '../src/server/assets/storage';
 import { migrate, openDatabase } from '../src/server/db';
 import { createAssetRepository, createDocumentRepository, createProjectRepository } from '../src/server/db/repositories';
-import { ensureAttempts, JobRegistry, JobWorker, getJob, recoverStaleJobs, requestCancellation, wardrobeItemKey } from '../src/server/jobs';
+import { ensureAttempts, JobRegistry, JobWorker, getJob, recoverStaleJobs, mediaCallKey, requestCancellation } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler, type PipelineAction } from '../src/server/pipeline/orchestrator';
 import { DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, wardrobeFindings, WardrobeCheckOutput, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
 import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, setDocumentStatus } from '../src/server/pipeline/staleness';
@@ -785,7 +785,7 @@ describe('automatic clip check', () => {
     // primary clips first, then each clip's check and wardrobe call in shot order
     expect(plan.estimates).toHaveLength(6);
     jobId = enqueuePipelinePlan(context.db, context.project.id, 'clips', plan, 'explicit').id;
-    const [first, second] = shots.map((id) => ({ clip: `shot:${id}:clip`, check: `shot:${id}:clip:check`, wardrobe: wardrobeItemKey(`shot:${id}:clip:check`) }));
+    const [first, second] = shots.map((id) => ({ clip: `shot:${id}:clip`, check: `shot:${id}:clip:check`, wardrobe: mediaCallKey('clips', id, 'wardrobe') }));
     keys = [first.check, first.wardrobe, second.clip, second.check, second.wardrobe];
     // the second shot's calls are already reserved when the first clip fails, as after an earlier pass
     ensureAttempts(context.db, jobId, 'fal', [
@@ -808,7 +808,7 @@ describe('automatic clip check', () => {
     const context = setup('fal', paidClips());
     const shots = await readyForTwoClips(context);
     const lead = castOf(context, shots[0])[0].slug;
-    const [first, second] = shots.map((id) => ({ check: `shot:${id}:clip:check`, wardrobe: wardrobeItemKey(`shot:${id}:clip:check`) }));
+    const [first, second] = shots.map((id) => ({ check: `shot:${id}:clip:check`, wardrobe: mediaCallKey('clips', id, 'wardrobe') }));
     const keys = [first.check, first.wardrobe, second.check, second.wardrobe];
     let jobId = '';
     let failing = '';

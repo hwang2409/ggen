@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { CONTENT_REJECTION, isContentRejection } from '../../shared/provider-errors.js';
 import { GenerationOutputError, ProviderTerminalError, WritingRepairNeededError, type CostEstimate, type GenerationResult, type LlmUsage, type MediaDelivery, type OutputErrorKind, type SubmittedGeneration } from '../providers/types.js';
+import { isAdvisoryItem, progressUnits, storedCallRole } from './item-keys.js';
 import { activeReservationsForJob, markSubmitted as markSpendSubmitted, release, reserveBatch, settle, settleManually } from '../spend/index.js';
 
 export type AttemptState = 'reserved' | 'submitting' | 'submitted' | 'collected' | 'settled' | 'released' | 'ambiguous' | 'failed';
@@ -88,20 +89,9 @@ export function jobAttempts(db: Database.Database, jobId: string): GenerationAtt
   return (db.prepare('SELECT * FROM generation_attempts WHERE job_id = ? ORDER BY item_key, attempt').all(jobId) as AttemptRow[]).map(mapAttempt);
 }
 
-/**
- * An advisory call (`<item>:check`) judges work its job already finished. Its refusal is recorded on that
- * work by the handler and never fails the job; its spend is still settled or released like any attempt.
- */
-export const isAdvisoryItem = (itemKey: string): boolean => itemKey.endsWith(':check');
-
-const WARDROBE_ITEM = ':wardrobe:check';
-/** The wardrobe call of a clip check (`shot:<id>:clip:check` -> `shot:<id>:clip:wardrobe:check`): advisory, and part of that check. */
-export const wardrobeItemKey = (checkKey: string): string => checkKey.replace(/:check$/, WARDROBE_ITEM);
-
-/** Progress counts the work a job makes. Advisory checks count only in a job that runs checks alone; a wardrobe call is part of its check. */
+/** Progress of the stored calls a job settled or saved. */
 export function progressCount(itemKeys: Iterable<string>): number {
-  const keys = [...new Set(itemKeys)];
-  return keys.filter((key) => !isAdvisoryItem(key)).length || keys.filter((key) => !key.endsWith(WARDROBE_ITEM)).length;
+  return progressUnits([...new Set(itemKeys)].map(storedCallRole));
 }
 
 export type JobOutcome = {
@@ -264,7 +254,7 @@ export function ensureAttempts(
       model: estimate.model,
       operation: estimate.operation,
       // a wardrobe call settles as part of its clip check; its own kind lets the review count it apart from the checks
-      kind: itemKey.endsWith(WARDROBE_ITEM) ? 'wardrobeCheck' : estimate.operation,
+      kind: storedCallRole(itemKey) === 'wardrobe' ? 'wardrobeCheck' : estimate.operation,
       repair: 'repair' in estimate && estimate.repair === true,
     })));
     missing.forEach((item, index) => {

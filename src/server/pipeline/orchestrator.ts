@@ -14,7 +14,7 @@ import {
   createProjectRepository,
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
-import { createJob, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, RecoverableHandlerError, releaseReservedAttempts, runGeneration, wardrobeItemKey, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
+import { createJob, documentItemKey, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, mediaCallKey, progressUnits, RecoverableHandlerError, releaseReservedAttempts, runGeneration, type CallRole, type Job, type JobContext, type JobRegistry, type MediaAction } from '../jobs/index.js';
 import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CastReference, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type KeyframeFix, type SeriesContext } from '../providers/types.js';
 import { keyframeImages, keyframeRequestPrompt, referencePrompt } from '../providers/fal/images.js';
 import { frameReferenceSlugs } from '../../shared/prop-frame.js';
@@ -307,8 +307,9 @@ export function enqueuePipelinePlan(
     const project = createProjectRepository(db).get(projectId);
     if (!project) throw new Error('project not found');
     const resolved = [...plan.resolvedItemIds];
-    if (project.providerMode === 'fal') plan.requests.forEach((request, index) => {
-      if (isMediaRequest(request)) assertMediaNotRejected(db, projectId, mediaItem(action, resolved[index]).itemKey, request);
+    const chains = planCalls(action, resolved, plan.requests, plan.provider);
+    if (project.providerMode === 'fal') chains.forEach((chain, index) => {
+      if (isMediaRequest(chain[0].request)) assertMediaNotRejected(db, projectId, resolved[index], chain);
     });
     const active = activePipelineItems(db, projectId, action, plan.episodeId);
     if (active) {
@@ -335,8 +336,7 @@ export function enqueuePipelinePlan(
         ...(plan.writingRetry ? { writingRetry: true } : {}),
       },
       // a keyframe or clip and its check (with its wardrobe call) are one unit of progress
-      progressTotal: Math.max(resolved.length, plan.estimates.length
-        - plan.requests.flatMap((request) => chainedRequests(request, plan.provider)).filter((chained) => chained.kind !== 'neutralAppearance').length),
+      progressTotal: Math.max(resolved.length, progressUnits(chains.flat().map(({ role }) => role))),
     });
   });
 }
@@ -477,7 +477,7 @@ function planWriting(db: Database.Database, projectId: string, episodeId: string
   if (previous?.status !== 'failed') return { request };
   if (previous.wasRepair) throw new Error('The schema repair failed. Edit the source before generating again.');
   if (previous.code === 'repair_needed') {
-    const repair = (latestAttempt(db, previous.id, `document:${request.kind}:initial`)?.error as GenerationOutputError | null)?.repair;
+    const repair = (latestAttempt(db, previous.id, documentItemKey(request.kind, 'initial'))?.error as GenerationOutputError | null)?.repair;
     if (!repair?.repairAllowed) throw new Error('The retry needs repair, but there is no repairable output.');
     return { request: { ...request, input: { ...request.input, repair: { invalidOutput: repair.invalidOutput, issues: repair.issues } } } as WritingRequest };
   }
@@ -537,7 +537,7 @@ async function runCaptions(
   request: Extract<GenerationRequest, { kind: 'captions' }>,
   estimate: CostEstimate,
 ) {
-  const itemKey = 'document:captions:initial';
+  const itemKey = documentItemKey('captions', 'initial');
   if (context.completedItemIds().has(itemKey)) return;
   const attempt = latestAttempt(context.db, job.id, itemKey);
   if ((!attempt || attempt.state === 'released') && !captionSourceIsCurrent(context.db, job, request)) throw new Error('caption source changed before submission');
@@ -579,8 +579,7 @@ async function runDocument(
   writingRetry?: true,
 ) {
   const documents = createDocumentRepository(context.db);
-  const resultItemKey = `document:${request.kind}`;
-  const initialItemKey = `${resultItemKey}:initial`;
+  const initialItemKey = documentItemKey(request.kind, 'initial');
   if (context.completedItemIds().has(initialItemKey)) return;
   let repairItemKey: string | undefined;
   let result: GenerationResult;
@@ -591,7 +590,7 @@ async function runDocument(
     if (request.input.repair) throw error;
     if (writingRetry || request.input.afterTruncation) throw new WritingRepairNeededError();
     const repair = { invalidOutput: error.repair.invalidOutput, issues: error.repair.issues };
-    repairItemKey = `${resultItemKey}:repair`;
+    repairItemKey = documentItemKey(request.kind, 'repair');
     result = await runGeneration(context.db, job.id, provider, { ...request, input: { ...request.input, repair } } as GenerationRequest, { itemKey: repairItemKey });
   }
   if (!('content' in result)) throw new Error('document generation returned media');
@@ -614,7 +613,7 @@ async function runDocument(
 }
 
 type MediaRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' | 'clip' }>;
-type MediaWork = { itemKey: string; request: MediaRequest; identity: { characterId?: string; shotId?: string } };
+type MediaWork = { request: MediaRequest };
 
 function characterReferenceWork(id: string, bible: BibleInput, characterRows: CharacterRow[]): MediaWork {
   const character = characterRows.find((row) => row.id === id);
@@ -623,9 +622,7 @@ function characterReferenceWork(id: string, bible: BibleInput, characterRows: Ch
     ? { prop: JSON.parse(character.description_json) as BibleProp, visualRules: bible.visualRules }
     : { character: JSON.parse(character.description_json) as BibleCharacter, props: (bible.props ?? []).map(({ slug, name }) => ({ slug, name })), visualRules: bible.visualRules };
   return {
-    itemKey: `character:${id}:reference`,
     request: { kind: 'characterReference', input },
-    identity: { characterId: id },
   };
 }
 
@@ -672,7 +669,6 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
     return { assetId, localPath: deps.storage.pathForTrustedAsset(assetId) };
   });
   return {
-    itemKey: `shot:${id}:keyframe`,
     request: {
       kind: 'keyframe',
       input: {
@@ -684,7 +680,6 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
         ...(fix ? { fix } : {}),
       },
     },
-    identity: { shotId: id },
   };
 }
 
@@ -712,7 +707,7 @@ function endKeyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, char
   const work = keyframeWork(id, deps, bible, characterRows, shotRows, 'closing', fix);
   if (work.request.kind !== 'keyframe') throw new Error('keyframe work returned another request');
   const start = { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) };
-  return { ...mediaItem('end-keyframes', id), request: { ...work.request, input: { ...work.request.input, end: { start, endState: content.endState } } } };
+  return { request: { ...work.request, input: { ...work.request.input, end: { start, endState: content.endState } } } };
 }
 
 function clipWork(db: Database.Database, id: string, deps: PipelineDeps, shotRows: ShotRow[], bible: BibleInput, characterRows: CharacterRow[]): MediaWork {
@@ -722,7 +717,6 @@ function clipWork(db: Database.Database, id: string, deps: PipelineDeps, shotRow
   // the clip gate refuses a stale approved end frame, and a queued clip rechecks it before it reserves
   const end = clipEnd(row);
   return {
-    itemKey: `shot:${id}:clip`,
     request: { kind: 'clip', input: {
       shot: content,
       keyframe: { assetId: row.approved_keyframe_asset_id, localPath: deps.storage.pathForTrustedAsset(row.approved_keyframe_asset_id) },
@@ -733,7 +727,6 @@ function clipWork(db: Database.Database, id: string, deps: PipelineDeps, shotRow
       ...(end ? { end: { ...end, localPath: deps.storage.pathForTrustedAsset(end.assetId) } } : {}),
       ...(references.length ? { castReferences: references } : {}),
     } },
-    identity: { shotId: id },
   };
 }
 
@@ -757,13 +750,67 @@ function mediaWork(db: Database.Database, action: PipelineInput['action'], id: s
   return work;
 }
 
-function mediaItem(action: PipelineInput['action'], id: string) {
-  if (action === 'character-references') return { itemKey: `character:${id}:reference`, identity: { characterId: id } };
-  if (action === 'keyframes') return { itemKey: `shot:${id}:keyframe`, identity: { shotId: id } };
-  if (action === 'end-keyframes') return { itemKey: `shot:${id}:end-keyframe`, identity: { shotId: id } };
-  if (action === 'clips') return { itemKey: `shot:${id}:clip`, identity: { shotId: id } };
-  throw new Error(`action ${action} does not generate media`);
+const isMediaAction = (action: PipelineInput['action']): action is MediaAction =>
+  action === 'character-references' || action === 'keyframes' || action === 'end-keyframes' || action === 'clips';
+
+const mediaIdentity = (action: MediaAction, id: string): { characterId?: string; shotId?: string } => (action === 'character-references' ? { characterId: id } : { shotId: id });
+
+/** One call an item makes, under its ledger key. */
+type Call = Readonly<{ role: CallRole; itemKey: string; request: GenerationRequest }>;
+/** A call of a stored job, with the estimate its plan priced it at; a job planned before the call existed has none. */
+type PlannedCall = Call & Readonly<{ estimate: CostEstimate | undefined }>;
+
+/** The media whose current asset each check action judges: its check reuses the key of the check chained after that media. */
+const CHECKED_MEDIA = { 'clip-checks': 'clips', 'end-keyframe-checks': 'end-keyframes' } as const satisfies Record<CheckAction, MediaAction>;
+
+/**
+ * Every call one planned item makes, in the order its job reserves and runs them: the media (or, for a check action,
+ * the check), then the legacy prop writer, or the check of a paid keyframe or clip and the wardrobe call after a clip
+ * check. A writing or captions job has one call and no item id.
+ */
+function itemCalls(action: PipelineInput['action'], itemId: string | undefined, request: GenerationRequest, provider: Pick<GenerationProvider, 'name'>): Call[] {
+  if (action === 'bible' || action === 'script' || action === 'shot-list' || action === 'captions') {
+    if (request.kind !== 'bible' && request.kind !== 'script' && request.kind !== 'shotList' && request.kind !== 'captions') throw new Error(`${action} plan contains a media request`);
+    return [{ role: 'primary', itemKey: documentItemKey(request.kind, 'initial'), request }];
+  }
+  if (!itemId) throw new Error(`${action} plan has a request without its item`);
+  const media = isMediaAction(action) ? action : CHECKED_MEDIA[action];
+  const call = (role: CallRole, chained: GenerationRequest): Call => ({ role, itemKey: mediaCallKey(media, itemId, role), request: chained });
+  const neutral = neutralAppearanceRequest(request);
+  const check = isMediaAction(action) ? plannedDriftCheck(request, provider) : request;
+  const wardrobe = check && wardrobeCheckRequest(check, provider);
+  return [
+    ...(isMediaAction(action) ? [call('primary', request)] : []),
+    ...(neutral ? [call('neutral', neutral)] : []),
+    ...(check ? [call('check', check)] : []),
+    ...(wardrobe ? [call('wardrobe', wardrobe)] : []),
+  ];
 }
+
+/** The calls of every planned item, in item order. */
+function planCalls(action: PipelineInput['action'], itemIds: readonly string[], requests: readonly GenerationRequest[], provider: Pick<GenerationProvider, 'name'>): Call[][] {
+  return requests.map((request, index) => itemCalls(action, itemIds[index], request, provider));
+}
+
+/**
+ * The stored estimate layout: each item's first call in item order (aligned with `requests`), then the rest of every
+ * item's calls in item order. Queued jobs hold this array, so the layout is a stored format.
+ */
+function encodeEstimates(chains: readonly Call[][], provider: GenerationProvider): CostEstimate[] {
+  return [
+    ...chains.map(([first]) => provider.estimate(first.request)),
+    ...chains.flatMap(([, ...rest]) => rest.map(({ request }) => provider.estimate(request))),
+  ];
+}
+
+/** The calls of a stored job, each with the estimate its plan stored for it (`encodeEstimates`). */
+function decodeEstimates(input: PipelineInput, provider: Pick<GenerationProvider, 'name'>): PlannedCall[][] {
+  let rest = input.requests.length;
+  return planCalls(input.action, input.itemIds, input.requests, provider)
+    .map((chain, index) => chain.map((call, position) => ({ ...call, estimate: input.estimates[position === 0 ? index : rest++] })));
+}
+
+const roleCall = <C extends Call>(chain: readonly C[], role: CallRole): C | undefined => chain.find((call) => call.role === role);
 
 function isMediaRequest(request: GenerationRequest): request is MediaRequest {
   return request.kind === 'characterReference' || request.kind === 'keyframe' || request.kind === 'clip';
@@ -786,8 +833,11 @@ function mediaContent(request: MediaRequest): string {
   return JSON.stringify([mediaProfile ?? 'photoreal', seed, referencePrompt(request.input)]);
 }
 
-function assertMediaNotRejected(db: Database.Database, projectId: string, itemKey: string, request: MediaRequest): void {
-  const writerKey = neutralAppearanceRequest(request) ? `${itemKey}:neutral` : null;
+/** Refuse media fal already refused for this same content, in its own call or its prop writer's, unless something changed. */
+function assertMediaNotRejected(db: Database.Database, projectId: string, itemId: string, chain: readonly Call[]): void {
+  const [{ itemKey, request }] = chain;
+  if (!isMediaRequest(request)) throw new Error('media plan contains a non-media request');
+  const writerKey = roleCall(chain, 'neutral')?.itemKey ?? null;
   const rejected = db.prepare(`
     SELECT json_extract(j.input_json, '$.requests[' || items.key || ']') AS request, a.error_json AS error
     FROM generation_attempts a JOIN jobs j ON a.job_id = j.id
@@ -796,7 +846,7 @@ function assertMediaNotRejected(db: Database.Database, projectId: string, itemKe
       AND (a.item_key = @writerKey OR (a.item_key = @itemKey AND (@writerKey IS NULL OR EXISTS (
         SELECT 1 FROM generation_attempts writer WHERE writer.job_id = j.id AND writer.item_key = @writerKey
       ))))
-  `).all({ itemId: itemKey.split(':')[1], projectId, itemKey, writerKey }) as Array<{ request: string | null; error: string }>;
+  `).all({ itemId, projectId, itemKey, writerKey }) as Array<{ request: string | null; error: string }>;
   if (!rejected.some((row) => row.request && isContentRejection(JSON.parse(row.error))
     && mediaContent(JSON.parse(row.request) as MediaRequest) === mediaContent(request))) return;
   const edit = request.kind === 'characterReference' ? 'Edit the character or prop in the series guide'
@@ -871,18 +921,17 @@ async function deriveNeutralReference(
   context: JobContext,
   provider: GenerationProvider,
   reference: {
-    itemKey: string;
+    image: PlannedCall;
+    writer: PlannedCall;
     request: Extract<MediaRequest, { kind: 'characterReference' }>;
-    derive: NonNullable<ReturnType<typeof neutralAppearanceRequest>>;
-    imageEstimate: CostEstimate;
-    writerEstimate?: CostEstimate;
     needsClaim: boolean;
     claimIsCurrent: () => boolean;
   },
 ): Promise<MediaRequest | undefined> {
-  const { itemKey, request, derive, imageEstimate, writerEstimate, needsClaim, claimIsCurrent } = reference;
+  const { image, writer, request, needsClaim, claimIsCurrent } = reference;
   if (!('prop' in request.input)) throw new Error('only prop references need a neutral appearance');
-  const writerKey = `${itemKey}:neutral`;
+  const { itemKey } = image;
+  const { itemKey: writerKey, request: derive } = writer;
   if (!needsClaim && !latestAttempt(context.db, job.id, writerKey)) {
     // Settle an image already submitted by the old fallback, but never publish it as neutral.
     const old = await runGeneration(context.db, job.id, provider, request, { itemKey });
@@ -891,8 +940,8 @@ async function deriveNeutralReference(
   }
   // Reserve both calls before spending on the writer. On recovery reuse the same attempts.
   ensureAttempts(context.db, job.id, provider.name, [
-    { itemKey: writerKey, estimate: writerEstimate ?? provider.estimate(derive) },
-    { itemKey, estimate: imageEstimate },
+    { itemKey: writerKey, estimate: writer.estimate ?? provider.estimate(derive) },
+    { itemKey, estimate: image.estimate ?? provider.estimate(request) },
   ]);
   const result = await runGeneration(context.db, job.id, provider, derive, { itemKey: writerKey });
   if (result.kind !== 'neutralAppearance' || !result.neutralAppearance.trim()) throw new Error('The writer did not return a neutral appearance.');
@@ -951,13 +1000,12 @@ async function runDriftCheck(
   job: Job,
   context: JobContext,
   provider: GenerationProvider,
-  itemKey: string,
   request: DriftCheckRequest,
-  estimate?: CostEstimate,
-  wardrobeEstimate?: CostEstimate,
+  planned: PlannedCall,
+  plannedWardrobe: PlannedCall | undefined,
 ): Promise<void> {
-  const wardrobe = chainedWardrobe(job, context, provider, itemKey, request, estimate, wardrobeEstimate);
-  const check = await checkCall(job, context, provider, itemKey, request, estimate);
+  const wardrobe = chainedWardrobe(job, context, provider, request, planned, plannedWardrobe);
+  const check = await checkCall(job, context, provider, planned.itemKey, request, planned.estimate);
   const joined = await wardrobe.after(check);
   if (joined) saveDriftCheck(context.db, checkedAsset(request).assetId, joined.check, { context, itemKeys: joined.itemKeys });
 }
@@ -999,15 +1047,17 @@ function chainedWardrobe(
   job: Job,
   context: JobContext,
   provider: GenerationProvider,
-  itemKey: string,
   request: DriftCheckRequest,
-  estimate: CostEstimate | undefined,
-  wardrobeEstimate: CostEstimate | undefined,
+  planned: PlannedCall,
+  plannedWardrobe: PlannedCall | undefined,
 ): { after(check: DriftCheck | undefined): Promise<{ check: DriftCheck; itemKeys: string[] } | undefined> } {
+  const { itemKey } = planned;
+  const wardrobeEstimate = plannedWardrobe?.estimate;
+  // the call sent is built from the published check: the planned one priced a clip that did not exist yet
   const wardrobe = wardrobeEstimate && wardrobeCheckRequest(request, provider);
-  if (!wardrobe) return { async after(check) { return check && { check, itemKeys: [itemKey] }; } };
-  const wardrobeKey = wardrobeItemKey(itemKey);
-  ensureAttempts(context.db, job.id, provider.name, [{ itemKey, estimate: estimate ?? provider.estimate(request) }, { itemKey: wardrobeKey, estimate: wardrobeEstimate }]);
+  if (!plannedWardrobe || !wardrobeEstimate || !wardrobe) return { async after(check) { return check && { check, itemKeys: [itemKey] }; } };
+  const wardrobeKey = plannedWardrobe.itemKey;
+  ensureAttempts(context.db, job.id, provider.name, [{ itemKey, estimate: planned.estimate ?? provider.estimate(request) }, { itemKey: wardrobeKey, estimate: wardrobeEstimate }]);
   return {
     async after(check) {
       if (check?.state !== 'done') {
@@ -1078,18 +1128,16 @@ function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: 
 
 async function runChecks(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput & { action: CheckAction }) {
   const clips = input.action === 'clip-checks';
-  // wardrobe calls follow the check estimates in item order
-  let chainedEstimateIndex = input.requests.length;
-  for (const [index, id] of input.itemIds.entries()) {
+  for (const chain of decodeEstimates(input, provider)) {
     if (context.isCancellationRequested()) break;
-    const check = input.requests[index];
+    const [planned] = chain;
+    const check = planned.request;
     const expected = clips ? 'clipCheck' : 'keyframeCheck';
     if (check.kind !== expected || (check.kind === 'keyframeCheck' && !check.input.end)) {
       throw new Error(`${input.action} plan contains a request that is not ${clips ? 'a clip' : 'an end frame'} check`);
     }
-    const wardrobeEstimate = wardrobeCheckRequest(check, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
     // the same item key as the check chained after the asset in its own job
-    const itemKey = `${mediaItem(clips ? 'clips' : 'end-keyframes', id).itemKey}:check`;
+    const { itemKey } = planned;
     if (context.completedItemIds().has(itemKey)) continue;
     // a new asset, a stale asset, or a check written meanwhile makes this claim void
     const basis = check.kind === 'clipCheck'
@@ -1097,7 +1145,7 @@ async function runChecks(job: Job, context: JobContext, provider: GenerationProv
     const asset = checkedAsset(check);
     if (!checkClaimIsCurrent(context.db, job.id, itemKey, asset.assetId, basis)) continue;
     if (provider.name === 'mock') saveDriftCheck(context.db, asset.assetId, skippedDriftCheck(driftCheckSubject(check), check.input.shot));
-    else await runDriftCheck(job, context, provider, itemKey, check, input.estimates[index], wardrobeEstimate);
+    else await runDriftCheck(job, context, provider, check, planned, roleCall(chain, 'wardrobe'));
   }
   return { completedItemIds: [...context.completedItemIds()] };
 }
@@ -1108,7 +1156,7 @@ async function runChecks(job: Job, context: JobContext, provider: GenerationProv
  */
 type DriftCheckChain = {
   /** Reserve the asset and its check before spending on either. On recovery the same attempts are reused. */
-  reserve(assetEstimate: CostEstimate): void;
+  reserve(): void;
   /** After the asset is published: the paid check, or a skipped mark on free preview media. */
   run(asset: Pick<Asset, 'id'>): Promise<void>;
   /** Recovery after the asset was saved: finish a check that was reserved or already sent. */
@@ -1122,81 +1170,76 @@ function withDriftCheck(
   context: JobContext,
   deps: PipelineDeps,
   provider: GenerationProvider,
-  request: GenerationRequest,
-  assetKey: string,
-  estimate: CostEstimate | undefined,
-  wardrobeEstimate: CostEstimate | undefined,
+  chain: readonly PlannedCall[],
 ): DriftCheckChain {
+  const [media] = chain;
+  const { request, itemKey: assetKey } = media;
   if (request.kind !== 'clip' && request.kind !== 'keyframe') return { reserve() {}, async run() {}, async resume() {}, release() {} };
   const { db } = context;
-  const itemKey = `${assetKey}:check`;
+  const planned = roleCall(chain, 'check');
+  const wardrobe = roleCall(chain, 'wardrobe');
+  const estimate = planned?.estimate;
   // an end keyframe is judged as the shot's closing moment, beside its start frame
   const subject: DriftCheckSubject = request.kind === 'keyframe' && request.input.end ? 'end_keyframe' : request.kind;
   const check = async (asset: Pick<Asset, 'id'>) => {
-    if (!estimate || !checkClaimIsCurrent(db, job.id, itemKey, asset.id)) return;
+    if (!planned || !estimate || !checkClaimIsCurrent(db, job.id, planned.itemKey, asset.id)) return;
     const published = driftCheckRequest(request, { assetId: asset.id, localPath: deps.storage.pathForTrustedAsset(asset.id) });
-    await runDriftCheck(job, context, provider, itemKey, published, estimate, wardrobeEstimate);
+    await runDriftCheck(job, context, provider, published, planned, wardrobe);
   };
   return {
-    reserve(assetEstimate) {
-      if (estimate) {
-        ensureAttempts(db, job.id, provider.name, [{ itemKey: assetKey, estimate: assetEstimate }, { itemKey, estimate },
-          ...(wardrobeEstimate ? [{ itemKey: wardrobeItemKey(itemKey), estimate: wardrobeEstimate }] : [])]);
-      }
+    reserve() {
+      // the calls in chain order: the asset, its check, and the check's wardrobe call when the plan priced one
+      if (estimate) ensureAttempts(db, job.id, provider.name, chain.flatMap((call) => (call.estimate ? [{ itemKey: call.itemKey, estimate: call.estimate }] : [])));
     },
     async run(asset) {
       if (estimate) await check(asset);
       else if (provider.name === 'mock') saveDriftCheck(db, asset.id, skippedDriftCheck(subject, request.input.shot));
     },
     async resume() {
-      if (!estimate || context.completedItemIds().has(itemKey) || !latestAttempt(db, job.id, itemKey)) return;
+      if (!planned || !estimate || context.completedItemIds().has(planned.itemKey) || !latestAttempt(db, job.id, planned.itemKey)) return;
       const saved = (getJob(db, job.id)?.result as { items?: Record<string, { assetId?: string }> } | null)?.items?.[assetKey];
       if (saved?.assetId && createAssetRepository(db).get(saved.assetId)) await check({ id: saved.assetId });
     },
     release() {
       // only this item's unsent calls: the asset, its check, and the check's wardrobe call
-      releaseReservedAttempts(db, job.id, `the ${subjectNoun(subject)} did not complete`, [assetKey, itemKey, wardrobeItemKey(itemKey)]);
+      releaseReservedAttempts(db, job.id, `the ${subjectNoun(subject)} did not complete`, chain.map(({ itemKey }) => itemKey));
     },
   };
 }
 
 async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, provider: GenerationProvider, input: PipelineInput) {
   const failures: Array<{ itemId: string; error: string }> = [];
-  // chained calls (prop writer, keyframe or clip check) follow the primary estimates in item order
-  let chainedEstimateIndex = input.requests.length;
-  for (const [index, id] of input.itemIds.entries()) {
+  const { action } = input;
+  if (!isMediaAction(action)) throw new Error(`action ${action} does not generate media`);
+  for (const [index, chain] of decodeEstimates(input, provider).entries()) {
     if (context.isCancellationRequested()) break;
-    const work = mediaItem(input.action, id);
-    let request = input.requests[index];
-    const derive = neutralAppearanceRequest(request);
-    const writerEstimate = derive ? input.estimates[chainedEstimateIndex++] : undefined;
-    const planned = plannedDriftCheck(request, provider);
-    const checkEstimate = planned ? input.estimates[chainedEstimateIndex++] : undefined;
-    const wardrobeEstimate = planned && wardrobeCheckRequest(planned, provider) ? input.estimates[chainedEstimateIndex++] : undefined;
-    const driftCheck = withDriftCheck(job, context, deps, provider, request, work.itemKey, checkEstimate, wardrobeEstimate);
-    if (context.completedItemIds().has(work.itemKey)) {
+    const id = input.itemIds[index];
+    const [media] = chain;
+    const { itemKey } = media;
+    let { request } = media;
+    const writer = roleCall(chain, 'neutral');
+    const driftCheck = withDriftCheck(job, context, deps, provider, chain);
+    if (context.completedItemIds().has(itemKey)) {
       await driftCheck.resume();
       continue;
     }
-    const attempt = latestAttempt(context.db, job.id, work.itemKey);
+    const attempt = latestAttempt(context.db, job.id, itemKey);
     const needsClaim = !attempt || attempt.state === 'reserved' || attempt.state === 'released';
     const claimIsCurrent = () => mediaClaimIsCurrent(context.db, job, deps, input, index);
     try {
       if (needsClaim && !claimIsCurrent()) continue;
       if (!isMediaRequest(request)) throw new Error('media plan contains a non-media request');
-      if (provider.name === 'fal' && needsClaim) assertMediaNotRejected(context.db, job.projectId, work.itemKey, request);
-      if (needsClaim) driftCheck.reserve(input.estimates[index]);
-      if (derive && request.kind === 'characterReference') {
-        const neutral = await deriveNeutralReference(job, context, provider, {
-          itemKey: work.itemKey, request, derive, imageEstimate: input.estimates[index], writerEstimate, needsClaim, claimIsCurrent,
-        });
+      if (provider.name === 'fal' && needsClaim) assertMediaNotRejected(context.db, job.projectId, id, chain);
+      if (needsClaim) driftCheck.reserve();
+      if (writer && request.kind === 'characterReference') {
+        const neutral = await deriveNeutralReference(job, context, provider, { image: media, writer, request, needsClaim, claimIsCurrent });
         if (!neutral) break;
         request = neutral;
       }
-      const result = await runGeneration(context.db, job.id, provider, request, { itemKey: work.itemKey, plannedEstimate: input.estimates[index] });
+      const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: media.estimate });
       if (!('file' in result)) throw new Error('media generation returned a document');
-      const asset = await publishMedia(job, context, deps, provider, request, result, work.itemKey, work.identity);
-      context.saveItemResult(work.itemKey, { assetId: asset.id });
+      const asset = await publishMedia(job, context, deps, provider, request, result, itemKey, mediaIdentity(action, id));
+      context.saveItemResult(itemKey, { assetId: asset.id });
       await driftCheck.run(asset);
     } catch (error) {
       // a check still at fal backs the whole job off; it never fails its saved asset
@@ -1207,18 +1250,6 @@ async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, 
   }
   if (failures.length) throw new Error(`pipeline items failed: ${JSON.stringify(failures)}`);
   return { completedItemIds: [...context.completedItemIds()] };
-}
-
-/**
- * The calls chained after one planned request, in the order their estimates follow the primary ones: the legacy prop
- * writer, or the check of a paid shot keyframe or clip, and the wardrobe call after a clip check.
- */
-function chainedRequests(request: GenerationRequest, provider: Pick<GenerationProvider, 'name'>): GenerationRequest[] {
-  const derive = neutralAppearanceRequest(request);
-  if (derive) return [derive];
-  const check = plannedDriftCheck(request, provider);
-  const wardrobe = wardrobeCheckRequest(check ?? request, provider);
-  return [...(check ? [check] : []), ...(wardrobe ? [wardrobe] : [])];
 }
 
 function pipelineProvider(deps: PipelineDeps, providerName: 'mock' | 'fal'): GenerationProvider {
@@ -1273,7 +1304,7 @@ export function planPipelineAction(
         return resolvedItemIds.map((id) => {
           const work = mediaWork(db, action, id, deps, bible, characterRows, shotRows,
             fix && { source: keyframeFixSource(db, deps, projectId, id, action as 'keyframes' | 'end-keyframes', fix.assetId), instruction: fix.instruction });
-          if (provider.name === 'fal') assertMediaNotRejected(db, projectId, work.itemKey, work.request);
+          if (provider.name === 'fal') assertMediaNotRejected(db, projectId, id, itemCalls(action, id, work.request, provider));
           return work.request;
         });
       })();
@@ -1283,11 +1314,7 @@ export function planPipelineAction(
     writingRetry,
     resolvedItemIds: Object.freeze([...resolvedItemIds]),
     requests: Object.freeze([...requests]),
-    estimates: Object.freeze([
-      ...requests.map((request) => provider.estimate(request)),
-      // Keep primary estimates aligned with their requests, then add chained calls in item order.
-      ...requests.flatMap((request) => chainedRequests(request, provider).map((chained) => provider.estimate(chained))),
-    ]),
+    estimates: Object.freeze(encodeEstimates(planCalls(action, resolvedItemIds, requests, provider), provider)),
   });
 }
 
@@ -1304,7 +1331,7 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
     } else if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
       const request = input.requests[0];
       if (request.kind !== 'bible' && request.kind !== 'script' && request.kind !== 'shotList') throw new Error('writing action requires a document request');
-      const itemKey = `document:${request.kind}:initial`;
+      const itemKey = documentItemKey(request.kind, 'initial');
       if (!latestAttempt(context.db, job.id, itemKey)) {
         if (request.kind === 'bible' && request.input.styleOnly) {
           const current = approvedDocument(context.db, job.projectId, 'bible').content;
