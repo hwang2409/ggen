@@ -1,5 +1,5 @@
 import type { BibleCharacter, BibleInput, BibleProp, ShotListShot } from '../../../shared/schema/index.js';
-import { propFramingAt, propOnScreen, type ShotMoment } from '../../../shared/prop-frame.js';
+import { propFramingAt, propOnScreen, propStateAt, type ShotMoment } from '../../../shared/prop-frame.js';
 
 export const distinctCastRule = 'Keep each named person distinct: do not swap hair, wardrobe or features between people.';
 
@@ -84,10 +84,10 @@ export function propDesign(prop: BibleProp | undefined, shot: ShotListShot): str
  */
 export function propStateBlock(shot: ShotListShot, moment: ShotMoment, props: BibleInput['props'] = []): string {
   const names = new Map(props.map(({ slug, name }) => [slug, name]));
-  const states = (shot.propStates ?? []).filter(({ slug }) => propOnScreen(shot, { slug, name: names.get(slug) ?? slug }, moment)).map(({ slug, state, endState }) => {
-    const opening = stripTrailingPeriod(state);
-    const visibleState = moment === 'clip' && endState ? `start with ${opening}, then change on screen to ${stripTrailingPeriod(endState)}`
-      : moment === 'closing' && endState ? stripTrailingPeriod(endState) : opening;
+  const states = (shot.propStates ?? []).filter(({ slug }) => propOnScreen(shot, { slug, name: names.get(slug) ?? slug }, moment)).map(({ slug }) => {
+    // the shot writes this prop's state: it is one of `propStates`
+    const { state, endState } = propStateAt(shot, slug, moment)!;
+    const visibleState = endState ? `start with ${stripTrailingPeriod(state)}, then change on screen to ${stripTrailingPeriod(endState)}` : stripTrailingPeriod(state);
     return `${shortAnchor(names.get(slug) ?? slug, 40)}: ${visibleState}`;
   });
   if (!states.length) return '';
@@ -100,8 +100,7 @@ export function propStateBlock(shot: ShotListShot, moment: ShotMoment, props: Bi
  */
 export function framingLine(shot: ShotListShot, prop: Pick<BibleProp, 'slug' | 'name'>, moment: 'opening' | 'closing'): string {
   const { kind } = propFramingAt(shot, prop, moment);
-  const entry = shot.propStates?.find(({ slug }) => slug === prop.slug);
-  const state = stripTrailingPeriod((moment === 'closing' ? entry?.endState : undefined) ?? entry?.state ?? '');
+  const state = stripTrailingPeriod(propStateAt(shot, prop.slug, moment)?.state ?? '');
   if (kind === 'part') return `Only part of the ${prop.name} is in frame (${state}); the rest of it is cut off by the frame edge.`;
   if (kind === 'other') return `Its shot state keeps the whole ${prop.name} out of frame: draw only the parts that state names, or none (${state}).`;
   return '';

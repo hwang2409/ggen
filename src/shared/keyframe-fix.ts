@@ -1,4 +1,5 @@
-import { propFraming } from './prop-frame';
+import { readEarly, readEndPosition, readLooksDifferent, readStaging, readUnexpected } from './finding-text';
+import { propFraming, propStateAt } from './prop-frame';
 import { writesDark } from './light-state';
 import { KEYFRAME_FIX_INSTRUCTION_MAX } from './schema/generation';
 import type { DriftCheck } from './schema/index';
@@ -71,39 +72,46 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // with a detail after "looks different", the line keeps it in brackets
 const detail = (text: string | undefined) => (text ? ` (${text})` : '');
 
+// the finding text is read in ./finding-text.ts, next to the check's writers of it
 const RULES: readonly Rule[] = [
   (text, _kind, context) => {
-    const early = /^(.+?) is already in the (?:keyframe|end frame)\b/.exec(text)?.[1];
+    const early = readEarly(text);
     return early ? earlyLine(early, context) : undefined;
   },
   (text) => {
-    const unexpected = /^(.+?) is in the (?:keyframe|end frame)\b/.exec(text)?.[1];
+    const unexpected = readUnexpected(text);
     return unexpected ? { line: `Remove ${article(unexpected)}: the shot does not have it.` } : undefined;
   },
   (text, kind, { propIn }) => {
     const prop = kind === 'prop' ? propIn(text) : undefined;
     if (!prop) return undefined;
-    const looks = new RegExp(`^${escape(prop.name)} looks different:? ?(.*)$`).exec(text);
-    return { line: looks ? `Draw the ${prop.name} as its reference shows it${detail(looks[1])}.` : undefined, prop };
+    const looks = readLooksDifferent(text, prop.name);
+    return { line: looks === undefined ? undefined : `Draw the ${prop.name} as its reference shows it${detail(looks)}.`, prop };
   },
   (text, kind, { cast }) => {
     const person = kind === 'cast' ? cast.find((character) => text.startsWith(character.name)) : undefined;
     if (!person) return undefined;
-    const looks = /looks different:? ?(.*)$/.exec(text);
-    return { line: looks ? `Draw ${person.name} as the reference shows them${detail(looks[1])}.` : `Show ${person.name}.` };
+    const looks = readLooksDifferent(text);
+    return { line: looks === undefined ? `Show ${person.name}.` : `Draw ${person.name} as the reference shows them${detail(looks)}.` };
   },
-  // an end frame's action findings (`ACTION_TEXT.end_keyframe`, `SAME_AS_START`): the edit names the end position to reach
+  // an end frame's action findings: the edit names the end position to reach
   (text, kind) => {
-    if (kind !== 'action' || !/^(?:Not at the end position|Wrong end position|The end frame|The end position)\b/.test(text)) return undefined;
-    const detail = /^(?:Not at the end position|Wrong end position): (.+)$/.exec(text)?.[1];
-    return { end: true, line: detail ? `Fix the end position: ${detail}.` : undefined };
+    const end = kind === 'action' ? readEndPosition(text) : undefined;
+    return end && { end: true, line: end.detail ? `Fix the end position: ${end.detail}.` : undefined };
   },
+  // a plain action finding is its own line
   (text, kind) => {
     if (kind !== 'action') return undefined;
-    const staging = /^(?:Wrong staging|Not set up) in the keyframe: (.+)$/.exec(text)?.[1];
+    const staging = readStaging(text);
     return { line: staging ? `Fix the staging: ${staging}.` : `${text}.` };
   },
 ];
+
+/** What one finding adds: the first rule that reads it, else the finding as its own line. */
+const stepOf = ({ text, kind }: Finding, context: Context): Step => {
+  const said = bare(text);
+  return RULES.reduce<Step | undefined>((found, rule) => found ?? rule(said, kind, context), undefined) ?? { line: `${said}.` };
+};
 
 const CLOSING = 'Change nothing else.';
 
@@ -142,7 +150,7 @@ function wholeWords(text: string, room: number): string {
  * else one whose neutral look names it. A bible prop the shot does not have is never a holder, nor is a part that is a
  * prop itself ("a lit lantern").
  */
-function holders(shot: Shot, props: readonly Prop[], states: ReadonlyMap<string, string>): Context['holderOf'] {
+function holders(shot: Shot, props: readonly Prop[], states: ReadonlyMap<string, string | undefined>): Context['holderOf'] {
   const inShot = new Set([...(shot.propSlugs ?? []), ...(shot.propStates ?? []).map(({ slug }) => slug)]);
   const candidates = props.filter((prop) => inShot.has(prop.slug));
   return (part) => {
@@ -161,7 +169,8 @@ function holders(shot: Shot, props: readonly Prop[], states: ReadonlyMap<string,
  */
 export function keyframeFixInstruction(findings: readonly Finding[], shot: Shot, cast: readonly Subject[], props: readonly Prop[], moment: FixMoment = 'opening'): string {
   const closing = moment === 'closing';
-  const states = new Map((shot.propStates ?? []).map(({ slug, state, endState }) => [slug, closing ? endState ?? state : state]));
+  const source = closing ? 'end_keyframe' : 'keyframe';
+  const states = new Map((shot.propStates ?? []).map(({ slug }) => [slug, propStateAt(shot, slug, moment)?.state]));
   // a prop a finding names: by its full name first ("Paper Lantern: the shot says ..."), else by a word of it ("a lit paper lantern")
   const propIn = (text: string) => props.find((prop) => text.startsWith(prop.name))
     ?? props.find((prop) => nameWords(prop.name).some((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)));
@@ -174,10 +183,8 @@ export function keyframeFixInstruction(findings: readonly Finding[], shot: Shot,
     said.add(key);
     lines.push(line);
   };
-  for (const finding of findings) {
-    if (finding.source !== (closing ? 'end_keyframe' : 'keyframe')) continue;
-    const text = bare(finding.text);
-    const step = RULES.reduce<Step | undefined>((found, rule) => found ?? rule(text, finding.kind, { cast, propIn, holderOf }), undefined) ?? { line: `${text}.` };
+  for (const finding of findings.filter((found) => found.source === source)) {
+    const step = stepOf(finding, { cast, propIn, holderOf });
     if (step.end && closing && shot.endState) once('end', `Show the end position: ${bare(shot.endState)}.`);
     if (step.line) lines.push(step.line);
     if (!step.prop) continue;
