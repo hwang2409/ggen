@@ -123,6 +123,22 @@ const frameCases: Record<string, FrameCase> = {
   'end frame: waits for an approved start keyframe': { shot: shot({ endState: END }), assets: [k1({ createdAt: after })] },
 };
 
+/** Content-check cases only `primaryStep` is pinned on (not rendered, so the snapshots stay as they are). */
+const rejectionCases: Record<string, FrameCase> = {
+  'clip: the estimate says the same request was content-rejected': { shot: shot(approvedKeyframe), assets: [k1()], blocked: { clip: `${CONTENT_REJECTION_TITLE}. Edit the shot.` } },
+  'keyframe with an end position: content-rejected, unchanged': {
+    shot: shot({ endState: END }), assets: [], jobs: [failedJob('keyframe', { shot: { ...content, endState: END } as BoardShot['content'] })],
+  },
+  'keyframe: failed, not a content rejection': {
+    shot: shot(), assets: [],
+    jobs: [{ ...failedJob('keyframe', {}), items: [{ shotId: 'shot-1', status: 'failed', error: { title: 'The provider timed out', cause: 'Timeout.', mayHaveBeenCharged: true } }] }],
+  },
+  'end frame: content-rejected, then a paused clip': {
+    shot: shot({ ...approvedKeyframe, endState: END }), assets: [k1()], blocked: { clip: 'Paid generation is paused.' },
+    jobs: [failedJob('end_keyframe', { shot: { ...content, endState: END } as BoardShot['content'], end: { start: { assetId: 'kf-1' }, endState: END } })],
+  },
+};
+
 const viewOf = (c: FrameCase) =>
   shotViews({ shots: [c.shot], assets: c.assets, characters: [], jobs: c.jobs ?? [] } as unknown as Production)[0];
 const estimateFor = (c: FrameCase) => (kind: InspectorKind) => estimateOf(kind, c.blocked?.[kind]);
@@ -168,7 +184,7 @@ describe('the inspector steps per frame kind', () => {
 
 describe('frameSteps', () => {
   const steps = (name: string) => {
-    const c = frameCases[name];
+    const c = frameCases[name] ?? rejectionCases[name];
     const view = viewOf(c);
     const estimate = estimateFor(c);
     const waits = { ...noWaits, ...c.waits };
@@ -191,6 +207,19 @@ describe('frameSteps', () => {
     expect(steps('clip: content-rejected, unchanged').primary).toMatchObject({ rejected: 'clip', editFirst: true });
     expect(steps('end frame: content-rejected, unchanged').primary, 'a rejected end frame holds only the end frame')
       .toMatchObject({ rejected: 'end_keyframe', endFailed: true, editFirst: false, ledger: false });
+  });
+
+  it('names which request the content check rejected, and only a rejected one', () => {
+    expect(steps('keyframe: locked by the server').primary).toMatchObject({ rejected: null, editFirst: false });
+    expect(steps('keyframe: failed, not a content rejection').primary, 'a failure that is not a rejection')
+      .toMatchObject({ rejected: null, editFirst: false, ledger: true });
+    expect(steps('clip: locked by the server').primary, 'a lock that is not a rejection').toMatchObject({ rejected: null, editFirst: false, lines: ['Paid generation is paused.'] });
+    expect(steps('clip: the estimate says the same request was content-rejected').primary, 'no failure shown: the refused next step is the clip')
+      .toMatchObject({ rejected: 'clip', editFirst: true, lines: [] });
+    expect(steps('keyframe with an end position: content-rejected, unchanged').primary, 'a start keyframe that holds back the action is an image')
+      .toMatchObject({ rejected: 'image', editFirst: true, ledger: true });
+    expect(steps('end frame: content-rejected, then a paused clip').primary, 'the end frame failure does not hide the clip lock')
+      .toMatchObject({ rejected: 'end_keyframe', editFirst: false, lines: ['Paid generation is paused.'] });
   });
 
   it('holds the clip on a stale approved end frame, and names that wait as the primary reason', () => {
