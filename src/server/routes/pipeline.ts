@@ -6,7 +6,8 @@ import { Router } from 'express';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { GenerationRuntime } from '../generation/stages.js';
-import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction, PipelineActionSchema } from '../pipeline/orchestrator.js';
+import { enqueueAssemblyAction, enqueuePipelinePlan, planPipelineAction } from '../pipeline/orchestrator.js';
+import { PipelineActionSchema } from '../../shared/actions.js';
 import { ShotListTargetError } from '../pipeline/shot-list.js';
 import { createProjectWriteGuard } from '../project-writes.js';
 
