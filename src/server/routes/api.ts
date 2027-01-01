@@ -15,6 +15,7 @@ import {
 import { memoryDigest, seriesMemory } from '../pipeline/series-memory.js';
 import { enqueueGeneration, estimateGeneration, GenerationBlockedError } from '../generation/enqueue.js';
 import { PipelineJobRunningError } from '../pipeline/orchestrator.js';
+import { ACTIONS, withArticle } from '../../shared/actions.js';
 import { missingApprovedClips } from '../jobs/assemble.js';
 import type { GenerationRuntime } from '../generation/stages.js';
 import { approveCharacterAsset, approveShotAsset, approveShotAssets, approvedBible, dismissEndKeyframe, planCharacterReferenceStaleness, planDocumentStaleness, planShotAssetsStaleness, setDocumentStatus } from '../pipeline/staleness';
@@ -259,8 +260,7 @@ export function apiRouter(db:Database.Database, generation:GenerationRuntime) {
       }
       // one job per action per project: a different set of the same kind waits for the running one; the board shows it as waiting
       if (error instanceof PipelineJobRunningError) {
-        const noun = { keyframes: 'keyframe', 'end-keyframes': 'end frame', clips: 'clip', 'character-references': 'reference', 'shot-list': 'shot list', bible: 'series guide' }[error.action as string] ?? error.action;
-        return response.status(409).json({ error: 'job_running', activeJobId: error.activeJobId, blockedReason: `${/^[aeiou]/.test(noun) ? 'an' : 'a'} ${noun} job is already running; this one can start when it finishes` });
+        return response.status(409).json({ error: 'job_running', activeJobId: error.activeJobId, blockedReason: `${withArticle(ACTIONS[error.action].noun)} job is already running; this one can start when it finishes` });
       }
       if (error instanceof CapExceededError) {
         return response.status(409).json({ error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });

@@ -5,6 +5,7 @@ import {
   type ApproveShotAssets, type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
   type StalenessImpact, type SubtitleMode, type UpdateSpendSettingsRequest, scriptHookLine,
 } from '../../shared';
+import { ACTIONS, isPipelineAction } from '../../shared/actions';
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors';
 import type { BoardShot, Job, JobItem, JobItemStatus, JobType } from '../../shared/board';
 import type { SpendSummary } from './fixtures';
@@ -117,15 +118,10 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
   };
 }
 
-// a pipeline job (`type: 'pipeline'`) names its stage in `input.action`
-const pipelineKinds: Record<string, GenerationKind> = {
-  bible: 'bible', script: 'script', 'shot-list': 'shot_list', captions: 'captions', 'character-references': 'character_ref', keyframes: 'keyframe', 'end-keyframes': 'end_keyframe', clips: 'clip', 'clip-checks': 'clip_check', 'end-keyframe-checks': 'end_keyframe_check',
-};
-
-/** The board kind of a `pipeline` job, from the stage it runs; null for an assembly or anything else. */
+/** The board kind of a `pipeline` job, from the stage it runs (its `input.action`); null for an assembly or anything else. */
 export function generationJobKind(job: Pick<ServerJob, 'type' | 'input'>): GenerationKind | null {
-  if (job.type === 'pipeline') return pipelineKinds[String((job.input as { action?: unknown } | null)?.action)] ?? null;
-  return null;
+  const action = (job.input as { action?: unknown } | null)?.action;
+  return job.type === 'pipeline' && isPipelineAction(action) ? ACTIONS[action].kind : null;
 }
 
 function jobType(job: ServerJob): JobType | null {

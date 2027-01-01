@@ -14,7 +14,8 @@ import {
   createProjectRepository,
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
-import { createJob, documentItemKey, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, mediaCallKey, progressUnits, RecoverableHandlerError, releaseReservedAttempts, runGeneration, type CallRole, type Job, type JobContext, type JobRegistry, type MediaAction } from '../jobs/index.js';
+import { createJob, documentItemKey, ensureAttempts, GenerationCancelledError, getJob, latestAttempt, mediaCallKey, progressUnits, RecoverableHandlerError, releaseReservedAttempts, runGeneration, type CallRole, type Job, type JobContext, type JobRegistry } from '../jobs/index.js';
+import { ACTIONS, checkedMedia, isCheckAction, isFrameAction, isMediaAction, PipelineActionSchema, withArticle, type CheckAction, type FrameAction, type MediaAction, type PipelineAction, type ShotMediaAction } from '../../shared/actions.js';
 import { GenerationOutputError, MediaProfileSchema, ProviderTerminalError, WritingRepairNeededError, type CastReference, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type KeyframeFix, type SeriesContext } from '../providers/types.js';
 import { keyframeImages, keyframeRequestPrompt, referencePrompt } from '../providers/fal/images.js';
 import { frameReferenceSlugs } from '../../shared/prop-frame.js';
@@ -27,12 +28,16 @@ import { EpisodeScopeError, createEpisodeRepository, episodeScope } from '../db/
 import { seriesMemory } from './series-memory.js';
 import { listed } from '../db/repositories/listed.js';
 
-export const PipelineActionSchema = z.enum([
-  'bible', 'script', 'shot-list', 'captions', 'character-references', 'keyframes', 'end-keyframes', 'clips', 'clip-checks', 'end-keyframe-checks', 'assembly',
-]);
-/** The on-demand checks of a shot's current asset: a clip, or an end frame drawn before end frames were checked. */
-type CheckAction = 'clip-checks' | 'end-keyframe-checks';
-export type PipelineAction = z.infer<typeof PipelineActionSchema>;
+/**
+ * A precondition a plan does not meet: `message` says what is missing, `blockedReason` is what the board shows on the
+ * estimate. Both are user-facing text.
+ */
+export class GateError extends Error {
+  constructor(message: string, readonly blockedReason: string = message) {
+    super(message);
+    this.name = 'GateError';
+  }
+}
 
 // Active-work estimates also read legacy kind-only request records.
 const PersistedMediaProfile = z.object({ input: z.object({ mediaProfile: MediaProfileSchema.optional() }).optional() });
@@ -72,9 +77,16 @@ type ShotRow = { id: string; ordinal: number; duration_seconds: number; content_
 
 function approvedDocument<K extends Document['kind']>(db: Database.Database, projectId: string, kind: K, ...scope: K extends 'bible' ? [] : [episodeId: string]): ApprovedDocument<K> {
   const document = createDocumentRepository(db).list(projectId, scope[0] ?? null, kind).find((item) => item.status === 'approved');
-  if (!document) throw new Error(`${kind.replace('_', ' ')} must be approved first`);
+  if (!document) throw new GateError(`${kind.replace('_', ' ')} must be approved first`, DOCUMENT_GATE_REASON[kind]);
   return document as ApprovedDocument<K>;
 }
+
+const DOCUMENT_GATE_REASON: Record<Document['kind'], string> = {
+  bible: 'an approved bible is required',
+  script: 'an approved script is required',
+  // the board has always shown the shot list gate's own message
+  shot_list: 'shot list must be approved first',
+};
 
 function characters(db: Database.Database, projectId: string): CharacterRow[] {
   return db.prepare(`SELECT id, slug, kind, description_json, approved_asset_id, stale_at FROM characters WHERE project_id = ? AND ${listed()} ORDER BY created_at`)
@@ -107,11 +119,11 @@ function resolveCharacterReferenceIds(db: Database.Database, projectId: string, 
 function validateClipGate(db: Database.Database, shot: ShotRow): void {
   const current = shot.approved_keyframe_asset_id
     && db.prepare("SELECT 1 FROM assets WHERE id = ? AND kind = 'keyframe' AND stale_at IS NULL").get(shot.approved_keyframe_asset_id);
-  if (!current) throw new Error(`shot ${shot.ordinal} needs an approved current keyframe`);
+  if (!current) throw new GateError(`shot ${shot.ordinal} needs an approved current keyframe`, 'an approved keyframe is required for every clip');
   // a stale approved end frame would silently fall back to a plain clip the user did not ask for
   const end = clipEnd(shot);
   if (end && !isAssetSourceCurrent(db, end.assetId)) {
-    throw new Error(`shot ${shot.ordinal} has a stale end frame; redraw the end frame, or clear the end position`);
+    throw new GateError(`shot ${shot.ordinal} has a stale end frame; redraw the end frame, or clear the end position`);
   }
 }
 
@@ -123,7 +135,7 @@ function clipEnd(shot: ShotRow): { assetId: string; endState: string } | undefin
 
 function validateKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow, moment: 'opening' | 'closing' = 'opening'): void {
   const content = JSON.parse(shot.content_json) as ShotListInput['shots'][number];
-  if (referenceSlugs(content).length > REFERENCES_MAX) throw new Error(`shot ${shot.ordinal} has ${referenceSlugs(content).length} references; at most ${REFERENCES_MAX} are supported`);
+  if (referenceSlugs(content).length > REFERENCES_MAX) throw new GateError(`shot ${shot.ordinal} has ${referenceSlugs(content).length} references; at most ${REFERENCES_MAX} are supported`);
   const rows = characters(db, projectId);
   // a prop its state keeps out of frame sends no image, so it needs no approved reference
   const slugs = frameReferenceSlugs(content, bibleProps(db, projectId), moment);
@@ -137,9 +149,9 @@ function validateKeyframeGate(db: Database.Database, projectId: string, shot: Sh
     const name = character ? (JSON.parse(character.description_json) as { name?: string }).name ?? slug : slug;
     const isProp = character ? character.kind === 'prop' : propSet.has(slug);
     if (!current) {
-      throw new Error(isProp
-        ? `shot ${shot.ordinal} needs an approved current prop reference for ${name}`
-        : `shot ${shot.ordinal} needs an approved current reference for ${name}`);
+      throw isProp
+        ? new GateError(`shot ${shot.ordinal} needs an approved current prop reference for ${name}`, `an approved prop reference is required for ${name}`)
+        : new GateError(`shot ${shot.ordinal} needs an approved current reference for ${name}`, `an approved character reference is required for ${name}`);
     }
   }
 }
@@ -147,46 +159,47 @@ function validateKeyframeGate(db: Database.Database, projectId: string, shot: Sh
 /** An end keyframe edits the approved current start keyframe toward the shot's end state, with the same references after it. */
 function validateEndKeyframeGate(db: Database.Database, projectId: string, shot: ShotRow): void {
   const content = JSON.parse(shot.content_json) as ShotListShot;
-  if (!content.endState) throw new Error(`shot ${shot.ordinal} has no end state; write one in the shot list first`);
+  if (!content.endState) throw new GateError(`shot ${shot.ordinal} has no end state; write one in the shot list first`, END_STATE_GATE_REASON);
   const references = frameReferenceSlugs(content, bibleProps(db, projectId), 'closing').length;
   if (references > END_KEYFRAME_REFERENCES_MAX) {
-    throw new Error(`shot ${shot.ordinal} has ${references} references; an end frame supports at most ${END_KEYFRAME_REFERENCES_MAX} beside its start frame`);
+    throw new GateError(`shot ${shot.ordinal} has ${references} references; an end frame supports at most ${END_KEYFRAME_REFERENCES_MAX} beside its start frame`);
   }
   validateKeyframeGate(db, projectId, shot, 'closing');
   if (!shot.approved_keyframe_asset_id || !isAssetSourceCurrent(db, shot.approved_keyframe_asset_id)) {
-    throw new Error(`shot ${shot.ordinal} needs an approved current keyframe before its end frame`);
+    throw new GateError(`shot ${shot.ordinal} needs an approved current keyframe before its end frame`, 'an approved current keyframe is required before an end frame');
   }
 }
 // the edit routes take at most 10 input images: the start frame and the references
 const END_KEYFRAME_REFERENCES_MAX = REFERENCES_MAX - 1;
+const END_STATE_GATE_REASON = 'an end state in the shot list is required for an end frame';
 
-const shotAssetKind = { keyframes: 'keyframe', 'end-keyframes': 'end_keyframe', clips: 'clip' } as const;
-
-function resolveShotIds(db: Database.Database, projectId: string, episodeId: string, action: 'keyframes' | 'end-keyframes' | 'clips', requested: string[] | undefined): string[] {
+function resolveShotIds(db: Database.Database, projectId: string, episodeId: string, action: ShotMediaAction, requested: string[] | undefined): string[] {
   const rows = shots(db, projectId, episodeId);
   if (requested?.some((id) => !rows.some((shot) => shot.id === id))) {
     throw new EpisodeScopeError('itemIds must be listed shots in this episode');
   }
   approvedDocument(db, projectId, 'shot_list', episodeId);
+  const { assetKind } = ACTIONS[action];
   // only a shot with an end state has an end frame to draw
-  const candidates = action === 'end-keyframes' ? rows.filter((shot) => (JSON.parse(shot.content_json) as ShotListShot).endState) : rows;
-  const ids = selectIds(requested ? rows.map(({ id }) => id) : candidates.map(({ id }) => id), requested, (id) => currentAssetExists(db, 'shot_id', id, shotAssetKind[action]));
+  const candidates = assetKind === 'end_keyframe' ? rows.filter((shot) => (JSON.parse(shot.content_json) as ShotListShot).endState) : rows;
+  const ids = selectIds(requested ? rows.map(({ id }) => id) : candidates.map(({ id }) => id), requested, (id) => currentAssetExists(db, 'shot_id', id, assetKind));
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
-    if (action === 'clips') validateClipGate(db, shot);
-    else if (action === 'end-keyframes') validateEndKeyframeGate(db, projectId, shot);
+    if (assetKind === 'clip') validateClipGate(db, shot);
+    else if (assetKind === 'end_keyframe') validateEndKeyframeGate(db, projectId, shot);
     else validateKeyframeGate(db, projectId, shot);
   }
   return ids;
 }
 
 const CHECKED = {
-  'clip-checks': { kind: 'clip', approved: 'approved_clip_asset_id', noun: 'clip', redo: 'Make a new clip' },
-  'end-keyframe-checks': { kind: 'end_keyframe', approved: 'approved_end_keyframe_asset_id', noun: 'end frame', redo: 'Draw a new end frame' },
-} as const satisfies Record<CheckAction, { kind: Asset['kind']; approved: keyof ShotRow; noun: string; redo: string }>;
+  'clip-checks': { approved: 'approved_clip_asset_id', redo: 'Make a new clip' },
+  'end-keyframe-checks': { approved: 'approved_end_keyframe_asset_id', redo: 'Draw a new end frame' },
+} as const satisfies Record<CheckAction, { approved: keyof ShotRow; redo: string }>;
 
 /** The clip or end frame of a shot a check judges: the approved one while it is current, else the newest current one. */
 function checkableAsset(db: Database.Database, shot: ShotRow, action: CheckAction): Asset | undefined {
-  const { kind, approved: column } = CHECKED[action];
+  const { approved: column } = CHECKED[action];
+  const { assetKind: kind } = ACTIONS[action];
   const assets = createAssetRepository(db);
   const approvedId = shot[column];
   const approved = approvedId ? assets.get(approvedId) : undefined;
@@ -200,7 +213,8 @@ function resolveCheckIds(db: Database.Database, projectId: string, episodeId: st
   if (requested?.some((id) => !rows.some((shot) => shot.id === id))) throw new EpisodeScopeError('itemIds must be listed shots in this episode');
   approvedDocument(db, projectId, 'shot_list', episodeId);
   const characterRows = characters(db, projectId);
-  const { noun, redo } = CHECKED[action];
+  const { redo } = CHECKED[action];
+  const { noun } = ACTIONS[checkedMedia(action)];
   // a clip check is also offered again once what it judged changed; an end frame changes with its shot (it goes stale)
   const basis = (shot: ShotRow) => {
     if (action !== 'clip-checks') return undefined;
@@ -214,11 +228,11 @@ function resolveCheckIds(db: Database.Database, projectId: string, episodeId: st
   });
   for (const shot of rows.filter(({ id }) => ids.includes(id))) {
     const asset = checkableAsset(db, shot, action);
-    if (!asset) throw new Error(`shot ${shot.ordinal} has no current ${noun} to check`);
+    if (!asset) throw new GateError(`shot ${shot.ordinal} has no current ${noun} to check`);
     if (asset.driftCheck?.state === 'failed' && asset.driftCheck.reason === DRIFT_CHECK_REJECTED) {
-      throw new Error(`${CONTENT_REJECTION_TITLE}. ${redo} to check it.`);
+      throw new GateError(`${CONTENT_REJECTION_TITLE}. ${redo} to check it.`);
     }
-    if (!needsDriftCheck(asset.driftCheck, basis(shot))) throw new Error(`the ${noun} of shot ${shot.ordinal} is already checked`);
+    if (!needsDriftCheck(asset.driftCheck, basis(shot))) throw new GateError(`the ${noun} of shot ${shot.ordinal} is already checked`);
   }
   return ids;
 }
@@ -248,7 +262,7 @@ function validateAndResolveItems(
     if (!shots(db, projectId, scopedId).length) throw new Error('current shots are required');
     return undefined;
   }
-  if (action === 'clip-checks' || action === 'end-keyframe-checks') return resolveCheckIds(db, projectId, scopedId, action, requested);
+  if (isCheckAction(action)) return resolveCheckIds(db, projectId, scopedId, action, requested);
   return resolveShotIds(db, projectId, scopedId, action, requested);
 }
 
@@ -687,9 +701,10 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
  * The keyframe or end frame version a fix edits: a current one of the shot that its check found different from the shot.
  * A fix is offered on a finding, so it never runs on a frame that matches or was not checked.
  */
-function keyframeFixSource(db: Database.Database, deps: PipelineDeps, projectId: string, shotId: string, action: 'keyframes' | 'end-keyframes', assetId: string): KeyframeFix['source'] {
+function keyframeFixSource(db: Database.Database, deps: PipelineDeps, projectId: string, shotId: string, action: FrameAction, assetId: string): KeyframeFix['source'] {
   const asset = createAssetRepository(db).get(assetId);
-  const [kind, noun, one] = action === 'keyframes' ? ['keyframe', 'keyframe', 'a keyframe'] as const : ['end_keyframe', 'end frame', 'an end frame'] as const;
+  const { assetKind: kind, noun } = ACTIONS[action];
+  const one = withArticle(noun);
   if (!asset || asset.projectId !== projectId || asset.shotId !== shotId || asset.kind !== kind) throw new Error(`the ${noun} to fix is not ${one} of this shot`);
   if (!isAssetSourceCurrent(db, asset.id)) throw new Error(`the ${noun} to fix is stale; redraw the ${noun} instead`);
   if (asset.driftCheck?.state !== 'done' || asset.driftCheck.verdict !== 'differs') throw new Error(`only ${one} that its check found different from the shot can be fixed with an edit`);
@@ -733,7 +748,7 @@ function clipWork(db: Database.Database, id: string, deps: PipelineDeps, shotRow
 class MediaStyleConflict extends Error {}
 
 function mediaWork(db: Database.Database, action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], fix?: KeyframeFix): MediaWork {
-  if (fix && action !== 'keyframes' && action !== 'end-keyframes') throw new Error('only a keyframe or an end frame can be fixed with an edit');
+  if (fix && !isFrameAction(action)) throw new Error('only a keyframe or an end frame can be fixed with an edit');
   // Recheck against current provenance: a style-only approval can keep an older shot list.
   const issues = styleReferenceIssues(bible.visualRules.style, bible);
   if (action !== 'character-references') {
@@ -741,17 +756,16 @@ function mediaWork(db: Database.Database, action: PipelineInput['action'], id: s
     if (shot) issues.push(...styleReferenceIssues(bible.visualRules.style, { shots: [JSON.parse(shot.content_json)] }));
   }
   if (issues.length) throw new MediaStyleConflict(issues.join('; '));
-  const work = action === 'character-references' ? characterReferenceWork(id, bible, characterRows)
-    : action === 'keyframes' ? keyframeWork(id, deps, bible, characterRows, shotRows, 'opening', fix)
-    : action === 'end-keyframes' ? endKeyframeWork(id, deps, bible, characterRows, shotRows, fix)
-    : action === 'clips' ? clipWork(db, id, deps, shotRows, bible, characterRows) : undefined;
-  if (!work) throw new Error(`action ${action} does not generate media`);
+  if (!isMediaAction(action)) throw new Error(`action ${action} does not generate media`);
+  const work = {
+    character_ref: () => characterReferenceWork(id, bible, characterRows),
+    keyframe: () => keyframeWork(id, deps, bible, characterRows, shotRows, 'opening', fix),
+    end_keyframe: () => endKeyframeWork(id, deps, bible, characterRows, shotRows, fix),
+    clip: () => clipWork(db, id, deps, shotRows, bible, characterRows),
+  }[ACTIONS[action].assetKind]();
   work.request.input.mediaProfile = effectiveStyle(bible.visualRules).mode;
   return work;
 }
-
-const isMediaAction = (action: PipelineInput['action']): action is MediaAction =>
-  action === 'character-references' || action === 'keyframes' || action === 'end-keyframes' || action === 'clips';
 
 const mediaIdentity = (action: MediaAction, id: string): { characterId?: string; shotId?: string } => (action === 'character-references' ? { characterId: id } : { shotId: id });
 
@@ -759,9 +773,6 @@ const mediaIdentity = (action: MediaAction, id: string): { characterId?: string;
 type Call = Readonly<{ role: CallRole; itemKey: string; request: GenerationRequest }>;
 /** A call of a stored job, with the estimate its plan priced it at; a job planned before the call existed has none. */
 type PlannedCall = Call & Readonly<{ estimate: CostEstimate | undefined }>;
-
-/** The media whose current asset each check action judges: its check reuses the key of the check chained after that media. */
-const CHECKED_MEDIA = { 'clip-checks': 'clips', 'end-keyframe-checks': 'end-keyframes' } as const satisfies Record<CheckAction, MediaAction>;
 
 /**
  * Every call one planned item makes, in the order its job reserves and runs them: the media (or, for a check action,
@@ -774,7 +785,8 @@ function itemCalls(action: PipelineInput['action'], itemId: string | undefined, 
     return [{ role: 'primary', itemKey: documentItemKey(request.kind, 'initial'), request }];
   }
   if (!itemId) throw new Error(`${action} plan has a request without its item`);
-  const media = isMediaAction(action) ? action : CHECKED_MEDIA[action];
+  // a check reuses the key of the check chained after the media it judges
+  const media = isMediaAction(action) ? action : checkedMedia(action);
   const call = (role: CallRole, chained: GenerationRequest): Call => ({ role, itemKey: mediaCallKey(media, itemId, role), request: chained });
   const neutral = neutralAppearanceRequest(request);
   const check = isMediaAction(action) ? plannedDriftCheck(request, provider) : request;
@@ -860,7 +872,7 @@ function assertMediaNotRejected(db: Database.Database, projectId: string, itemId
 
 function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps, input: PipelineInput, index: number): boolean {
   const id = input.itemIds[index];
-  const kind = input.action === 'character-references' ? 'character_ref' : shotAssetKind[input.action as keyof typeof shotAssetKind];
+  const kind = ACTIONS[input.action as MediaAction].assetKind;
   const column = input.action === 'character-references' ? 'character_id' : 'shot_id';
   if (input.intent === 'default' && currentAssetExists(db, column, id, kind)) return false;
   try {
@@ -1115,7 +1127,7 @@ function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: 
   const published = (assetId: string) => ({ assetId, localPath: deps.storage.pathForTrustedAsset(assetId) });
   if (action === 'end-keyframe-checks') {
     if (!asset || typeof sourceId !== 'string') throw new Error(`shot ${row.ordinal} has no end frame with a known start frame to check`);
-    if (!content.endState) throw new Error(`shot ${row.ordinal} has no end state to check the end frame against`);
+    if (!content.endState) throw new GateError(`shot ${row.ordinal} has no end state to check the end frame against`, END_STATE_GATE_REASON);
     return { kind: 'keyframeCheck', input: { ...subject, keyframe: published(asset.id), end: { start: published(sourceId), endState: content.endState } } };
   }
   if (!asset || typeof sourceId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
@@ -1280,7 +1292,7 @@ export function planPipelineAction(
     requiredShotCount(stored.target_seconds);
   }
   const resolvedItemIds = validateAndResolveItems(db, projectId, action, episodeId, itemIds) ?? [];
-  if (fix && ((action !== 'keyframes' && action !== 'end-keyframes') || itemIds?.length !== 1)) throw new Error('a fix edits the keyframe or end frame of one shot');
+  if (fix && (!isFrameAction(action) || itemIds?.length !== 1)) throw new Error('a fix edits the keyframe or end frame of one shot');
   const provider = pipelineProvider(deps, project.providerMode);
   let writingRetry: true | undefined;
   const requests = action === 'bible' || action === 'script' || action === 'shot-list'
@@ -1291,7 +1303,7 @@ export function planPipelineAction(
         return [writing.request];
       })()
     : action === 'captions' ? [captionRequest(db, projectId, requireEpisodeId(episodeId))]
-    : action === 'clip-checks' || action === 'end-keyframe-checks' ? (() => {
+    : isCheckAction(action) ? (() => {
         const bible = approvedDocument(db, projectId, 'bible').content;
         const shotRows = shots(db, projectId, requireEpisodeId(episodeId));
         const characterRows = characters(db, projectId);
@@ -1303,7 +1315,7 @@ export function planPipelineAction(
         const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
         return resolvedItemIds.map((id) => {
           const work = mediaWork(db, action, id, deps, bible, characterRows, shotRows,
-            fix && { source: keyframeFixSource(db, deps, projectId, id, action as 'keyframes' | 'end-keyframes', fix.assetId), instruction: fix.instruction });
+            fix && { source: keyframeFixSource(db, deps, projectId, id, action as FrameAction, fix.assetId), instruction: fix.instruction });
           if (provider.name === 'fal') assertMediaNotRejected(db, projectId, id, itemCalls(action, id, work.request, provider));
           return work.request;
         });
