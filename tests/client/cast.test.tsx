@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi } from '../support/fakeApi';
+import { jobKind } from '../support/fakeServer';
 import { ninetyDaysId, uid } from '../support/ninetyDays';
 
 // Fresh app module and fake server per test, so nothing carries over between tests.
@@ -113,7 +114,7 @@ describe('cast & look', () => {
     await waitFor(() => expect(within(card('Celeste Vance')).getByText('v1 ready for review')).toBeInTheDocument(), slow);
     expect(within(card('Celeste Vance')).queryByRole('alert')).not.toBeInTheDocument();
     const celeste = api.characters.find((c) => c.name === 'Celeste Vance')!;
-    expect(api.jobs.map((j) => [j.type, j.items.map((i) => i.itemKey)])).toEqual([1, 2].map(() => ['generate:character_ref', [celeste.id]]));
+    expect(api.jobs.map((j) => [j.type, jobKind(j), j.items.map((i) => i.itemKey)])).toEqual([1, 2].map(() => ['pipeline', 'character_ref', [celeste.id]]));
   });
 
   it('turns paid references off with the server\'s reason when the cap would be passed, and keeps approving open', async () => {
@@ -145,7 +146,7 @@ describe('cast & look', () => {
     const api = installFakeApi();
     const [julian, celeste] = ['Julian Vance', 'Celeste Vance'].map((name) => api.characters.find((c) => c.name === name)!);
     // the server's shape: one attempt per started item, keyed `character:<id>:reference`; the rest wait in input.itemIds
-    const job = api.queueJob('character_ref', [`character:${julian.id}:reference`]);
+    const job = api.holdJob(api.queueJob('character_ref', [`character:${julian.id}:reference`]));
     Object.assign(job, { type: 'pipeline', status: 'running', input: { action: 'character-references', intent: 'default', itemIds: [julian.id, celeste.id], requests: [], estimates: [] } });
     await renderAt('/projects/ninety-days/cast', api);
     await screen.findByRole('heading', { name: 'Cast references' }, slow);

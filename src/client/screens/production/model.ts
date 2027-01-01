@@ -302,7 +302,7 @@ export function frameSteps({ view, estimates, spend, provider, waits, checking, 
 
 /** The inspector footer: the shot's next paid step, what holds it, and the lock lines that say why. */
 export type PrimaryStep = {
-  /** The priced next generate: the clip once the start keyframe is approved, else the keyframe. */
+  /** The priced next generate, the clip once the start keyframe is approved, else the keyframe. */
   estimate: EstimateResponse | null;
   /** What holds it beside the end frame wait: the server's refusal or a spend lock (a spend lock only, while the end frame holds the clip). */
   lock: string | null;

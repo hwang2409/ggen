@@ -27,7 +27,7 @@ export const Job = z.object({
   id: z.string().min(1),
   projectId: z.string().min(1),
   episodeId: z.string().min(1).nullable(),
-  /** `generate:<kind>` (src/server/generation/enqueue.ts) or `assemble`. */
+  /** `pipeline` (src/server/pipeline/orchestrator.ts; its stage is `input.action`) or `assemble` (src/server/jobs/assemble.ts). */
   type: z.string().min(1),
   provider: z.string().min(1),
   status: JobStatus,

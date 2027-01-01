@@ -165,15 +165,13 @@ export function spendView(spend: SpendSummaryResponse): SpendSummary {
   };
 }
 
-const generationKind = EstimateResponse.shape.kind;
-// lane a's pipeline jobs (`type: 'pipeline'`) name their stage in `input.action`
+// a pipeline job (`type: 'pipeline'`) names its stage in `input.action`
 const pipelineKinds: Record<string, GenerationKind> = {
   bible: 'bible', script: 'script', 'shot-list': 'shot_list', captions: 'captions', 'character-references': 'character_ref', keyframes: 'keyframe', 'end-keyframes': 'end_keyframe', clips: 'clip', 'clip-checks': 'clip_check', 'end-keyframe-checks': 'end_keyframe_check',
 };
 
-/** The board kind of a server job type: `generate:<kind>`, `pipeline`, or `assemble`; null for anything else. */
+/** The board kind of a `pipeline` job, from the stage it runs; null for an assembly or anything else. */
 export function generationJobKind(job: Pick<ServerJob, 'type' | 'input'>): GenerationKind | null {
-  if (job.type.startsWith('generate:')) return generationKind.safeParse(job.type.slice('generate:'.length)).data ?? null;
   if (job.type === 'pipeline') return pipelineKinds[String((job.input as { action?: unknown } | null)?.action)] ?? null;
   return null;
 }

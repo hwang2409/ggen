@@ -12,6 +12,18 @@ import { mockBible, mockScript, mockShotList } from './mockContent';
 import { falCallUsdMicros, ninetyDays } from './ninetyDays';
 import { assembleJob, ninetyDaysProduction, ninetyDaysProjectSpend, ninetyDaysSpend, noProjectSpend, type ProductionVariant, type ProjectSpendReads, type SpendVariant } from './ninetyDaysProduction';
 
+/** As src/server/generation/enqueue.ts maps a generate kind to the pipeline action its job runs. */
+const pipelineActions: Record<string, string> = {
+  bible: 'bible', script: 'script', shot_list: 'shot-list', captions: 'captions', character_ref: 'character-references',
+  keyframe: 'keyframes', end_keyframe: 'end-keyframes', clip: 'clips', clip_check: 'clip-checks', end_keyframe_check: 'end-keyframe-checks',
+};
+/** The generate kind of a fake job: the server creates `pipeline` jobs whose `input.action` names the stage; null for an assembly. */
+export function jobKind(job: Pick<Job, 'type' | 'input'>): string | null {
+  if (job.type !== 'pipeline') return null;
+  const action = (job.input as { action?: unknown } | null)?.action;
+  return Object.keys(pipelineActions).find((kind) => pipelineActions[kind] === action) ?? null;
+}
+
 type Store = { concepts: Concept[]; projects: Project[]; episodes: Episode[]; documents: Document[]; characters: Character[]; assets: Asset[]; shots: Shot[]; jobs: Job[]; spend: SpendSummaryResponse;
   /** Each project's spend reads by project id; a project without an entry has spent nothing and misses nothing. */
   projectSpend: Record<string, ProjectSpendReads> };
@@ -41,6 +53,8 @@ export type FakeApi = Store & {
   writes(from?: number): string[];
   /** Puts a queued generation job straight into the store, as one left running before a reload. It reserved nothing. */
   queueJob(kind: string, itemKeys: string[], createdAt?: string): Job;
+  /** Leaves this job as it is: the fake worker never moves it, as a job another server process runs. */
+  holdJob(job: Job): Job;
 };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -69,10 +83,11 @@ export function createFakeServer({ seed = true, concepts = false, production, se
     failNext(request) { failures.push(request); },
     failNextJob(message) { jobFailures.push(message); },
     writes(from = 0) { return api.requests.slice(from).filter((r) => !r.startsWith('GET') && !r.endsWith('/estimate') && !r.endsWith('/impact')); },
+    holdJob(job) { heldJobs.add(job.id); return job; },
     queueJob(kind, itemKeys, createdAt = now()) {
       const job: Job = {
-        id: id(), projectId: api.projects[0].id, episodeId: kind === 'bible' || kind === 'character_ref' ? null : api.projects[0].latestEpisode.id, type: `generate:${kind}`, provider: api.projects[0].providerMode, status: 'queued', phase: 'queued',
-        progressCurrent: 0, progressTotal: itemKeys.length, reservedUsdMicros: 0, input: { kind }, result: null, error: null, attempt: 0,
+        id: id(), projectId: api.projects[0].id, episodeId: kind === 'bible' || kind === 'character_ref' ? null : api.projects[0].latestEpisode.id, type: 'pipeline', provider: api.projects[0].providerMode, status: 'queued', phase: 'queued',
+        progressCurrent: 0, progressTotal: itemKeys.length, reservedUsdMicros: 0, input: { action: pipelineActions[kind] }, result: null, error: null, attempt: 0,
         heartbeatAt: null, cancelRequestedAt: null, nextAttemptAt: null,
         items: itemKeys.map((itemKey) => ({ itemKey, state: 'reserved', providerRequestId: null, error: null })), createdAt, updatedAt: createdAt,
       };
@@ -86,10 +101,10 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       return true;
     },
     startJobs() {
-      for (const job of api.jobs.filter((j) => j.type.startsWith('generate:') && j.status === 'queued')) startJob(job);
+      for (const job of api.jobs.filter((j) => generation(j) && j.status === 'queued')) startJob(job);
     },
     failItem(shotId, charged) {
-      const job = api.jobs.find((j) => j.type.startsWith('generate:') && j.items.some((i) => i.itemKey === shotId && !terminal(i)))!;
+      const job = api.jobs.find((j) => generation(j) && j.items.some((i) => i.itemKey === shotId && !terminal(i)))!;
       const item = job.items.find((i) => i.itemKey === shotId)!;
       Object.assign(item, charged
         ? { state: 'failed', error: { code: 'needs_reconcile', message: 'The provider did not confirm the request', itemKey: shotId } }
@@ -98,7 +113,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       settleJob(job);
     },
     finishJobs() {
-      for (const job of api.jobs.filter((j) => j.type.startsWith('generate:') && (j.status === 'queued' || j.status === 'running'))) finishJob(job);
+      for (const job of api.jobs.filter((j) => generation(j) && (j.status === 'queued' || j.status === 'running'))) finishJob(job);
       for (const job of api.jobs.filter((j) => j.type === 'assemble' && (j.status === 'queued' || j.status === 'running'))) {
         const version = api.assets.filter((a) => a.projectId === job.projectId && a.kind === 'episode').length + 1;
         const seconds = api.shots.filter((x) => x.projectId === job.projectId && x.episodeId === job.episodeId).reduce((sum, x) => sum + x.durationSeconds, 0);
@@ -113,6 +128,9 @@ export function createFakeServer({ seed = true, concepts = false, production, se
     },
   };
   const failures: RegExp[] = [];
+  const heldJobs = new Set<string>();
+  /** A pipeline job the fake worker runs: every one but a held one. */
+  const generation = (job: Job) => job.type === 'pipeline' && !heldJobs.has(job.id);
   const jobFailures: string[] = [];
   let ids = 1000;
   const id = () => `00000000-0000-4000-8000-${String(++ids).padStart(12, '0')}`;
@@ -220,7 +238,7 @@ export function createFakeServer({ seed = true, concepts = false, production, se
   /** What the worker stores when a job's items complete: a shot or character asset, or a draft document version. */
   const output = (job: Job, itemKey: string, usd: number) => {
     const project = api.projects.find((p) => p.id === job.projectId)!;
-    const kind = job.type.slice('generate:'.length);
+    const kind = jobKind(job);
     const at = now();
     const file = { episodeId: null, sourceUrl: null, width: 720, height: 1280, prompt: null, seed: null, metadata: null, driftCheck: null, staleAt: null, createdAt: at, costUsdMicros: usd, provider: job.provider };
     if (kind === 'clip_check') {
@@ -509,13 +527,13 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       if (estimate.blockedReason) return json(409, { error: 'blocked', blockedReason: estimate.blockedReason });
       if (estimate.wouldExceedCap && estimate.maxReservationUsdMicros > 0) return json(409, { error: 'cap_exceeded', blockedReason: 'reservation would exceed the spend cap' });
       // src/server/pipeline/orchestrator.ts: one job per kind per project; a request inside the running one joins it, another waits (409)
-      const running = api.jobs.find((j) => j.projectId === project.id && j.episodeId === episodeId && j.type === `generate:${estimate.kind}` && (j.status === 'queued' || j.status === 'running'));
+      const running = api.jobs.find((j) => j.projectId === project.id && j.episodeId === episodeId && jobKind(j) === estimate.kind && (j.status === 'queued' || j.status === 'running'));
       if (running && itemKeys.every((key) => running.items.some((item) => item.itemKey === key))) return json(202, { jobId: running.id, estimate });
       if (running) return json(409, { error: 'job_running', activeJobId: running.id, blockedReason: `a ${estimate.kind} job is already running; this one can start when it finishes` });
       const at = now();
       const job: Job = {
-        id: id(), projectId: project.id, episodeId, type: `generate:${estimate.kind}`, provider: project.providerMode, status: 'queued', phase: 'queued',
-        progressCurrent: 0, progressTotal: itemKeys.length, reservedUsdMicros: estimate.maxReservationUsdMicros, input: { kind: estimate.kind }, result: null, error: null,
+        id: id(), projectId: project.id, episodeId, type: 'pipeline', provider: project.providerMode, status: 'queued', phase: 'queued',
+        progressCurrent: 0, progressTotal: itemKeys.length, reservedUsdMicros: estimate.maxReservationUsdMicros, input: { action: pipelineActions[estimate.kind] }, result: null, error: null,
         attempt: 0, heartbeatAt: null, cancelRequestedAt: null, nextAttemptAt: null,
         items: itemKeys.map((itemKey) => ({ itemKey, state: 'reserved', providerRequestId: null, error: null })), createdAt: at, updatedAt: at,
       };
@@ -567,8 +585,8 @@ export function createFakeServer({ seed = true, concepts = false, production, se
       if (!job) return json(404, { error: 'job not found' });
       if (!m[2]) {
         // the worker moves a generation job one step per poll: queued, running, then done or failed
-        if (job.type.startsWith('generate:') && job.status === 'queued') startJob(job);
-        else if (job.type.startsWith('generate:') && job.status === 'running') {
+        if (generation(job) && job.status === 'queued') startJob(job);
+        else if (generation(job) && job.status === 'running') {
           const failure = jobFailures.shift();
           if (!failure) finishJob(job);
           else {
