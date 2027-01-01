@@ -10,14 +10,7 @@ import {
   createProjectSummaryRepository, createShotRepository, deriveProjectStage,
 } from '../src/server/db/repositories';
 import { ProjectSummary } from '../src/shared/schema';
-import {
-  approvedOf as sharedApprovedOf, batchPlans as sharedBatchPlans, castCards as sharedCastCards,
-  shotViews as sharedShotViews, stageFromCounts,
-} from '../src/shared/progress';
-import { type WorkshopData } from '../src/client/data/workshop';
-import { approvedOf, castCards } from '../src/shared/progress';
-import { batchPlans, shotViews } from '../src/shared/progress';
-import type { Production } from '../src/client/data/production';
+import { approvedOf, batchPlans, castCards, shotViews, stageFromCounts, type ProgressData } from '../src/shared/progress';
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true }); });
@@ -316,16 +309,12 @@ describe('project summaries', () => {
     // the gates are the open stage tabs: `reached`
     expect(summary).toMatchObject({ reached, needsReview, stale });
 
-    const workshopData = { characters, references: assets } as WorkshopData;
-    const production = { shots, assets, jobs: [] } as unknown as Production;
+    const workshopData = { characters, references: assets };
+    const production = { shots, assets, jobs: [] } as unknown as ProgressData;
     const approvedBible = approvedOf(documents, 'bible');
     const cards = castCards(workshopData, {});
     const views = shotViews(production);
     const plans = batchPlans(views);
-    expect(approvedBible).toEqual(sharedApprovedOf(documents, 'bible'));
-    expect(cards).toEqual(sharedCastCards(workshopData, {}));
-    expect(views).toEqual(sharedShotViews(production));
-    expect(plans).toEqual(sharedBatchPlans(views));
     expect(summary.needsReview).toBe(
       ['bible', 'script', 'shot_list'].filter((documentKind) => documents.filter((document) => document.kind === documentKind).sort((a, b) => b.version - a.version)[0]?.status === 'draft').length
       + cards.filter((card) => card.awaiting).length

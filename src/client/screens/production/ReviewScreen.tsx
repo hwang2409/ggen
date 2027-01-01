@@ -4,7 +4,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { clipCheckOutdated, hasReadableCaption, hookLineOffScreen, hookWindow, onScreenCaption, READING_CHARS_PER_SECOND_MAX, type Asset, type EpisodeSummary, type HandoffStatusResponse, type Project, type SubtitleMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { assetUrl, type Production, type ProductionApi, type SpendEntry } from '../../data/production';
-import { isActive } from '../../../shared/progress';
 import { Link, stagePath, useStagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
@@ -12,9 +11,8 @@ import { EmptyState } from '../../ui/EmptyState';
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronDownIcon, CrossIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, SpeakerIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { usd } from '../../ui/SpendMeter';
-import { projectTitle } from '../../../shared/progress';
 import { modelLabel, newest, pad2, seconds, timecode } from './model';
-import { shotViews, type ShotView } from '../../../shared/progress';
+import { isActive, projectTitle, shotViews, type ShotView } from '../../../shared/progress';
 import { clipHistory, shotTag } from './ShotCard';
 import { subtitleMax } from '../workshop/validate';
 import { useProduction } from './useProduction';

@@ -4,7 +4,6 @@ import { hasReadableCaption, shotAssetImpactFingerprint, StalenessImpact, type A
 import type { SpendSummary } from '../../data/fixtures';
 import { ApiError, type Production, type ProductionApi, type ShotAssetKind, type ShotGenerateRequest } from '../../data/production';
 import type { Job } from '../../../shared/board';
-import { isActive } from '../../../shared/progress';
 import { closeLayer, Link, openLayer, replaceUrl, stagePath, useSearchParam, useStagePath } from '../../route';
 import { useHoldShortcuts, useShortcuts } from '../../shortcuts';
 import { Button } from '../../ui/Button';
@@ -16,7 +15,7 @@ import { hasImpact, ImpactSheet } from '../workshop/impact';
 import { Inspector, type FixKind, type InspectorKind } from './Inspector';
 import { JobRow } from './JobRow';
 import { assetNoun, castChips, castReferences, continuityLabel, estimateLabel, jobLock, modelLabel, newest, nextStep, pad2, paidLock, seconds, sharedNote, type Step } from './model';
-import { batchPlans, shotViews, type BatchPlan, type ShotView } from '../../../shared/progress';
+import { batchPlans, isActive, shotViews, type BatchPlan, type ShotView } from '../../../shared/progress';
 import { ShotCard, ShotPick } from './ShotCard';
 import { useNow, useProduction } from './useProduction';
 import { approveLabel, ApprovedBanner, BATCH, plural, useWrites, type Approval } from './useWrites';
