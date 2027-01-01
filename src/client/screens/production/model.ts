@@ -321,25 +321,36 @@ export type PrimaryStep = {
 };
 
 export function primaryStep(view: ShotView, steps: Record<ShotFrameKind, FrameStep>, spend: SpendSummary, provider: ProviderMode, waits: FrameWaits): PrimaryStep {
-  const { shot, active, failure } = view;
+  const { active, failure } = view;
   const animatable = view.keyframeApproved;
   const estimate = animatable ? steps.clip.estimate : steps.keyframe.estimate;
   // a stale approved end frame holds the clip; the server's refusal says the same, so only a spend stop is a lock beside it
   const endWait = animatable && !active ? endFrameWait(view) : null;
-  const lock = endWait ? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null) : estimateLock(estimate, spend, provider);
+  const maxUsdMicros = estimate?.maxReservationUsdMicros ?? null;
+  const lock = endWait ? paidLock(spend, provider, maxUsdMicros) : estimateLock(estimate, spend, provider);
   const error = failure?.item.error ?? null;
-  const endFailed = failure?.job.type === 'end_keyframe';
+  const failedType = failure?.job.type;
+  const endFailed = failedType === 'end_keyframe';
   const rejectedNow = Boolean(lock?.startsWith(CONTENT_REJECTION_TITLE));
-  const contentRejected = Boolean(!endFailed && error?.contentRejected) || rejectedNow;
-  const rejected = !error?.contentRejected && !rejectedNow ? null
-    : endFailed ? 'end_keyframe' : failure?.job.type === 'clip' || (!failure && animatable) ? 'clip'
-    : startKeyframeShowsAction(shot.content) ? 'keyframe' : 'image';
-  const lines = [lock && !contentRejected ? lock : null, active ? null : waits.keyframe, !active && animatable ? waits.clip : null, endWait];
+  const contentRejected = rejectedNow || (!endFailed && Boolean(error?.contentRejected));
+  // the footer's next step is the clip once the start keyframe is approved; a rejected request of the other kind does not hold it
+  const otherKind = animatable ? 'keyframe' : 'clip';
+  const lines = active ? [endWait] : [waits.keyframe, animatable ? waits.clip : null, endWait];
   return {
-    estimate, lock, endFailed, rejected, endWait,
+    estimate, lock, endFailed, endWait,
+    rejected: rejectionKind(view, rejectedNow),
     reason: endWait ?? lock ?? (animatable ? waits.clip : waits.keyframe),
-    lines: lines.filter((text): text is string => Boolean(text)),
-    editFirst: contentRejected && (animatable ? failure?.job.type !== 'keyframe' : failure?.job.type !== 'clip'),
-    ledger: Boolean(error && !endFailed) || Boolean(lock),
+    lines: [contentRejected ? null : lock, ...lines].filter((text): text is string => Boolean(text)),
+    editFirst: contentRejected && failedType !== otherKind,
+    ledger: Boolean(lock) || (Boolean(error) && !endFailed),
   };
+}
+
+/** Which request the provider's content check rejected: the shown failure's, else the refused next step's (`rejectedNow`); null when neither was. */
+function rejectionKind({ shot, failure, keyframeApproved }: ShotView, rejectedNow: boolean): PrimaryStep['rejected'] {
+  if (!rejectedNow && !failure?.item.error?.contentRejected) return null;
+  const failedType = failure?.job.type;
+  if (failedType === 'end_keyframe') return 'end_keyframe';
+  if (failedType === 'clip' || (!failure && keyframeApproved)) return 'clip';
+  return startKeyframeShowsAction(shot.content) ? 'keyframe' : 'image';
 }
