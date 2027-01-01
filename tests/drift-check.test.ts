@@ -16,7 +16,7 @@ import { createAssetRepository, createDocumentRepository, createProjectRepositor
 import { ensureAttempts, JobRegistry, JobWorker, getJob, recoverStaleJobs, mediaCallKey, requestCancellation } from '../src/server/jobs';
 import { enqueuePipelinePlan, planPipelineAction, registerPipelineHandler } from '../src/server/pipeline/orchestrator';
 import type { PipelineAction } from '../src/shared/actions';
-import { DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, wardrobeFindings, WardrobeCheckOutput, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
+import { DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckShotData, earlyCandidates, judgeDriftCheck, wardrobeFindings, WardrobeCheckOutput, type DriftCheckSubjects } from '../src/server/pipeline/drift-check';
 import { approveCharacterAsset, approveShotAsset, isAssetSourceCurrent, setDocumentStatus } from '../src/server/pipeline/staleness';
 import { enqueueGeneration, estimateGeneration } from '../src/server/generation/enqueue';
 import { getProjectSpend } from '../src/server/spend';
@@ -910,6 +910,96 @@ describe('automatic clip check', () => {
     expect(clip?.driftCheck).toMatchObject({ state: 'skipped', reason: 'free preview clips are not checked', costUsdMicros: 0 });
     expect(submit).not.toHaveBeenCalled();
     expect(ledger.map(({ operation }) => operation)).not.toContain('clipCheck');
+  });
+});
+
+describe('wardrobe call that does not return findings', () => {
+  const checkData = { output: recorded[0].output, usage: recorded[0].usage };
+  /** The clip check answers; the wardrobe call's result is what `wardrobe` returns or throws. */
+  function wardrobeResult(wardrobe: () => Promise<unknown>, onCheck?: () => void) {
+    falReplies(checkData);
+    result.mockImplementation(async (_endpoint: string, { requestId }: { requestId: string }) => {
+      if (requestId === 'wardrobe-1') return wardrobe();
+      onCheck?.();
+      return { requestId, data: checkData };
+    });
+  }
+  /** The attempt and ledger rows of the wardrobe call of shot `shotId` in job `jobId`. */
+  const wardrobeCall = (context: Context, jobId: string, shotId: string) => {
+    const itemKey = `shot:${shotId}:clip:wardrobe:check`;
+    const attempt = context.db.prepare('SELECT state FROM generation_attempts WHERE job_id = ? AND item_key = ? ORDER BY attempt DESC LIMIT 1').get(jobId, itemKey) as { state: string };
+    const ledger = context.db.prepare(`SELECT s.state, s.estimated_usd_micros AS estimated, s.actual_usd_micros AS actual FROM spend_entries s JOIN generation_attempts a ON a.reservation_id IN (s.id, s.reservation_id)
+      WHERE a.job_id = ? AND a.item_key = ? ORDER BY s.rowid`).all(jobId, itemKey) as Array<{ state: string; estimated: number; actual: number | null }>;
+    return { attempt: attempt.state, ledger };
+  };
+  const wardrobeSent = () => submit.mock.calls.some(([, { input }]) => input.system_prompt === WARDROBE_CHECK_SYSTEM_PROMPT);
+
+  it('adds nothing to a done clip check when the job is cancelled before the wardrobe call is sent, and releases it', async () => {
+    let jobId = '';
+    const context = setup('fal', paidClips());
+    wardrobeResult(async () => { throw new Error('the wardrobe call is never sent'); }, () => requestCancellation(context.db, jobId));
+    const shotId = await readyForClips(context, { cast: true });
+    jobId = enqueue(context, 'clips', [shotId]).id;
+    expect(await context.worker.runOnce()).toBe(true);
+
+    expect(getJob(context.db, jobId)?.status).toBe('cancelled');
+    expect(wardrobeSent()).toBe(false);
+    const clip = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip').at(-1);
+    expect(clip?.driftCheck).toMatchObject({ state: 'done', verdict: recorded[0].verdict, costUsdMicros: Math.ceil(recorded[0].usage.cost * 1_000_000) });
+    expect(clip?.driftCheck).not.toHaveProperty('wardrobe');
+    expect(wardrobeCall(context, jobId, shotId)).toMatchObject({ attempt: 'released', ledger: [{ state: 'reserved' }, { state: 'released', actual: null }] });
+  });
+
+  it('backs the job off and saves no check while the wardrobe result cannot be read yet (submitted)', async () => {
+    wardrobeResult(async () => { throw new TypeError('fetch failed'); });
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    const { job, clip } = await runClip(context, shotId);
+
+    expect(job.status).toBe('recovering');
+    expect(Date.parse(job.nextAttemptAt!)).toBeGreaterThan(Date.now());
+    expect(clip?.driftCheck).toBeNull();
+    expect(wardrobeCall(context, job.id, shotId)).toMatchObject({ attempt: 'submitted', ledger: [{ state: 'reserved' }, { state: 'submitted' }] });
+  });
+
+  it('backs the job off and saves no check while the collected wardrobe result is not settled yet (collected)', async () => {
+    wardrobeResult(async () => ({ requestId: 'wardrobe-1', data: { output: CLEAN_WARDROBE, usage: { cost: 0.0091, completion_tokens: 700 } } }));
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    // the settlement write of the wardrobe call fails once its result is collected
+    context.db.exec(`CREATE TEMP TRIGGER wardrobe_settlement_fails BEFORE UPDATE OF state ON generation_attempts
+      WHEN NEW.state = 'settled' AND NEW.item_key LIKE '%:wardrobe:check' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+    const { job, clip } = await runClip(context, shotId);
+
+    expect(job.status).toBe('recovering');
+    expect(Date.parse(job.nextAttemptAt!)).toBeGreaterThan(Date.now());
+    expect(clip?.driftCheck).toBeNull();
+    expect(wardrobeCall(context, job.id, shotId).attempt).toBe('collected');
+  });
+
+  it.each([
+    { label: 'unreadable (settled at its usage)', attempt: 'settled', reply: async () => ({ requestId: 'wardrobe-1', data: { output: '{"cast":[]}', usage: { cost: 0.0049, completion_tokens: 300 } } }), reason: 'The wardrobe check returned output that the app could not read.', cost: 4_900 },
+    {
+      label: 'refused (failed, settled at its reserve)', attempt: 'failed', cost: undefined, reason: DRIFT_CHECK_REJECTED,
+      reply: async () => { throw Object.assign(new Error('unprocessable'), { status: 422, body: { detail: [{ type: 'content_policy_violation' }] } }); },
+    },
+  ])('saves an $label wardrobe call as a failed part at the settled cost, and keeps the done check and the job', async ({ attempt, reply, reason, cost }) => {
+    wardrobeResult(reply);
+    const context = setup('fal', paidClips());
+    const shotId = await readyForClips(context, { cast: true });
+    const { job, clip } = await runClip(context, shotId);
+
+    expect(job.status, JSON.stringify(job.error)).toBe('complete');
+    const call = wardrobeCall(context, job.id, shotId);
+    expect(call.attempt).toBe(attempt);
+    const settled = call.ledger.find(({ state }) => state === 'settled')!;
+    expect(settled.actual).toBe(cost ?? call.ledger[0].estimated);
+    const lead = context.db.prepare('SELECT approved_asset_id AS id FROM characters WHERE project_id = ? AND slug = ?').get(context.project.id, castOf(context, shotId)[0].slug) as { id: string };
+    const checkCost = Math.ceil(recorded[0].usage.cost * 1_000_000);
+    expect(clip?.driftCheck).toMatchObject({
+      state: 'done', verdict: recorded[0].verdict, costUsdMicros: checkCost + settled.actual!,
+      wardrobe: { state: 'failed', reason, costUsdMicros: settled.actual, referenceAssetIds: [lead.id] },
+    });
   });
 });
 

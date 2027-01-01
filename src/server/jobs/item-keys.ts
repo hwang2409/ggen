@@ -7,10 +7,19 @@ import { ACTIONS, type MediaAction } from '../../shared/actions.js';
  *   character:<id>:reference        shot:<id>:keyframe | :end-keyframe | :clip      document:<kind>:initial | :repair
  *   <media>:neutral (prop writer)   <media>:check (drift check)                     <media>:wardrobe:check (wardrobe call)
  */
+import type { CostEstimate, GenerationRequest } from '../providers/types.js';
 
 /** What a call does for its item: the media itself, the legacy prop writer before it, its drift check, or the check's wardrobe call. */
 export type CallRole = 'primary' | 'neutral' | 'check' | 'wardrobe';
 export type DocumentKind = 'bible' | 'script' | 'shotList' | 'captions';
+
+/** One call an item makes, under its ledger key. */
+export type Call = Readonly<{ role: CallRole; itemKey: string; request: GenerationRequest }>;
+/** A call of a stored job, with the estimate its plan priced it at; a job planned before the call existed has none. */
+export type PlannedCall = Call & Readonly<{ estimate: CostEstimate | undefined }>;
+
+/** The call an item makes in `role`, if its chain has one. */
+export const roleCall = <C extends Call>(chain: readonly C[], role: CallRole): C | undefined => chain.find((call) => call.role === role);
 
 const MEDIA_KEY = {
   character_ref: (id: string) => `character:${id}:reference`,
