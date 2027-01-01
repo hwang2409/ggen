@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
+import { ACTIONS, isPipelineAction } from '../../shared/actions.js';
 import type { OpenReservation, ProjectSpendResponse, ProjectSpendStage, UpdateSpendSettingsRequest } from '../../shared/schema/spend.js';
 
 export type Reservation = {
@@ -339,12 +340,14 @@ function mapLineItem(row: EntryRow): SpendLineItem {
   };
 }
 
+// an entry counts in the first stage that its job's action or its own operation names
 function stageFor(action: unknown, operation: string): ProjectSpendStage {
-  if (action === 'character-references' || operation === 'character_ref') return 'references';
-  if (action === 'end-keyframes' || action === 'end-keyframe-checks' || operation === 'end_keyframe') return 'end_frames';
-  if (action === 'keyframes' || operation === 'keyframe' || operation === 'keyframeCheck') return 'keyframes';
-  if (action === 'clips' || action === 'clip-checks' || operation === 'clip' || operation === 'clipCheck') return 'clips';
-  if (action === 'assembly' || operation === 'assembly') return 'assembly';
+  const byAction = isPipelineAction(action) ? ACTIONS[action].stage : undefined;
+  if (byAction === 'references' || operation === 'character_ref') return 'references';
+  if (byAction === 'end_frames' || operation === 'end_keyframe') return 'end_frames';
+  if (byAction === 'keyframes' || operation === 'keyframe' || operation === 'keyframeCheck') return 'keyframes';
+  if (byAction === 'clips' || operation === 'clip' || operation === 'clipCheck') return 'clips';
+  if (byAction === 'assembly' || operation === 'assembly') return 'assembly';
   return 'story';
 }
 

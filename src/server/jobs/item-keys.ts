@@ -1,3 +1,5 @@
+import { ACTIONS, type MediaAction } from '../../shared/actions.js';
+
 /**
  * The item key grammar of a job's calls: the only place that writes or reads one. The ledger (`generation_attempts`),
  * saved job results, and the job outcome are keyed on these strings, so they are a stored format: never reword one.
@@ -9,7 +11,6 @@ import type { CostEstimate, GenerationRequest } from '../providers/types.js';
 
 /** What a call does for its item: the media itself, the legacy prop writer before it, its drift check, or the check's wardrobe call. */
 export type CallRole = 'primary' | 'neutral' | 'check' | 'wardrobe';
-export type MediaAction = 'character-references' | 'keyframes' | 'end-keyframes' | 'clips';
 export type DocumentKind = 'bible' | 'script' | 'shotList' | 'captions';
 
 /** One call an item makes, under its ledger key. */
@@ -21,16 +22,16 @@ export type PlannedCall = Call & Readonly<{ estimate: CostEstimate | undefined }
 export const roleCall = <C extends Call>(chain: readonly C[], role: CallRole): C | undefined => chain.find((call) => call.role === role);
 
 const MEDIA_KEY = {
-  'character-references': (id: string) => `character:${id}:reference`,
-  keyframes: (id: string) => `shot:${id}:keyframe`,
-  'end-keyframes': (id: string) => `shot:${id}:end-keyframe`,
-  clips: (id: string) => `shot:${id}:clip`,
-} as const satisfies Record<MediaAction, (id: string) => string>;
+  character_ref: (id: string) => `character:${id}:reference`,
+  keyframe: (id: string) => `shot:${id}:keyframe`,
+  end_keyframe: (id: string) => `shot:${id}:end-keyframe`,
+  clip: (id: string) => `shot:${id}:clip`,
+} as const satisfies Record<(typeof ACTIONS)[MediaAction]['assetKind'], (id: string) => string>;
 
 const SUFFIX = { primary: '', neutral: ':neutral', check: ':check', wardrobe: ':wardrobe:check' } as const satisfies Record<CallRole, string>;
 
 /** The key of one call of a media item: the media itself, or a call chained to it. */
-export const mediaCallKey = (action: MediaAction, id: string, role: CallRole = 'primary'): string => `${MEDIA_KEY[action](id)}${SUFFIX[role]}`;
+export const mediaCallKey = (action: MediaAction, id: string, role: CallRole = 'primary'): string => `${MEDIA_KEY[ACTIONS[action].assetKind](id)}${SUFFIX[role]}`;
 
 export const documentItemKey = (kind: DocumentKind, attempt: 'initial' | 'repair'): string => `document:${kind}:${attempt}`;
 
