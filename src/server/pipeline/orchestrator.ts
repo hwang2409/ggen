@@ -1,10 +1,10 @@
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors.js';
-import { DRIFT_CHECK_REJECTED, needsDriftCheck, plannedDriftCheck, wardrobeCheckRequest, type DriftCheckRequest } from './drift-check.js';
+import { plannedDriftCheck, wardrobeCheckRequest } from './drift-check.js';
 import { styleReferenceIssues } from './style-reference.js';
-import { clipCheckBasis, runChecks, withDriftCheck } from './check-runner.js';
+import { onDemandCheckRequest, resolveCheckIds, runChecks, withDriftCheck } from './check-runner.js';
 import { readFile } from 'node:fs/promises';
 import type Database from 'better-sqlite3';
-import { referenceSlugs, startKeyframeShowsAction, type Asset, type BibleCharacter, type BibleInput, type BibleProp, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
+import { referenceSlugs, startKeyframeShowsAction, type BibleCharacter, type BibleInput, type BibleProp, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
 import { NEUTRAL_PROP_REFERENCE_RULE_VERSION } from '../../shared/prop-reference.js';
 import {
   createAssetRepository,
@@ -12,7 +12,7 @@ import {
 } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, documentItemKey, ensureAttempts, getJob, latestAttempt, mediaCallKey, progressUnits, RecoverableHandlerError, roleCall, runGeneration, type Call, type CallRole, type Job, type JobContext, type JobRegistry, type PlannedCall } from '../jobs/index.js';
-import { ACTIONS, checkedMedia, isCheckAction, isFrameAction, isMediaAction, withArticle, type CheckAction, type FrameAction, type MediaAction, type PipelineAction, type ShotMediaAction } from '../../shared/actions.js';
+import { ACTIONS, checkedMedia, isCheckAction, isFrameAction, isMediaAction, withArticle, type FrameAction, type MediaAction, type PipelineAction, type ShotMediaAction } from '../../shared/actions.js';
 import type { CostEstimate, GenerationProvider, GenerationRequest, GenerationResult, KeyframeFix } from '../providers/types.js';
 import { keyframeImages, keyframeRequestPrompt, referencePrompt } from '../providers/fal/images.js';
 import { frameReferenceSlugs } from '../../shared/prop-frame.js';
@@ -24,7 +24,7 @@ import { effectiveStyle, styleFingerprint } from '../../shared/style.js';
 import { EpisodeScopeError, episodeScope } from '../db/repositories/episodes.js';
 import { captionRequest, captionSourcesEqual, runCaptions } from './captions.js';
 import { documentRequest, planWriting, runWriting, styleDraftRequest } from './writing.js';
-import { approvedDocument, castReferences, characters, currentCastReferences, END_STATE_GATE_REASON, GateError, laterShotActions, mediaSubjects, PipelineInput, requireEpisodeId, selectIds, shotForWork, shots, type CharacterRow, type PipelineDeps, type ShotRow } from './action-context.js';
+import { approvedDocument, castReferences, characters, END_STATE_GATE_REASON, GateError, laterShotActions, mediaSubjects, PipelineInput, requireEpisodeId, selectIds, shotForWork, shots, type CharacterRow, type PipelineDeps, type ShotRow } from './action-context.js';
 
 export type PipelinePlan = Readonly<{
   episodeId: string | null;
@@ -115,52 +115,6 @@ function resolveShotIds(db: Database.Database, projectId: string, episodeId: str
     if (assetKind === 'clip') validateClipGate(db, shot);
     else if (assetKind === 'end_keyframe') validateEndKeyframeGate(db, projectId, shot);
     else validateKeyframeGate(db, projectId, shot);
-  }
-  return ids;
-}
-
-const CHECKED = {
-  'clip-checks': { approved: 'approved_clip_asset_id', redo: 'Make a new clip' },
-  'end-keyframe-checks': { approved: 'approved_end_keyframe_asset_id', redo: 'Draw a new end frame' },
-} as const satisfies Record<CheckAction, { approved: keyof ShotRow; redo: string }>;
-
-/** The clip or end frame of a shot a check judges: the approved one while it is current, else the newest current one. */
-function checkableAsset(db: Database.Database, shot: ShotRow, action: CheckAction): Asset | undefined {
-  const { approved: column } = CHECKED[action];
-  const { assetKind: kind } = ACTIONS[action];
-  const assets = createAssetRepository(db);
-  const approvedId = shot[column];
-  const approved = approvedId ? assets.get(approvedId) : undefined;
-  if (approved && !approved.staleAt) return approved;
-  const newest = db.prepare('SELECT id FROM assets WHERE shot_id = ? AND kind = ? AND stale_at IS NULL ORDER BY version DESC LIMIT 1').get(shot.id, kind) as { id: string } | undefined;
-  return newest ? assets.get(newest.id) : undefined;
-}
-
-function resolveCheckIds(db: Database.Database, projectId: string, episodeId: string, action: CheckAction, requested: string[] | undefined): string[] {
-  const rows = shots(db, projectId, episodeId);
-  if (requested?.some((id) => !rows.some((shot) => shot.id === id))) throw new EpisodeScopeError('itemIds must be listed shots in this episode');
-  approvedDocument(db, projectId, 'shot_list', episodeId);
-  const characterRows = characters(db, projectId);
-  const { redo } = CHECKED[action];
-  const { noun } = ACTIONS[checkedMedia(action)];
-  // a clip check is also offered again once what it judged changed; an end frame changes with its shot (it goes stale)
-  const basis = (shot: ShotRow) => {
-    if (action !== 'clip-checks') return undefined;
-    const content = JSON.parse(shot.content_json) as ShotListShot;
-    return clipCheckBasis({ shot: content, later: laterShotActions(shot, rows), castReferences: currentCastReferences(db, content, characterRows) });
-  };
-  const ids = selectIds(rows.map(({ id }) => id), requested, (id) => {
-    const shot = rows.find((row) => row.id === id)!;
-    const asset = checkableAsset(db, shot, action);
-    return !asset || !needsDriftCheck(asset.driftCheck, basis(shot));
-  });
-  for (const shot of rows.filter(({ id }) => ids.includes(id))) {
-    const asset = checkableAsset(db, shot, action);
-    if (!asset) throw new GateError(`shot ${shot.ordinal} has no current ${noun} to check`);
-    if (asset.driftCheck?.state === 'failed' && asset.driftCheck.reason === DRIFT_CHECK_REJECTED) {
-      throw new GateError(`${CONTENT_REJECTION_TITLE}. ${redo} to check it.`);
-    }
-    if (!needsDriftCheck(asset.driftCheck, basis(shot))) throw new GateError(`the ${noun} of shot ${shot.ordinal} is already checked`);
   }
   return ids;
 }
@@ -656,29 +610,6 @@ async function deriveNeutralReference(
   if (context.isCancellationRequested()) return;
   if (needsClaim && !claimIsCurrent()) throw new Error('The prop changed while deriving its neutral appearance. Generate a new reference.');
   return { ...request, input: { ...request.input, prop: { ...request.input.prop, neutralAppearance: result.neutralAppearance } } };
-}
-
-/**
- * The check of a shot's current clip, against the keyframe that clip was animated from; or of its current end frame,
- * beside the start frame it was edited from.
- */
-function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], characterRows: CharacterRow[], action: CheckAction, id: string): DriftCheckRequest {
-  const { row, content } = shotForWork(id, shotRows);
-  const asset = checkableAsset(db, row, action);
-  const sourceId = (asset?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
-  const subject = { shot: content, subjects: mediaSubjects(content, bible), later: laterShotActions(row, shotRows) };
-  const published = (assetId: string) => ({ assetId, localPath: deps.storage.pathForTrustedAsset(assetId) });
-  if (action === 'end-keyframe-checks') {
-    if (!asset || typeof sourceId !== 'string') throw new Error(`shot ${row.ordinal} has no end frame with a known start frame to check`);
-    if (!content.endState) throw new GateError(`shot ${row.ordinal} has no end state to check the end frame against`, END_STATE_GATE_REASON);
-    return { kind: 'keyframeCheck', input: { ...subject, keyframe: published(asset.id), end: { start: published(sourceId), endState: content.endState } } };
-  }
-  if (!asset || typeof sourceId !== 'string') throw new Error(`shot ${row.ordinal} has no clip with a known keyframe to check`);
-  const references = castReferences(db, deps, content, characterRows);
-  return { kind: 'clipCheck', input: {
-    ...subject, keyframe: published(sourceId), clip: published(asset.id),
-    ...(references.length ? { castReferences: references } : {}),
-  } };
 }
 
 async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, provider: GenerationProvider, input: PipelineInput) {
