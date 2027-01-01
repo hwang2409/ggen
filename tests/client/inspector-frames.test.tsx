@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Inspector, type InspectorActions, type InspectorKind } from '../../src/client/screens/production/Inspector';
 import type { SpendSummary } from '../../src/client/data/fixtures';
 import type { BoardShot, Job, Production } from '../../src/client/data/production';
+import { frameSteps, primaryStep } from '../../src/client/screens/production/model';
 import { shotViews } from '../../src/shared/progress';
 import { CONTENT_REJECTION_TITLE } from '../../src/shared/provider-errors';
 import type { Asset, BibleInput, DriftCheck, EstimateResponse } from '../../src/shared';
@@ -161,5 +162,54 @@ function seen(container: HTMLElement) {
 describe('the inspector steps per frame kind', () => {
   it.each(Object.keys(frameCases))('%s', async (name) => {
     expect(seen(await renderCase(frameCases[name]))).toMatchSnapshot();
+  });
+});
+
+describe('frameSteps', () => {
+  const steps = (name: string) => {
+    const c = frameCases[name];
+    const view = viewOf(c);
+    const estimate = estimateFor(c);
+    const waits = { ...noWaits, ...c.waits };
+    const frames = frameSteps({ view, estimates: { keyframe: estimate('keyframe'), clip: estimate('clip'), end_keyframe: estimate('end_keyframe') },
+      spend, provider: 'fal', waits, checking: { clip: false, end_keyframe: false, ...c.checking }, bible });
+    return { ...frames, primary: primaryStep(view, frames, spend, 'fal', waits) };
+  };
+
+  it('locks each kind on its own refusal, and its redraw with it', () => {
+    expect(steps('keyframe: locked by the server').keyframe).toMatchObject({ lock: 'Paid generation is paused.', redraw: { label: 'Redraw keyframe', disabled: true } });
+    expect(steps('clip: locked by the server').clip).toMatchObject({ lock: 'Paid generation is paused.', redraw: { label: 'New clip', disabled: true } });
+    const end = steps('end frame: locked by the server');
+    expect(end.end_keyframe).toMatchObject({ lock: 'Paid generation is paused.', redraw: { label: 'Redraw end frame', disabled: true } });
+    expect(end.keyframe.lock, 'an end frame refusal holds only the end frame').toBeNull();
+  });
+
+  it('sends a content-rejected request to the shot editor, per kind', () => {
+    expect(steps('keyframe: content-rejected, unchanged').primary).toMatchObject({ rejected: 'keyframe', editFirst: true, ledger: true });
+    expect(steps('keyframe: the estimate says the same request was content-rejected').primary).toMatchObject({ rejected: 'keyframe', editFirst: true, lines: [] });
+    expect(steps('clip: content-rejected, unchanged').primary).toMatchObject({ rejected: 'clip', editFirst: true });
+    expect(steps('end frame: content-rejected, unchanged').primary, 'a rejected end frame holds only the end frame')
+      .toMatchObject({ rejected: 'end_keyframe', endFailed: true, editFirst: false, ledger: false });
+  });
+
+  it('holds the clip on a stale approved end frame, and names that wait as the primary reason', () => {
+    const s = steps('clip: waits for a current end frame');
+    expect(s.clip.redraw).toMatchObject({ disabled: true });
+    expect(s.primary.endWait).toMatch(/^The clip waits for a current end frame/);
+    expect(s.primary.reason).toBe(s.primary.endWait);
+  });
+
+  it('offers a recheck of an outdated clip check, unless a check runs', () => {
+    expect(steps('clip: outdated check').clip).toMatchObject({ check: { outdated: true }, recheckable: true });
+    expect(steps('clip: outdated check while a check runs').clip.recheckable).toBe(false);
+    expect(steps('clip: an older clip is not the checked one').clip.recheckable, 'only the approved clip, else the newest current, is checked').toBe(false);
+    expect(steps('end frame: unchecked, offered its check').end_keyframe.recheckable).toBe(true);
+    expect(steps('keyframe: locked by the server').keyframe.recheckable, 'a keyframe is checked only when it is made').toBe(false);
+  });
+
+  it('waits a kind on the running job of that kind', () => {
+    expect(steps('keyframe: waits on the running keyframe job').keyframe).toMatchObject({ redraw: { disabled: true }, fix: { disabled: true } });
+    expect(steps('end frame: waits on the running end frame job').end_keyframe).toMatchObject({ redraw: { disabled: true }, fix: { disabled: true } });
+    expect(steps('end frame: waits for an approved start keyframe').end_keyframe).toMatchObject({ estimate: null, redraw: null });
   });
 });

@@ -1,10 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { clipCheckOutdated, KEYFRAME_FIX_INSTRUCTION_MAX, type Asset, type DriftCheck, type EstimateResponse, type ProviderMode } from '../../../shared';
+import { KEYFRAME_FIX_INSTRUCTION_MAX, type Asset, type DriftCheck, type EstimateResponse, type ProviderMode } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
 import { Link } from '../../route';
 import { Button } from '../../ui/Button';
 import { AlertIcon, CheckIcon, LockIcon } from '../../ui/icons';
-import { estimateLabel, paidLock, type ShotView } from './model';
+import { currentCheck, estimateLabel, paidLock, type ShotView } from './model';
 
 /**
  * The model's check of a shot's keyframe, end frame, or clip against the shot (`Asset.driftCheck`). It is advice: it never
@@ -12,20 +12,6 @@ import { estimateLabel, paidLock, type ShotView } from './model';
  */
 export type DriftSubject = 'keyframe' | 'end_keyframe' | 'clip';
 type Verdict = NonNullable<DriftCheck['verdict']>;
-
-/**
- * The asset of `subject` the shot shows now, and its check; null when there is none or it is stale. `outdated`: a clip check
- * judged against an end position, later shots, or cast references the shot no longer has, whose verdict is not shown as current.
- */
-export function currentCheck(view: ShotView, subject: DriftSubject): { asset: Asset; check: DriftCheck | null; outdated: boolean } | null {
-  if (view.stale) return null;
-  // the clip shown is the one under review, else the approved one, as the inspector's player picks; an end frame shows only
-  // while the shot has an end position
-  const asset = subject === 'keyframe' ? view.keyframe : subject === 'end_keyframe' ? (view.shot.content.endState ? view.endKeyframe : null) : view.pendingClip ?? view.clip;
-  if (!asset || asset.staleAt !== null) return null;
-  if (asset === view.clip && !view.pendingClip && !view.clipCurrent) return null;
-  return { asset, check: asset.driftCheck, outdated: subject === 'clip' && clipCheckOutdated(asset.driftCheck, { shot: view.shot.content, later: view.later, castReferenceIds: view.castReferenceIds }) };
-}
 
 const SUBJECT_NAME = { keyframe: 'Keyframe', end_keyframe: 'End frame', clip: 'Clip' } as const;
 const subjectName = (subject: DriftSubject) => SUBJECT_NAME[subject];

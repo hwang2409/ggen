@@ -1,4 +1,5 @@
-import { frameReferenceSlugs, referenceSlugs, type Asset, type BibleInput, type Character, type EstimateResponse, type ProviderMode } from '../../../shared';
+import { clipCheckOutdated, frameReferenceSlugs, keyframeFixInstruction, referenceSlugs, startKeyframeShowsAction, type Asset, type BibleInput, type Character, type DriftCheck, type EstimateResponse, type ProviderMode, type ShotFrameKind } from '../../../shared';
+import { CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors';
 import type { SpendSummary } from '../../data/fixtures';
 import { paidStop, usd } from '../../ui/SpendMeter';
 
@@ -175,4 +176,172 @@ export function jobLock(views: ShotView[], shot: ShotView['shot'], kind: 'keyfra
   const why = owners.length === 0 ? `one ${assetNoun(kind)} job runs at a time`
     : `they share ${owners.length === 1 ? `${owners[0]} reference` : `${owners.slice(0, -1).join(', ')} and ${owners.at(-1)} references`}`;
   return `New ${assetNoun(kind)} opens again when ${who} done (${why}).`;
+}
+
+/**
+ * The asset of `kind` the shot shows now, and its check; null when there is none or it is stale. `outdated`: a clip check
+ * judged against an end position, later shots, or cast references the shot no longer has, whose verdict is not shown as current.
+ */
+export function currentCheck(view: ShotView, kind: ShotFrameKind): ShownCheck | null {
+  if (view.stale) return null;
+  // the clip shown is the one under review, else the approved one, as the inspector's player picks; an end frame shows only
+  // while the shot has an end position
+  const asset = kind === 'keyframe' ? view.keyframe : kind === 'end_keyframe' ? (view.shot.content.endState ? view.endKeyframe : null) : view.pendingClip ?? view.clip;
+  if (!asset || asset.staleAt !== null) return null;
+  if (asset === view.clip && !view.pendingClip && !view.clipCurrent) return null;
+  return { asset, check: asset.driftCheck, outdated: kind === 'clip' && clipCheckOutdated(asset.driftCheck, { shot: view.shot.content, later: view.later, castReferenceIds: view.castReferenceIds }) };
+}
+export type ShownCheck = { asset: Asset; check: DriftCheck | null; outdated: boolean };
+
+/** Keep stale versions in history without offering them for approval. A clip or end frame is offered only while it was made from the approved start keyframe. */
+export function canUseVersion(asset: Asset, view: ShotView) {
+  if (asset.staleAt !== null) return false;
+  if (asset.kind === 'keyframe') return true;
+  const source = (asset.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
+  return source === undefined || view.keyframes.some((keyframe) => keyframe.id === source && keyframe.id === view.shot.approvedKeyframeAssetId && keyframe.staleAt === null);
+}
+
+/**
+ * Why the clip waits while the approved end frame is stale, and the step that frees it. The server refuses such a clip (`validateClipGate`)
+ * rather than silently animating a plain one; clearing the end position also frees it.
+ */
+function endFrameWait(view: ShotView): string | null {
+  const stale = view.endFrameStale;
+  if (!stale) return null;
+  const review = view.endKeyframe && !view.endKeyframeApproved && canUseVersion(view.endKeyframe, view) ? view.endKeyframe : null;
+  // a redraw is the shot's next end frame version
+  const step = review ? `approve end frame v${review.version}` : `redraw the end frame, then approve end frame v${(view.endKeyframes[0]?.version ?? 0) + 1}`;
+  return `The clip waits for a current end frame: end frame v${stale.version} is stale. To animate, ${step}.`;
+}
+
+/** The server's refusal of a priced action, else the spend lock of its price. */
+const estimateLock = (estimate: EstimateResponse | null, spend: SpendSummary, provider: ProviderMode) =>
+  estimate?.blockedReason ?? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null);
+
+/** Per frame kind, why a new one waits on the running job of that kind (`jobLock`). */
+export type FrameWaits = Record<ShotFrameKind, string | null>;
+/** Per frame kind, the open shot's priced generate as the estimate route answered it; null until it answers. */
+export type FrameEstimates = Record<ShotFrameKind, EstimateResponse | null>;
+
+/** One frame kind of the open shot: what its next generate costs and what holds it, and the steps its check panel offers. */
+export type FrameStep = {
+  /** The priced generate; null until the estimate answers, or while the kind cannot run yet (a clip or end frame before the start keyframe is approved). */
+  estimate: EstimateResponse | null;
+  /** Why the generate may not run: the server's refusal, else the spend lock; null when it may. */
+  lock: string | null;
+  /** The check panel's own generate ("Redraw keyframe", "New clip", "Redraw end frame"), at the same price and under the same locks; null when it cannot run here. */
+  redraw: { label: string; estimate: string | undefined; disabled: boolean } | null;
+  /** The shown asset of this kind and its check (`currentCheck`). */
+  check: ShownCheck | null;
+  /** "Fix with edit" of the checked keyframe or end frame, with the instruction written from the findings; null on a clip or before a finished check. */
+  fix: { assetId: string; prefill: string; disabled: boolean } | null;
+  /** The one asset the server checks on demand: the approved one, else the newest current one. A keyframe is checked only when it is made. */
+  checkable: Asset | null;
+  /** The on-demand check may run now on the shown asset: unchecked, failed, or (a clip) outdated, and no check job of it runs. */
+  recheckable: boolean;
+};
+
+export type FrameInput = {
+  view: ShotView;
+  estimates: FrameEstimates;
+  spend: SpendSummary;
+  provider: ProviderMode;
+  waits: FrameWaits;
+  /** A check job item of the clip or the end frame of this shot is queued or running. */
+  checking: { clip: boolean; end_keyframe: boolean };
+  /** The cast and prop names the fix instruction uses. */
+  bible: BibleInput;
+};
+
+const REDRAW_LABEL: Record<ShotFrameKind, string> = { keyframe: 'Redraw keyframe', clip: 'New clip', end_keyframe: 'Redraw end frame' };
+
+/**
+ * The inspector's steps per frame kind, from current data only. Each generate runs one job per shot at a time: a shot in a
+ * running job, or a kind whose job of another shot runs (`waits`), holds it. A clip also waits on a stale approved end frame.
+ */
+export function frameSteps({ view, estimates, spend, provider, waits, checking, bible }: FrameInput): Record<ShotFrameKind, FrameStep> {
+  const { shot, active } = view;
+  const animatable = view.keyframeApproved;
+  // the end frame is priced on its own: it needs an end position and an approved start keyframe
+  const priced: FrameEstimates = {
+    keyframe: estimates.keyframe,
+    clip: animatable ? estimates.clip : null,
+    end_keyframe: shot.content.endState && animatable ? estimates.end_keyframe : null,
+  };
+  const endWait = animatable && !active ? endFrameWait(view) : null;
+  const held = (kind: ShotFrameKind) => Boolean(active) || Boolean(waits[kind]);
+  const step = (kind: ShotFrameKind, checkable: Asset | null): FrameStep => {
+    const estimate = priced[kind];
+    const lock = estimateLock(estimate, spend, provider);
+    const check = currentCheck(view, kind);
+    const done = kind !== 'clip' && check?.check?.state === 'done' ? check : null;
+    // a keyframe redraw and (once the start keyframe is approved) a new clip show while their estimate answers; an end frame redraw only once priced
+    const offered = kind === 'keyframe' || (kind === 'clip' ? animatable : estimate !== null);
+    const redraw = offered ? {
+      label: REDRAW_LABEL[kind], estimate: estimateLabel(estimate, provider),
+      disabled: held(kind) || !estimate || Boolean(lock) || (kind === 'clip' && Boolean(endWait)),
+    } : null;
+    return {
+      estimate, lock, redraw, check, checkable,
+      fix: done && {
+        assetId: done.asset.id, disabled: held(kind),
+        prefill: keyframeFixInstruction(done.check!.findings ?? [], shot.content, bible.characters, bible.props ?? [], kind === 'end_keyframe' ? 'closing' : 'opening'),
+      },
+      // an end frame drawn before end frames were checked has none: it is checked on demand
+      recheckable: kind !== 'keyframe' && !active && !checking[kind] && check !== null && check.asset === checkable
+        && (check.check === null || check.check.state === 'failed' || check.outdated),
+    };
+  };
+  const current = (assets: Asset[], approved: Asset | null | undefined) => (approved && approved.staleAt === null ? approved : assets.find((a) => a.staleAt === null) ?? null);
+  return {
+    keyframe: step('keyframe', null),
+    clip: step('clip', current(view.clips, view.clip)),
+    end_keyframe: step('end_keyframe', current(view.endKeyframes, view.endKeyframes.find((a) => a.id === shot.approvedEndKeyframeAssetId))),
+  };
+}
+
+/** The inspector footer: the shot's next paid step, what holds it, and the lock lines that say why. */
+export type PrimaryStep = {
+  /** The priced next generate: the clip once the start keyframe is approved, else the keyframe. */
+  estimate: EstimateResponse | null;
+  /** What holds it beside the end frame wait: the server's refusal or a spend lock (a spend lock only, while the end frame holds the clip). */
+  lock: string | null;
+  /** The one reason the primary action names: the end frame wait, else its lock, else the running job it waits on. */
+  reason: string | null;
+  /** The footer's lock lines, in order. */
+  lines: string[];
+  /** The clip waits for a current end frame (the approved one is stale), and the step that frees it. */
+  endWait: string | null;
+  /** The shown failure is of the end frame: it holds only the end frame, so the start keyframe and clip steps stay as they are. */
+  endFailed: boolean;
+  /** The provider's content check rejected the shot's current request (the failure, or the server's refusal of the next one). */
+  rejected: 'clip' | 'keyframe' | 'image' | 'end_keyframe' | null;
+  /** The next step is to edit the shot: regenerating it unchanged is refused. */
+  editFirst: boolean;
+  /** The footer opens the ledger instead of offering a new keyframe: a failed call or a lock holds the next paid step. */
+  ledger: boolean;
+};
+
+export function primaryStep(view: ShotView, steps: Record<ShotFrameKind, FrameStep>, spend: SpendSummary, provider: ProviderMode, waits: FrameWaits): PrimaryStep {
+  const { shot, active, failure } = view;
+  const animatable = view.keyframeApproved;
+  const estimate = animatable ? steps.clip.estimate : steps.keyframe.estimate;
+  // a stale approved end frame holds the clip; the server's refusal says the same, so only a spend stop is a lock beside it
+  const endWait = animatable && !active ? endFrameWait(view) : null;
+  const lock = endWait ? paidLock(spend, provider, estimate?.maxReservationUsdMicros ?? null) : estimateLock(estimate, spend, provider);
+  const error = failure?.item.error ?? null;
+  const endFailed = failure?.job.type === 'end_keyframe';
+  const rejectedNow = Boolean(lock?.startsWith(CONTENT_REJECTION_TITLE));
+  const contentRejected = Boolean(!endFailed && error?.contentRejected) || rejectedNow;
+  const rejected = !error?.contentRejected && !rejectedNow ? null
+    : endFailed ? 'end_keyframe' : failure?.job.type === 'clip' || (!failure && animatable) ? 'clip'
+    : startKeyframeShowsAction(shot.content) ? 'keyframe' : 'image';
+  const lines = [lock && !contentRejected ? lock : null, active ? null : waits.keyframe, !active && animatable ? waits.clip : null, endWait];
+  return {
+    estimate, lock, endFailed, rejected, endWait,
+    reason: endWait ?? lock ?? (animatable ? waits.clip : waits.keyframe),
+    lines: lines.filter((text): text is string => Boolean(text)),
+    editFirst: contentRejected && (animatable ? failure?.job.type !== 'keyframe' : failure?.job.type !== 'clip'),
+    ledger: Boolean(error && !endFailed) || Boolean(lock),
+  };
 }
