@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SpendSummary } from '../../data/fixtures';
-import { isActive, type Production, type ProductionApi } from '../../data/production';
+import { type Production, type ProductionApi } from '../../data/production';
+import { isActive } from '../../../shared/progress';
 
 export type ProductionLoad = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; data: Production };
 

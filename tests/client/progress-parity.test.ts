@@ -3,8 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Production } from '../../src/client/data/production';
-import { approvedOf as clientApprovedOf, castCards as clientCastCards, type WorkshopData } from '../../src/client/data/workshop';
-import { batchPlans as clientBatchPlans, shotViews as clientShotViews } from '../../src/client/screens/production/model';
 import { migrate, openDatabase } from '../../src/server/db';
 import {
   createAssetRepository, createCharacterRepository, createDocumentRepository, createProjectRepository,
@@ -46,11 +44,8 @@ describe('shared progress keeps dev client behavior', () => {
     const data = {
       characters: createCharacterRepository(db).list(project.id),
       references: createAssetRepository(db).list(project.id, project.latestEpisode.id),
-    } as WorkshopData;
-    const shared = castCards(data, {});
-    const client = clientCastCards(data, {});
-    expect(shared).toEqual(client);
-    expect(client[0]).toMatchObject({ shown: { id: v1, version: 1 }, awaiting: false });
+    };
+    expect(castCards(data, {})[0]).toMatchObject({ shown: { id: v1, version: 1 }, awaiting: false });
     expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ needsReview: 0 });
     db.close();
   });
@@ -64,8 +59,7 @@ describe('shared progress keeps dev client behavior', () => {
         VALUES (?, ?, 'bible', ?, ?, '{}', ?, ?)`).run(id, project.id, version, status, `2026-01-0${version}T00:00:00.000Z`, `2026-01-0${version}T00:00:00.000Z`);
     }
     const documents = createDocumentRepository(db).list(project.id, project.latestEpisode.id);
-    expect(approvedOf(documents, 'bible')).toEqual(clientApprovedOf(documents, 'bible'));
-    expect(clientApprovedOf(documents, 'bible')?.id).toBe(v1);
+    expect(approvedOf(documents, 'bible')?.id).toBe(v1);
     expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ stage: 'story', reached: 'cast', needsReview: 0, stale: 1 });
     db.close();
   });
@@ -88,12 +82,9 @@ describe('shared progress keeps dev client behavior', () => {
       assets: createAssetRepository(db).list(project.id, project.latestEpisode.id),
       jobs: [],
     } as unknown as Production;
-    const sharedViews = shotViews(production);
-    const clientViews = clientShotViews(production);
-    expect(sharedViews).toEqual(clientViews);
-    expect(clientViews[0]).toMatchObject({ keyframe: { id: v2, version: 2 }, keyframeApproved: false, stale: true });
-    expect(batchPlans(sharedViews)).toEqual(clientBatchPlans(clientViews));
-    expect(clientBatchPlans(clientViews).keyframes.shots).toEqual([]);
+    const views = shotViews(production);
+    expect(views[0]).toMatchObject({ keyframe: { id: v2, version: 2 }, keyframeApproved: false, stale: true });
+    expect(batchPlans(views).keyframes.shots).toEqual([]);
     expect(createProjectSummaryRepository(db).list()[0]).toMatchObject({ needsReview: 1, stale: 1, keyframesApproved: 1 });
     db.close();
   });

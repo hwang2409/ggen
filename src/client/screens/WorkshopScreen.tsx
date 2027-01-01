@@ -4,9 +4,8 @@ import { StyleActions } from './workshop/StyleActions';
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { BibleInput, Document, DocumentKind, EpisodeSummary, EstimateResponse, Project, StalenessImpact } from '../../shared';
-import {
-  approvedOf, downstreamOf, latest, shotListEdits, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData,
-} from '../data/workshop';
+import { downstreamOf, shotListEdits, upstreamOf, type ContentOf, type JobState, type RunningJob, type WorkshopApi, type WorkshopData } from '../data/workshop';
+import { approvedOf, latest } from '../../shared/progress';
 import { Link, replaceUrl, useStagePath, useLeaveGuard, useSearchParam } from '../route';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';

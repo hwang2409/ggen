@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { jobKind } from '../tests/support/fakeServer';
 import { ninetyDaysId } from '../tests/support/ninetyDays';
 import { shotId, type ProductionVariant, type SpendVariant } from '../tests/support/ninetyDaysProduction';
 import { deliveryFailures, deliveryReady } from '../tests/support/deliveryFixtures';
@@ -771,7 +772,7 @@ test('an earlier rewrite flags continuity without changing episode 2 until the u
   await expect(page.getByRole('region', { name: 'Previously' })).toContainText('The signature was a forgery.');
   expect(api.jobs.some((job) => job.episodeId === second.id)).toBe(false);
   await notice.getByRole('button', { name: /Rewrite script.*\$0/ }).click();
-  await expect.poll(() => api.jobs.find((job) => job.type === 'generate:script')?.episodeId).toBe(second.id);
+  await expect.poll(() => api.jobs.find((job) => jobKind(job) === 'script')?.episodeId).toBe(second.id);
   api.finishJobs();
   const keep = notice.getByRole('button', { name: 'Keep as is' });
   await expect(keep).toBeEnabled();

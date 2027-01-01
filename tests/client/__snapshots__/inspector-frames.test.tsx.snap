@@ -1,0 +1,320 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the inspector steps per frame kind > clip: an older clip is not the checked one 1`] = `
+{
+  "alerts": [],
+  "checks": [],
+  "controls": [
+    "",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Approve clip v2$0",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > clip: content-rejected, unchanged 1`] = `
+{
+  "alerts": [
+    "Rejected by the provider’s content check",
+  ],
+  "checks": [],
+  "controls": [
+    "Edit shot",
+    "Edit in shot list",
+    "Open ledger",
+    "Edit shot before regenerating",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > clip: locked by the server 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "Clip v1 check: Clip differs from the shot",
+  ],
+  "controls": [
+    "",
+    "New clip [disabled]",
+    "Edit in shot list",
+    "Open ledger",
+    "New clip 3.0 s [locked → Paid generation is paused.]",
+  ],
+  "locks": [
+    "Paid generation is paused.",
+  ],
+}
+`;
+
+exports[`the inspector steps per frame kind > clip: outdated check 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "Clip v1 check: Check out of date",
+  ],
+  "controls": [
+    "",
+    "Check again$0.01",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "New clip 3.0 s$0.10",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > clip: outdated check while a check runs 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "Clip v1 check: Checking",
+  ],
+  "controls": [
+    "",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "New clip 3.0 s$0.10",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > clip: the newest current clip is offered its check 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "Clip v2 check: Not checked",
+  ],
+  "controls": [
+    "",
+    "Check clip$0.01",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Approve clip v2$0",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > clip: the shot is in a running keyframe job 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "Clip v1 check: Clip differs from the shot",
+    "Keyframe v1 check: Keyframe differs from the shot",
+  ],
+  "controls": [
+    "",
+    "New clip$0.10 [disabled]",
+    "Redraw keyframe$0.04 [disabled]",
+    "Fix with edit [disabled]",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Drawing [disabled]",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > clip: waits for a current end frame 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "Clip v1 check: Clip differs from the shot",
+  ],
+  "controls": [
+    "",
+    "Don’t use an end frame$0",
+    "Redraw end frame$0.04",
+    "New clip$0.10 [disabled]",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Approve clip v1$0",
+  ],
+  "locks": [
+    "The clip waits for a current end frame: end frame v1 is stale. To animate, redraw the end frame, then approve end frame v2.",
+  ],
+}
+`;
+
+exports[`the inspector steps per frame kind > end frame: content-rejected, unchanged 1`] = `
+{
+  "alerts": [
+    "Rejected by the provider’s content check",
+  ],
+  "checks": [],
+  "controls": [
+    "Edit shot",
+    "Draw end frame$0.04",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Animate 3.0 s$0.10",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > end frame: locked by the server 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "End frame v1 check: End frame differs from the shot",
+  ],
+  "controls": [
+    "Approve end frame v1$0",
+    "Don’t use an end frame$0",
+    "Redraw end frame [disabled]",
+    "Redraw end frame [disabled]",
+    "Fix with edit",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Animate 3.0 s$0.10",
+  ],
+  "locks": [
+    "Paid generation is paused.",
+  ],
+}
+`;
+
+exports[`the inspector steps per frame kind > end frame: unchecked while a check runs 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "End frame v1 check: Checking",
+  ],
+  "controls": [
+    "Approve end frame v1$0",
+    "Don’t use an end frame$0",
+    "Redraw end frame$0.04",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Animate 3.0 s$0.10",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > end frame: unchecked, offered its check 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "End frame v1 check: Not checked",
+  ],
+  "controls": [
+    "Approve end frame v1$0",
+    "Don’t use an end frame$0",
+    "Redraw end frame$0.04",
+    "Check end frame$0.01",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Animate 3.0 s$0.10",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > end frame: waits for an approved start keyframe 1`] = `
+{
+  "alerts": [],
+  "checks": [],
+  "controls": [
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Approve start frame v1$0",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > end frame: waits on the running end frame job 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "End frame v1 check: End frame differs from the shot",
+  ],
+  "controls": [
+    "Approve end frame v1$0",
+    "Don’t use an end frame$0",
+    "Redraw end frame$0.04 [disabled]",
+    "Redraw end frame$0.04 [disabled]",
+    "Fix with edit [disabled]",
+    "Edit in shot list",
+    "New keyframe$0.04",
+    "Animate 3.0 s$0.10",
+  ],
+  "locks": [
+    "New end frame opens again when the running job is done.",
+  ],
+}
+`;
+
+exports[`the inspector steps per frame kind > keyframe: content-rejected, unchanged 1`] = `
+{
+  "alerts": [
+    "Rejected by the provider’s content check",
+  ],
+  "checks": [],
+  "controls": [
+    "Edit shot",
+    "Edit in shot list",
+    "Open ledger",
+    "Edit shot before regenerating",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > keyframe: locked by the server 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "Keyframe v1 check: Keyframe differs from the shot",
+  ],
+  "controls": [
+    "Redraw keyframe [disabled]",
+    "Fix with edit",
+    "Edit in shot list",
+    "New keyframe [disabled]",
+    "Animate 3.0 s$0.10",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > keyframe: the estimate says the same request was content-rejected 1`] = `
+{
+  "alerts": [
+    "Rejected by the provider’s content check",
+  ],
+  "checks": [],
+  "controls": [
+    "Edit shot",
+    "Edit in shot list",
+    "Open ledger",
+    "Edit shot before regenerating",
+  ],
+  "locks": [],
+}
+`;
+
+exports[`the inspector steps per frame kind > keyframe: waits on the running keyframe job 1`] = `
+{
+  "alerts": [],
+  "checks": [
+    "Keyframe v1 check: Keyframe differs from the shot",
+  ],
+  "controls": [
+    "Redraw keyframe$0.04 [disabled]",
+    "Fix with edit [disabled]",
+    "Edit in shot list",
+    "New keyframe$0.04 [disabled]",
+    "Animate 3.0 s$0.10",
+  ],
+  "locks": [
+    "New keyframe opens again when the running job is done.",
+  ],
+}
+`;

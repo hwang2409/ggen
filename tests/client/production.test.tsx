@@ -55,8 +55,8 @@ const withoutKeyframe = (api: FakeApi) => {
 const runningKeyframeJob = (api: FakeApi) => {
   const at = new Date(start).toISOString();
   api.jobs.push({
-    id: '00000000-0000-4000-8000-000000000990', projectId: ninetyDaysId, episodeId: api.projects[0].latestEpisode.id, type: 'generate:keyframe', provider: 'fal', status: 'running', phase: 'generating',
-    progressCurrent: 0, progressTotal: 1, reservedUsdMicros: 9_000, input: { kind: 'keyframe' }, result: null, error: null, attempt: 1,
+    id: '00000000-0000-4000-8000-000000000990', projectId: ninetyDaysId, episodeId: api.projects[0].latestEpisode.id, type: 'pipeline', provider: 'fal', status: 'running', phase: 'generating',
+    progressCurrent: 0, progressTotal: 1, reservedUsdMicros: 9_000, input: { action: 'keyframes' }, result: null, error: null, attempt: 1,
     heartbeatAt: at, cancelRequestedAt: null, nextAttemptAt: null, items: [{ itemKey: shotId(6), state: 'submitted', providerRequestId: 'req-0106', error: null }],
     createdAt: at, updatedAt: at,
   });

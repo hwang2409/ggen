@@ -7,8 +7,6 @@ import {
 } from './api';
 import { generationJobKind, jobView } from './production';
 
-export { approvedOf, castCards, latest } from '../../shared/progress';
-
 export const upstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: null, script: 'bible', shot_list: 'script' };
 export const downstreamOf: Record<DocumentKind, DocumentKind | null> = { bible: 'script', script: 'shot_list', shot_list: null };
 

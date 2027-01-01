@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installFakeApi, type FakeApi } from '../support/fakeApi';
+import { jobKind } from '../support/fakeServer';
 import { ninetyDaysId } from '../support/ninetyDays';
 import { shotId } from '../support/ninetyDaysProduction';
 
@@ -444,7 +445,7 @@ describe('story workshop', () => {
   it('picks a running pipeline character-reference job up after reload and resumes polling', async () => {
     const api = installFakeApi();
     const character = api.characters[0];
-    const job = api.queueJob('character_ref', [character.id]);
+    const job = api.holdJob(api.queueJob('character_ref', [character.id]));
     Object.assign(job, {
       type: 'pipeline', status: 'running', phase: 'generating',
       input: { action: 'character-references', intent: 'default', itemIds: [character.id] },
@@ -693,7 +694,7 @@ describe('story structure edits', { timeout: 20_000 }, () => {
 describe('after a guide change', () => {
   /** The server's state once a new guide is approved: every script and shot list is stale. */
   const guideChanged = (api: FakeApi) => { for (const d of api.documents) if (d.kind !== 'bible') d.status = 'stale'; return api; };
-  const jobsOf = (api: FakeApi, kind: string) => api.jobs.filter((j) => j.type === `generate:${kind}`);
+  const jobsOf = (api: FakeApi, kind: string) => api.jobs.filter((j) => jobKind(j) === kind);
   const chain = () => screen.findByRole('button', { name: /^Rewrite script and shots from guide v3/ }, slow);
 
   it('rewrites the script and the shot list in one click in the free preview', async () => {
