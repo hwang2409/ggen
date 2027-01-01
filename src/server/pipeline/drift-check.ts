@@ -1,19 +1,13 @@
 import { z } from 'zod';
 import { CONTENT_REJECTION_TITLE } from '../../shared/provider-errors.js';
 import { writesDark } from '../../shared/light-state.js';
-import { frameReferenceSlugs } from '../../shared/prop-frame.js';
+import { ACTION_OUTCOMES, actionText, castText, earlyText, propText, SAME_AS_START, unexpectedText, wardrobeTexts } from '../../shared/finding-text.js';
+import { frameReferenceSlugs, momentStates, propStateAt, type ShotMoment } from '../../shared/prop-frame.js';
 import { CAST_REFERENCES_MAX, clipCheckOutdated, type BibleInput, type ClipCheckBasis, type DriftCheck, type ShotListShot } from '../../shared/schema/index.js';
-import { characterAnchors, propDesign, shortAnchor, stripTrailingPeriod } from '../providers/fal/subject-prompts.js';
+import { characterAnchors, propDesign, shortAnchor } from '../providers/fal/subject-prompts.js';
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
 
 const note = z.string().trim().max(2_000).default('');
-/**
- * How the frames carry the written action. `minor_variation` is a harmless difference (smaller, slower, caught
- * midway); `staging_wrong` (it happens in the wrong place or direction) and `step_missing` (the result is shown
- * but the step that causes it is not) are failures, like `not_shown`.
- */
-export const ACTION_OUTCOMES = ['shown', 'minor_variation', 'staging_wrong', 'step_missing', 'not_shown', 'unclear'] as const;
-type ActionOutcome = typeof ACTION_OUTCOMES[number];
 // Checks judged before the named outcomes answered `partly`, which was then no finding. A collected result is
 // stored raw with its attempt, so it is parsed again before it is judged.
 const actionOutcome = z.preprocess((value) => value === 'partly' ? 'minor_variation' : value, z.enum(ACTION_OUTCOMES));
@@ -57,6 +51,8 @@ export type WardrobeCheckOutput = z.infer<typeof WardrobeCheckOutput>;
 
 /** What a check judges: a keyframe still before it is animated, an end frame (the shot's closing moment), or a published clip. */
 export type DriftCheckSubject = 'keyframe' | 'end_keyframe' | 'clip';
+/** The moment of the shot a check judges: the opening (keyframe), the closing (end frame), or both (clip). */
+const SUBJECT_MOMENT = { keyframe: 'opening', end_keyframe: 'closing', clip: 'clip' } as const satisfies Record<DriftCheckSubject, ShotMoment>;
 export type DriftCheckSubjects = Pick<BibleInput, 'characters' | 'props'>;
 type Finding = NonNullable<DriftCheck['findings']>[number];
 export type DriftCheckJudgement = { verdict: NonNullable<DriftCheck['verdict']>; findings: Finding[] };
@@ -166,10 +162,8 @@ function stateChanges(text: string, people: ReadonlySet<string>, fallback: reado
  * of such a prop (`unlit`). A clip whose action lights the prop ("Mio lights the lantern") shows that light come on.
  */
 function unlitThroughout(shot: ShotListShot, slug: string, subject: DriftCheckSubject): boolean {
-  const state = shot.propStates?.find((written) => written.slug === slug);
-  if (!state) return false;
-  const judged = subject === 'keyframe' ? [state.state] : subject === 'end_keyframe' ? [state.endState ?? state.state] : [state.state, state.endState ?? state.state];
-  if (!judged.every(writesDark)) return false;
+  const state = propStateAt(shot, slug, SUBJECT_MOMENT[subject]);
+  if (!state || !momentStates(state).every(writesDark)) return false;
   const prop = objectWords(slug.replace(/[-_]/g, ' '), new Set());
   return subject !== 'clip' || !stateChanges(shot.action, new Set())
     .some((change) => change.pair === 0 && change.side === 0 && (change.objects.has(ANY_OBJECT) || prop.some((word) => change.objects.has(word))));
@@ -187,7 +181,7 @@ export function earlyCandidates(shot: ShotListShot, later: readonly string[], su
   const people = new Set((subjects?.characters ?? []).flatMap((character) => [character.slug, ...character.name.toLowerCase().split(/\W+/)]).filter(Boolean));
   const own = [
     ...stateChanges(`${shot.action}. ${shot.continuityNotes}`, people),
-    ...(shot.propStates ?? []).flatMap((state) => stateChanges(`${state.state}. ${state.endState ?? ''}`, people, objectWords(state.slug.replace(/[-_]/g, ' '), people))),
+    ...(shot.propStates ?? []).flatMap(({ slug }) => stateChanges(momentStates(propStateAt(shot, slug, 'clip')).join('. '), people, objectWords(slug.replace(/[-_]/g, ' '), people))),
   ];
   const changes = later.map((action) => stateChanges(action, people));
   return later.filter((_, index) => !changes[index].some((change) =>
@@ -204,7 +198,6 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
   const pending = earlyCandidates(shot, later, subjects);
   const characters = new Map((subjects?.characters ?? []).map((character) => [character.slug, character]));
   const props = new Map((subjects?.props ?? []).map((prop) => [prop.slug, prop]));
-  const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
   const closing = subject === 'end_keyframe';
   const onScreen = closing ? new Set(frameReferenceSlugs(shot, subjects?.props ?? [], 'closing')) : undefined;
   return {
@@ -219,12 +212,12 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
     ...(shot.extras?.length ? { extras: shot.extras } : {}),
     props: (shot.propSlugs ?? []).filter((slug) => !onScreen || onScreen.has(slug)).map((slug) => {
       const prop = props.get(slug);
-      const state = states.get(slug);
       return {
         slug,
         look: shortAnchor(propDesign(prop, shot) ?? prop?.name ?? slug, LOOK_MAX),
-        // the end frame shows each prop as it is at the end; its start state is in the start frame
-        ...(!state ? {} : closing ? { state: state.endState ?? state.state } : { state: state.state, ...(state.endState ? { endState: state.endState } : {}) }),
+        // the end frame shows each prop as it is at the end; its start state is in the start frame. A keyframe is judged
+        // with both states, so it can tell a later state drawn too early
+        ...propStateAt(shot, slug, closing ? 'closing' : 'clip'),
         ...(unlitThroughout(shot, slug, subject) ? { unlit: true } : {}),
       };
     }),
@@ -232,110 +225,48 @@ export function driftCheckShotData(shot: ShotListShot, subjects: DriftCheckSubje
   };
 }
 
-const sentence = (text: string) => {
-  const trimmed = stripTrailingPeriod(text.replace(/\s+/g, ' ').trim());
-  return `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}.`;
-};
-const withArticle = (noun: string) => {
-  const bare = noun.replace(/\s+/g, ' ').trim().replace(/^(?:a|an|the)\s+/i, '');
-  return `${/^[aeiou]/i.test(bare) ? 'an' : 'a'} ${bare}`;
-};
 const PERSON = /\b(?:person|people|man|men|woman|women|boy|girl|child|children|kid|passer-?by|pedestrian|figure|stranger|someone)\b/i;
-const WHEN = { start: 'at the start of the clip', middle: 'in the middle of the clip', end: 'at the end of the clip' } as const;
-// the still a still check names in its findings
-const STILL_NAME = { keyframe: 'the keyframe', end_keyframe: 'the end frame' } as const;
 
 type Name = (slug: string) => string;
-const withNote = (text: string) => text ? `: ${text}` : '';
 
 function unexpectedFindings(output: DriftCheckOutput, shot: ShotListShot, subject: DriftCheckSubject): Finding[] {
   const castFree = shot.castSlugs.length === 0 && !shot.extras?.length;
   return output.unexpected.map((item) => {
-    const what = withArticle(item.what);
     // a still has no later frames: whatever the model saw is in that still
-    if (subject !== 'clip') return { kind: 'unexpected', source: subject, text: `${sentence(`${what} is in ${STILL_NAME[subject]}`)} The shot does not name it.` };
-    if (item.first === 'keyframe') return { kind: 'unexpected', source: 'keyframe', text: `${sentence(`${what} is in the keyframe`)} The shot does not name it.` };
-    const tail = castFree && PERSON.test(item.what) ? 'This shot has no people.' : 'The shot does not name it.';
-    return { kind: 'unexpected', source: 'clip', text: `${sentence(`${what} appears ${WHEN[item.first]}`)} ${tail}` };
+    if (subject !== 'clip') return { kind: 'unexpected', source: subject, text: unexpectedText(item.what, subject) };
+    if (item.first === 'keyframe') return { kind: 'unexpected', source: 'keyframe', text: unexpectedText(item.what, 'keyframe') };
+    return { kind: 'unexpected', source: 'clip', text: unexpectedText(item.what, item.first, castFree && PERSON.test(item.what)) };
   });
 }
 
 /** Something a later shot makes happen is already visible: the frame gives the payoff away. */
 function earlyFindings(output: DriftCheckOutput, subject: DriftCheckSubject): Finding[] {
   return output.early.map((item) => {
-    const what = withArticle(item.what);
-    if (subject !== 'clip') return { kind: 'prop', source: subject, text: `${sentence(`${what} is already in ${STILL_NAME[subject]}`)} A later shot makes this happen.` };
-    if (item.first === 'keyframe') return { kind: 'prop', source: 'keyframe', text: `${sentence(`${what} is already in the keyframe`)} A later shot makes this happen.` };
-    return { kind: 'prop', source: 'clip', text: `${sentence(`${what} shows ${WHEN[item.first]}`)} A later shot makes this happen.` };
+    if (subject !== 'clip') return { kind: 'prop', source: subject, text: earlyText(item.what, subject) };
+    if (item.first === 'keyframe') return { kind: 'prop', source: 'keyframe', text: earlyText(item.what, 'keyframe') };
+    return { kind: 'prop', source: 'clip', text: earlyText(item.what, item.first) };
   });
 }
 
-const CAST_TEXT: Partial<Record<DriftCheckOutput['cast'][number]['verdict'], (name: string, text: string) => string>> = {
-  missing: (name) => `${name} is not visible`,
-  changed: (name, text) => `${name} looks different${withNote(text)}`,
-};
-
 function castFindings(output: DriftCheckOutput, name: Name, source: DriftCheckSubject): Finding[] {
   return output.cast.flatMap((item) => {
-    const text = CAST_TEXT[item.verdict];
-    return text ? [{ kind: 'cast' as const, source, text: sentence(text(name(item.slug), item.note)) }] : [];
+    const text = castText(item.verdict, name(item.slug), item.note);
+    return text ? [{ kind: 'cast' as const, source, text }] : [];
   });
 }
 
 function propFindings(output: DriftCheckOutput, shot: ShotListShot, name: Name, source: DriftCheckSubject): Finding[] {
-  const states = new Map((shot.propStates ?? []).map((state) => [state.slug, state]));
-  const wrongState = (slug: string, text: string) => {
-    const state = states.get(slug);
-    // a keyframe shows only the start state; the end state comes later in the clip, and an end frame shows only that
-    const written = !state ? text
-      : source === 'keyframe' ? `${stripTrailingPeriod(state.state)} at the start`
-      : source === 'end_keyframe' ? `${stripTrailingPeriod(state.endState ?? state.state)} at the end`
-      : `${stripTrailingPeriod(state.state)}${state.endState ? `, then ${stripTrailingPeriod(state.endState)}` : ''}`;
-    // a dark light source keeps the light the model saw: with no flame drawn, "the shot says unlit" alone does not say what is wrong
-    const seen = text && unlitThroughout(shot, slug, source) ? ` (${stripTrailingPeriod(text)})` : '';
-    return `${name(slug)}: ${written ? `the shot says ${written}${seen}` : 'the state does not match the shot'}`;
-  };
-  const propText: Partial<Record<DriftCheckOutput['props'][number]['verdict'], (slug: string, text: string) => string>> = {
-    missing: (slug) => `${name(slug)} is not visible`,
-    changed: (slug, text) => source !== 'clip' ? `${name(slug)} looks different${withNote(text)}` : `${name(slug)} changes during the clip${withNote(text)}`,
-    wrong_state: wrongState,
-  };
   return output.props.flatMap((item) => {
-    const text = propText[item.verdict];
-    return text ? [{ kind: 'prop' as const, source, text: sentence(text(item.slug, item.note)) }] : [];
+    const written = propStateAt(shot, item.slug, SUBJECT_MOMENT[source]);
+    const text = propText(item.verdict, name(item.slug), item.note, source, written, unlitThroughout(shot, item.slug, source));
+    return text ? [{ kind: 'prop' as const, source, text }] : [];
   });
 }
 
-type ActionText = { detail: (text: string) => string; plain: string };
-const ACTION_TEXT: Record<DriftCheckSubject, Partial<Record<ActionOutcome, ActionText>>> = {
-  clip: {
-    not_shown: { detail: (text) => `Not visible: ${text}`, plain: 'The written action is not visible.' },
-    staging_wrong: { detail: (text) => `Wrong place or direction: ${text}`, plain: 'The action happens in the wrong place or direction.' },
-    step_missing: { detail: (text) => `The result shows, but not the step: ${text}`, plain: 'The result shows, but not the step that causes it.' },
-    unclear: { detail: () => 'The action is not clear in these frames.', plain: 'The action is not clear in these frames.' },
-  },
-  keyframe: {
-    not_shown: { detail: (text) => `Not set up in the keyframe: ${text}`, plain: 'The keyframe does not set up the written action.' },
-    staging_wrong: { detail: (text) => `Wrong staging in the keyframe: ${text}`, plain: 'The keyframe stages the action in the wrong place.' },
-    step_missing: { detail: (text) => `Not set up in the keyframe: ${text}`, plain: 'The keyframe does not set up the written action.' },
-    unclear: { detail: () => 'The setup for the action is not clear in the keyframe.', plain: 'The setup for the action is not clear in the keyframe.' },
-  },
-  // `src/shared/keyframe-fix.ts` reads these words to write the end frame's edit instruction
-  end_keyframe: {
-    not_shown: { detail: (text) => `Not at the end position: ${text}`, plain: 'The end frame does not show the end position.' },
-    staging_wrong: { detail: (text) => `Wrong end position: ${text}`, plain: 'The end frame shows another end position.' },
-    step_missing: { detail: (text) => `Not at the end position: ${text}`, plain: 'The end frame does not show the end position.' },
-    unclear: { detail: () => 'The end position is not clear in the end frame.', plain: 'The end position is not clear in the end frame.' },
-  },
-};
-/** An end frame nearly the same as its start frame: the change to the end position is not drawn. */
-export const SAME_AS_START = 'The end frame is the same as the start frame: it does not show the end position.';
-
 /** `shown` and `minor_variation` are no finding: a few frames cannot show every small step. `unclear` asks for review; the rest differ. */
 function actionFinding({ action }: DriftCheckOutput, source: DriftCheckSubject): Finding | undefined {
-  const text = ACTION_TEXT[source][action.verdict];
-  if (!text) return undefined;
-  return { kind: 'action', source, text: action.missing ? sentence(text.detail(action.missing)) : text.plain };
+  const text = actionText(source, action.verdict, action.missing);
+  return text ? { kind: 'action', source, text } : undefined;
 }
 
 /** Verdict and finding text from validated output. App code decides; the model only reports what it sees. */
@@ -377,8 +308,6 @@ function garmentNoun(garment: string): { noun: string; plural: boolean } {
   return noun ? { noun, plural: /[^s]s$/.test(noun) } : { noun: 'clothing', plural: false };
 }
 
-const possessive = (name: string) => `${name}${/s$/i.test(name) ? "'" : "'s"}`;
-
 /**
  * One clip finding per wardrobe part that changes between the first and last frame of the clip, worded for the user. A part
  * the model could not see in either frame (`hidden`) is no finding, nor is a person who is not in the shot's references.
@@ -387,15 +316,8 @@ export function wardrobeFindings(output: WardrobeCheckOutput, references: readon
   const cast = new Set(references.map(({ slug }) => slug));
   const name = (slug: string) => subjects?.characters.find((item) => item.slug === slug)?.name ?? slug;
   return output.cast.filter((item) => cast.has(item.slug)).flatMap((item) => {
-    const garment = garmentNoun(item.garment);
-    const owner = possessive(name(item.slug));
-    // the model's color words are never quoted: on a coat that turned gray it said "dark blue" to "slate blue"
-    const texts = [
-      item.color === 'differs' && `${owner} ${garment.noun} ${garment.plural ? 'change' : 'changes'} color by the end of the clip`,
-      item.silhouette === 'differs' && `${owner} clothing changes shape by the end of the clip`,
-      item.hair === 'differs' && `${owner} hair changes by the end of the clip`,
-    ].filter((text): text is string => Boolean(text));
-    return texts.map((text) => ({ kind: 'cast' as const, source: 'clip' as const, text: shortAnchor(sentence(text), FINDING_MAX) }));
+    const texts = wardrobeTexts(name(item.slug), garmentNoun(item.garment), { color: item.color === 'differs', silhouette: item.silhouette === 'differs', hair: item.hair === 'differs' });
+    return texts.map((text) => ({ kind: 'cast' as const, source: 'clip' as const, text: shortAnchor(text, FINDING_MAX) }));
   });
 }
 
