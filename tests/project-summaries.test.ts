@@ -14,8 +14,9 @@ import {
   approvedOf as sharedApprovedOf, batchPlans as sharedBatchPlans, castCards as sharedCastCards,
   shotViews as sharedShotViews, stageFromCounts,
 } from '../src/shared/progress';
-import { approvedOf, castCards, type WorkshopData } from '../src/client/data/workshop';
-import { batchPlans, shotViews } from '../src/client/screens/production/model';
+import { type WorkshopData } from '../src/client/data/workshop';
+import { approvedOf, castCards } from '../src/shared/progress';
+import { batchPlans, shotViews } from '../src/shared/progress';
 import type { Production } from '../src/client/data/production';
 
 const directories: string[] = [];

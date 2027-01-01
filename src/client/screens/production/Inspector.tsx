@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { onScreenCaption, type Asset, type BibleInput, type DriftCheck, type EstimateResponse, type ProviderMode, type ShotFrameKind } from '../../../shared';
 import type { SpendSummary } from '../../data/fixtures';
-import { assetUrl, type JobError } from '../../data/production';
+import { assetUrl } from '../../data/production';
+import type { JobError } from '../../../shared/board';
 import { Link } from '../../route';
 import { Button } from '../../ui/Button';
 import { AlertIcon, CrossIcon, LockIcon, PauseIcon, PlayIcon, RefreshIcon } from '../../ui/icons';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { ledgerPopoverId, usd } from '../../ui/SpendMeter';
-import {
-  assetNoun, canUseVersion, estimateLabel, frameSteps, locationLabel, modelLabel, pad2, paidLock, primaryStep, seconds, timecode,
-  type CastReference, type FrameEstimates, type FrameStep, type ShotView,
-} from './model';
+import { assetNoun, canUseVersion, estimateLabel, frameSteps, locationLabel, modelLabel, pad2, paidLock, primaryStep, seconds, timecode, type CastReference, type FrameEstimates, type FrameStep } from './model';
+import type { ShotView } from '../../../shared/progress';
 import { ContentRejectedPanel } from './ContentRejectedPanel';
 import { DriftPanel, skippedNote, type DriftAction, type FixAction } from './DriftCheck';
 import { EndFrame, ShotFrame, showsEndFrame } from './ShotCard';

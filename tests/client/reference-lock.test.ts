@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { jobLock, type ShotView } from '../../src/client/screens/production/model';
+import { jobLock } from '../../src/client/screens/production/model';
+import type { ShotView } from '../../src/shared/progress';
 
 // A new keyframe or clip waits while a job of its kind is queued or running: the server runs one per kind (BoardScreen -> Inspector).
 type Cast = { cast: string[]; props?: string[]; job?: 'keyframe' | 'clip' };

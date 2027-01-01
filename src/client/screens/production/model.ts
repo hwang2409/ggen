@@ -3,8 +3,6 @@ import { CONTENT_REJECTION_TITLE } from '../../../shared/provider-errors';
 import type { SpendSummary } from '../../data/fixtures';
 import { paidStop, usd } from '../../ui/SpendMeter';
 
-export { batchPlans, shotViews } from '../../../shared/progress';
-export type { BatchPlan, ShotView } from '../../../shared/progress';
 import type { ShotView } from '../../../shared/progress';
 
 /** Why a paid action is off, or null when it may run. Mock work never locks; there is no bypass. `null`: not priced yet. */

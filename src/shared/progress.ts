@@ -1,8 +1,10 @@
 import { CAST_REFERENCES_MAX, laterActions, startKeyframeShowsAction } from './schema';
 import { frameReferenceSlugs } from './prop-frame';
-import type { Asset, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
-import type { WorkshopData } from '../client/data/workshop';
-import type { BoardShot, Job, JobItem, Production } from '../client/data/production';
+import type { Asset, Character, Document, DocumentKind, Project, ProjectSummary, Shot } from './schema';
+import type { BoardShot, Job, JobItem } from './board';
+
+/** What the shot views read: the episode's shots, the project's assets and cast rows, and the board's jobs. */
+export type ProgressData = { shots: BoardShot[]; assets: Asset[]; characters: Character[]; jobs: Job[] };
 
 const newest = (documents: Document[]) => documents.reduce<Document | undefined>((top, d) => (!top || d.version > top.version ? d : top), undefined);
 /** Latest version of one kind: the one the screens edit and approve. */
@@ -59,7 +61,7 @@ export function thumbnailOf(shots: Shot[], assets: Asset[]): string | undefined 
 }
 
 /** Per character: its versions, oldest first, and the one shown: the user's pick, else the approved one, else the newest. */
-export const castCards = (data: WorkshopData, selected: Record<string, string>) => data.characters.map((character) => {
+export const castCards = (data: { characters: Character[]; references: Asset[] }, selected: Record<string, string>) => data.characters.map((character) => {
   const versions = data.references.filter((a) => a.characterId === character.id).sort((a, b) => a.version - b.version);
   const shown = versions.find((v) => v.id === selected[character.id]) ?? versions.find((v) => v.id === character.approvedAssetId) ?? versions.at(-1);
   return { character, versions, shown, awaiting: Boolean(shown && shown.id !== character.approvedAssetId) };
@@ -115,7 +117,7 @@ const pending = (versions: Asset[], approved: Asset | undefined, shot: BoardShot
   return latest && latest !== approved && (!approved || latest.createdAt > shot.updatedAt) ? latest : null;
 };
 
-function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Production['characters']): boolean {
+function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: ProgressData['characters']): boolean {
   if (item.status !== 'failed') return false;
   const source = item.rejectedSource;
   if (!item.error?.contentRejected || !source?.shot) return true;
@@ -142,7 +144,7 @@ function currentFailure(job: Job, item: JobItem, shot: BoardShot, characters: Pr
 }
 
 /** As the server picks them for the wardrobe call: each cast member's approved reference while it is not stale. */
-function castReferenceIds(shot: BoardShot, production: Production): string[] {
+function castReferenceIds(shot: BoardShot, production: ProgressData): string[] {
   // the summary route and older fixtures pass unvalidated shot content and may leave the cast list out
   return (shot.content.castSlugs ?? []).flatMap((slug) => {
     const character = (production.characters ?? []).find((item) => item.slug === slug && item.kind === 'character');
@@ -151,7 +153,7 @@ function castReferenceIds(shot: BoardShot, production: Production): string[] {
   }).slice(0, CAST_REFERENCES_MAX);
 }
 
-export function shotViews(production: Production): ShotView[] {
+export function shotViews(production: ProgressData): ShotView[] {
   const jobs = production.jobs.filter(shotJob).sort(newestFirst);
   const actions = production.shots.map((shot) => ({ ordinal: shot.ordinal, action: shot.content.action }));
   return production.shots.map((shot, index) => {

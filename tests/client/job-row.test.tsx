@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { JobRow } from '../../src/client/screens/production/JobRow';
-import type { Job } from '../../src/client/data/production';
+import type { Job } from '../../src/shared/board';
 
 afterEach(cleanup);
 

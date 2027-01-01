@@ -7,7 +7,8 @@ import { CheckIcon, LockIcon } from '../../ui/icons';
 import { Chip } from '../../ui/Tag';
 import { StatusMarker } from '../../ui/StatusMarker';
 import { cardDrift } from './DriftCheck';
-import { clock, pad2, paidLock, seconds, type CastChip, type ShotView } from './model';
+import { clock, pad2, paidLock, seconds, type CastChip } from './model';
+import type { ShotView } from '../../../shared/progress';
 
 /**
  * HOOK on the first shot of the timeline, CLIFFHANGER on the last: the script puts them there. By position, never by the shot's

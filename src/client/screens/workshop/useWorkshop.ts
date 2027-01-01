@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Document, EstimateResponse, Project, Shot } from '../../../shared';
-import { latest, type WorkshopApi, type WorkshopData } from '../../data/workshop';
+import { type WorkshopApi, type WorkshopData } from '../../data/workshop';
+import { latest } from '../../../shared/progress';
 import { replaceUrl, useSearchParam } from '../../route';
 import { usd } from '../../ui/SpendMeter';
 

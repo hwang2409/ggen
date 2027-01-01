@@ -4,7 +4,8 @@ import type { SpendSummary } from '../../data/fixtures';
 import { Link } from '../../route';
 import { Button } from '../../ui/Button';
 import { AlertIcon, CheckIcon, LockIcon } from '../../ui/icons';
-import { currentCheck, estimateLabel, paidLock, type ShotView } from './model';
+import { currentCheck, estimateLabel, paidLock } from './model';
+import type { ShotView } from '../../../shared/progress';
 
 /**
  * The model's check of a shot's keyframe, end frame, or clip against the shot (`Asset.driftCheck`). It is advice: it never

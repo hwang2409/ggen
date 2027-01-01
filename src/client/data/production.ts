@@ -1,69 +1,21 @@
 // Production data for the board and review: every read and write goes to /api and is parsed with the shared schemas.
-// This module keeps only the board's view of a job; the transport shapes live in src/shared.
+// This module builds the board's view of a job (src/shared/board.ts) from the server's job rows; the transport shapes live in src/shared.
 import {
   ApproveShotAssetsResponse, AssembleResponse, Bible, HandoffStatusResponse, CancelJobResponse, EstimateResponse, Shot, ShotList, SpendSummaryResponse, type GenerateResponse,
-  type ApproveShotAssets, type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem, type ListedShot,
-  type ShotListInput, type StalenessImpact, type SubtitleMode, type UpdateSpendSettingsRequest, scriptHookLine,
+  type ApproveShotAssets, type Asset, type BibleInput, type Character, type Document, type GenerateRequest, type GenerationKind, type Job as ServerJob, type JobItem as ServerJobItem,
+  type StalenessImpact, type SubtitleMode, type UpdateSpendSettingsRequest, scriptHookLine,
 } from '../../shared';
 import { CONTENT_REJECTION_TITLE, isContentRejection } from '../../shared/provider-errors';
+import type { BoardShot, Job, JobItem, JobItemStatus, JobType } from '../../shared/board';
 import type { SpendSummary } from './fixtures';
 import { assetUrl as fileUrl, call, episodeQuery, estimateGeneration, generate, id, listAssets, listCharacters, listDocuments, listJobs, listShots, shotAssetImpact, shotAssetsImpact } from './api';
 
-export { isActive } from '../../shared/progress';
-
 export { ApiError } from './api';
 
-export type ShotContent = ShotListInput['shots'][number];
-export type BoardShot = ListedShot & { content: ShotContent };
 export type ShotListDocument = Extract<Document, { kind: 'shot_list' }>;
 
 /** Files stream from `GET /api/assets/:id`. */
 export const assetUrl = (asset: Asset): string => fileUrl(asset.id);
-
-export type JobItemStatus = 'queued' | 'generating' | 'downloading' | 'complete' | 'failed' | 'cancelled';
-
-/** What went wrong, in the words the UI shows: plain cause and whether money may be gone. */
-export type JobError = {
-  title: string;
-  cause: string;
-  requestId?: string;
-  /** Submitted to the provider and not confirmed: its reservation stays held until it is reconciled. */
-  mayHaveBeenCharged: boolean;
-  contentRejected?: true;
-};
-
-/** One item of a job; `shotId` is the server's item key (a character id for references, `episode` for assembly). */
-export type JobItem = { shotId: string; status: JobItemStatus; error: JobError | null; rejectedSource?: {
-  shot?: ShotContent; keyframe?: { assetId: string }; referenceAssets?: { assetId: string }[];
-  /** A clip request's end frame, or an end keyframe request's start frame and end position. */
-  end?: { assetId: string } | { start: { assetId: string }; endState: string };
-  /** A keyframe fix: the version it edits and the instruction. */
-  fix?: { source: { assetId: string }; instruction: string };
-} };
-
-export type JobType = GenerationKind | 'assemble';
-
-/** A job as the board shows it, from `GET /api/projects/:id/jobs`. */
-export type Job = {
-  id: string;
-  type: JobType;
-  subtitleMode: SubtitleMode;
-  provider: string;
-  /** Model recorded by this job's spend reservation; null for local assembly or before a reservation exists. */
-  model: string | null;
-  /** `complete` with failed items is a partial batch. */
-  status: 'queued' | 'running' | 'complete' | 'cancelled' | 'failed';
-  progressCurrent: number;
-  progressTotal: number;
-  items: JobItem[];
-  attempt: number;
-  /** What the ledger holds for this job right now. */
-  reservedUsdMicros: number;
-  createdAt: string;
-  finishedAt: string | null;
-  /** The server's error text for a failed job. */
-  error: string | null;
-};
 
 /** A settled ledger line of this project, for episode provenance. `usdMicros`: what it settled at, the amount the spend meter counts. */
 export type SpendEntry = { id: string; jobId: string | null; state: string; model: string; operation: string; kind: string | null; usdMicros: number };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardShot, Job, Production } from '../../src/client/data/production';
+import type { Production } from '../../src/client/data/production';
+import type { BoardShot, Job } from '../../src/shared/board';
 import { shotViews } from '../../src/shared/progress';
 
 const content = {
