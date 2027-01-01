@@ -7,6 +7,8 @@ type Shot = { castSlugs: readonly string[]; endState?: string; propStates?: read
 /** The frame a fix edits: the start keyframe (the shot's opening) or the end frame (its closing moment). */
 export type FixMoment = 'opening' | 'closing';
 type Subject = { slug: string; name: string };
+// a bible prop: its neutral look names the parts it holds ("a central unlit tallow candle")
+type Prop = Subject & { neutralAppearance?: string };
 
 // "A second matchstick" inside a sentence; a name keeps its capital
 const article = (text: string) => text.replace(/^(?:A|An|The)\b/, (word) => word.toLowerCase());
@@ -24,28 +26,51 @@ function propLine(prop: Subject, state: string | undefined, moment: FixMoment): 
   return `Show the ${prop.name} as the shot writes it${moment === 'closing' ? ' at the end' : ''}: ${bare(state)}.`;
 }
 
-type Context = { cast: readonly Subject[]; propIn: (text: string) => Subject | undefined };
+type Context = {
+  cast: readonly Subject[];
+  propIn: (text: string) => Subject | undefined;
+  /** The prop another thing is a part of ("tallow candle": the lantern whose state or look names a candle), if any. */
+  holderOf: (thing: string) => Prop | undefined;
+};
 /**
  * What one finding adds to the instruction: a line, a prop whose written state at the frame's moment follows it, and
  * (`end`) the shot's end position before it, once per instruction.
  */
-type Step = { line?: string; prop?: Subject; end?: true };
+type Step = { line?: string; prop?: Subject; end?: true; dark?: true };
 /** One kind of finding: undefined when the finding is not of this kind. The first rule that matches writes the finding. */
 type Rule = (text: string, kind: Finding['kind'], context: Context) => Step | undefined;
 
-/** "A lit tallow candle": the edit model follows a concrete target state ("unlit: no flame"), not a note that a state comes too early. */
-function earlyLine(early: string): string {
+/**
+ * "A lit tallow candle": the edit model follows a concrete target state ("unlit: no flame"), not a note that a state
+ * comes too early. A part of a prop is named through it ("the tallow candle inside the Festival Paper Lantern"): a paid
+ * edit told only "make the tallow candle unlit" put the flame out and left the lantern paper glowing.
+ */
+function earlyLine(early: string, context: Context): Step {
   const thing = LIT.test(early) && bare(early.replace(LIT, ' ').replace(/^\s*(?:a|an|the)\s+/i, '').replace(/\s+/g, ' '));
-  return thing ? `Make the ${thing} unlit: no flame, no glow, dark wick.` : `Undo ${article(early)}: a later shot makes that happen.`;
+  if (!thing) return { line: `Undo ${article(early)}: a later shot makes that happen.`, prop: context.propIn(early) };
+  const holder = context.holderOf(thing);
+  if (!holder) return { line: `Make the ${thing} unlit: no flame, no glow, dark wick.`, prop: context.propIn(early) };
+  return { line: `Make the ${thing} inside the ${holder.name} unlit: no flame, no glow, dark wick.`, prop: holder, dark: true };
+}
+
+// what a lit holder shows its light through
+const SHELL = /\b(paper|glass|silk|fabric|cloth|shade|window|screen)\b/i;
+// a prop state that writes its light as off: the edit says so of the whole prop, so no glow is left behind
+const UNLIT = /\b(?:unlit|not\s+(?:yet\s+)?lit|extinguished|snuffed\s+out|switched\s+off|turned\s+off|(?:is|stays?|remains?)\s+(?:dark|off))\b/i;
+
+/** A prop that holds a dark light source is dark as a whole: nothing lights it from inside. */
+function darkLine(prop: Prop): string {
+  const shell = SHELL.exec(`${prop.name} ${prop.neutralAppearance ?? ''}`)?.[1]?.toLowerCase();
+  return `The ${prop.name} is not lit from inside: ${shell ? `the ${shell} is dark, with no light showing through it` : 'it is dark, with no light coming from it'}.`;
 }
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // with a detail after "looks different", the line keeps it in brackets
 const detail = (text: string | undefined) => (text ? ` (${text})` : '');
 
 const RULES: readonly Rule[] = [
-  (text, _kind, { propIn }) => {
+  (text, _kind, context) => {
     const early = /^(.+?) is already in the (?:keyframe|end frame)\b/.exec(text)?.[1];
-    return early ? { line: earlyLine(early), prop: propIn(early) } : undefined;
+    return early ? earlyLine(early, context) : undefined;
   },
   (text) => {
     const unexpected = /^(.+?) is in the (?:keyframe|end frame)\b/.exec(text)?.[1];
@@ -114,27 +139,42 @@ function wholeWords(text: string, room: number): string {
  * that prop at the frame's moment. An end frame (`closing`) is edited toward the closing state: the shot's end position
  * and each prop's end state. The user edits it before it runs; the server sends it as written.
  */
-export function keyframeFixInstruction(findings: readonly Finding[], shot: Shot, cast: readonly Subject[], props: readonly Subject[], moment: FixMoment = 'opening'): string {
+export function keyframeFixInstruction(findings: readonly Finding[], shot: Shot, cast: readonly Subject[], props: readonly Prop[], moment: FixMoment = 'opening'): string {
   const closing = moment === 'closing';
   const states = new Map((shot.propStates ?? []).map(({ slug, state, endState }) => [slug, closing ? endState ?? state : state]));
   // a prop a finding names: by its full name first ("Paper Lantern: the shot says ..."), else by a word of it ("a lit paper lantern")
   const propIn = (text: string) => props.find((prop) => text.startsWith(prop.name))
     ?? props.find((prop) => nameWords(prop.name).some((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)));
+  // the head noun of a part ("tallow candle": candle) in a prop's written state or neutral look, never the prop's own name
+  const holderOf = (thing: string) => {
+    const head = thing.toLowerCase().split(/\s+/).at(-1) ?? '';
+    const names = new RegExp(`\\b${escape(head)}s?\\b`, 'i');
+    return head.length > 2 && !props.some((prop) => names.test(prop.name))
+      ? props.find((prop) => names.test(`${states.get(prop.slug) ?? ''} ${prop.neutralAppearance ?? ''}`)) : undefined;
+  };
   const lines: string[] = [];
+  const dark = new Set<string>();
   const stated = new Set<string>();
   let endStated = false;
   for (const finding of findings) {
     if (finding.source !== (closing ? 'end_keyframe' : 'keyframe')) continue;
     const text = bare(finding.text);
-    const step = RULES.reduce<Step | undefined>((found, rule) => found ?? rule(text, finding.kind, { cast, propIn }), undefined) ?? { line: `${text}.` };
+    const step = RULES.reduce<Step | undefined>((found, rule) => found ?? rule(text, finding.kind, { cast, propIn, holderOf }), undefined) ?? { line: `${text}.` };
     if (step.end && closing && shot.endState && !endStated) {
       endStated = true;
       lines.push(`Show the end position: ${bare(shot.endState)}.`);
     }
     if (step.line) lines.push(step.line);
-    if (step.prop && !stated.has(step.prop.slug)) {
-      stated.add(step.prop.slug);
-      lines.push(propLine(step.prop, states.get(step.prop.slug), moment));
+    if (!step.prop) continue;
+    const state = states.get(step.prop.slug);
+    const prop = props.find(({ slug }) => slug === step.prop?.slug) ?? step.prop;
+    if ((step.dark || (state !== undefined && UNLIT.test(state))) && !dark.has(prop.slug)) {
+      dark.add(prop.slug);
+      lines.push(darkLine(prop));
+    }
+    if (!stated.has(prop.slug)) {
+      stated.add(prop.slug);
+      lines.push(propLine(prop, state, moment));
     }
   }
   return fitted(lines);
