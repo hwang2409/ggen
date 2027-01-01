@@ -22,6 +22,7 @@ import { REFERENCES_MAX, requiredShotCount } from './shot-list.js';
 import { approvedBible, bibleProps, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
 import { effectiveStyle, styleFingerprint } from '../../shared/style.js';
 import { EpisodeScopeError, episodeScope } from '../db/repositories/episodes.js';
+import { captionRequest, captionSourcesEqual, runCaptions } from './captions.js';
 import { documentRequest, planWriting, runWriting, styleDraftRequest } from './writing.js';
 import { approvedDocument, castReferences, characters, currentCastReferences, END_STATE_GATE_REASON, GateError, laterShotActions, mediaSubjects, PipelineInput, requireEpisodeId, selectIds, shotForWork, shots, type CharacterRow, type PipelineDeps, type ShotRow } from './action-context.js';
 
@@ -357,78 +358,6 @@ async function publishMedia(
   } finally {
     await removeDownloadedFile(result.file.path);
   }
-}
-
-function captionRequest(db: Database.Database, projectId: string, episodeId: string): Extract<GenerationRequest, { kind: 'captions' }> {
-  const script = approvedDocument(db, projectId, 'script', episodeId);
-  const shotList = approvedDocument(db, projectId, 'shot_list', episodeId);
-  const currentShots = shots(db, projectId, episodeId);
-  if (!currentShots.length) throw new Error('current shots are required');
-  return {
-    kind: 'captions',
-    input: {
-      scriptDocumentId: script.id,
-      shotListDocumentId: shotList.id,
-      script: script.content,
-      shots: currentShots.map((shot) => ({
-        id: shot.id,
-        ordinal: shot.ordinal,
-        durationSeconds: shot.duration_seconds,
-        content: JSON.parse(shot.content_json) as ShotListInput['shots'][number],
-      })),
-    },
-  };
-}
-
-function captionSourcesEqual(left: GenerationRequest | undefined, right: GenerationRequest | undefined): boolean {
-  return left?.kind === 'captions' && right?.kind === 'captions' && JSON.stringify(left.input) === JSON.stringify(right.input);
-}
-
-function captionSourceIsCurrent(db: Database.Database, job: Job, request: Extract<GenerationRequest, { kind: 'captions' }>): boolean {
-  try {
-    return captionSourcesEqual(captionRequest(db, job.projectId, requireEpisodeId(job.episodeId)), request);
-  } catch {
-    return false;
-  }
-}
-
-async function runCaptions(
-  job: Job,
-  context: JobContext,
-  provider: GenerationProvider,
-  request: Extract<GenerationRequest, { kind: 'captions' }>,
-  estimate: CostEstimate,
-) {
-  const itemKey = documentItemKey('captions', 'initial');
-  if (context.completedItemIds().has(itemKey)) return;
-  const attempt = latestAttempt(context.db, job.id, itemKey);
-  if ((!attempt || attempt.state === 'released') && !captionSourceIsCurrent(context.db, job, request)) throw new Error('caption source changed before submission');
-  const result = await runGeneration(context.db, job.id, provider, request, { itemKey, plannedEstimate: estimate });
-  if (result.kind !== 'captions') throw new Error('caption generation returned the wrong result kind');
-  return context.db.transaction(() => {
-    if (!captionSourceIsCurrent(context.db, job, request)) throw new Error('caption source changed during generation');
-    const byId = new Map(result.captions.map((caption) => [caption.shotId, caption]));
-    const update = context.db.prepare('UPDATE shots SET content_json = ?, updated_at = ? WHERE id = ?');
-    const timestamp = new Date().toISOString();
-    let changed = false;
-    for (const shot of request.input.shots) {
-      const caption = byId.get(shot.id)!;
-      const content = { ...shot.content } as Record<string, unknown>;
-      delete content.dialogue;
-      delete content.subtitle;
-      if (caption.dialogue) content.dialogue = caption.dialogue;
-      if (caption.subtitle) content.subtitle = caption.subtitle;
-      const contentJson = JSON.stringify(content);
-      if (contentJson !== JSON.stringify(shot.content)) {
-        changed = true;
-        update.run(contentJson, timestamp, shot.id);
-      }
-    }
-    if (changed) context.db.prepare("UPDATE assets SET stale_at = ? WHERE project_id = ? AND episode_id = ? AND kind IN ('episode', 'subtitle') AND stale_at IS NULL").run(timestamp, job.projectId, job.episodeId);
-    const saved = { shotIds: request.input.shots.map(({ id }) => id) };
-    context.saveItemResult(itemKey, saved);
-    return saved;
-  })();
 }
 
 type MediaRequest = Extract<GenerationRequest, { kind: 'characterReference' | 'keyframe' | 'clip' }>;
@@ -870,9 +799,7 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
     const provider = pipelineProvider(deps, job.provider);
     context.heartbeat('generating');
     if (input.action === 'captions') {
-      const request = input.requests[0];
-      if (request.kind !== 'captions') throw new Error('captions action requires a captions request');
-      await runCaptions(job, context, provider, request, input.estimates[0]);
+      await runCaptions(job, context, provider, input);
     } else if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
       await runWriting(job, context, provider, { ...input, action: input.action });
     } else if (input.action === 'clip-checks' || input.action === 'end-keyframe-checks') {
