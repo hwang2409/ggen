@@ -2,7 +2,8 @@ import type Database from 'better-sqlite3';
 import { EstimateResponse, type EstimateResponse as EstimateResponseType, type GenerateRequest as GenerateRequestType } from '../../shared/schema/index.js';
 import { EpisodeScopeError, createProjectRepository } from '../db/repositories/index.js';
 import type { Job } from '../jobs/index.js';
-import { enqueuePipelinePlan, planPipelineAction, type PipelineAction, type PipelinePlan } from '../pipeline/orchestrator.js';
+import { ACTION_BY_KIND, type GenerationAction } from '../../shared/actions.js';
+import { enqueuePipelinePlan, GateError, planPipelineAction, type PipelinePlan } from '../pipeline/orchestrator.js';
 import { CapExceededError, getSpendSummary } from '../spend/index.js';
 import { ShotListTargetError } from '../pipeline/shot-list.js';
 import type { GenerationRuntime } from './stages.js';
@@ -14,16 +15,11 @@ export class GenerationBlockedError extends Error {
   }
 }
 
-type AdapterInput = { action: Exclude<PipelineAction, 'assembly'>; itemIds?: string[] };
+type AdapterInput = { action: GenerationAction; itemIds?: string[] };
 type GenerationPlan = { pipeline: PipelinePlan | null; adapter: AdapterInput; estimate: EstimateResponseType };
 
-const actions: Record<GenerateRequestType['kind'], AdapterInput['action']> = {
-  bible: 'bible', script: 'script', shot_list: 'shot-list', captions: 'captions', character_ref: 'character-references',
-  keyframe: 'keyframes', end_keyframe: 'end-keyframes', clip: 'clips', clip_check: 'clip-checks', end_keyframe_check: 'end-keyframe-checks',
-};
-
 function adapterInput(input: GenerateRequestType): AdapterInput {
-  const action = actions[input.kind];
+  const action = ACTION_BY_KIND[input.kind];
   if (input.target.scope === 'character') return { action, itemIds: [input.target.characterId] };
   if (input.target.scope === 'shot') return { action, itemIds: [input.target.shotId] };
   if (input.target.scope === 'shots') return { action, itemIds: input.target.shotIds };
@@ -38,20 +34,6 @@ function spend(db: Database.Database) {
     availableToPlannedUsdMicros: value.availableToPlannedUsdMicros,
     availableToHardUsdMicros: value.availableToHardUsdMicros,
   };
-}
-
-function generationBlockedReason(message: string): string {
-  if (message.includes('bible must be approved')) return 'an approved bible is required';
-  if (message.includes('script must be approved')) return 'an approved script is required';
-  if (message.includes('shot_list must be approved')) return 'an approved shot list is required';
-  const propReference = /approved current prop reference for (.+)$/.exec(message);
-  if (propReference) return `an approved prop reference is required for ${propReference[1]}`;
-  const reference = /approved current reference for (.+)$/.exec(message);
-  if (reference) return `an approved character reference is required for ${reference[1]}`;
-  if (message.includes('has no end state')) return 'an end state in the shot list is required for an end frame';
-  if (message.includes('approved current keyframe before its end frame')) return 'an approved current keyframe is required before an end frame';
-  if (message.includes('approved current keyframe')) return 'an approved keyframe is required for every clip';
-  return message;
 }
 
 function responseFor(
@@ -93,7 +75,7 @@ function planGeneration(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (error instanceof EpisodeScopeError || error instanceof ShotListTargetError || message === 'fal is unavailable: set FAL_AI_KEY in .env') throw error;
-    return { pipeline: null, adapter, estimate: responseFor(db, input, project.providerMode, null, generationBlockedReason(message)) };
+    return { pipeline: null, adapter, estimate: responseFor(db, input, project.providerMode, null, error instanceof GateError ? error.blockedReason : message) };
   }
 }
 
