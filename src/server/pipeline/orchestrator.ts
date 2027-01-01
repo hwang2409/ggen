@@ -1,18 +1,21 @@
-import { plannedDriftCheck, wardrobeCheckRequest } from './drift-check.js';
-import { onDemandCheckRequest, resolveCheckIds, runChecks } from './check-runner.js';
+/**
+ * The pipeline: plans an action (its gates, items, requests, and the estimate of every call), queues it as one job,
+ * and runs the job. Each action is planned and run by its module, through `PIPELINE_ACTIONS`.
+ */
 import type Database from 'better-sqlite3';
+import { checkedMedia, isFrameAction, isMediaAction, type PipelineAction } from '../../shared/actions.js';
 import type { Project } from '../../shared/schema/index.js';
+import { EpisodeScopeError, episodeScope } from '../db/repositories/episodes.js';
 import { createProjectRepository } from '../db/repositories/index.js';
 import { enqueueAssemblyJob } from '../jobs/assemble.js';
 import { createJob, documentItemKey, getJob, mediaCallKey, progressUnits, type Call, type CallRole, type Job, type JobRegistry, type PlannedCall } from '../jobs/index.js';
-import { checkedMedia, isCheckAction, isFrameAction, isMediaAction, type FrameAction, type PipelineAction } from '../../shared/actions.js';
 import type { CostEstimate, GenerationProvider, GenerationRequest } from '../providers/types.js';
-import { requiredShotCount } from './shot-list.js';
-import { EpisodeScopeError, episodeScope } from '../db/repositories/episodes.js';
-import { assertMediaNotRejected, isMediaRequest, keyframeFixSource, mediaWork, neutralAppearanceRequest, resolveCharacterReferenceIds, resolveShotIds, runMediaBatch } from './media.js';
-import { captionRequest, captionSourcesEqual, runCaptions } from './captions.js';
-import { documentRequest, planWriting, runWriting, styleDraftRequest } from './writing.js';
-import { approvedDocument, characters, PipelineInput, requireEpisodeId, shots, type PipelineDeps } from './action-context.js';
+import { PipelineInput, type ActionHandler, type PipelineDeps } from './action-context.js';
+import { CAPTIONS, captionSourcesEqual } from './captions.js';
+import { CHECKS } from './check-runner.js';
+import { plannedDriftCheck, wardrobeCheckRequest } from './drift-check.js';
+import { assertMediaNotRejected, isMediaRequest, neutralAppearanceRequest, REFERENCES, SHOT_MEDIA } from './media.js';
+import { WRITING } from './writing.js';
 
 export type PipelinePlan = Readonly<{
   episodeId: string | null;
@@ -23,34 +26,23 @@ export type PipelinePlan = Readonly<{
   estimates: readonly CostEstimate[];
 }>;
 
-function validateAndResolveItems(
-  db: Database.Database,
-  projectId: string,
-  action: Exclude<PipelineAction, 'assembly'>,
-  episodeId: string | null,
-  requested: string[] | undefined,
-): string[] | undefined {
-  if (requested && (action === 'bible' || action === 'script' || action === 'shot-list' || action === 'captions')) {
-    throw new EpisodeScopeError(`${action} does not accept itemIds`);
-  }
-  if (action === 'bible') return undefined;
-  if (action === 'script') { approvedDocument(db, projectId, 'bible'); return undefined; }
-  if (action === 'character-references') return resolveCharacterReferenceIds(db, projectId, requested);
-  const scopedId = requireEpisodeId(episodeId);
-  if (action === 'shot-list') {
-    approvedDocument(db, projectId, 'bible');
-    approvedDocument(db, projectId, 'script', scopedId);
-    return undefined;
-  }
-  if (action === 'captions') {
-    approvedDocument(db, projectId, 'script', scopedId);
-    approvedDocument(db, projectId, 'shot_list', scopedId);
-    if (!shots(db, projectId, scopedId).length) throw new Error('current shots are required');
-    return undefined;
-  }
-  if (isCheckAction(action)) return resolveCheckIds(db, projectId, scopedId, action, requested);
-  return resolveShotIds(db, projectId, scopedId, action, requested);
-}
+type JobAction = PipelineInput['action'];
+
+/** Every action a pipeline job runs, by the module that gates, plans, and runs it. */
+const PIPELINE_ACTIONS: { [A in JobAction]: ActionHandler<A> } = {
+  bible: WRITING,
+  script: WRITING,
+  'shot-list': WRITING,
+  captions: CAPTIONS,
+  'character-references': REFERENCES,
+  keyframes: SHOT_MEDIA,
+  'end-keyframes': SHOT_MEDIA,
+  clips: SHOT_MEDIA,
+  'clip-checks': CHECKS,
+  'end-keyframe-checks': CHECKS,
+};
+
+const actionHandler = <A extends JobAction>(action: A): ActionHandler<A> => PIPELINE_ACTIONS[action];
 
 function immediate<T>(db: Database.Database, work: () => T): T {
   if (db.inTransaction) return work();
@@ -213,39 +205,14 @@ export function planPipelineAction(
   if (episode !== undefined && seriesWide) throw new EpisodeScopeError('episode is not allowed for this action');
   const episodeId = episode === undefined ? null : episodeScope(db, projectId, episode).id;
   if (styleDraft && (action !== 'bible' || !styleDraft.reference)) throw new Error('style resolution requires a bible action and a title');
-  if (action === 'shot-list') {
-    const stored = db.prepare('SELECT target_seconds FROM projects WHERE id = ?').get(projectId) as { target_seconds: number };
-    requiredShotCount(stored.target_seconds);
-  }
-  const resolvedItemIds = validateAndResolveItems(db, projectId, action, episodeId, itemIds) ?? [];
+  const handler = actionHandler(action);
+  const resolvedItemIds = handler.resolve(db, projectId, action, episodeId, itemIds) ?? [];
   if (fix && (!isFrameAction(action) || itemIds?.length !== 1)) throw new Error('a fix edits the keyframe or end frame of one shot');
   const provider = pipelineProvider(deps, project.providerMode);
-  let writingRetry: true | undefined;
-  const requests = action === 'bible' || action === 'script' || action === 'shot-list'
-    ? (() => {
-        const request = styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action, episodeId);
-        const writing = provider.name === 'fal' ? planWriting(db, projectId, episodeId, action, request) : { request };
-        writingRetry = writing.retry;
-        return [writing.request];
-      })()
-    : action === 'captions' ? [captionRequest(db, projectId, requireEpisodeId(episodeId))]
-    : isCheckAction(action) ? (() => {
-        const bible = approvedDocument(db, projectId, 'bible').content;
-        const shotRows = shots(db, projectId, requireEpisodeId(episodeId));
-        const characterRows = characters(db, projectId);
-        return resolvedItemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, characterRows, action, id));
-      })()
-    : (() => {
-        const bible = approvedDocument(db, projectId, 'bible').content;
-        const characterRows = characters(db, projectId);
-        const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
-        return resolvedItemIds.map((id) => {
-          const work = mediaWork(db, action, id, deps, bible, characterRows, shotRows,
-            fix && { source: keyframeFixSource(db, deps, projectId, id, action as FrameAction, fix.assetId), instruction: fix.instruction });
-          if (provider.name === 'fal') assertMediaNotRejected(db, projectId, id, itemCalls(action, id, work.request, provider));
-          return work.request;
-        });
-      })();
+  const { requests, writingRetry } = handler.requests({
+    db, deps, projectId, action, episodeId, itemIds: resolvedItemIds, provider, styleDraft, fix,
+    calls: (itemId, request) => itemCalls(action, itemId, request, provider),
+  });
   return Object.freeze({
     episodeId,
     provider,
@@ -262,15 +229,7 @@ export function registerPipelineHandler(registry: JobRegistry, deps: PipelineDep
     if (job.provider !== 'mock' && job.provider !== 'fal') throw new Error(`unsupported persisted provider ${job.provider}`);
     const provider = pipelineProvider(deps, job.provider);
     context.heartbeat('generating');
-    if (input.action === 'captions') {
-      await runCaptions(job, context, provider, input);
-    } else if (input.action === 'bible' || input.action === 'script' || input.action === 'shot-list') {
-      await runWriting(job, context, provider, { ...input, action: input.action });
-    } else if (input.action === 'clip-checks' || input.action === 'end-keyframe-checks') {
-      await runChecks(job, context, provider, input.action, decodeEstimates(input, provider));
-    } else {
-      await runMediaBatch(job, context, deps, provider, input, decodeEstimates(input, provider));
-    }
+    await actionHandler(input.action).run(job, context, { deps, provider, input, chains: () => decodeEstimates(input, provider) });
     return undefined;
   });
 }

@@ -17,7 +17,7 @@ import { keyframeImages, keyframeRequestPrompt, referencePrompt } from '../provi
 import { removeDownloadedFile } from '../providers/fal/media.js';
 import { motionPrompt } from '../providers/fal/video.js';
 import type { GenerationProvider, GenerationRequest, GenerationResult, KeyframeFix } from '../providers/types.js';
-import { approvedDocument, castReferences, characters, END_STATE_GATE_REASON, GateError, laterShotActions, mediaSubjects, requireEpisodeId, selectIds, shotForWork, shots, type CharacterRow, type PipelineDeps, type PipelineInput, type ShotRow } from './action-context.js';
+import { approvedDocument, castReferences, characters, END_STATE_GATE_REASON, GateError, laterShotActions, mediaSubjects, requireEpisodeId, selectIds, shotForWork, shots, type ActionHandler, type CharacterRow, type PipelineDeps, type PipelineInput, type RequestPlan, type ShotRow } from './action-context.js';
 import { withDriftCheck } from './check-runner.js';
 import { REFERENCES_MAX } from './shot-list.js';
 import { approvedBible, bibleProps, finalizeAssetSourceCurrency, isAssetSourceCurrent, shotFingerprint } from './staleness.js';
@@ -27,7 +27,7 @@ function currentAssetExists(db: Database.Database, column: 'character_id' | 'sho
   return Boolean(db.prepare(`SELECT 1 FROM assets WHERE ${column} = ? AND kind = ? AND stale_at IS NULL LIMIT 1`).get(id, kind));
 }
 
-export function resolveCharacterReferenceIds(db: Database.Database, projectId: string, requested: string[] | undefined): string[] {
+function resolveCharacterReferenceIds(db: Database.Database, projectId: string, requested: string[] | undefined): string[] {
   approvedDocument(db, projectId, 'bible');
   const rows = characters(db, projectId);
   return selectIds(rows.map(({ id }) => id), requested, (id) => currentAssetExists(db, 'character_id', id, 'character_ref'));
@@ -90,7 +90,7 @@ function validateEndKeyframeGate(db: Database.Database, projectId: string, shot:
 // the edit routes take at most 10 input images: the start frame and the references
 const END_KEYFRAME_REFERENCES_MAX = REFERENCES_MAX - 1;
 
-export function resolveShotIds(db: Database.Database, projectId: string, episodeId: string, action: ShotMediaAction, requested: string[] | undefined): string[] {
+function resolveShotIds(db: Database.Database, projectId: string, episodeId: string, action: ShotMediaAction, requested: string[] | undefined): string[] {
   const rows = shots(db, projectId, episodeId);
   if (requested?.some((id) => !rows.some((shot) => shot.id === id))) {
     throw new EpisodeScopeError('itemIds must be listed shots in this episode');
@@ -228,7 +228,7 @@ function keyframeWork(id: string, deps: PipelineDeps, bible: BibleInput, charact
  * The keyframe or end frame version a fix edits: a current one of the shot that its check found different from the shot.
  * A fix is offered on a finding, so it never runs on a frame that matches or was not checked.
  */
-export function keyframeFixSource(db: Database.Database, deps: PipelineDeps, projectId: string, shotId: string, action: FrameAction, assetId: string): KeyframeFix['source'] {
+function keyframeFixSource(db: Database.Database, deps: PipelineDeps, projectId: string, shotId: string, action: FrameAction, assetId: string): KeyframeFix['source'] {
   const asset = createAssetRepository(db).get(assetId);
   const { assetKind: kind, noun } = ACTIONS[action];
   const one = withArticle(noun);
@@ -274,7 +274,7 @@ function clipWork(db: Database.Database, id: string, deps: PipelineDeps, shotRow
 
 class MediaStyleConflict extends Error {}
 
-export function mediaWork(db: Database.Database, action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], fix?: KeyframeFix): MediaWork {
+function mediaWork(db: Database.Database, action: PipelineInput['action'], id: string, deps: PipelineDeps, bible: BibleInput, characterRows: CharacterRow[], shotRows: ShotRow[], fix?: KeyframeFix): MediaWork {
   if (fix && !isFrameAction(action)) throw new Error('only a keyframe or an end frame can be fixed with an edit');
   // Recheck against current provenance: a style-only approval can keep an older shot list.
   const issues = styleReferenceIssues(bible.visualRules.style, bible);
@@ -342,6 +342,10 @@ export function assertMediaNotRejected(db: Database.Database, projectId: string,
   throw new Error(`${CONTENT_REJECTION_TITLE}. ${edit} before regenerating.`);
 }
 
+/**
+ * Whether a planned item may still be claimed: nothing current replaced it (for a default run), and the request its
+ * current sources make matches the planned one in everything its kind depends on.
+ */
 function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps, input: PipelineInput, index: number): boolean {
   const id = input.itemIds[index];
   const kind = ACTIONS[input.action as MediaAction].assetKind;
@@ -349,49 +353,67 @@ function mediaClaimIsCurrent(db: Database.Database, job: Job, deps: PipelineDeps
   if (input.intent === 'default' && currentAssetExists(db, column, id, kind)) return false;
   try {
     const planned = input.requests[index];
-    if (planned.kind !== 'clip' && planned.kind !== 'keyframe' && planned.kind !== 'characterReference') return false;
-    const bible = approvedBible(db, job.projectId);
-    if (!bible) return false;
-    const plannedRules = planned.input.visualRules;
-    // Old clip plans have no style snapshot; their approved source still has to be current.
-    if (plannedRules ? styleFingerprint(plannedRules) !== styleFingerprint(bible.visualRules)
-      : effectiveStyle(bible.visualRules).mode !== 'photoreal') return false;
-    const characterRows = characters(db, job.projectId);
-    const episodeId = planned.kind === 'characterReference' ? null : requireEpisodeId(job.episodeId);
-    if (episodeId) approvedDocument(db, job.projectId, 'shot_list', episodeId);
-    const current = mediaWork(db, input.action, id, deps, bible, characterRows, episodeId ? shots(db, job.projectId, episodeId) : [], planned.kind === 'keyframe' ? planned.input.fix : undefined);
-    // the shot list may have changed this shot since the plan
-    if (current.request.kind !== 'characterReference' && planned.kind !== 'characterReference'
-      && shotFingerprint(current.request.input.shot) !== shotFingerprint(planned.input.shot)) return false;
-    if (planned.kind === 'clip' && current.request.kind === 'clip') {
-      // the approved end frame (or its absence) must also still be the planned one
-      const plannedEnd = planned.input.end;
-      const currentEnd = current.request.input.end;
-      // every cast reference the wardrobe call was planned (and priced) with must still be that person's approved current one
-      const currentReferences = new Set((current.request.input.castReferences ?? []).map(({ slug, assetId }) => `${slug}:${assetId}`));
-      return (planned.input.castReferences ?? []).every(({ slug, assetId }) => currentReferences.has(`${slug}:${assetId}`))
-        && current.request.input.keyframe.assetId === planned.input.keyframe.assetId
-        && isAssetSourceCurrent(db, planned.input.keyframe.assetId)
-        && currentEnd?.assetId === plannedEnd?.assetId && currentEnd?.endState === plannedEnd?.endState
-        && (!plannedEnd || isAssetSourceCurrent(db, plannedEnd.assetId));
-    }
-    if (planned.kind === 'keyframe' && current.request.kind === 'keyframe') {
-      // an end keyframe also needs the same current start frame and end state, and a fix the same current version it edits
-      const images = (input: typeof planned.input) => keyframeImages(input).map(({ assetId }) => assetId);
-      const plannedIds = images(planned.input);
-      return images(current.request.input).join() === plannedIds.join()
-        && current.request.input.end?.endState === planned.input.end?.endState
-        && plannedIds.every((assetId) => isAssetSourceCurrent(db, assetId));
-    }
-    if (planned.kind === 'characterReference' && current.request.kind === 'characterReference') {
-      const subject = (input: typeof planned.input) => 'prop' in input ? { prop: input.prop } : { character: input.character, props: input.props };
-      return JSON.stringify(subject(current.request.input)) === JSON.stringify(subject(planned.input));
-    }
-    return false;
+    if (!isMediaRequest(planned)) return false;
+    const current = currentMediaRequest(db, job, deps, input.action, id, planned);
+    return current !== undefined && claimMatches(db, planned, current);
   } catch (error) {
     if (error instanceof MediaStyleConflict) throw error;
     return false;
   }
+}
+
+/** The request the current sources make for a planned item: none once the style, or the shot of a shot item, changed. */
+function currentMediaRequest(db: Database.Database, job: Job, deps: PipelineDeps, action: PipelineInput['action'], id: string, planned: MediaRequest): MediaRequest | undefined {
+  const bible = approvedBible(db, job.projectId);
+  if (!bible) return undefined;
+  const plannedRules = planned.input.visualRules;
+  // Old clip plans have no style snapshot; their approved source still has to be current.
+  if (plannedRules ? styleFingerprint(plannedRules) !== styleFingerprint(bible.visualRules)
+    : effectiveStyle(bible.visualRules).mode !== 'photoreal') return undefined;
+  const characterRows = characters(db, job.projectId);
+  const episodeId = planned.kind === 'characterReference' ? null : requireEpisodeId(job.episodeId);
+  if (episodeId) approvedDocument(db, job.projectId, 'shot_list', episodeId);
+  const current = mediaWork(db, action, id, deps, bible, characterRows, episodeId ? shots(db, job.projectId, episodeId) : [], planned.kind === 'keyframe' ? planned.input.fix : undefined);
+  // the shot list may have changed this shot since the plan
+  if (current.request.kind !== 'characterReference' && planned.kind !== 'characterReference'
+    && shotFingerprint(current.request.input.shot) !== shotFingerprint(planned.input.shot)) return undefined;
+  return current.request;
+}
+
+type MediaInput<K extends MediaRequest['kind']> = Extract<MediaRequest, { kind: K }>['input'];
+
+/** The comparator of the planned request's kind; a request of another kind never matches. */
+function claimMatches(db: Database.Database, planned: MediaRequest, current: MediaRequest): boolean {
+  if (planned.kind === 'clip') return current.kind === 'clip' && clipClaimMatches(db, planned.input, current.input);
+  if (planned.kind === 'keyframe') return current.kind === 'keyframe' && keyframeClaimMatches(db, planned.input, current.input);
+  return current.kind === 'characterReference' && referenceClaimMatches(planned.input, current.input);
+}
+
+function clipClaimMatches(db: Database.Database, planned: MediaInput<'clip'>, current: MediaInput<'clip'>): boolean {
+  // the approved end frame (or its absence) must also still be the planned one
+  const plannedEnd = planned.end;
+  const currentEnd = current.end;
+  // every cast reference the wardrobe call was planned (and priced) with must still be that person's approved current one
+  const currentReferences = new Set((current.castReferences ?? []).map(({ slug, assetId }) => `${slug}:${assetId}`));
+  return (planned.castReferences ?? []).every(({ slug, assetId }) => currentReferences.has(`${slug}:${assetId}`))
+    && current.keyframe.assetId === planned.keyframe.assetId
+    && isAssetSourceCurrent(db, planned.keyframe.assetId)
+    && currentEnd?.assetId === plannedEnd?.assetId && currentEnd?.endState === plannedEnd?.endState
+    && (!plannedEnd || isAssetSourceCurrent(db, plannedEnd.assetId));
+}
+
+function keyframeClaimMatches(db: Database.Database, planned: MediaInput<'keyframe'>, current: MediaInput<'keyframe'>): boolean {
+  // an end keyframe also needs the same current start frame and end state, and a fix the same current version it edits
+  const images = (input: MediaInput<'keyframe'>) => keyframeImages(input).map(({ assetId }) => assetId);
+  const plannedIds = images(planned);
+  return images(current).join() === plannedIds.join()
+    && current.end?.endState === planned.end?.endState
+    && plannedIds.every((assetId) => isAssetSourceCurrent(db, assetId));
+}
+
+function referenceClaimMatches(planned: MediaInput<'characterReference'>, current: MediaInput<'characterReference'>): boolean {
+  const subject = (input: MediaInput<'characterReference'>) => 'prop' in input ? { prop: input.prop } : { character: input.character, props: input.props };
+  return JSON.stringify(subject(current)) === JSON.stringify(subject(planned));
 }
 
 export function neutralAppearanceRequest(request: GenerationRequest): Extract<GenerationRequest, { kind: 'neutralAppearance' }> | undefined {
@@ -435,7 +457,7 @@ async function deriveNeutralReference(
   return { ...request, input: { ...request.input, prop: { ...request.input.prop, neutralAppearance: result.neutralAppearance } } };
 }
 
-export async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, provider: GenerationProvider, input: PipelineInput, chains: PlannedCall[][]) {
+async function runMediaBatch(job: Job, context: JobContext, deps: PipelineDeps, provider: GenerationProvider, input: PipelineInput, chains: PlannedCall[][]) {
   const failures: Array<{ itemId: string; error: string }> = [];
   const { action } = input;
   if (!isMediaAction(action)) throw new Error(`action ${action} does not generate media`);
@@ -479,3 +501,33 @@ export async function runMediaBatch(job: Job, context: JobContext, deps: Pipelin
   if (failures.length) throw new Error(`pipeline items failed: ${JSON.stringify(failures)}`);
   return { completedItemIds: [...context.completedItemIds()] };
 }
+
+/** The request of each resolved item, built from the current sources; a paid plan refuses an item fal already refused. */
+function mediaRequests({ db, deps, projectId, action, episodeId, itemIds, provider, fix, calls }: RequestPlan<MediaAction>) {
+  const bible = approvedDocument(db, projectId, 'bible').content;
+  const characterRows = characters(db, projectId);
+  const shotRows = episodeId ? shots(db, projectId, episodeId) : [];
+  const requests = itemIds.map((id) => {
+    const work = mediaWork(db, action, id, deps, bible, characterRows, shotRows,
+      fix && { source: keyframeFixSource(db, deps, projectId, id, action as FrameAction, fix.assetId), instruction: fix.instruction });
+    if (provider.name === 'fal') assertMediaNotRejected(db, projectId, id, calls(id, work.request));
+    return work.request;
+  });
+  return { requests };
+}
+
+const runMedia: ActionHandler<MediaAction>['run'] = (job, context, { deps, provider, input, chains }) => runMediaBatch(job, context, deps, provider, input, chains());
+
+/** A reference image of each character or prop of the series. */
+export const REFERENCES: ActionHandler<'character-references'> = {
+  resolve: (db, projectId, _action, _episodeId, requested) => resolveCharacterReferenceIds(db, projectId, requested),
+  requests: mediaRequests,
+  run: runMedia,
+};
+
+/** A keyframe, end frame, or clip of each shot of the episode. */
+export const SHOT_MEDIA: ActionHandler<ShotMediaAction> = {
+  resolve: (db, projectId, action, episodeId, requested) => resolveShotIds(db, projectId, requireEpisodeId(episodeId), action, requested),
+  requests: mediaRequests,
+  run: runMedia,
+};

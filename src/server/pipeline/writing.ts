@@ -6,22 +6,22 @@ import { createEpisodeRepository, EpisodeScopeError } from '../db/repositories/e
 import { createDocumentRepository, createProjectRepository } from '../db/repositories/index.js';
 import { documentItemKey, latestAttempt, runGeneration, type Job, type JobContext } from '../jobs/index.js';
 import { GenerationOutputError, WritingRepairNeededError, type CostEstimate, type GenerationProvider, type GenerationRequest, type GenerationResult, type SeriesContext } from '../providers/types.js';
-import { approvedDocument, requireEpisodeId, type PipelineInput } from './action-context.js';
+import { approvedDocument, rejectItemIds, requireEpisodeId, type ActionHandler, type PipelineInput } from './action-context.js';
 import { seriesMemory } from './series-memory.js';
-import { withNamedCast } from './shot-list.js';
+import { requiredShotCount, withNamedCast } from './shot-list.js';
 import { approvedBible } from './staleness.js';
 
-export type WritingAction = 'bible' | 'script' | 'shot-list';
+type WritingAction = 'bible' | 'script' | 'shot-list';
 
-export type WritingRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
+type WritingRequest = Extract<GenerationRequest, { kind: 'bible' | 'script' | 'shotList' }>;
 
-export function styleDraftRequest(db: Database.Database, projectId: string, seed: Project['styleSeed']): WritingRequest {
+function styleDraftRequest(db: Database.Database, projectId: string, seed: Project['styleSeed']): WritingRequest {
   const styleOnly = approvedDocument(db, projectId, 'bible').content;
   const project = createProjectRepository(db).get(projectId)!;
   return { kind: 'bible', input: { logline: styleOnly.premise, targetSeconds: project.targetSeconds, style: styleFromSeed(seed), styleOnly, resolveStyle: true } };
 }
 
-export function documentRequest(db: Database.Database, projectId: string, action: WritingAction, episodeId: string | null): WritingRequest {
+function documentRequest(db: Database.Database, projectId: string, action: WritingAction, episodeId: string | null): WritingRequest {
   const project = createProjectRepository(db).get(projectId)!;
   if (action === 'bible') {
     const approved = approvedBible(db, projectId);
@@ -46,7 +46,7 @@ export function documentRequest(db: Database.Database, projectId: string, action
     : { kind: 'shotList', input: { bible: bible.visualRules.style?.mode === 'anime' ? bible : storyBible, script: approvedDocument(db, projectId, 'script', scopedEpisodeId).content, targetSeconds: project.targetSeconds, series } };
 }
 
-export function planWriting(db: Database.Database, projectId: string, episodeId: string | null, action: WritingAction, request: WritingRequest): { request: WritingRequest; retry?: true } {
+function planWriting(db: Database.Database, projectId: string, episodeId: string | null, action: WritingAction, request: WritingRequest): { request: WritingRequest; retry?: true } {
   // Match the source and episode. Active jobs deduplicate on enqueue; non-output failures do not spend the writing retry.
   const previous = db.prepare(`
     SELECT id, status, json_extract(error_json, '$.code') AS code,
@@ -86,7 +86,7 @@ export function planWriting(db: Database.Database, projectId: string, episodeId:
   return { request: { ...request, input: { ...request.input, afterTruncation: true } } as WritingRequest, retry: true };
 }
 
-export async function runDocument(
+async function runDocument(
   job: Job,
   context: JobContext,
   provider: GenerationProvider,
@@ -130,24 +130,54 @@ export async function runDocument(
 }
 
 /** Run a queued writing job: one not yet submitted runs only while its source is still the one it was planned from. */
-export async function runWriting(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput & { action: WritingAction }) {
+async function runWriting(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput & { action: WritingAction }) {
   const request = input.requests[0];
   if (request.kind !== 'bible' && request.kind !== 'script' && request.kind !== 'shotList') throw new Error('writing action requires a document request');
   const itemKey = documentItemKey(request.kind, 'initial');
-  if (!latestAttempt(context.db, job.id, itemKey)) {
-    if (request.kind === 'bible' && request.input.styleOnly) {
-      const current = approvedDocument(context.db, job.projectId, 'bible').content;
-      if (JSON.stringify(current) !== JSON.stringify(request.input.styleOnly)) throw new Error('the approved bible changed; start a new style draft');
-    } else {
-      const current = documentRequest(context.db, job.projectId, input.action, job.episodeId);
-      if (request.input.repair) current.input.repair = request.input.repair;
-      if (request.input.afterTruncation) {
-        current.input.afterTruncation = request.input.afterTruncation;
-      }
-      if (JSON.stringify(current) !== JSON.stringify(request)) return;
-    }
-  }
+  if (!latestAttempt(context.db, job.id, itemKey) && !writingSourceIsCurrent(context.db, job, input.action, request)) return;
   // Queued fal writing jobs may carry estimates from before a token cap change.
   const estimate = provider.name === 'fal' ? provider.estimate(request) : input.estimates[0];
   await runDocument(job, context, provider, input.action, request, estimate, input.writingRetry);
 }
+
+/**
+ * Whether the approved sources still make the request a writing job was planned with, apart from its retry and repair
+ * input. A style draft whose approved bible changed fails instead: the draft would restyle a guide nobody approved.
+ */
+function writingSourceIsCurrent(db: Database.Database, job: Job, action: WritingAction, request: WritingRequest): boolean {
+  if (request.kind === 'bible' && request.input.styleOnly) {
+    const current = approvedDocument(db, job.projectId, 'bible').content;
+    if (JSON.stringify(current) !== JSON.stringify(request.input.styleOnly)) throw new Error('the approved bible changed; start a new style draft');
+    return true;
+  }
+  const current = documentRequest(db, job.projectId, action, job.episodeId);
+  if (request.input.repair) current.input.repair = request.input.repair;
+  if (request.input.afterTruncation) {
+    current.input.afterTruncation = request.input.afterTruncation;
+  }
+  return JSON.stringify(current) === JSON.stringify(request);
+}
+
+/** The series guide (or a style draft of it), the script, and the shot list: each one request, written from its approved sources. */
+export const WRITING: ActionHandler<WritingAction> = {
+  resolve: (db, projectId, action, episodeId, requested) => {
+    if (action === 'shot-list') {
+      const stored = db.prepare('SELECT target_seconds FROM projects WHERE id = ?').get(projectId) as { target_seconds: number };
+      requiredShotCount(stored.target_seconds);
+    }
+    rejectItemIds(action, requested);
+    if (action === 'script') approvedDocument(db, projectId, 'bible');
+    if (action === 'shot-list') {
+      const scopedId = requireEpisodeId(episodeId);
+      approvedDocument(db, projectId, 'bible');
+      approvedDocument(db, projectId, 'script', scopedId);
+    }
+    return undefined;
+  },
+  requests: ({ db, projectId, action, episodeId, provider, styleDraft }) => {
+    const request = styleDraft ? styleDraftRequest(db, projectId, styleDraft) : documentRequest(db, projectId, action, episodeId);
+    const writing = provider.name === 'fal' ? planWriting(db, projectId, episodeId, action, request) : { request };
+    return { requests: [writing.request], writingRetry: writing.retry };
+  },
+  run: (job, context, { provider, input }) => runWriting(job, context, provider, input),
+};

@@ -1,15 +1,16 @@
 /**
- * What every pipeline action module shares: the stored job input, the deps, the gate error, and the project and shot
- * rows a plan reads.
+ * What every pipeline action module shares: the handler interface the orchestrator dispatches to, the stored job input,
+ * the deps, the gate error, and the project and shot rows a plan reads.
  */
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { PipelineActionSchema } from '../../shared/actions.js';
-import { CAST_REFERENCES_MAX, laterActions, referenceSlugs, type BibleInput, type CharacterKind, type Document, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
+import { PipelineActionSchema, type GenerationAction } from '../../shared/actions.js';
+import { CAST_REFERENCES_MAX, laterActions, referenceSlugs, type BibleInput, type CharacterKind, type Document, type Project, type ShotListInput, type ShotListShot } from '../../shared/schema/index.js';
 import type { createAssetStorage } from '../assets/storage.js';
 import { EpisodeScopeError } from '../db/repositories/episodes.js';
 import { createDocumentRepository } from '../db/repositories/index.js';
 import { listed } from '../db/repositories/listed.js';
+import type { Call, Job, JobContext, PlannedCall } from '../jobs/index.js';
 import { MediaProfileSchema, type CastReference, type CostEstimate, type GenerationProvider, type GenerationRequest } from '../providers/types.js';
 import { isAssetSourceCurrent } from './staleness.js';
 
@@ -52,6 +53,44 @@ export type PipelineDeps = {
   providers: { mock: GenerationProvider | (() => GenerationProvider); fal?: GenerationProvider | (() => GenerationProvider) };
   storage: Storage;
 };
+
+/**
+ * One pipeline action, as the orchestrator dispatches it. `resolve` checks the gates and picks the items (undefined for
+ * an action without items); `requests` builds one request per resolved item, or the one request of a writing or
+ * captions job; `run` runs a stored job of the action.
+ */
+export type ActionHandler<A extends GenerationAction> = Readonly<{
+  resolve: (db: Database.Database, projectId: string, action: A, episodeId: string | null, requested: string[] | undefined) => string[] | undefined;
+  requests: (plan: RequestPlan<A>) => { requests: GenerationRequest[]; writingRetry?: true };
+  run: (job: Job, context: JobContext, run: ActionRun<A>) => Promise<unknown>;
+}>;
+
+export type RequestPlan<A extends GenerationAction> = Readonly<{
+  db: Database.Database;
+  deps: PipelineDeps;
+  projectId: string;
+  action: A;
+  episodeId: string | null;
+  itemIds: readonly string[];
+  provider: GenerationProvider;
+  styleDraft?: Project['styleSeed'];
+  fix?: { assetId: string; instruction: string };
+  /** Every call one item makes, in the order its job reserves them. */
+  calls: (itemId: string, request: GenerationRequest) => Call[];
+}>;
+
+type ActionRun<A extends GenerationAction> = Readonly<{
+  deps: PipelineDeps;
+  provider: GenerationProvider;
+  input: PipelineInput & { action: A };
+  /** The stored call chain of every item, each call with the estimate its plan reserved. */
+  chains: () => PlannedCall[][];
+}>;
+
+/** A writing or captions job has one request and no items. */
+export function rejectItemIds(action: GenerationAction, requested: string[] | undefined): void {
+  if (requested) throw new EpisodeScopeError(`${action} does not accept itemIds`);
+}
 
 type ApprovedDocument<K extends Document['kind']> = Extract<Document, { kind: K }>;
 

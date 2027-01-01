@@ -13,11 +13,11 @@ import { GenerationOutputError, ProviderTerminalError, type CostEstimate, type G
 import { checkedAsset, DRIFT_CHECK_REJECTED, DriftCheckOutput, driftCheckRequest, driftCheckSubject, freePreviewSkipped, judgeDriftCheck, needsDriftCheck, subjectNoun, wardrobeCheckRequest, WardrobeCheckOutput, wardrobeFindings, withWardrobeFindings, type DriftCheckRequest, type DriftCheckSubject, type WardrobeCheckRequest } from './drift-check.js';
 import { ACTIONS, checkedMedia, type CheckAction } from '../../shared/actions.js';
 import { EpisodeScopeError } from '../db/repositories/episodes.js';
-import { approvedDocument, castReferences, characters, currentCastReferences, END_STATE_GATE_REASON, GateError, laterShotActions, mediaSubjects, selectIds, shotForWork, shots, type CharacterRow, type PipelineDeps, type ShotRow } from './action-context.js';
+import { approvedDocument, castReferences, characters, currentCastReferences, END_STATE_GATE_REASON, GateError, laterShotActions, mediaSubjects, requireEpisodeId, selectIds, shotForWork, shots, type ActionHandler, type CharacterRow, type PipelineDeps, type ShotRow } from './action-context.js';
 import { shotFingerprint } from './staleness.js';
 
 /** What a clip check is judged against: the shot's end position, its later actions, and the cast references it compared. */
-export function clipCheckBasis({ shot, later, castReferences }: { shot: ShotListShot; later?: readonly string[]; castReferences?: ReadonlyArray<{ assetId: string }> }): ClipCheckBasis {
+function clipCheckBasis({ shot, later, castReferences }: { shot: ShotListShot; later?: readonly string[]; castReferences?: ReadonlyArray<{ assetId: string }> }): ClipCheckBasis {
   return { shot, later: later ?? [], castReferenceIds: (castReferences ?? []).map(({ assetId }) => assetId) };
 }
 
@@ -185,7 +185,7 @@ function plannedCheck(action: CheckAction, request: GenerationRequest): DriftChe
 }
 
 /** A check job: each item's check of the current clip or end frame it was planned on, then the wardrobe call it was priced with. */
-export async function runChecks(job: Job, context: JobContext, provider: GenerationProvider, action: CheckAction, chains: readonly (readonly PlannedCall[])[]) {
+async function runChecks(job: Job, context: JobContext, provider: GenerationProvider, action: CheckAction, chains: readonly (readonly PlannedCall[])[]) {
   for (const chain of chains) {
     if (context.isCancellationRequested()) break;
     const [planned] = chain;
@@ -277,7 +277,7 @@ function checkableAsset(db: Database.Database, shot: ShotRow, action: CheckActio
   return newest ? assets.get(newest.id) : undefined;
 }
 
-export function resolveCheckIds(db: Database.Database, projectId: string, episodeId: string, action: CheckAction, requested: string[] | undefined): string[] {
+function resolveCheckIds(db: Database.Database, projectId: string, episodeId: string, action: CheckAction, requested: string[] | undefined): string[] {
   const rows = shots(db, projectId, episodeId);
   if (requested?.some((id) => !rows.some((shot) => shot.id === id))) throw new EpisodeScopeError('itemIds must be listed shots in this episode');
   approvedDocument(db, projectId, 'shot_list', episodeId);
@@ -310,7 +310,7 @@ export function resolveCheckIds(db: Database.Database, projectId: string, episod
  * The check of a shot's current clip, against the keyframe that clip was animated from; or of its current end frame,
  * beside the start frame it was edited from.
  */
-export function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], characterRows: CharacterRow[], action: CheckAction, id: string): DriftCheckRequest {
+function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, bible: BibleInput, shotRows: ShotRow[], characterRows: CharacterRow[], action: CheckAction, id: string): DriftCheckRequest {
   const { row, content } = shotForWork(id, shotRows);
   const asset = checkableAsset(db, row, action);
   const sourceId = (asset?.metadata as { sourceAssetId?: unknown } | null)?.sourceAssetId;
@@ -328,3 +328,15 @@ export function onDemandCheckRequest(db: Database.Database, deps: PipelineDeps, 
     ...(references.length ? { castReferences: references } : {}),
   } };
 }
+
+/** The on-demand check of each shot's current clip or end frame. */
+export const CHECKS: ActionHandler<CheckAction> = {
+  resolve: (db, projectId, action, episodeId, requested) => resolveCheckIds(db, projectId, requireEpisodeId(episodeId), action, requested),
+  requests: ({ db, deps, projectId, action, episodeId, itemIds }) => {
+    const bible = approvedDocument(db, projectId, 'bible').content;
+    const shotRows = shots(db, projectId, requireEpisodeId(episodeId));
+    const characterRows = characters(db, projectId);
+    return { requests: itemIds.map((id) => onDemandCheckRequest(db, deps, bible, shotRows, characterRows, action, id)) };
+  },
+  run: (job, context, { provider, input, chains }) => runChecks(job, context, provider, input.action, chains()),
+};

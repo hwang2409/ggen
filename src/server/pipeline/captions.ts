@@ -3,9 +3,9 @@ import type Database from 'better-sqlite3';
 import type { ShotListInput } from '../../shared/schema/index.js';
 import { documentItemKey, latestAttempt, runGeneration, type Job, type JobContext } from '../jobs/index.js';
 import type { GenerationProvider, GenerationRequest } from '../providers/types.js';
-import { approvedDocument, requireEpisodeId, shots, type PipelineInput } from './action-context.js';
+import { approvedDocument, rejectItemIds, requireEpisodeId, shots, type ActionHandler, type PipelineInput } from './action-context.js';
 
-export function captionRequest(db: Database.Database, projectId: string, episodeId: string): Extract<GenerationRequest, { kind: 'captions' }> {
+function captionRequest(db: Database.Database, projectId: string, episodeId: string): Extract<GenerationRequest, { kind: 'captions' }> {
   const script = approvedDocument(db, projectId, 'script', episodeId);
   const shotList = approvedDocument(db, projectId, 'shot_list', episodeId);
   const currentShots = shots(db, projectId, episodeId);
@@ -38,7 +38,7 @@ function captionSourceIsCurrent(db: Database.Database, job: Job, request: Extrac
   }
 }
 
-export async function runCaptions(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput) {
+async function runCaptions(job: Job, context: JobContext, provider: GenerationProvider, input: PipelineInput) {
   const [request] = input.requests;
   if (request.kind !== 'captions') throw new Error('captions action requires a captions request');
   const [estimate] = input.estimates;
@@ -73,3 +73,17 @@ export async function runCaptions(job: Job, context: JobContext, provider: Gener
     return saved;
   })();
 }
+
+/** Dialogue and subtitles for every current shot of the episode: one request, from the approved script and shot list. */
+export const CAPTIONS: ActionHandler<'captions'> = {
+  resolve: (db, projectId, action, episodeId, requested) => {
+    rejectItemIds(action, requested);
+    const scopedId = requireEpisodeId(episodeId);
+    approvedDocument(db, projectId, 'script', scopedId);
+    approvedDocument(db, projectId, 'shot_list', scopedId);
+    if (!shots(db, projectId, scopedId).length) throw new Error('current shots are required');
+    return undefined;
+  },
+  requests: ({ db, projectId, episodeId }) => ({ requests: [captionRequest(db, projectId, requireEpisodeId(episodeId))] }),
+  run: (job, context, { provider, input }) => runCaptions(job, context, provider, input),
+};
