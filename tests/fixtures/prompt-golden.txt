@@ -1,0 +1,598 @@
+=== litToUnlit · keyframe anime
+Create one keyframe for a vertical 9:16 microdrama shot.
+
+Reference binding:
+- the first image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the second image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fourth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design, not pose, crop, or background.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: glowing warmly from its lit tallow candle; Carved Wooden Pipe: held in Kenji’s right hand. For any listed override, take only the prop’s design (shape, materials, colors, markings) from its reference and its condition only from this state. Show only the opening state in this still; it takes priority over any conflicting shot directions.
+
+Target frame: medium shot. Shot image direction: Medium shot on the wooden pier at dusk. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.
+
+Anime rendering style:
+Linework: Clean tapered ink contours, with bold outer edges and sparse interior lines.
+Shading: Flat cel fills with one crisp shadow shape per form; restrained graphic highlights.
+Character design (apply without changing specified faces, hair, proportions, or wardrobe): Expressive eyes, simplified but distinct faces, readable hair silhouettes, genre-appropriate proportions, and everyday or genre-specific wardrobe. Preserve original identities.
+Framing: Clear silhouettes and uncluttered vertical staging; hold room for reaction poses and visible identity anchors.
+Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ochre yellow, sea green, slate gray. Never recolor established wardrobe or props.
+
+=== litToUnlit · end keyframe anime
+Create the last frame of a vertical 9:16 microdrama shot.
+
+The first image is the start frame of this shot. Draw the same shot at its last moment: Shiori lowers the dark lantern. Keep the camera, framing, place, character identities, wardrobe, prop designs, and rendering style of the start frame. Change only what the end state names.
+
+Reference binding:
+- the second image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the fourth image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fifth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design, not pose, crop, or background.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: the candle blown out, the paper dark; Carved Wooden Pipe: held in Kenji’s right hand. Show only these closing states in this still.
+
+Shot action: Shiori blows out the lantern candle. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.
+
+Anime rendering style:
+Linework: Clean tapered ink contours, with bold outer edges and sparse interior lines.
+Shading: Flat cel fills with one crisp shadow shape per form; restrained graphic highlights.
+Character design (apply without changing specified faces, hair, proportions, or wardrobe): Expressive eyes, simplified but distinct faces, readable hair silhouettes, genre-appropriate proportions, and everyday or genre-specific wardrobe. Preserve original identities.
+Framing: Clear silhouettes and uncluttered vertical staging; hold room for reaction poses and visible identity anchors.
+Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ochre yellow, sea green, slate gray. Never recolor established wardrobe or props.
+
+=== litToUnlit · clip anime
+Action: Shiori blows out the lantern candle.
+Camera/motion: Slow push in.
+In frame (cast and props): Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); Carved Wooden Pipe
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Keep each named person distinct: do not swap hair, wardrobe or features between people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: start with glowing warmly from its lit tallow candle, then change on screen to the candle blown out, the paper dark; Carved Wooden Pipe: held in Kenji’s right hand. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio. Keep clean line art and flat cel shading stable.
+
+=== litToUnlit · clip with end anime
+Action: Shiori blows out the lantern candle.
+End frame: Shiori lowers the dark lantern.
+Camera/motion: Slow push in.
+In frame (cast and props): Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); Carved Wooden Pipe
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Keep each named person distinct: do not swap hair, wardrobe or features between people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: start with glowing warmly from its lit tallow candle, then change on screen to the candle blown out, the paper dark; Carved Wooden Pipe: held in Kenji’s right hand. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio. Keep clean line art and flat cel shading stable.
+
+=== litToUnlit · keyframe photoreal
+Create one final cinematic keyframe for a vertical 9:16 microdrama shot.
+
+Reference binding:
+- the first image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the second image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fourth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: glowing warmly from its lit tallow candle; Carved Wooden Pipe: held in Kenji’s right hand. For any listed override, take only the prop’s design (shape, materials, colors, markings) from its reference and its condition only from this state. Show only the opening state in this still; it takes priority over any conflicting shot directions.
+
+Target frame: medium shot. Shot image direction: Medium shot on the wooden pier at dusk. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ochre yellow, sea green, slate gray. Lens and lighting guidance Soft dusk light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.
+
+=== litToUnlit · end keyframe photoreal
+Create the last frame of a vertical 9:16 microdrama shot.
+
+The first image is the start frame of this shot. Draw the same shot at its last moment: Shiori lowers the dark lantern. Keep the camera, framing, place, character identities, wardrobe, prop designs, and rendering style of the start frame. Change only what the end state names.
+
+Reference binding:
+- the second image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the fourth image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fifth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design, not pose, crop, or background.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: the candle blown out, the paper dark; Carved Wooden Pipe: held in Kenji’s right hand. Show only these closing states in this still.
+
+Shot action: Shiori blows out the lantern candle. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.
+
+=== litToUnlit · clip photoreal
+Action: Shiori blows out the lantern candle.
+Camera/motion: Slow push in.
+In frame (cast and props): Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); Carved Wooden Pipe
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Keep each named person distinct: do not swap hair, wardrobe or features between people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: start with glowing warmly from its lit tallow candle, then change on screen to the candle blown out, the paper dark; Carved Wooden Pipe: held in Kenji’s right hand. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.
+
+=== litToUnlit · clip with end photoreal
+Action: Shiori blows out the lantern candle.
+End frame: Shiori lowers the dark lantern.
+Camera/motion: Slow push in.
+In frame (cast and props): Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); Carved Wooden Pipe
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Keep each named person distinct: do not swap hair, wardrobe or features between people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: start with glowing warmly from its lit tallow candle, then change on screen to the candle blown out, the paper dark; Carved Wooden Pipe: held in Kenji’s right hand. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.
+
+=== litToUnlit · keyframe check
+Written shot (data):
+{"action":"Shiori blows out the lantern candle.","framing":"medium shot.","cast":[{"slug":"shiori","look":"Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi."},{"slug":"kenji","look":"Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals."}],"castFree":false,"props":[{"slug":"paper-lantern","look":"A six-sided crimson paper lantern around a central unlit tallow candle.","state":"glowing warmly from its lit tallow candle","endState":"the candle blown out, the paper dark."},{"slug":"wooden-pipe","look":"Carved Wooden Pipe","state":"held in Kenji’s right hand."}],"later":["The cabin door opens."]}
+
+=== litToUnlit · end keyframe check
+Written shot (data):
+{"action":"Shiori blows out the lantern candle.","endState":"Shiori lowers the dark lantern.","framing":"medium shot.","cast":[{"slug":"shiori","look":"Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi."},{"slug":"kenji","look":"Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals."}],"castFree":false,"props":[{"slug":"paper-lantern","look":"A six-sided crimson paper lantern around a central unlit tallow candle.","state":"the candle blown out, the paper dark.","unlit":true},{"slug":"wooden-pipe","look":"Carved Wooden Pipe","state":"held in Kenji’s right hand."}],"later":["The cabin door opens."]}
+
+=== litToUnlit · clip check
+Written shot (data):
+{"action":"Shiori blows out the lantern candle.","endState":"Shiori lowers the dark lantern.","framing":"medium shot.","cast":[{"slug":"shiori","look":"Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi."},{"slug":"kenji","look":"Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals."}],"castFree":false,"props":[{"slug":"paper-lantern","look":"A six-sided crimson paper lantern around a central unlit tallow candle.","state":"glowing warmly from its lit tallow candle","endState":"the candle blown out, the paper dark."},{"slug":"wooden-pipe","look":"Carved Wooden Pipe","state":"held in Kenji’s right hand."}],"later":["The cabin door opens."]}
+
+=== litToUnlit · wardrobe check
+Image 1 is the approved reference picture of Shiori. Image 2 is the approved reference picture of Kenji. Image 3 is frame A, the first frame of the video. Image 4 is frame B, the last frame of the same video.
+For each person: compare the outer clothing color, clothing shape and hair in frame A and frame B. Are they the same? Use the reference picture to know who each person is and what they wear. Use "hidden" when a part is not visible in frame A or frame B.
+People (data): [{"slug":"shiori","name":"Shiori"},{"slug":"kenji","name":"Kenji"}]
+Shape: {"cast":[{"slug":"<slug>","garment":"the outer garment, a short noun","start":"its color in frame A","end":"its color in frame B","color":"same|differs|hidden","silhouette":"same|differs|hidden","hair":"same|differs|hidden","note":"under 15 words"}]}
+
+=== litToUnlit · keyframe findings
+unexpected keyframe: A broom is in the keyframe. The shot does not name it.
+unexpected keyframe: A walking man is in the keyframe. The shot does not name it.
+prop keyframe: A lit lantern is already in the keyframe. A later shot makes this happen.
+prop keyframe: A lit tallow candle is already in the keyframe. A later shot makes this happen.
+prop keyframe: An open cabin door is already in the keyframe. A later shot makes this happen.
+cast keyframe: Shiori looks different: braid is black.
+cast keyframe: Kenji is not visible.
+prop keyframe: Festival Paper Lantern: the shot says glowing warmly from its lit tallow candle at the start.
+prop keyframe: Carved Wooden Pipe looks different: the paper is blue.
+action keyframe: Not set up in the keyframe: the hand does not reach the lantern.
+action keyframe: The keyframe does not set up the written action.
+action keyframe: Wrong staging in the keyframe: the hand does not reach the lantern.
+action keyframe: The keyframe stages the action in the wrong place.
+action keyframe: The setup for the action is not clear in the keyframe.
+
+=== litToUnlit · keyframe fix prefills
+Remove a broom: the shot does not have it. Change nothing else.
+Remove a walking man: the shot does not have it. Change nothing else.
+Make the lantern unlit: no flame, no glow, dark wick. Show the Festival Paper Lantern as the shot writes it: glowing warmly from its lit tallow candle. Change nothing else.
+Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: glowing warmly from its lit tallow candle. Change nothing else.
+Undo an open cabin door: a later shot makes that happen. Change nothing else.
+Draw Shiori as the reference shows them (braid is black). Change nothing else.
+Show Kenji. Change nothing else.
+Show the Festival Paper Lantern as the shot writes it: glowing warmly from its lit tallow candle. Change nothing else.
+Draw the Carved Wooden Pipe as its reference shows it (the paper is blue). Show the Carved Wooden Pipe as the shot writes it: held in Kenji’s right hand. Change nothing else.
+Fix the staging: the hand does not reach the lantern. Change nothing else.
+The keyframe does not set up the written action. Change nothing else.
+Fix the staging: the hand does not reach the lantern. Change nothing else.
+The keyframe stages the action in the wrong place. Change nothing else.
+The setup for the action is not clear in the keyframe. Change nothing else.
+
+=== litToUnlit · keyframe fix prefill
+Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. Show the Festival Paper Lantern as the shot writes it: glowing warmly from its lit tallow candle. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Carved Wooden Pipe as its reference shows it (the paper is blue). Show the Carved Wooden Pipe as the shot writes it: held in Kenji’s right hand. Fix the staging: the hand does not reach the lantern. The keyframe does not set up the written action. Fix the staging: the hand does not reach the lantern. The keyframe stages the action in the wrong place. Change nothing else.
+
+=== litToUnlit · keyframe fix edit
+Edit the first image, a keyframe of a vertical 9:16 microdrama shot. Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. Show the Festival Paper Lantern as the shot writes it: glowing warmly from its lit tallow candle. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Carved Wooden Pipe as its reference shows it (the paper is blue). Show the Carved Wooden Pipe as the shot writes it: held in Kenji’s right hand. Fix the staging: the hand does not reach the lantern. The keyframe does not set up the written action. Fix the staging: the hand does not reach the lantern. The keyframe stages the action in the wrong place. Change nothing else.
+
+Change only what this instruction names. Keep everything else exactly as in the first image: the camera, framing, and composition; each character's face, hair, outfit, and pose; each prop's design; the background, the light, and the rendering style. No text, subtitles, or logos.
+
+Reference binding:
+- the second image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the fourth image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fifth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design only; the first image sets everything else.
+
+=== litToUnlit · end_keyframe findings
+action end_keyframe: The end frame is the same as the start frame: it does not show the end position.
+unexpected end_keyframe: A broom is in the end frame. The shot does not name it.
+unexpected end_keyframe: A walking man is in the end frame. The shot does not name it.
+prop end_keyframe: A lit lantern is already in the end frame. A later shot makes this happen.
+prop end_keyframe: A lit tallow candle is already in the end frame. A later shot makes this happen.
+prop end_keyframe: An open cabin door is already in the end frame. A later shot makes this happen.
+cast end_keyframe: Shiori looks different: braid is black.
+cast end_keyframe: Kenji is not visible.
+prop end_keyframe: Festival Paper Lantern: the shot says the candle blown out, the paper dark at the end (warm glow through the paper).
+prop end_keyframe: Festival Paper Lantern: the shot says the candle blown out, the paper dark at the end.
+prop end_keyframe: Carved Wooden Pipe looks different: the paper is blue.
+action end_keyframe: Not at the end position: the hand does not reach the lantern.
+action end_keyframe: The end frame does not show the end position.
+action end_keyframe: Wrong end position: the hand does not reach the lantern.
+action end_keyframe: The end frame shows another end position.
+action end_keyframe: The end position is not clear in the end frame.
+
+=== litToUnlit · end_keyframe fix prefills
+Show the end position: Shiori lowers the dark lantern. Change nothing else.
+Remove a broom: the shot does not have it. Change nothing else.
+Remove a walking man: the shot does not have it. Change nothing else.
+Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it at the end: the candle blown out, the paper dark. Change nothing else.
+Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it at the end: the candle blown out, the paper dark. Change nothing else.
+Undo an open cabin door: a later shot makes that happen. Change nothing else.
+Draw Shiori as the reference shows them (braid is black). Change nothing else.
+Show Kenji. Change nothing else.
+The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it at the end: the candle blown out, the paper dark. Change nothing else.
+The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it at the end: the candle blown out, the paper dark. Change nothing else.
+Draw the Carved Wooden Pipe as its reference shows it (the paper is blue). Show the Carved Wooden Pipe as the shot writes it at the end: held in Kenji’s right hand. Change nothing else.
+Show the end position: Shiori lowers the dark lantern. Fix the end position: the hand does not reach the lantern. Change nothing else.
+Show the end position: Shiori lowers the dark lantern. Change nothing else.
+Show the end position: Shiori lowers the dark lantern. Fix the end position: the hand does not reach the lantern. Change nothing else.
+Show the end position: Shiori lowers the dark lantern. Change nothing else.
+Show the end position: Shiori lowers the dark lantern. Change nothing else.
+
+=== litToUnlit · end_keyframe fix prefill
+Show the end position: Shiori lowers the dark lantern. Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it at the end: the candle blown out, the paper dark. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Carved Wooden Pipe as its reference shows it (the paper is blue). Show the Carved Wooden Pipe as the shot writes it at the end: held in Kenji’s right hand. Fix the end position: the hand does not reach the lantern. Fix the end position: the hand does not reach the lantern. Change nothing else.
+
+=== litToUnlit · end_keyframe fix edit
+Edit the first image, a keyframe of a vertical 9:16 microdrama shot. Show the end position: Shiori lowers the dark lantern. Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it at the end: the candle blown out, the paper dark. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Carved Wooden Pipe as its reference shows it (the paper is blue). Show the Carved Wooden Pipe as the shot writes it at the end: held in Kenji’s right hand. Fix the end position: the hand does not reach the lantern. Fix the end position: the hand does not reach the lantern. Change nothing else.
+
+Change only what this instruction names. Keep everything else exactly as in the first image: the camera, framing, and composition; each character's face, hair, outfit, and pose; each prop's design; the background, the light, and the rendering style. No text, subtitles, or logos.
+
+Reference binding:
+- the second image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the fourth image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fifth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design only; the first image sets everything else.
+
+=== litToUnlit · clip findings
+unexpected clip: A broom appears in the middle of the clip. The shot does not name it.
+unexpected keyframe: A walking man is in the keyframe. The shot does not name it.
+prop clip: A lit lantern shows at the end of the clip. A later shot makes this happen.
+prop keyframe: A lit tallow candle is already in the keyframe. A later shot makes this happen.
+prop keyframe: An open cabin door is already in the keyframe. A later shot makes this happen.
+cast clip: Shiori looks different: braid is black.
+cast clip: Kenji is not visible.
+prop clip: Festival Paper Lantern: the shot says glowing warmly from its lit tallow candle, then the candle blown out, the paper dark.
+prop clip: Carved Wooden Pipe changes during the clip: the paper is blue.
+action clip: Not visible: the hand does not reach the lantern.
+action clip: The written action is not visible.
+action clip: Wrong place or direction: the hand does not reach the lantern.
+action clip: The action happens in the wrong place or direction.
+action clip: The result shows, but not the step: the hand does not reach the lantern.
+action clip: The result shows, but not the step that causes it.
+action clip: The action is not clear in these frames.
+
+=== unlitToLit · keyframe anime
+Create one keyframe for a vertical 9:16 microdrama shot.
+
+Reference binding:
+- the first image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the second image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fourth image is the canonical design reference for the Red Diamond Kite (A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Only part of the Red Diamond Kite is in frame (half out of frame at the top edge); the rest of it is cut off by the frame edge.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design, not pose, crop, or background.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: six-sided crimson paper lantern with central unlit tallow candle; Red Diamond Kite: half out of frame at the top edge. For any listed override, take only the prop’s design (shape, materials, colors, markings) from its reference and its condition only from this state. Show only the opening state in this still; it takes priority over any conflicting shot directions.
+
+Target frame: medium shot. Shot image direction: Medium shot on the wooden pier at dusk. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.
+
+Anime rendering style:
+Linework: Clean tapered ink contours, with bold outer edges and sparse interior lines.
+Shading: Flat cel fills with one crisp shadow shape per form; restrained graphic highlights.
+Character design (apply without changing specified faces, hair, proportions, or wardrobe): Expressive eyes, simplified but distinct faces, readable hair silhouettes, genre-appropriate proportions, and everyday or genre-specific wardrobe. Preserve original identities.
+Framing: Clear silhouettes and uncluttered vertical staging; hold room for reaction poses and visible identity anchors.
+Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ochre yellow, sea green, slate gray. Never recolor established wardrobe or props.
+
+=== unlitToLit · end keyframe anime
+Create the last frame of a vertical 9:16 microdrama shot.
+
+The first image is the start frame of this shot. Draw the same shot at its last moment: The lantern glows in Kenji’s hands. Keep the camera, framing, place, character identities, wardrobe, prop designs, and rendering style of the start frame. Change only what the end state names.
+
+Reference binding:
+- the second image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the fourth image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fifth image is the canonical design reference for the Red Diamond Kite (A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Its shot state keeps the whole Red Diamond Kite out of frame: draw only the parts that state names, or none (only the spool is in frame).
+- the sixth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Only part of the Carved Wooden Pipe is in frame (partly in frame at the left edge); the rest of it is cut off by the frame edge.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design, not pose, crop, or background.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: lit: the tallow candle burns and the paper glows; Carved Wooden Pipe: partly in frame at the left edge. Show only these closing states in this still.
+
+Shot action: Kenji lights the candle inside the lantern. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.
+
+Anime rendering style:
+Linework: Clean tapered ink contours, with bold outer edges and sparse interior lines.
+Shading: Flat cel fills with one crisp shadow shape per form; restrained graphic highlights.
+Character design (apply without changing specified faces, hair, proportions, or wardrobe): Expressive eyes, simplified but distinct faces, readable hair silhouettes, genre-appropriate proportions, and everyday or genre-specific wardrobe. Preserve original identities.
+Framing: Clear silhouettes and uncluttered vertical staging; hold room for reaction poses and visible identity anchors.
+Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ochre yellow, sea green, slate gray. Never recolor established wardrobe or props.
+
+=== unlitToLit · clip anime
+Action: Kenji lights the candle inside the lantern.
+Camera/motion: Slow push in.
+In frame (cast and props): Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); Red Diamond Kite (Only part of the Red Diamond Kite is in frame (half out of frame at the top edge); the rest of it is cut off by the frame edge.); Carved Wooden Pipe (Only part of the Carved Wooden Pipe is in frame (partly in frame at the left edge); the rest of it is cut off by the frame edge.)
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Keep each named person distinct: do not swap hair, wardrobe or features between people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: start with six-sided crimson paper lantern with central unlit tallow candle, then change on screen to lit: the tallow candle burns and the paper glows; Red Diamond Kite: start with half out of frame at the top edge, then change on screen to only the spool is in frame; Carved Wooden Pipe: start with off screen, then change on screen to partly in frame at the left edge. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio. Keep clean line art and flat cel shading stable.
+
+=== unlitToLit · clip with end anime
+Action: Kenji lights the candle inside the lantern.
+End frame: The lantern glows in Kenji’s hands.
+Camera/motion: Slow push in.
+In frame (cast and props): Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); Red Diamond Kite (Only part of the Red Diamond Kite is in frame (half out of frame at the top edge); the rest of it is cut off by the frame edge.); Carved Wooden Pipe (Only part of the Carved Wooden Pipe is in frame (partly in frame at the left edge); the rest of it is cut off by the frame edge.)
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Keep each named person distinct: do not swap hair, wardrobe or features between people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: start with six-sided crimson paper lantern with central unlit tallow candle, then change on screen to lit: the tallow candle burns and the paper glows; Red Diamond Kite: start with half out of frame at the top edge, then change on screen to only the spool is in frame; Carved Wooden Pipe: start with off screen, then change on screen to partly in frame at the left edge. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio. Keep clean line art and flat cel shading stable.
+
+=== unlitToLit · keyframe photoreal
+Create one final cinematic keyframe for a vertical 9:16 microdrama shot.
+
+Reference binding:
+- the first image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the second image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fourth image is the canonical design reference for the Red Diamond Kite (A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Only part of the Red Diamond Kite is in frame (half out of frame at the top edge); the rest of it is cut off by the frame edge.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: six-sided crimson paper lantern with central unlit tallow candle; Red Diamond Kite: half out of frame at the top edge. For any listed override, take only the prop’s design (shape, materials, colors, markings) from its reference and its condition only from this state. Show only the opening state in this still; it takes priority over any conflicting shot directions.
+
+Target frame: medium shot. Shot image direction: Medium shot on the wooden pier at dusk. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ochre yellow, sea green, slate gray. Lens and lighting guidance Soft dusk light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.
+
+=== unlitToLit · end keyframe photoreal
+Create the last frame of a vertical 9:16 microdrama shot.
+
+The first image is the start frame of this shot. Draw the same shot at its last moment: The lantern glows in Kenji’s hands. Keep the camera, framing, place, character identities, wardrobe, prop designs, and rendering style of the start frame. Change only what the end state names.
+
+Reference binding:
+- the second image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the fourth image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fifth image is the canonical design reference for the Red Diamond Kite (A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Its shot state keeps the whole Red Diamond Kite out of frame: draw only the parts that state names, or none (only the spool is in frame).
+- the sixth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Only part of the Carved Wooden Pipe is in frame (partly in frame at the left edge); the rest of it is cut off by the frame edge.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design, not pose, crop, or background.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: lit: the tallow candle burns and the paper glows; Carved Wooden Pipe: partly in frame at the left edge. Show only these closing states in this still.
+
+Shot action: Kenji lights the candle inside the lantern. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear.
+
+=== unlitToLit · clip photoreal
+Action: Kenji lights the candle inside the lantern.
+Camera/motion: Slow push in.
+In frame (cast and props): Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); Red Diamond Kite (Only part of the Red Diamond Kite is in frame (half out of frame at the top edge); the rest of it is cut off by the frame edge.); Carved Wooden Pipe (Only part of the Carved Wooden Pipe is in frame (partly in frame at the left edge); the rest of it is cut off by the frame edge.)
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Keep each named person distinct: do not swap hair, wardrobe or features between people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: start with six-sided crimson paper lantern with central unlit tallow candle, then change on screen to lit: the tallow candle burns and the paper glows; Red Diamond Kite: start with half out of frame at the top edge, then change on screen to only the spool is in frame; Carved Wooden Pipe: start with off screen, then change on screen to partly in frame at the left edge. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.
+
+=== unlitToLit · clip with end photoreal
+Action: Kenji lights the candle inside the lantern.
+End frame: The lantern glows in Kenji’s hands.
+Camera/motion: Slow push in.
+In frame (cast and props): Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); Red Diamond Kite (Only part of the Red Diamond Kite is in frame (half out of frame at the top edge); the rest of it is cut off by the frame edge.); Carved Wooden Pipe (Only part of the Carved Wooden Pipe is in frame (partly in frame at the left edge); the rest of it is cut off by the frame edge.)
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. Keep each named person distinct: do not swap hair, wardrobe or features between people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: start with six-sided crimson paper lantern with central unlit tallow candle, then change on screen to lit: the tallow candle burns and the paper glows; Red Diamond Kite: start with half out of frame at the top edge, then change on screen to only the spool is in frame; Carved Wooden Pipe: start with off screen, then change on screen to partly in frame at the left edge. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.
+
+=== unlitToLit · keyframe check
+Written shot (data):
+{"action":"Kenji lights the candle inside the lantern.","framing":"medium shot.","cast":[{"slug":"shiori","look":"Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi."},{"slug":"kenji","look":"Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals."}],"castFree":false,"props":[{"slug":"paper-lantern","look":"A six-sided crimson paper lantern around a central unlit tallow candle.","state":"six-sided crimson paper lantern with central unlit tallow candle","endState":"lit: the tallow candle burns and the paper glows.","unlit":true},{"slug":"red_kite","look":"A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.","state":"half out of frame at the top edge","endState":"only the spool is in frame"},{"slug":"wooden-pipe","look":"Carved Wooden Pipe","state":"off screen","endState":"partly in frame at the left edge"}],"later":["Shiori lights the lantern.","The cabin door opens."]}
+
+=== unlitToLit · end keyframe check
+Written shot (data):
+{"action":"Kenji lights the candle inside the lantern.","endState":"The lantern glows in Kenji’s hands.","framing":"medium shot.","cast":[{"slug":"shiori","look":"Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi."},{"slug":"kenji","look":"Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals."}],"castFree":false,"props":[{"slug":"paper-lantern","look":"A six-sided crimson paper lantern around a central unlit tallow candle.","state":"lit: the tallow candle burns and the paper glows."},{"slug":"red_kite","look":"A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.","state":"only the spool is in frame"},{"slug":"wooden-pipe","look":"Carved Wooden Pipe","state":"partly in frame at the left edge"}],"later":["Shiori lights the lantern.","The cabin door opens."]}
+
+=== unlitToLit · clip check
+Written shot (data):
+{"action":"Kenji lights the candle inside the lantern.","endState":"The lantern glows in Kenji’s hands.","framing":"medium shot.","cast":[{"slug":"shiori","look":"Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi."},{"slug":"kenji","look":"Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals."}],"castFree":false,"props":[{"slug":"paper-lantern","look":"A six-sided crimson paper lantern around a central unlit tallow candle.","state":"six-sided crimson paper lantern with central unlit tallow candle","endState":"lit: the tallow candle burns and the paper glows."},{"slug":"red_kite","look":"A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.","state":"half out of frame at the top edge","endState":"only the spool is in frame"},{"slug":"wooden-pipe","look":"Carved Wooden Pipe","state":"off screen","endState":"partly in frame at the left edge"}],"later":["Shiori lights the lantern.","The cabin door opens."]}
+
+=== unlitToLit · wardrobe check
+Image 1 is the approved reference picture of Shiori. Image 2 is the approved reference picture of Kenji. Image 3 is frame A, the first frame of the video. Image 4 is frame B, the last frame of the same video.
+For each person: compare the outer clothing color, clothing shape and hair in frame A and frame B. Are they the same? Use the reference picture to know who each person is and what they wear. Use "hidden" when a part is not visible in frame A or frame B.
+People (data): [{"slug":"shiori","name":"Shiori"},{"slug":"kenji","name":"Kenji"}]
+Shape: {"cast":[{"slug":"<slug>","garment":"the outer garment, a short noun","start":"its color in frame A","end":"its color in frame B","color":"same|differs|hidden","silhouette":"same|differs|hidden","hair":"same|differs|hidden","note":"under 15 words"}]}
+
+=== unlitToLit · keyframe findings
+unexpected keyframe: A broom is in the keyframe. The shot does not name it.
+unexpected keyframe: A walking man is in the keyframe. The shot does not name it.
+prop keyframe: A lit lantern is already in the keyframe. A later shot makes this happen.
+prop keyframe: A lit tallow candle is already in the keyframe. A later shot makes this happen.
+prop keyframe: An open cabin door is already in the keyframe. A later shot makes this happen.
+cast keyframe: Shiori looks different: braid is black.
+cast keyframe: Kenji is not visible.
+prop keyframe: Festival Paper Lantern: the shot says six-sided crimson paper lantern with central unlit tallow candle at the start (warm glow through the paper).
+prop keyframe: Festival Paper Lantern: the shot says six-sided crimson paper lantern with central unlit tallow candle at the start.
+prop keyframe: Red Diamond Kite looks different: the paper is blue.
+prop keyframe: Carved Wooden Pipe is not visible.
+action keyframe: Not set up in the keyframe: the hand does not reach the lantern.
+action keyframe: The keyframe does not set up the written action.
+action keyframe: Wrong staging in the keyframe: the hand does not reach the lantern.
+action keyframe: The keyframe stages the action in the wrong place.
+action keyframe: The setup for the action is not clear in the keyframe.
+
+=== unlitToLit · keyframe fix prefills
+Remove a broom: the shot does not have it. Change nothing else.
+Remove a walking man: the shot does not have it. Change nothing else.
+Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: six-sided crimson paper lantern with central unlit tallow candle. Change nothing else.
+Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: six-sided crimson paper lantern with central unlit tallow candle. Change nothing else.
+Undo an open cabin door: a later shot makes that happen. Change nothing else.
+Draw Shiori as the reference shows them (braid is black). Change nothing else.
+Show Kenji. Change nothing else.
+The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: six-sided crimson paper lantern with central unlit tallow candle. Change nothing else.
+The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: six-sided crimson paper lantern with central unlit tallow candle. Change nothing else.
+Draw the Red Diamond Kite as its reference shows it (the paper is blue). Only part of the Red Diamond Kite may be in frame (half out of frame at the top edge); the frame edge cuts off the rest. Change nothing else.
+Take the Carved Wooden Pipe out of the frame (off screen). Change nothing else.
+Fix the staging: the hand does not reach the lantern. Change nothing else.
+The keyframe does not set up the written action. Change nothing else.
+Fix the staging: the hand does not reach the lantern. Change nothing else.
+The keyframe stages the action in the wrong place. Change nothing else.
+The setup for the action is not clear in the keyframe. Change nothing else.
+
+=== unlitToLit · keyframe fix prefill
+Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: six-sided crimson paper lantern with central unlit tallow candle. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Red Diamond Kite as its reference shows it (the paper is blue). Only part of the Red Diamond Kite may be in frame (half out of frame at the top edge); the frame edge cuts off the rest. Take the Carved Wooden Pipe out of the frame (off screen). Fix the staging: the hand does not reach the lantern. The keyframe does not set up the written action. Change nothing else.
+
+=== unlitToLit · keyframe fix edit
+Edit the first image, a keyframe of a vertical 9:16 microdrama shot. Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: six-sided crimson paper lantern with central unlit tallow candle. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Red Diamond Kite as its reference shows it (the paper is blue). Only part of the Red Diamond Kite may be in frame (half out of frame at the top edge); the frame edge cuts off the rest. Take the Carved Wooden Pipe out of the frame (off screen). Fix the staging: the hand does not reach the lantern. The keyframe does not set up the written action. Change nothing else.
+
+Change only what this instruction names. Keep everything else exactly as in the first image: the camera, framing, and composition; each character's face, hair, outfit, and pose; each prop's design; the background, the light, and the rendering style. No text, subtitles, or logos.
+
+Reference binding:
+- the second image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the fourth image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fifth image is the canonical design reference for the Red Diamond Kite (A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Only part of the Red Diamond Kite is in frame (half out of frame at the top edge); the rest of it is cut off by the frame edge.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design only; the first image sets everything else.
+
+=== unlitToLit · end_keyframe findings
+action end_keyframe: The end frame is the same as the start frame: it does not show the end position.
+unexpected end_keyframe: A broom is in the end frame. The shot does not name it.
+unexpected end_keyframe: A walking man is in the end frame. The shot does not name it.
+prop end_keyframe: A lit lantern is already in the end frame. A later shot makes this happen.
+prop end_keyframe: A lit tallow candle is already in the end frame. A later shot makes this happen.
+prop end_keyframe: An open cabin door is already in the end frame. A later shot makes this happen.
+cast end_keyframe: Shiori looks different: braid is black.
+cast end_keyframe: Kenji is not visible.
+prop end_keyframe: Festival Paper Lantern: the shot says lit: the tallow candle burns and the paper glows at the end.
+prop end_keyframe: Red Diamond Kite looks different: the paper is blue.
+prop end_keyframe: Carved Wooden Pipe is not visible.
+action end_keyframe: Not at the end position: the hand does not reach the lantern.
+action end_keyframe: The end frame does not show the end position.
+action end_keyframe: Wrong end position: the hand does not reach the lantern.
+action end_keyframe: The end frame shows another end position.
+action end_keyframe: The end position is not clear in the end frame.
+
+=== unlitToLit · end_keyframe fix prefills
+Show the end position: The lantern glows in Kenji’s hands. Change nothing else.
+Remove a broom: the shot does not have it. Change nothing else.
+Remove a walking man: the shot does not have it. Change nothing else.
+Make the lantern unlit: no flame, no glow, dark wick. Show the Festival Paper Lantern as the shot writes it at the end: lit: the tallow candle burns and the paper glows. Change nothing else.
+Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it at the end: lit: the tallow candle burns and the paper glows. Change nothing else.
+Undo an open cabin door: a later shot makes that happen. Change nothing else.
+Draw Shiori as the reference shows them (braid is black). Change nothing else.
+Show Kenji. Change nothing else.
+Show the Festival Paper Lantern as the shot writes it at the end: lit: the tallow candle burns and the paper glows. Change nothing else.
+Draw the Red Diamond Kite as its reference shows it (the paper is blue). Show the Red Diamond Kite as the shot writes it at the end: only the spool is in frame. Change nothing else.
+Only part of the Carved Wooden Pipe may be in frame (partly in frame at the left edge); the frame edge cuts off the rest. Change nothing else.
+Show the end position: The lantern glows in Kenji’s hands. Fix the end position: the hand does not reach the lantern. Change nothing else.
+Show the end position: The lantern glows in Kenji’s hands. Change nothing else.
+Show the end position: The lantern glows in Kenji’s hands. Fix the end position: the hand does not reach the lantern. Change nothing else.
+Show the end position: The lantern glows in Kenji’s hands. Change nothing else.
+Show the end position: The lantern glows in Kenji’s hands. Change nothing else.
+
+=== unlitToLit · end_keyframe fix prefill
+Show the end position: The lantern glows in Kenji’s hands. Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. Show the Festival Paper Lantern as the shot writes it at the end: lit: the tallow candle burns and the paper glows. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Red Diamond Kite as its reference shows it (the paper is blue). Show the Red Diamond Kite as the shot writes it at the end: only the spool is in frame. Only part of the Carved Wooden Pipe may be in frame (partly in frame at the left edge); the frame edge cuts off the rest. Change nothing else.
+
+=== unlitToLit · end_keyframe fix edit
+Edit the first image, a keyframe of a vertical 9:16 microdrama shot. Show the end position: The lantern glows in Kenji’s hands. Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. Show the Festival Paper Lantern as the shot writes it at the end: lit: the tallow candle burns and the paper glows. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Red Diamond Kite as its reference shows it (the paper is blue). Show the Red Diamond Kite as the shot writes it at the end: only the spool is in frame. Only part of the Carved Wooden Pipe may be in frame (partly in frame at the left edge); the frame edge cuts off the rest. Change nothing else.
+
+Change only what this instruction names. Keep everything else exactly as in the first image: the camera, framing, and composition; each character's face, hair, outfit, and pose; each prop's design; the background, the light, and the rendering style. No text, subtitles, or logos.
+
+Reference binding:
+- the second image is the canonical identity and wardrobe reference for Shiori (Long silver braid over the left shoulder; Always holds the paper lantern by its bamboo handle; Indigo yukata with a white wave pattern, red obi.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the third image is the canonical identity and wardrobe reference for Kenji (Short white beard; Grips his carved wooden pipe; Brown happi coat over a gray shirt, straw sandals.); preserve face geometry, age, skin, hair, body proportions, and exact wardrobe.
+- the fourth image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+- the fifth image is the canonical design reference for the Red Diamond Kite (A diamond-shaped kite of crimson ripstop nylon with a tail of white ribbon bows, tethered to a turned-pine string spool.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Its shot state keeps the whole Red Diamond Kite out of frame: draw only the parts that state names, or none (only the spool is in frame).
+- the sixth image is the canonical design reference for the Carved Wooden Pipe; preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition. Only part of the Carved Wooden Pipe is in frame (partly in frame at the left edge); the rest of it is cut off by the frame edge.
+Keep each named person distinct: do not swap hair, wardrobe or features between people.
+References fix identity and design only; the first image sets everything else.
+
+=== unlitToLit · clip findings
+unexpected clip: A broom appears in the middle of the clip. The shot does not name it.
+unexpected keyframe: A walking man is in the keyframe. The shot does not name it.
+prop clip: A lit lantern shows at the end of the clip. A later shot makes this happen.
+prop keyframe: A lit tallow candle is already in the keyframe. A later shot makes this happen.
+prop keyframe: An open cabin door is already in the keyframe. A later shot makes this happen.
+cast clip: Shiori looks different: braid is black.
+cast clip: Kenji is not visible.
+prop clip: Festival Paper Lantern: the shot says six-sided crimson paper lantern with central unlit tallow candle, then lit: the tallow candle burns and the paper glows.
+prop clip: Red Diamond Kite changes during the clip: the paper is blue.
+prop clip: Carved Wooden Pipe is not visible.
+action clip: Not visible: the hand does not reach the lantern.
+action clip: The written action is not visible.
+action clip: Wrong place or direction: the hand does not reach the lantern.
+action clip: The action happens in the wrong place or direction.
+action clip: The result shows, but not the step: the hand does not reach the lantern.
+action clip: The result shows, but not the step that causes it.
+action clip: The action is not clear in these frames.
+
+=== darkThroughout · keyframe anime
+Create one keyframe for a vertical 9:16 microdrama shot.
+
+Reference binding:
+- the first image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+References fix identity and design, not pose, crop, or background.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: hangs on a post, its candle unlit. For any listed override, take only the prop’s design (shape, materials, colors, markings) from its reference and its condition only from this state. Show only the opening state in this still; it takes priority over any conflicting shot directions.
+
+Target frame: medium shot. Waves lap at the empty pier. Shot image direction: Medium shot on the wooden pier at dusk. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Single still frame, clear phone-readable silhouette, safe margins, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. The frame stays empty of people.
+
+Anime rendering style:
+Linework: Clean tapered ink contours, with bold outer edges and sparse interior lines.
+Shading: Flat cel fills with one crisp shadow shape per form; restrained graphic highlights.
+Character design (apply without changing specified faces, hair, proportions, or wardrobe): Expressive eyes, simplified but distinct faces, readable hair silhouettes, genre-appropriate proportions, and everyday or genre-specific wardrobe. Preserve original identities.
+Framing: Clear silhouettes and uncluttered vertical staging; hold room for reaction poses and visible identity anchors.
+Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ochre yellow, sea green, slate gray. Never recolor established wardrobe or props.
+
+=== darkThroughout · clip anime
+Action: Waves lap at the empty pier.
+Camera/motion: Slow push in.
+In frame (cast and props): Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.)
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. The frame stays empty of people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: hangs on a post, its candle unlit. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio. Keep clean line art and flat cel shading stable.
+
+=== darkThroughout · keyframe photoreal
+Create one final cinematic keyframe for a vertical 9:16 microdrama shot.
+
+Reference binding:
+- the first image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+
+Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: hangs on a post, its candle unlit. For any listed override, take only the prop’s design (shape, materials, colors, markings) from its reference and its condition only from this state. Show only the opening state in this still; it takes priority over any conflicting shot directions.
+
+Target frame: medium shot. Waves lap at the empty pier. Shot image direction: Medium shot on the wooden pier at dusk. Location: harbor_pier. Continuity: Dusk on the pier. Preserve screen direction and eyelines. Palette accents for the overall color mood (not the literal colors of the sea, sky, ground, or other named places or things): ochre yellow, sea green, slate gray. Lens and lighting guidance Soft dusk light. Single still frame, clear phone-readable silhouette, safe margins for 9:16, no camera-motion language, no text, subtitles, logos, or motion blur. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. The frame stays empty of people.
+
+=== darkThroughout · clip photoreal
+Action: Waves lap at the empty pier.
+Camera/motion: Slow push in.
+In frame (cast and props): Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.)
+Animate the keyframe as one continuous 3-second vertical shot. Only the approved action takes place; use the camera/motion line to guide how it is filmed or performed, not to add another action. Keep motion slow. Keep the camera locked unless the camera/motion line or the action explicitly calls for a camera move. No new people or objects enter the frame. Keep one continuous single-frame composition: no split panels, collage, comic panels, or inset faces. No unnamed people; only the listed cast may appear. The frame stays empty of people. Prop states for this shot (for each prop, this state overrides the reference image): Festival Paper Lantern: hangs on a post, its candle unlit. Preserve the keyframe composition, identities, wardrobe, and prop shapes. No extra limbs, morphing, cuts, text, or audio.
+
+=== darkThroughout · keyframe check
+Written shot (data):
+{"action":"Waves lap at the empty pier.","framing":"medium shot.","cast":[],"castFree":true,"props":[{"slug":"paper-lantern","look":"A six-sided crimson paper lantern around a central unlit tallow candle.","state":"hangs on a post, its candle unlit","unlit":true},{"slug":"signal-lamp","look":"A brass ship lamp with a thick wick behind a glass lens.","state":"the signal lamp is out of frame"}],"later":["Shiori lights the lantern.","The cabin door opens."]}
+
+=== darkThroughout · clip check
+Written shot (data):
+{"action":"Waves lap at the empty pier.","framing":"medium shot.","cast":[],"castFree":true,"props":[{"slug":"paper-lantern","look":"A six-sided crimson paper lantern around a central unlit tallow candle.","state":"hangs on a post, its candle unlit","unlit":true},{"slug":"signal-lamp","look":"A brass ship lamp with a thick wick behind a glass lens.","state":"the signal lamp is out of frame"}],"later":["Shiori lights the lantern.","The cabin door opens."]}
+
+=== darkThroughout · keyframe findings
+unexpected keyframe: A broom is in the keyframe. The shot does not name it.
+unexpected keyframe: A walking man is in the keyframe. The shot does not name it.
+prop keyframe: A lit lantern is already in the keyframe. A later shot makes this happen.
+prop keyframe: A lit tallow candle is already in the keyframe. A later shot makes this happen.
+prop keyframe: An open cabin door is already in the keyframe. A later shot makes this happen.
+cast keyframe: Shiori looks different: braid is black.
+cast keyframe: Kenji is not visible.
+prop keyframe: Festival Paper Lantern: the shot says hangs on a post, its candle unlit at the start (warm glow through the paper).
+prop keyframe: Festival Paper Lantern: the shot says hangs on a post, its candle unlit at the start.
+prop keyframe: Signal Lamp looks different: the paper is blue.
+action keyframe: Not set up in the keyframe: the hand does not reach the lantern.
+action keyframe: The keyframe does not set up the written action.
+action keyframe: Wrong staging in the keyframe: the hand does not reach the lantern.
+action keyframe: The keyframe stages the action in the wrong place.
+action keyframe: The setup for the action is not clear in the keyframe.
+
+=== darkThroughout · keyframe fix prefills
+Remove a broom: the shot does not have it. Change nothing else.
+Remove a walking man: the shot does not have it. Change nothing else.
+Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: hangs on a post, its candle unlit. Change nothing else.
+Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: hangs on a post, its candle unlit. Change nothing else.
+Undo an open cabin door: a later shot makes that happen. Change nothing else.
+Draw Shiori as the reference shows them (braid is black). Change nothing else.
+Show Kenji. Change nothing else.
+The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: hangs on a post, its candle unlit. Change nothing else.
+The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: hangs on a post, its candle unlit. Change nothing else.
+Draw the Signal Lamp as its reference shows it (the paper is blue). Take the Signal Lamp out of the frame (the signal lamp is out of frame). Change nothing else.
+Fix the staging: the hand does not reach the lantern. Change nothing else.
+The keyframe does not set up the written action. Change nothing else.
+Fix the staging: the hand does not reach the lantern. Change nothing else.
+The keyframe stages the action in the wrong place. Change nothing else.
+The setup for the action is not clear in the keyframe. Change nothing else.
+
+=== darkThroughout · keyframe fix prefill
+Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: hangs on a post, its candle unlit. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Signal Lamp as its reference shows it (the paper is blue). Take the Signal Lamp out of the frame (the signal lamp is out of frame). Fix the staging: the hand does not reach the lantern. The keyframe does not set up the written action. Fix the staging: the hand does not reach the lantern. The keyframe stages the action in the wrong place. The setup for the action is not clear in the keyframe. Change nothing else.
+
+=== darkThroughout · keyframe fix edit
+Edit the first image, a keyframe of a vertical 9:16 microdrama shot. Remove a broom: the shot does not have it. Remove a walking man: the shot does not have it. Make the lantern unlit: no flame, no glow, dark wick. The Festival Paper Lantern is not lit from inside: the paper is dark, with no light showing through it. Show the Festival Paper Lantern as the shot writes it: hangs on a post, its candle unlit. Make the tallow candle inside the Festival Paper Lantern unlit: no flame, no glow, dark wick. Undo an open cabin door: a later shot makes that happen. Draw Shiori as the reference shows them (braid is black). Show Kenji. Draw the Signal Lamp as its reference shows it (the paper is blue). Take the Signal Lamp out of the frame (the signal lamp is out of frame). Fix the staging: the hand does not reach the lantern. The keyframe does not set up the written action. Fix the staging: the hand does not reach the lantern. The keyframe stages the action in the wrong place. The setup for the action is not clear in the keyframe. Change nothing else.
+
+Change only what this instruction names. Keep everything else exactly as in the first image: the camera, framing, and composition; each character's face, hair, outfit, and pose; each prop's design; the background, the light, and the rendering style. No text, subtitles, or logos.
+
+Reference binding:
+- the second image is the canonical design reference for the Festival Paper Lantern (A six-sided crimson paper lantern around a central unlit tallow candle.); preserve shape, materials, colors, markings, and wear exactly. scale, angle, and lighting follow the target frame. use the reference for design; use the shot state for its current condition.
+References fix identity and design only; the first image sets everything else.
+
+=== darkThroughout · clip findings
+unexpected clip: A broom appears in the middle of the clip. The shot does not name it.
+unexpected keyframe: A walking man is in the keyframe. The shot does not name it.
+prop clip: A lit lantern shows at the end of the clip. A later shot makes this happen.
+prop keyframe: A lit tallow candle is already in the keyframe. A later shot makes this happen.
+prop keyframe: An open cabin door is already in the keyframe. A later shot makes this happen.
+cast clip: Shiori looks different: braid is black.
+cast clip: Kenji is not visible.
+prop clip: Festival Paper Lantern: the shot says hangs on a post, its candle unlit (warm glow through the paper).
+prop clip: Festival Paper Lantern: the shot says hangs on a post, its candle unlit.
+prop clip: Signal Lamp changes during the clip: the paper is blue.
+action clip: Not visible: the hand does not reach the lantern.
+action clip: The written action is not visible.
+action clip: Wrong place or direction: the hand does not reach the lantern.
+action clip: The action happens in the wrong place or direction.
+action clip: The result shows, but not the step: the hand does not reach the lantern.
+action clip: The result shows, but not the step that causes it.
+action clip: The action is not clear in these frames.

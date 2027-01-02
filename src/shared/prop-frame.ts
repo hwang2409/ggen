@@ -1,5 +1,6 @@
 /**
- * How much of a tagged prop a shot frame shows, read from its written prop state. One reader for the server
+ * A tagged prop's written state at a moment of the shot (`propStateAt`: the one place that reads opening, closing and
+ * clip states), and how much of the prop a shot frame shows, read from that state. One reader for the server
  * (which reference images a frame is drawn from, its prompt, staleness) and the board (the retry and reference rows).
  */
 type ShotProps = { castSlugs: readonly string[]; propSlugs?: readonly string[]; propStates?: readonly { slug: string; state: string; endState?: string }[] };
@@ -72,14 +73,31 @@ export function propFraming(state: string, propName: string): PropFraming {
   return (['part', 'out', 'other'] as const).map((kind) => clauses.find((framing) => framing?.kind === kind)).find(Boolean) ?? { kind: 'whole' };
 }
 
+/** A prop's written state at a moment: one state for a still, and for a clip its start state and the end state it changes to. */
+export type PropStateAt = { state: string; endState?: string };
+
+/**
+ * The written state of a tagged prop at a moment of the shot, or undefined when the shot writes none: the opening shows
+ * its state, the closing its end state (else the state it keeps), and the clip both.
+ */
+export function propStateAt(shot: Pick<ShotProps, 'propStates'>, slug: string, moment: ShotMoment): PropStateAt | undefined {
+  const entry = shot.propStates?.find((written) => written.slug === slug);
+  if (!entry) return undefined;
+  if (moment === 'opening') return { state: entry.state };
+  if (moment === 'closing') return { state: entry.endState ?? entry.state };
+  return { state: entry.state, ...(entry.endState ? { endState: entry.endState } : {}) };
+}
+
+/** Each state a moment shows, in order: none when the shot writes no state. */
+export const momentStates = (at: PropStateAt | undefined): string[] => !at ? [] : [at.state, ...(at.endState ? [at.endState] : [])];
+
 const RANK = { whole: 3, part: 2, other: 1, out: 0 } as const;
 
 /** How a tagged prop is framed at a moment of the shot. A prop with no state is whole; a clip shows the most of its two states. */
 export function propFramingAt(shot: ShotProps, prop: PropName, moment: ShotMoment): PropFraming {
-  const entry = shot.propStates?.find(({ slug }) => slug === prop.slug);
-  if (!entry) return { kind: 'whole' };
-  const states = moment === 'opening' ? [entry.state] : moment === 'closing' ? [entry.endState ?? entry.state] : [entry.state, ...(entry.endState ? [entry.endState] : [])];
-  return states.map((state) => propFraming(state, prop.name)).reduce((best, framing) => RANK[framing.kind] > RANK[best.kind] ? framing : best);
+  const at = propStateAt(shot, prop.slug, moment);
+  if (!at) return { kind: 'whole' };
+  return momentStates(at).map((state) => propFraming(state, prop.name)).reduce((best, framing) => RANK[framing.kind] > RANK[best.kind] ? framing : best);
 }
 
 /** Whether the prop itself is at least partly on screen: what a clip roster and a state block name. */
