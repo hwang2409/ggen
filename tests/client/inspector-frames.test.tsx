@@ -129,6 +129,9 @@ const rejectionCases: Record<string, FrameCase> = {
   'keyframe with an end position: content-rejected, unchanged': {
     shot: shot({ endState: END }), assets: [], jobs: [failedJob('keyframe', { shot: { ...content, endState: END } as BoardShot['content'] })],
   },
+  'keyframe: content-rejected, unchanged, after a keyframe was approved': {
+    shot: shot(approvedKeyframe), assets: [k1()], jobs: [failedJob('keyframe', { shot: content })],
+  },
   'keyframe: failed, not a content rejection': {
     shot: shot(), assets: [],
     jobs: [{ ...failedJob('keyframe', {}), items: [{ shotId: 'shot-1', status: 'failed', error: { title: 'The provider timed out', cause: 'Timeout.', mayHaveBeenCharged: true } }] }],
@@ -216,6 +219,8 @@ describe('frameSteps', () => {
     expect(steps('clip: locked by the server').primary, 'a lock that is not a rejection').toMatchObject({ rejected: null, editFirst: false, lines: ['Paid generation is paused.'] });
     expect(steps('clip: the estimate says the same request was content-rejected').primary, 'no failure shown: the refused next step is the clip')
       .toMatchObject({ rejected: 'clip', editFirst: true, lines: [] });
+    expect(steps('keyframe: content-rejected, unchanged, after a keyframe was approved').primary, 'a rejected redraw of an approved keyframe is the keyframe, not the clip')
+      .toMatchObject({ rejected: 'keyframe', editFirst: false });
     expect(steps('keyframe with an end position: content-rejected, unchanged').primary, 'a start keyframe that holds back the action is an image')
       .toMatchObject({ rejected: 'image', editFirst: true, ledger: true });
     expect(steps('end frame: content-rejected, then a paused clip').primary, 'the end frame failure does not hide the clip lock')

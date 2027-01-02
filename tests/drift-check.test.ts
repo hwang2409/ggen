@@ -397,6 +397,8 @@ describe('later actions a check looks for early', () => {
     ['an appositive state names only the noun before it', { action: 'The lantern, glowing, hangs by the door.' }, ['The lamp lights.'], ['The lamp lights.']],
     ['one verb with two objects names both', { action: 'Mio opens the door and the window.' }, ['The window opens.'], []],
     ['a second verb after and is no second object', { action: 'Mio opens the door and walks out.' }, ['The walk opens.'], ['The walk opens.']],
+    // the shot ends in the state: a prop's end state names it as much as its opening state does
+    ['a prop end state names the state the shot ends in', { propStates: [{ slug: 'paper-lantern', state: 'unlit', endState: 'lit, the candle burns' }] as ShotListShot['propStates'] }, ['Shiori lights the lantern.'], []],
   ] as const)('%s', (_, written, later, kept) => {
     expect(earlyCandidates({ ...shot, ...written }, later, subjects)).toEqual(kept);
   });
@@ -457,6 +459,15 @@ describe('wardrobe findings', () => {
     ['black tights', "Elena's tights change color by the end of the clip."],
   ])('names only the garment noun of %j, never a color or a visibility word', (garment, text) => {
     expect(texts(answer({ garment, color: 'differs' }))).toEqual([text]);
+  });
+
+  it.each([
+    ['shape', { silhouette: 'differs' }, ["Elena's clothing changes shape by the end of the clip."]],
+    ['hair', { hair: 'differs' }, ["Elena's hair changes by the end of the clip."]],
+    ['color, shape, and hair', { color: 'differs', silhouette: 'differs', hair: 'differs' },
+      ["Elena's coat changes color by the end of the clip.", "Elena's clothing changes shape by the end of the clip.", "Elena's hair changes by the end of the clip."]],
+  ] as const)('says a %s change in its own words', (_, differs, expected) => {
+    expect(texts(answer(differs))).toEqual(expected);
   });
 });
 
