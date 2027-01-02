@@ -174,6 +174,24 @@ const rows: Row[] = [
   },
 ];
 
+describe('addShotAfter', () => {
+  it("opens each prop of the new shot in the state the shot before it ends in", () => {
+    const shots: Shots = structuredClone(sampleShotList.shots);
+    shots[1].propSlugs = ['lantern', 'kite', 'pipe'];
+    shots[1].propStates = [
+      { slug: 'lantern', state: 'dark' },
+      { slug: 'kite', state: 'folded', endState: 'flying high' },
+    ];
+    const added = addShotAfter(shots, 1)[2];
+    expect(added.propSlugs).toEqual(['lantern', 'kite', 'pipe']);
+    expect(added.propStates, 'a state only carries; an end state carries over the state; a prop with no state gets none').toEqual([
+      { slug: 'lantern', state: 'dark' },
+      { slug: 'kite', state: 'flying high' },
+    ]);
+    expect(addShotAfter(shots, 0)[1], 'a shot before with no prop states gives none').not.toHaveProperty('propStates');
+  });
+});
+
 describe('a shot keeps its frames when the shot list around it changes', () => {
   it.each(rows)('$name', async (row) => {
     const episode = await finishedEpisode();
