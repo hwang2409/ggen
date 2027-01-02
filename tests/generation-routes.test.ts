@@ -265,6 +265,29 @@ describe('generic generation routes',() => {
     } finally { await app.close(); }
   });
 
+  it('gives a fal project with no key the approval gate reason, not the unavailable provider error',async() => {
+    const app=await setup();
+    const keys={FAL_AI_KEY:process.env.FAL_AI_KEY,FAL_KEY:process.env.FAL_KEY};
+    try {
+      const project=await (await post(app.request,'/projects',{logline:'A secret.'})).json() as { id: string };
+      expect((await patch(app.request,`/projects/${project.id}`,{providerMode:'fal'})).status).toBe(200);
+      delete process.env.FAL_AI_KEY;
+      delete process.env.FAL_KEY;
+      // the gates in an action's resolve run before the provider is built
+      const body={kind:'script',episode:1,target:{scope:'project'}};
+      const estimate=await post(app.request,`/projects/${project.id}/estimate`,body);
+      expect(estimate.status).toBe(200);
+      expect(await estimate.json()).toMatchObject({kind:'script',provider:'fal',blockedReason:'an approved bible is required'});
+      const blocked=await post(app.request,`/projects/${project.id}/generate`,body);
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toEqual({error:'blocked',blockedReason:'an approved bible is required'});
+      expect(getSpendSummary(app.db).reservedUsdMicros).toBe(0);
+    } finally {
+      for (const [name,value] of Object.entries(keys)) if (value === undefined) delete process.env[name]; else process.env[name]=value;
+      await app.close();
+    }
+  });
+
   it.each([
     { plannedCapUsdMicros: 0, hardCapUsdMicros: 10 },
     { plannedCapUsdMicros: 1, hardCapUsdMicros: -1 },

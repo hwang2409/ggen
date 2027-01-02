@@ -505,6 +505,38 @@ describe('microdrama pipeline', () => {
     expect(context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(queued.id)).toEqual({ count: 0 });
   }, 30_000);
 
+  it('skips a queued keyframe without reserving or submitting once an approved shot-list edit changes its shot', async () => {
+    const submitted: GenerationRequest['kind'][] = [];
+    const context = setup('mock', undefined, () => {
+      const base = new MockProvider();
+      return {
+        name: 'mock',
+        estimate: (request) => base.estimate(request),
+        submit: (request, options) => { submitted.push(request.kind); return base.submit(request, options); },
+        poll: (job) => base.poll(job),
+        collect: (job, status) => base.collect(job, status),
+      };
+    });
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    submitted.length = 0;
+    const documents = createDocumentRepository(context.db);
+    const shotList = documents.list(context.project.id, context.project.latestEpisode.id, 'shot_list').at(-1)!;
+    if (shotList.kind !== 'shot_list') throw new Error('expected shot list');
+    const shot = context.db.prepare('SELECT id FROM shots WHERE project_id = ? AND ordinal = ?').get(context.project.id, shotList.content.shots[0].ordinal) as { id: string };
+    const queued = enqueuePipelineAction(context, 'keyframes', [shot.id]);
+    // only the shot's image prompt changes: its cast, references, and the style stay what the plan used
+    const shots = shotList.content.shots.map((entry, index) => index === 0 ? { ...entry, imagePrompt: 'Moonlight on the water.' } : entry);
+    setDocumentStatus(context.db, documents.create(context.project.id, { kind: 'shot_list', episodeId: context.project.latestEpisode.id, content: { ...shotList.content, shots } }).id, 'approved');
+    const job = await run(context.worker, context.db, queued.id);
+    expect(submitted, 'nothing is sent to the provider for the old shot content').toEqual([]);
+    expect(context.db.prepare('SELECT count(*) AS count FROM generation_attempts WHERE job_id = ?').get(queued.id), 'no attempt').toEqual({ count: 0 });
+    expect(context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(queued.id), 'nothing reserved or settled').toEqual({ count: 0 });
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe')).toEqual([]);
+    // the job completes with nothing done; the skipped shot fails nothing
+    expect(job).toMatchObject({ status: 'complete', error: null, result: null, reservedUsdMicros: 0, items: [] });
+  }, 30_000);
+
   it('runs a queued clip planned before style snapshots only while the series is still photoreal', async () => {
     for (const [mode, clipsMade] of [['photoreal', 1], ['anime', 0]] as const) {
       const context = setup();
