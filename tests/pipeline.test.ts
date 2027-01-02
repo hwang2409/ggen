@@ -78,6 +78,20 @@ function approveLatestDocument(db: ReturnType<typeof openDatabase>, projectId: s
   return document;
 }
 
+function approvedBibleContent(context: ReturnType<typeof setup>) {
+  const bible = createDocumentRepository(context.db).list(context.project.id, null, 'bible').find((document) => document.status === 'approved');
+  if (bible?.kind !== 'bible') throw new Error('expected an approved bible');
+  return bible.content;
+}
+
+/** Approve a new bible whose lead wears something else. */
+function approveChangedBible(context: ReturnType<typeof setup>, wardrobe = 'a rain-dark trench coat') {
+  const content = approvedBibleContent(context);
+  const [lead, ...cast] = content.characters;
+  const changed = createDocumentRepository(context.db).create(context.project.id, { kind: 'bible', content: { ...content, characters: [{ ...lead, wardrobe }, ...cast] } });
+  setDocumentStatus(context.db, changed.id, 'approved');
+}
+
 async function prepareThroughShots(context: ReturnType<typeof setup>) {
   for (const [action, kind] of [['bible', 'bible'], ['script', 'script'], ['shot-list', 'shot_list']] as const) {
     const job = enqueuePipelineAction(context, action);
@@ -465,6 +479,124 @@ describe('microdrama pipeline', () => {
     expect(endKeyframes()).toHaveLength(1);
   }, 30_000);
 
+  it('skips a queued default item once another current version of it exists, without reserving or submitting', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    const references = () => createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'character_ref');
+    const characterIds = (context.db.prepare('SELECT id FROM characters WHERE project_id = ? ORDER BY created_at').all(context.project.id) as Array<{ id: string }>).map(({ id }) => id);
+    const queued = enqueuePipelineAction(context, 'character-references');
+    // another version of the first reference becomes current while the default job waits
+    const other = await context.storage.put(Buffer.from('reference'), { projectId: context.project.id, characterId: characterIds[0], kind: 'character_ref', mime: 'image/png', provider: 'mock' });
+    await run(context.worker, context.db, queued.id);
+    expect(references().filter((asset) => asset.characterId === characterIds[0]).map(({ id }) => id), 'no second version of a reference that is already current').toEqual([other.id]);
+    for (const id of characterIds.slice(1)) expect(references().filter((asset) => asset.characterId === id), 'every other reference is drawn').toHaveLength(1);
+  }, 30_000);
+
+  it('skips a queued keyframe without reserving once its shot list is no longer approved', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    const shotList = createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'shot_list').at(-1)!;
+    const shot = context.db.prepare('SELECT id FROM shots WHERE project_id = ? ORDER BY ordinal').get(context.project.id) as { id: string };
+    const queued = enqueuePipelineAction(context, 'keyframes', [shot.id]);
+    setDocumentStatus(context.db, shotList.id, 'draft');
+    await run(context.worker, context.db, queued.id);
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe')).toEqual([]);
+    expect(context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(queued.id)).toEqual({ count: 0 });
+  }, 30_000);
+
+  it('runs a queued clip planned before style snapshots only while the series is still photoreal', async () => {
+    for (const [mode, clipsMade] of [['photoreal', 1], ['anime', 0]] as const) {
+      const context = setup();
+      context.db.prepare('UPDATE projects SET style_mode = ? WHERE id = ?').run(mode, context.project.id);
+      await prepareThroughShots(context);
+      await approveGeneratedAssets(context, 'character-references');
+      const { assets: [keyframe] } = await approveGeneratedAssets(context, 'keyframes');
+      const queued = enqueuePipelineAction(context, 'clips', [keyframe.shotId!]);
+      // a clip plan from before style snapshots has no visual rules
+      context.db.prepare("UPDATE jobs SET input_json = json_remove(input_json, '$.requests[0].input.visualRules') WHERE id = ?").run(queued.id);
+      await run(context.worker, context.db, queued.id);
+      const clips = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip');
+      expect(clips, mode).toHaveLength(clipsMade);
+      expect(context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(queued.id), 'no reservation for a skipped clip').toEqual({ count: clipsMade ? expect.any(Number) : 0 });
+    }
+  }, 60_000);
+
+  it('refuses item ids for the writing and captions actions', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    const shot = context.db.prepare('SELECT id FROM shots WHERE project_id = ? ORDER BY ordinal').get(context.project.id) as { id: string };
+    for (const action of ['bible', 'script', 'shot-list', 'captions'] as const) {
+      expect(() => planPipelineAction(context.db, context.pipeline, context.project.id, action, action === 'bible' ? undefined : 1, [shot.id]), action)
+        .toThrow(`${action} does not accept itemIds`);
+    }
+  }, 30_000);
+
+  it('plans a style draft from the approved bible, and fails it once that bible changes before it runs', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    const approved = approvedBibleContent(context);
+    const plan = planPipelineAction(context.db, context.pipeline, context.project.id, 'bible', undefined, undefined, { mode: 'anime', reference: 'Cowboy Bebop' })!;
+    expect(plan.requests[0]).toMatchObject({ kind: 'bible', input: { styleOnly: approved, resolveStyle: true } });
+    const queued = enqueuePipelinePlan(context.db, context.project.id, 'bible', plan, 'explicit');
+    approveChangedBible(context);
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, queued.id)).toMatchObject({ status: 'failed', error: { message: 'the approved bible changed; start a new style draft' } });
+  }, 30_000);
+
+  it('skips a queued script without reserving once the bible it was planned from changes', async () => {
+    const context = setup();
+    await run(context.worker, context.db, enqueuePipelineAction(context, 'bible').id);
+    approveLatestDocument(context.db, context.project.id, 'bible');
+    const queued = enqueuePipelineAction(context, 'script');
+    approveChangedBible(context);
+    await run(context.worker, context.db, queued.id);
+    expect(createDocumentRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'script')).toEqual([]);
+    expect(context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(queued.id)).toEqual({ count: 0 });
+  }, 30_000);
+
+  it('skips a queued reference or keyframe once the bible changes the character it draws', async () => {
+    for (const action of ['character-references', 'keyframes'] as const) {
+      const context = setup();
+      await prepareThroughShots(context);
+      await approveGeneratedAssets(context, 'character-references');
+      const lead = context.db.prepare('SELECT id FROM characters WHERE project_id = ? AND slug = ?').get(context.project.id, approvedBibleContent(context).characters[0].slug) as { id: string };
+      const shot = context.db.prepare('SELECT id FROM shots WHERE project_id = ? ORDER BY ordinal').get(context.project.id) as { id: string };
+      const queued = enqueuePipelineAction(context, action, [action === 'keyframes' ? shot.id : lead.id]);
+      approveChangedBible(context);
+      // the bible change stales the script and shot list; they are re-approved unchanged
+      approveLatestDocument(context.db, context.project.id, 'script');
+      approveLatestDocument(context.db, context.project.id, 'shot_list');
+      await run(context.worker, context.db, queued.id);
+      expect(context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(queued.id), action).toEqual({ count: 0 });
+    }
+  }, 60_000);
+
+  it('skips a queued clip without reserving once a newer keyframe of its shot is approved', async () => {
+    const context = setup();
+    await prepareThroughShots(context);
+    await approveGeneratedAssets(context, 'character-references');
+    const { assets: [keyframe] } = await approveGeneratedAssets(context, 'keyframes');
+    const shotId = keyframe.shotId!;
+    await run(context.worker, context.db, enqueuePipelineAction(context, 'keyframes', [shotId]).id);
+    const newer = createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'keyframe').filter((asset) => asset.shotId === shotId).at(-1)!;
+    const queued = enqueuePipelineAction(context, 'clips', [shotId]);
+    expect(approveShotAsset(context.db, shotId, newer.id, 'keyframe')).toBe('updated');
+    await run(context.worker, context.db, queued.id);
+    expect(createAssetRepository(context.db).list(context.project.id, context.project.latestEpisode.id, 'clip')).toEqual([]);
+    expect(context.db.prepare('SELECT count(*) AS count FROM spend_entries WHERE job_id = ?').get(queued.id)).toEqual({ count: 0 });
+  }, 30_000);
+
+  it('fails a queued reference whose bible now names the style reference, instead of skipping it', async () => {
+    const context = setup('mock', undefined, undefined, 'Cowboy Bebop');
+    await prepareThroughShots(context);
+    const lead = context.db.prepare('SELECT id FROM characters WHERE project_id = ? AND slug = ?').get(context.project.id, approvedBibleContent(context).characters[0].slug) as { id: string };
+    const queued = enqueuePipelineAction(context, 'character-references', [lead.id]);
+    approveChangedBible(context, 'a Cowboy Bebop flight jacket');
+    expect(await context.worker.runOnce()).toBe(true);
+    expect(getJob(context.db, queued.id)).toMatchObject({ status: 'failed', error: { message: expect.stringContaining('remove \\"Cowboy Bebop\\"') } });
+  }, 30_000);
+
   it('animates a clip toward the approved end keyframe, drops a queued clip whose end frame changed, and blocks a stale one', async () => {
     const context = setup();
     await prepareThroughShots(context);
@@ -735,6 +867,8 @@ describe('microdrama pipeline', () => {
     expect(JSON.parse(persisted.submitted_json)).toMatchObject({ requestId: 'persisted-request-1', request: { kind: 'bible' } });
 
     context.db.prepare("UPDATE jobs SET status = 'recovering', phase = 'recovering', next_attempt_at = NULL WHERE id = ?").run(job.id);
+    // a source change after submission does not drop the submitted (paid) request
+    context.db.prepare('UPDATE projects SET logline = ? WHERE id = ?').run('A detective meets her double at dawn.', context.project.id);
     const secondSubmit = vi.fn(async () => { throw new Error('recovery must not submit'); });
     const recoveredSubmissions: SubmittedGeneration[] = [];
     const secondProvider: GenerationProvider = {

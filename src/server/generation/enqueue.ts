@@ -3,7 +3,8 @@ import { EstimateResponse, type EstimateResponse as EstimateResponseType, type G
 import { EpisodeScopeError, createProjectRepository } from '../db/repositories/index.js';
 import type { Job } from '../jobs/index.js';
 import { ACTION_BY_KIND, type GenerationAction } from '../../shared/actions.js';
-import { enqueuePipelinePlan, GateError, planPipelineAction, type PipelinePlan } from '../pipeline/orchestrator.js';
+import { GateError } from '../pipeline/action-context.js';
+import { enqueuePipelinePlan, planPipelineAction, type PipelinePlan } from '../pipeline/orchestrator.js';
 import { CapExceededError, getSpendSummary } from '../spend/index.js';
 import { ShotListTargetError } from '../pipeline/shot-list.js';
 import type { GenerationRuntime } from './stages.js';
